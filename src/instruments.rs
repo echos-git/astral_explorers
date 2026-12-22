@@ -84,6 +84,28 @@ pub(super) struct Instruments {
     data: bool,
     forces: forces::Overlays,
 }
+impl Instruments {
+    pub(super) fn flags(&self) -> u8 {
+        u8::from(self.help)
+            | u8::from(self.data) << 1
+            | u8::from(self.forces.loads) << 2
+            | u8::from(self.forces.aero) << 3
+    }
+    pub(super) fn from_flags(bits: u8) -> Option<Self> {
+        if bits > 15 {
+            return None;
+        }
+        let mut hud = Self {
+            help: bits & 1 != 0,
+            data: bits & 2 != 0,
+            ..Self::default()
+        };
+        hud.forces.loads = bits & 4 != 0;
+        hud.forces.aero = bits & 8 != 0;
+        Some(hud)
+    }
+}
+
 fn radial(x: f32, y: f32, r: f32, ang: f32) -> (f32, f32) {
     let (s, c) = ang.sin_cos();
     (x + r * c, y + r * s)
@@ -502,23 +524,83 @@ impl Mission {
         if self.tools.open {
             return self.ground_menu(g);
         }
-        let r = rect(g.w * 0.5 - 194., g.h * 0.5 - 265., 388., 530.);
+        use crate::checkpoint_jobs::Notice;
+        let r = rect(g.w * 0.5 - 194., g.h * 0.5 - 306., 388., 612.);
         g.fill(rect(0., 0., g.w, g.h), 0x040c1588);
         panel(g, r);
         screw(g, r.x + 15., r.y + 16.);
         screw(g, r.right() - 15., r.y + 16.);
         g.center(r.cx(), r.y + 14., 15., WHITE, BOLD, "FLIGHT MENU");
         let row = |y| rect(r.x + 19., r.y + y, r.w - 38., 44.);
-        clouds.selector(g, row(101.));
+        let slot = row(101.);
+        let w = (slot.w - 10.) * 0.5;
+        if self.files.notice.busy() {
+            well(g, slot);
+            if self.files.notice == Notice::Saving {
+                g.center(slot.cx(), slot.y + 14., 14., AMBER, BOLD, "SAVING FLIGHT");
+            } else {
+                let percent = self.files.percent();
+                g.center(
+                    slot.cx(),
+                    slot.y + 14.,
+                    14.,
+                    AMBER,
+                    BOLD,
+                    format_args!("LOADING FLIGHT   {percent}%"),
+                );
+            }
+        } else {
+            if key(g, rect(slot.x, slot.y, w, slot.h), "SAVE FLIGHT   S", false) {
+                self.save_run();
+            }
+            if key(
+                g,
+                rect(slot.right() - w, slot.y, w, slot.h),
+                "LOAD FLIGHT   L",
+                false,
+            ) {
+                self.load_run();
+            }
+        }
+        let y = slot.bottom() + 9.;
+        match self.files.notice {
+            Notice::Saved(n) => g.center(
+                r.cx(),
+                y,
+                13.,
+                MINT,
+                MONO,
+                format_args!("Flight saved   #{n}"),
+            ),
+            Notice::Loaded(n) => g.center(
+                r.cx(),
+                y,
+                13.,
+                MINT,
+                MONO,
+                format_args!("Flight loaded   #{n}"),
+            ),
+            Notice::Error(message) => g.center(r.cx(), y, 13., AMBER, BOLD, message),
+            Notice::Loading => g.center(r.cx(), y, 13., SILVER, NORMAL, "Close menu to cancel"),
+            _ => g.center(
+                r.cx(),
+                y,
+                13.,
+                SILVER,
+                NORMAL,
+                "One saved flight across all designs",
+            ),
+        }
+        clouds.selector(g, row(183.));
         crate::terrain_quality::selector(
             g,
             Rect {
                 h: 64.,
-                ..row(155.)
+                ..row(237.)
             },
         );
-        crate::ui_scale::selector(g, row(229.), false);
-        let debug = row(283.);
+        crate::ui_scale::selector(g, row(311.), false);
+        let debug = row(365.);
         if g.clicked(debug) || g.hit(b'F') {
             *frame_stats = frame_stats.is_none().then(FrameStats::new);
         }
@@ -541,11 +623,12 @@ impl Mission {
         );
         if key(g, row(47.), "CLOSE MENU    ESC", true) {
             self.set_menu(false);
-        } else if key(g, row(337.), "GROUND TEST    G", false) || g.hit(b'G') {
+        } else if key(g, row(419.), "GROUND TEST    G", false) || g.hit(b'G') {
+            self.files.cancel_load();
             self.tools.open = true;
-        } else if key(g, row(405.), "RESET TO LAUNCH PAD", false) {
+        } else if key(g, row(487.), "RESET TO LAUNCH PAD", false) {
             return Action::Retry;
-        } else if key(g, row(459.), "RETURN TO ASSEMBLY", false) {
+        } else if key(g, row(541.), "RETURN TO ASSEMBLY", false) {
             return Action::Revert;
         }
         Action::Stay
@@ -1566,7 +1649,7 @@ fn t06_contact_stop_survives_publication_hover_and_camera_changes() {
             }
             let mut frame = Frame::default();
             let mut g = Canvas::new(&mut frame, &input);
-            m.draw(&mut g, &editor, 0., &mut None, &mut CloudQuality::default());
+            m.draw(&mut g, 0., &mut None, &mut CloudQuality::default());
             let labels = &g.f.texts[..g.text_count];
             assert_eq!(labels.iter().any(|t| t.text == notice), !hover);
             assert_eq!(labels.iter().any(|t| t.text == "Select 1x"), hover);

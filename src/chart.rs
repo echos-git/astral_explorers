@@ -17,6 +17,8 @@ mod node_controls;
 mod node_geometry;
 #[path = "planner.rs"]
 mod planner;
+#[path = "chart_pose.rs"]
+mod pose;
 use crate::{draw::*, mission::MapAction};
 use astral_explorers::flight::{
     ATMOSPHERE, Body, Flight, LUNE_ORBIT, LUNE_RADIUS, LUNE_SOI, Maneuver, Sample, Status,

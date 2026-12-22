@@ -68,6 +68,11 @@ impl<T: Send + 'static> Files<T> {
         }
     }
 
+    pub fn percent(&self) -> u32 {
+        self.progress
+            .as_ref()
+            .map_or(0, |p| p.load(Ordering::Relaxed))
+    }
     pub fn fail(&mut self, error: io::Error) {
         eprintln!("{} checkpoint failed ({error})", self.family);
         self.notice = Notice::Error(match error.kind() {

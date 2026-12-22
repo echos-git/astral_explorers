@@ -36,6 +36,7 @@ pub enum Error {
     Stopped,
     Limit,
     Cancelled,
+    Unrecorded,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -48,6 +49,7 @@ impl fmt::Display for Error {
             Self::Stopped => "Recorded tick while the writer was parked",
             Self::Limit => "Flight recording limit reached",
             Self::Cancelled => "Flight restore cancelled",
+            Self::Unrecorded => "Missing flight recording",
         })
     }
 }
@@ -110,6 +112,23 @@ impl Session {
 
     pub fn run(&self) -> &Run {
         &self.run
+    }
+
+    /// Profiling may start from a prepared state without a launch log.
+    pub fn unrecorded(run: Run) -> Self {
+        Self {
+            run,
+            log: Err(Error::Unrecorded),
+        }
+    }
+
+    /// An explicit save copies the log. The new writer starts with clean
+    /// real-time counters and no host scheduling debt.
+    pub fn checkpoint(&self) -> Result<Self> {
+        self.recording()?;
+        let mut saved = self.clone();
+        saved.run.timing = Default::default();
+        Ok(saved)
     }
 
     pub fn recording(&self) -> Result<&Recording> {

@@ -248,13 +248,12 @@ mod tests {
     use super::*;
     use crate::platform::{Frame, test_input};
 
-    fn render(m: &mut Mission, editor: &Editor) -> Vec<String> {
+    fn render(m: &mut Mission) -> Vec<String> {
         let mut frame = Frame::default();
         let mut input = test_input();
         input.dt = 0.;
         m.draw(
             &mut Canvas::new(&mut frame, &input),
-            editor,
             0.,
             &mut None,
             &mut Default::default(),
@@ -266,7 +265,7 @@ mod tests {
     fn flight_refreshes_apsides_and_node_without_visiting_map() {
         let editor = Editor::default();
         let mut m = Mission::new(&editor).unwrap();
-        assert!(!render(&mut m, &editor).iter().any(|s| s.contains("IMPACT")));
+        assert!(!render(&mut m).iter().any(|s| s.contains("IMPACT")));
         m.run.sim.launch();
         m.run.sim.step(540.);
         let node = Maneuver {
@@ -277,7 +276,7 @@ mod tests {
         m.chart.add_node(node);
         let f = &m.run.sim;
         let before = (f.time, f.pos, f.vel, f.mass(), f.coast_epoch());
-        let labels = render(&mut m, &editor);
+        let labels = render(&mut m);
         let f = &m.run.sim;
         assert_eq!(before, (f.time, f.pos, f.vel, f.mass(), f.coast_epoch()));
         let apsides = m.chart.coast().patches[0].apsides;
@@ -291,7 +290,7 @@ mod tests {
         let target = m.chart.target().unwrap();
         assert_eq!(target.0, node.time);
         m.advance(21.);
-        assert!(render(&mut m, &editor).contains(&"T+ 00:00.7".to_string()));
+        assert!(render(&mut m).contains(&"T+ 00:00.7".to_string()));
         assert_eq!(m.chart.target(), Some(target));
     }
 
@@ -301,20 +300,20 @@ mod tests {
         let mut m = Mission::new(&editor).unwrap();
         m.run.sim.launch();
         m.advance(42.);
-        let ascent = render(&mut m, &editor);
+        let ascent = render(&mut m);
         assert!(ascent.contains(&"VALE IMPACT".to_string()));
         assert!(ascent.contains(&"--:--:--".to_string()));
         m.advance(498.);
-        let orbit = render(&mut m, &editor);
+        let orbit = render(&mut m);
         assert!(!orbit.iter().any(|s| s.contains("IMPACT")));
         m.advance(960.);
-        let transfer = render(&mut m, &editor);
+        let transfer = render(&mut m);
         assert!(transfer.contains(&"LUNE ENTRY".to_string()));
         assert!(transfer.contains(&"LUNE IMPACT".to_string()));
         let eta = m.chart.coast().impact.unwrap().time - m.run.sim.time;
         assert!(transfer.contains(&format!("T- {}", Clock(eta))));
         m.view = View::Map;
-        let labels = render(&mut m, &editor);
+        let labels = render(&mut m);
         assert!(labels.contains(&Clock(eta).to_string()));
         assert!(
             !labels

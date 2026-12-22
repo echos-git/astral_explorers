@@ -1,0 +1,435 @@
+use super::*;
+use crate::{
+    draw::Canvas,
+    editor::{Departure, Editor},
+    mission::{Action, Command, Sticks, View},
+    platform::{self, Frame, test_input},
+};
+use astral_explorers::{
+    checkpoint::CheckpointStore,
+    flight::{Approach, Body, Maneuver, Status, Vec3},
+    pilot::{MapAction, Warp},
+    recording::Recording,
+    terrain::Terrain,
+};
+use std::{
+    fs,
+    path::Path,
+    thread,
+    time::{Duration, Instant},
+};
+
+const TIMEOUT: Duration = Duration::from_secs(8);
+
+fn store(name: &str, test: impl FnOnce(&Path)) {
+    let dir = std::env::temp_dir().join(format!(
+        "astral-explorers-flight-{name}-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    test(&dir);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn wait(m: &mut Mission, done: impl Fn(&Mission) -> bool) {
+    let start = Instant::now();
+    loop {
+        m.refresh(None);
+        m.poll_files();
+        if done(m) {
+            return;
+        }
+        assert!(start.elapsed() < TIMEOUT, "{:?}", m.files.notice);
+        thread::yield_now();
+    }
+}
+
+fn complete(m: &mut Mission, expected: Notice) {
+    wait(m, |m| !m.files.notice.busy() && m.run.suspended);
+    assert_eq!(m.files.notice, expected);
+}
+
+fn writer(m: &Mission) -> Arc<Session> {
+    let (send, receive) = mpsc::sync_channel(1);
+    m.worker.as_ref().unwrap().send(Writer::Checkpoint(send));
+    receive.recv_timeout(TIMEOUT).unwrap().unwrap()
+}
+
+fn draw(m: &mut Mission, i: &platform::Input) -> Frame {
+    let mut frame = Frame::default();
+    let mut canvas = Canvas::new(&mut frame, i);
+    assert!(matches!(
+        m.draw(&mut canvas, 0., &mut None, &mut Default::default()),
+        Action::Stay
+    ));
+    canvas.f.active_labels = canvas.text_count;
+    frame
+}
+
+fn click(frame: &Frame, label: &str) -> platform::Input {
+    let text = frame.texts[..frame.active_labels]
+        .iter()
+        .find(|t| t.text == label)
+        .unwrap();
+    let mut i = test_input();
+    i.pressed = true;
+    i.mx = text.x + 10.;
+    i.my = text.y + 0.5 * text.size;
+    i
+}
+
+#[test]
+fn t09_flight_menu_restores_the_map_and_both_launch_designs_from_another_flight() {
+    store("map", |dir| {
+        let mut jet = Editor::default();
+        jet.load_jets();
+        jet.set_approach(Approach::Formation);
+        let mut m = Mission::depart(&jet, Departure::Rendezvous, true).unwrap();
+        m.files.dir = Some(dir.into());
+        wait(&mut m, |m| m.run.sim.time > 0.03);
+        m.camera.set_view("locked", 1.31).unwrap();
+        m.show_aero();
+        m.show_loads();
+        draw(&mut m, &test_input());
+        m.view = View::Map;
+        m.chart.camera.set_view(64., 37., 4.3);
+        for time in [387., 174.] {
+            m.chart.add_node(Maneuver {
+                time,
+                prograde: 3.,
+                normal: -8.,
+                radial: 5.,
+            });
+        }
+        m.chart.focus_node();
+        draw(&mut m, &test_input());
+        assert!(m.burn_vector.is_some());
+        let mut pause = test_input();
+        pause.hits[27] = 1;
+        pause.hits[b'S' as usize] = 1;
+        let menu = draw(&mut m, &pause);
+        assert!(m.menu);
+        assert_eq!(m.files.notice, Notice::Ready);
+        wait(&mut m, |m| m.run.suspended);
+        draw(&mut m, &click(&menu, "SAVE FLIGHT   S"));
+        m.load_run();
+        assert_eq!(m.files.notice, Notice::Saving);
+        complete(&mut m, Notice::Saved(1));
+        let saved = writer(&m);
+        let view = save::Display::capture(&m);
+        assert_ne!(m.run.timing.steps, 0);
+        assert_eq!(saved.run().timing.steps, 0);
+        assert_eq!(saved.recording().unwrap().craft(), &jet.craft);
+        assert!(matches!(
+            saved.recording().unwrap().start(),
+            astral_explorers::recording::Start::Rendezvous(_, Approach::Formation)
+        ));
+        drop(m);
+
+        let bay = Editor::default();
+        let original = bay.craft.clone();
+        assert_ne!(original, jet.craft);
+        let mut m = Mission::depart(&bay, Departure::Pad, true).unwrap();
+        m.files.dir = Some(dir.into());
+        m.set_menu(true);
+        let menu = draw(&mut m, &test_input());
+        draw(&mut m, &click(&menu, "LOAD FLIGHT   L"));
+        complete(&mut m, Notice::Loaded(1));
+        assert!(m.menu && m.translation_keys && m.view == View::Map);
+        assert_eq!(m.sticks, Sticks::default());
+        assert_eq!(m.run.sim.sample(), saved.run().sim.sample());
+        assert_eq!(
+            m.run.sim.target().unwrap().sample(),
+            saved.run().sim.target().unwrap().sample()
+        );
+        assert_eq!(m.chart.selected_node().unwrap().1.time, 174.);
+        assert_eq!(m.run.timing.steps, 0);
+        assert_eq!(save::Display::capture(&m), view);
+        assert_eq!(writer(&m).recording(), saved.recording());
+        let mut resume = test_input();
+        resume.hits[27] = 1;
+        draw(&mut m, &resume);
+        wait(&mut m, |m| m.run.sim.time > saved.run().sim.time);
+        assert!(!m.menu);
+        m.set_menu(true);
+        m.load_run();
+        complete(&mut m, Notice::Loaded(1));
+        assert_eq!(m.run.sim.sample(), saved.run().sim.sample());
+        assert_eq!(save::Display::capture(&m), view);
+        // Reset twice. The saved vehicle owns its pad geometry and the
+        // other editor is still free to launch its original design.
+        for _ in 0..2 {
+            m = m.retry(&bay).unwrap();
+            assert_eq!(m.run.sim.status, Status::Pad);
+            assert_eq!(
+                m.run.sim.display_group().instances.len(),
+                jet.report
+                    .pad
+                    .as_ref()
+                    .unwrap_or_else(|| jet.report.groups.last().unwrap())
+                    .instances
+                    .len()
+            );
+            m.set_menu(true);
+            assert_eq!(writer(&m).recording().unwrap().craft(), &jet.craft);
+        }
+        assert_eq!(bay.craft, original);
+    });
+}
+
+#[test]
+fn t09_save_follows_suspension_and_carries_terrain_debris_and_the_next_input() {
+    store("stages", |dir| {
+        let mut m = Mission::depart(&Editor::default(), Departure::Pad, true).unwrap();
+        m.files.dir = Some(dir.into());
+        m.command(Command::Stage);
+        wait(&mut m, |m| m.run.sim.time > 0.1);
+        m.command(Command::Autopilot);
+        m.command(Command::Sticks(Sticks {
+            pitch: 1,
+            ..Default::default()
+        }));
+        m.command(Command::Stage);
+        m.set_menu(true);
+        let mut ground = Terrain::default();
+        ground.excavate(Body::Lune, Vec3::X, 16., 2.).unwrap();
+        m.command(Command::Terrain(ground.clone()));
+        // All these requests can arrive before the first publication.
+        m.save_run();
+        m.load_run();
+        assert_eq!(m.files.notice, Notice::Saving);
+        complete(&mut m, Notice::Saved(1));
+        let saved = writer(&m);
+        assert!(!saved.run().sim.debris().is_empty());
+        assert_eq!(saved.run().sim.terrain().encode(), ground.encode());
+        m.cached = None;
+        m.load_run();
+        complete(&mut m, Notice::Loaded(1));
+        let mut again = (*writer(&m)).clone();
+        let mut first = (*saved).clone();
+        for s in [&mut first, &mut again] {
+            s.command(Command::Suspend(false));
+            s.command(Command::Throttle(0.36));
+        }
+        for _ in 0..40 {
+            assert_eq!(again.tick(), first.tick());
+            assert_eq!(again.run().sim.sample(), first.run().sim.sample());
+            assert_eq!(
+                again.run().sim.collision_starts(),
+                first.run().sim.collision_starts()
+            );
+            for (a, b) in again
+                .run()
+                .sim
+                .debris()
+                .iter()
+                .zip(first.run().sim.debris())
+            {
+                assert_eq!(a.sample(), b.sample());
+                assert_eq!(a.basis(), b.basis());
+            }
+        }
+        assert_eq!(first.recording(), again.recording());
+        m.set_menu(false);
+        wait(&mut m, |m| m.run.sim.time > saved.run().sim.time);
+        m.set_menu(true);
+        m.save_run();
+        complete(&mut m, Notice::Saved(2));
+        assert!(writer(&m).recording().unwrap().ticks() > saved.recording().unwrap().ticks());
+    });
+}
+
+#[test]
+fn t09_flight_cancel_errors_cache_keys_and_torn_generation() {
+    store("failure", |dir| {
+        let mut m = Mission::depart(&Editor::default(), Departure::Pad, true).unwrap();
+        m.files.dir = Some(dir.into());
+        m.set_menu(true);
+        m.load_run();
+        complete(&mut m, Notice::Error("No saved run found"));
+        let lock = CheckpointStore::open(dir).unwrap();
+        m.save_run();
+        complete(&mut m, Notice::Error("Save in use by another session"));
+        drop(lock);
+        m.save_run();
+        complete(&mut m, Notice::Saved(1));
+        let original = writer(&m);
+        m.set_menu(false);
+        m.command(Command::Stage);
+        wait(&mut m, |m| m.run.sim.time > 0.);
+        m.set_menu(true);
+        m.save_run();
+        complete(&mut m, Notice::Saved(2));
+        let current = writer(&m);
+        assert_ne!(current.recording(), original.recording());
+        fs::write(dir.join("0.kms"), b"KMS").unwrap();
+        // The cache still holds the torn generation. Resuming invalidates
+        // the receiver, even if another pause follows immediately.
+        let menu = draw(&mut m, &test_input());
+        m.load_run();
+        draw(&mut m, &click(&menu, "CLOSE MENU    ESC"));
+        assert!(!m.menu);
+        m.set_menu(true);
+        assert_eq!(m.files.notice, Notice::Ready);
+        wait(&mut m, |m| m.run.suspended);
+        assert_eq!(m.run.sim.status, Status::Flying);
+        // A cancellation can race a read. Wait for its advisory lock.
+        let start = Instant::now();
+        loop {
+            m.load_run();
+            wait(&mut m, |m| !m.files.notice.busy());
+            if m.files.notice != Notice::Error("Save in use by another session") {
+                break;
+            }
+            assert!(start.elapsed() < TIMEOUT);
+        }
+        assert_eq!(m.files.notice, Notice::Loaded(1));
+        assert_eq!(m.run.sim.status, Status::Pad);
+        assert_eq!(writer(&m).recording(), original.recording());
+        fs::write(dir.join("1.kms"), b"short").unwrap();
+        m.load_run();
+        complete(&mut m, Notice::Error("Damaged or incompatible save"));
+        assert_eq!(writer(&m).recording(), original.recording());
+        m.set_menu(false);
+        m.command(Command::Stage);
+        wait(&mut m, |m| m.run.sim.time > 0.);
+    });
+}
+
+#[test]
+fn t09_parked_flight_restores_the_fractional_warp_stop() {
+    store("warp", |dir| {
+        let mut e = Editor::default();
+        e.load_jets();
+        let mut m = Mission::depart(&e, Departure::Orbit, true).unwrap();
+        m.files.dir = Some(dir.into());
+        let end = 12.34567;
+        m.command(Command::Map(MapAction::Warp(end)));
+        wait(&mut m, |m| m.run.warp() == Warp::AtNode);
+        m.set_menu(true);
+        let mut key = test_input();
+        key.hits[b'S' as usize] = 1;
+        draw(&mut m, &key);
+        complete(&mut m, Notice::Saved(1));
+        m.cached = None;
+        key.hits.fill(0);
+        key.hits[b'L' as usize] = 1;
+        draw(&mut m, &key);
+        complete(&mut m, Notice::Loaded(1));
+        m.set_menu(false);
+        wait(&mut m, |m| !m.run.suspended);
+        assert!(m.run.paused());
+        assert_eq!(m.run.sim.time, end);
+        assert_eq!(m.run.warp(), Warp::AtNode);
+        m.space();
+        wait(&mut m, |m| m.run.sim.time > end);
+    });
+}
+
+/// Exercise actual command queues and private workers. Count the time on
+/// the caller separately from file sync, reconstruction and scheduling.
+#[test]
+#[ignore = "release timing and resident memory, run in isolation"]
+fn t09_live_flight_reloads() {
+    store("timing", |dir| {
+        let sources = [
+            (
+                "impact",
+                &include_bytes!("../benchmarks/mission/impact.kmr")[..],
+            ),
+            (
+                "avoid",
+                &include_bytes!("../benchmarks/mission/avoid.kmr")[..],
+            ),
+            (
+                "lune",
+                &include_bytes!("../benchmarks/mission/lune.kmr")[..],
+            ),
+        ];
+        let mut m = Mission::depart(&Editor::default(), Departure::Pad, true).unwrap();
+        m.files.dir = Some(dir.into());
+        m.set_menu(true);
+        wait(&mut m, |m| m.run.suspended);
+        let count = std::env::var("ASTRAL_EXPLORERS_RELOADS")
+            .map(|s| s.parse().unwrap())
+            .unwrap_or(100);
+        assert!((1..=10_000).contains(&count));
+        let mut samples = Vec::new();
+        eprintln!("initial_rss={}", platform::resident_bytes());
+        for (scene, source) in sources {
+            let mut s = Recording::decode(source).unwrap().resume().unwrap();
+            s.command(Command::Suspend(true));
+            let view = Mission::from_run(s.run().clone());
+            let displayed = save::Display::capture(&view);
+            let bytes = save::encode(&s, &displayed).unwrap();
+            let mut generation = save::publish(dir, &s, &displayed).unwrap();
+            for i in 0..count {
+                for op in ["cold", "warm", "save"] {
+                    if op == "cold" {
+                        // Long lunar reconstructions get one sample per process.
+                        if scene == "lune" && i != 0 {
+                            continue;
+                        }
+                        m.cached = None;
+                    }
+                    let begin = Instant::now();
+                    if op == "save" {
+                        m.save_run();
+                        generation += 1;
+                    } else {
+                        m.load_run();
+                    }
+                    let request = begin.elapsed();
+                    let publish = loop {
+                        let before = Instant::now();
+                        m.poll_files();
+                        if !m.files.notice.busy() {
+                            break before.elapsed();
+                        }
+                        assert!(begin.elapsed() < Duration::from_secs(120));
+                        thread::yield_now();
+                    };
+                    let elapsed = begin.elapsed();
+                    assert_eq!(
+                        m.files.notice,
+                        if op == "save" {
+                            Notice::Saved(generation)
+                        } else {
+                            Notice::Loaded(generation)
+                        }
+                    );
+                    let current = writer(&m);
+                    assert_eq!(current.run().sim.sample(), s.run().sim.sample());
+                    assert_eq!(m.run.sim.sample(), s.run().sim.sample());
+                    assert_eq!(
+                        current.run().sim.collision_count,
+                        s.run().sim.collision_count
+                    );
+                    assert_eq!(current.run().sim.last_collision, s.run().sim.last_collision);
+                    assert!(current.run().sim.collision_starts().is_empty());
+                    let actual = save::encode(&current, &save::Display::capture(&m)).unwrap();
+                    assert_eq!(actual, bytes);
+                    samples.push((
+                        scene,
+                        i,
+                        op,
+                        request,
+                        publish,
+                        elapsed,
+                        platform::resident_bytes(),
+                        bytes.len(),
+                    ));
+                }
+            }
+        }
+        println!("\nscene,iteration,operation,request_ns,publish_ns,total_ns,rss,bytes");
+        for (scene, i, op, request, publish, elapsed, rss, size) in samples {
+            println!(
+                "{scene},{i},{op},{},{},{},{rss},{size}",
+                request.as_nanos(),
+                publish.as_nanos(),
+                elapsed.as_nanos()
+            );
+        }
+    });
+}

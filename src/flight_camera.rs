@@ -2,6 +2,8 @@
 //! local tangent frame. The camera never feeds a pose back to the simulation.
 use super::*;
 use crate::draw::{self, rect};
+#[path = "camera_pose.rs"]
+mod pose;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Follow {
@@ -165,7 +167,7 @@ impl Framing {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct FlightCamera {
     pub mode: Follow,
     orbit: Orbit,

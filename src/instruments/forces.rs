@@ -18,8 +18,8 @@ type Point = (f32, f32);
 
 #[derive(Default)]
 pub(super) struct Overlays {
-    loads: bool,
-    aero: bool,
+    pub(super) loads: bool,
+    pub(super) aero: bool,
     history: History,
 }
 
@@ -416,11 +416,11 @@ mod tests {
     use super::*;
     use crate::platform::{Frame, Input, test_input};
 
-    fn render(m: &mut Mission, editor: &Editor, mut i: Input) -> Frame {
+    fn render(m: &mut Mission, mut i: Input) -> Frame {
         let mut out = Frame::default();
         i.dt = 0.;
         let mut g = Canvas::new(&mut out, &i);
-        m.draw(&mut g, editor, 0., &mut None, &mut Default::default());
+        m.draw(&mut g, 0., &mut None, &mut Default::default());
         g.f.active_labels = g.text_count;
         out
     }
@@ -456,7 +456,7 @@ mod tests {
         let editor = Editor::default();
         let mut m = Mission::new(&editor).unwrap();
         let mut input = test_input();
-        let initial = render(&mut m, &editor, input.clone());
+        let initial = render(&mut m, input.clone());
         assert!(!has(&initial, "JOINT LOADS"));
         let button = initial
             .texts
@@ -466,14 +466,14 @@ mod tests {
         input.pressed = true;
         input.mx = button.x + 5.;
         input.my = button.y + 4.;
-        assert!(has(&render(&mut m, &editor, input), "JOINT LOADS"));
+        assert!(has(&render(&mut m, input), "JOINT LOADS"));
         m.run.sim.launch();
         m.advance(15.);
         for step in 0..2 {
             if step == 1 {
                 assert!(m.run.sim.stage());
             }
-            let frame = render(&mut m, &editor, test_input());
+            let frame = render(&mut m, test_input());
             let f = &m.run.sim;
             let peak = f
                 .attachment_loads()
@@ -489,12 +489,12 @@ mod tests {
             );
         }
         m.view = View::Map;
-        assert!(!has(&render(&mut m, &editor, test_input()), "JOINT LOADS"));
+        assert!(!has(&render(&mut m, test_input()), "JOINT LOADS"));
         m.view = View::Pilot;
         m.run.paused = true;
         let mut input = test_input();
         input.hits[b'3' as usize] = 1;
-        assert!(!has(&render(&mut m, &editor, input), "JOINT LOADS"));
+        assert!(!has(&render(&mut m, input), "JOINT LOADS"));
     }
 
     #[test]
@@ -503,7 +503,7 @@ mod tests {
         let mut m = Mission::new(&editor).unwrap();
         let mut input = test_input();
         input.hits[b'4' as usize] = 1;
-        let pad = render(&mut m, &editor, input);
+        let pad = render(&mut m, input);
         assert!(has(&pad, "NO AIR LOAD"));
         m.run.sim.launch();
         m.advance(32.);
@@ -513,7 +513,7 @@ mod tests {
         let expected = f
             .aerodynamic_loads()
             .fold(Vec3::ZERO, |sum, part| sum + part.drag);
-        let frame = render(&mut m, &editor, test_input());
+        let frame = render(&mut m, test_input());
         assert!(has(&frame, "JOINT LOADS") && has(&frame, "AIR FORCES"));
         assert!(has(&frame, &format!("{:.2} kN", expected.len() * 0.001)));
         let f = &m.run.sim;
@@ -532,7 +532,6 @@ mod tests {
         let button = frame.texts.iter().find(|t| t.text == "AERO   4").unwrap();
         let vacuum = render(
             &mut orbit,
-            &editor,
             Input {
                 mx: button.x + 5.,
                 my: button.y + 4.,

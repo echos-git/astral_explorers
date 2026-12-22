@@ -1045,6 +1045,17 @@ impl Flight {
         &self.layout.groups[row]
     }
 
+    /// Geometry of this vehicle, including a distinct pad assembly
+    /// before its first staging action.
+    pub fn display_group(&self) -> &Group {
+        if self.status == Status::Pad
+            && let Some(group) = &self.layout.pad
+        {
+            return group;
+        }
+        self.group(self.stages.len() - 1)
+    }
+
     fn physical_row(&self) -> usize {
         if self.status == Status::Pad && self.layout.pad.is_some() {
             self.stages.len()

@@ -13,6 +13,7 @@ mod spatial;
 mod terrain_quality;
 mod ui_scale;
 mod vehicle;
+mod view_bytes;
 
 use astral_explorers::flight::Status;
 use draw::Canvas;
@@ -50,23 +51,12 @@ impl Game {
         self.start_flight(Departure::Pad);
     }
     fn start_flight(&mut self, departure: Departure) {
-        match Mission::new(&self.editor) {
-            Ok(mut f) => {
-                match departure {
-                    Departure::Pad => {}
-                    Departure::Splash => f.run.sim.drop_offshore(),
-                    Departure::Orbit => f.run.sim.orbit_test(),
-                    Departure::Rendezvous => {
-                        if let Err(why) = self.editor.place_target(&mut f.run.sim) {
-                            self.editor.notify(why);
-                            self.screen = Screen::Bay;
-                            return;
-                        }
-                    }
-                }
-                if self.realtime {
-                    f.start_live();
-                }
+        let result = Mission::depart(&self.editor, departure, self.realtime);
+        self.enter_flight(result);
+    }
+    fn enter_flight(&mut self, result: Result<Mission, &'static str>) {
+        match result {
+            Ok(f) => {
                 self.screen = Screen::Flight(Box::new(f));
                 // Keep the preference, but don't count time spent in assembly.
                 if self.frame_stats.is_some() {
@@ -98,7 +88,6 @@ impl Game {
             }
             let action = mission.draw(
                 &mut c,
-                &self.editor,
                 self.elapsed,
                 &mut self.frame_stats,
                 &mut self.clouds,
@@ -115,7 +104,10 @@ impl Game {
             match action {
                 Action::Stay => {}
                 Action::Revert => self.screen = Screen::Bay,
-                Action::Retry => self.launch(),
+                Action::Retry => {
+                    let result = mission.retry(&self.editor);
+                    self.enter_flight(result);
+                }
             }
         } else if let Screen::Track(track) = &mut self.screen {
             if track.draw(&mut c) {

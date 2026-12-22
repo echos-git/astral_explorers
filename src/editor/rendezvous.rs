@@ -54,6 +54,10 @@ impl Editor {
     pub(crate) fn set_approach(&mut self, mode: Approach) {
         self.rendezvous.mode = mode;
     }
+    pub(crate) fn rendezvous_start(&self) -> (Craft, Approach) {
+        (self.rendezvous.target.clone(), self.rendezvous.mode)
+    }
+
     pub(crate) fn place_target(&self, flight: &mut Flight) -> Result<(), &'static str> {
         flight.rendezvous_test(&self.rendezvous.target, self.rendezvous.mode)
     }

@@ -1,12 +1,17 @@
 use crate::{
     clouds::CloudQuality,
     draw::*,
-    editor::Editor,
+    editor::{Departure, Editor},
     frame_stats::FrameStats,
     platform,
     spatial::{self, FlightCamera},
 };
-use astral_explorers::flight::{Flight, Status, Vec3};
+#[cfg(test)]
+use astral_explorers::flight::Flight;
+use astral_explorers::{
+    flight::{Status, Vec3},
+    recording::{Session, Start},
+};
 use std::time::Instant;
 #[path = "ground_tools.rs"]
 mod ground_tools;
@@ -35,30 +40,44 @@ mod physics_worker;
 mod pilot_file;
 use physics_worker::{Visible, Worker};
 
-impl physics_worker::Simulation for Run {
-    type Command = Command;
+#[path = "flight_files.rs"]
+mod files;
+#[path = "flight_save.rs"]
+mod save;
+
+enum Writer {
+    Control(Command),
+    Checkpoint(files::Reply),
+}
+
+impl physics_worker::Simulation for Session {
+    type Command = Writer;
     type View = Run;
-    fn command(&mut self, command: Command) {
-        Run::command(self, command);
+    fn command(&mut self, command: Writer) {
+        match command {
+            Writer::Control(cmd) => self.command(cmd),
+            Writer::Checkpoint(reply) => files::snapshot(self, reply),
+        }
     }
     fn running(&self) -> bool {
-        Run::running(self)
+        self.run().running()
     }
     fn tick(&mut self) -> bool {
         let start = Instant::now();
-        let stop = Run::tick(self);
-        self.timing.elapsed += start.elapsed();
-        self.timing.steps += 1;
+        let stop = self.tick();
+        self.account_step(start.elapsed());
         stop
     }
     fn publish(&self, into: &mut Run) {
-        into.clone_from(self);
+        into.clone_from(self.run());
     }
 }
 
 pub struct Mission {
     pub run: Visible<Run>,
-    worker: Option<Worker<Run>>,
+    worker: Option<Worker<Session>>,
+    files: files::Files,
+    cached: Option<std::sync::Arc<Session>>,
     loader: pilot_file::Loader,
     sticks: Sticks,
     // Fixed at launch. Losing a jet while holding I must never turn
@@ -74,13 +93,63 @@ pub struct Mission {
     hud: instruments::Instruments,
 }
 impl Mission {
+    #[cfg(test)]
     pub fn new(editor: &Editor) -> Result<Self, &'static str> {
-        let mut sim = Flight::try_new(&editor.craft)?;
-        sim.set_autopilot(true);
-        Ok(Self {
-            translation_keys: sim.has_rcs(),
-            run: Visible::new(Run::new(sim)),
+        Self::depart(editor, Departure::Pad, false)
+    }
+
+    pub fn depart(
+        editor: &Editor,
+        departure: Departure,
+        realtime: bool,
+    ) -> Result<Self, &'static str> {
+        let start = match departure {
+            Departure::Pad => Start::Pad,
+            Departure::Orbit => Start::Orbit,
+            Departure::Splash => Start::Splash,
+            Departure::Rendezvous => {
+                let (other, approach) = editor.rendezvous_start();
+                Start::Rendezvous(other, approach)
+            }
+        };
+        Self::from_design(&editor.craft, start, realtime)
+    }
+
+    pub fn retry(&self, editor: &Editor) -> Result<Self, &'static str> {
+        // A restored flight can have a different design from the bay.
+        let craft = self
+            .cached
+            .as_ref()
+            .and_then(|s| s.recording().ok())
+            .map_or(&editor.craft, |tape| tape.craft());
+        let mut retry = Self::from_design(craft, Start::Pad, self.worker.is_some())?;
+        retry.cached = self.cached.clone();
+        retry.files.dir.clone_from(&self.files.dir);
+        Ok(retry)
+    }
+
+    fn from_design(
+        craft: &astral_explorers::craft::Craft,
+        start: Start,
+        realtime: bool,
+    ) -> Result<Self, &'static str> {
+        if realtime {
+            let session = Session::new(craft.clone(), start)?;
+            let mut mission = Self::from_run(session.run().clone());
+            mission.worker = Some(Worker::<Session>::start(&mission.run, session));
+            Ok(mission)
+        } else {
+            Ok(Self::from_run(start.run(craft)?))
+        }
+    }
+
+    fn from_run(run: Run) -> Self {
+        Self {
+            translation_keys: run.sim.has_rcs(),
+            run: Visible::new(run),
             worker: None,
+            files: files::Files::new("Flight"),
+            cached: None,
             loader: Default::default(),
             sticks: Sticks::default(),
             view: View::Pilot,
@@ -91,12 +160,15 @@ impl Mission {
             burn_vector: None,
             pending_ticks: 0.,
             hud: Default::default(),
-        })
+        }
     }
 
     pub fn start_live(&mut self) {
         assert!(self.worker.is_none());
-        self.worker = Some(Worker::<Run>::start(&self.run, (*self.run).clone()));
+        self.worker = Some(Worker::<Session>::start(
+            &self.run,
+            Session::unrecorded((*self.run).clone()),
+        ));
     }
     /// Hold L across the fixed steps before a jet demonstration capture.
     pub(crate) fn preview_translation(&mut self) {
@@ -123,7 +195,7 @@ impl Mission {
     fn command(&mut self, command: Command) {
         self.loader.on_input(&command);
         if let Some(worker) = &self.worker {
-            worker.send(command);
+            worker.send(Writer::Control(command));
         } else {
             self.run.command(command);
         }
@@ -141,6 +213,7 @@ impl Mission {
     fn set_menu(&mut self, open: bool) {
         self.menu = open;
         if !open {
+            self.files.cancel_load();
             self.tools.close();
         }
         self.sticks = Default::default();
@@ -255,6 +328,11 @@ impl Mission {
             return;
         }
         if self.menu {
+            if g.hit(b'S') {
+                self.save_run();
+            } else if g.hit(b'L') {
+                self.load_run();
+            }
             return;
         }
         if g.hit(b'/') {
@@ -340,13 +418,17 @@ impl Mission {
     pub fn draw(
         &mut self,
         g: &mut Canvas,
-        editor: &Editor,
         time: f32,
         frame_stats: &mut Option<FrameStats>,
         clouds: &mut CloudQuality,
     ) -> Action {
         self.refresh(frame_stats.as_mut());
         self.keys(g);
+        // A click on Close must reach the menu the pilot actually saw,
+        // even if the file worker just finished a replacement.
+        if !g.i.pressed || self.files.notice != crate::checkpoint_jobs::Notice::Loading {
+            self.poll_files();
+        }
         self.pilot_files(g.i);
         // A click can cancel or edit the target. Let the controls handle it
         // before a high-warp frame could advance past the requested stop.
@@ -356,27 +438,12 @@ impl Mission {
             self.advance_with_stats(g.i.dt.clamp(0., 0.1) as f64, frame_stats.as_mut());
         }
         let viewport = rect(0., 0., g.w, g.h);
-        let active = self
-            .run
-            .sim
-            .stages()
-            .len()
-            .checked_sub(1)
-            .expect("flight retains at least one stage");
-        let group = if self.run.sim.status == Status::Pad {
-            editor
-                .report
-                .pad
-                .as_ref()
-                .unwrap_or_else(|| self.run.sim.group(active))
-        } else {
-            self.run.sim.group(active)
-        };
+        let group = self.run.sim.display_group();
         // While the menu owns input the camera and map cannot receive
         // clicks through it. Keep the previous view and pause state.
         if self.menu {
             g.scene(1, viewport, time);
-            spatial::pilot(g, viewport, &mut self.camera, group, &self.run.sim);
+            spatial::pilot(g, viewport, &mut self.camera.clone(), group, &self.run.sim);
             return self.flight_menu(g, frame_stats, clouds);
         }
         match self.view {

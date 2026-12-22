@@ -25,6 +25,49 @@ pub(super) struct Planner {
     menu: Option<OrbitMenu>,
 }
 
+impl Planner {
+    pub(super) fn save_plan(&self, out: &mut crate::view_bytes::Output) {
+        out.count(self.nodes.len());
+        out.count(self.selected);
+        for node in &self.nodes {
+            out.number(node.time);
+            out.number(node.prograde);
+            out.number(node.normal);
+            out.number(node.radial);
+        }
+        out.optional(self.target, |out, (epoch, cue)| {
+            out.number(epoch);
+            out.vector(cue);
+        });
+    }
+    pub(super) fn load_plan(input: &mut crate::view_bytes::Input<'_>) -> Option<Self> {
+        let count = input.count(4096)?;
+        let selected = input.count(count.saturating_sub(1))?;
+        let mut nodes = Vec::with_capacity(count);
+        let mut time = 0.;
+        for _ in 0..count {
+            time = input.number(time, 1e16)?;
+            nodes.push(Maneuver {
+                time,
+                prograde: input.number(-1e7, 1e7)?,
+                normal: input.number(-1e7, 1e7)?,
+                radial: input.number(-1e7, 1e7)?,
+            });
+        }
+        let target = input.optional(|v| {
+            let time = nodes.get(selected)?.time;
+            Some((v.number(time, time)?, v.vector(2e7)?))
+        })?;
+        Some(Self {
+            nodes,
+            selected,
+            target,
+            dirty: true,
+            ..Self::default()
+        })
+    }
+}
+
 impl Chart {
     pub(crate) fn dismiss_node_controls(&mut self) {
         self.body_menu = None;

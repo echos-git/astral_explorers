@@ -292,7 +292,6 @@ fn maneuver_follows_the_selected_burn_and_falls_back_when_removed() {
         input.dt = 0.;
         m.draw(
             &mut Canvas::new(&mut Frame::default(), &input),
-            &editor,
             0.,
             &mut None,
             &mut Default::default(),

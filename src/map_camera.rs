@@ -1,6 +1,7 @@
 //! A perspective orbit camera. Fit in *world* coordinates so dragging never
 //! changes the pivot or magnification. Keep all large distances in f64.
 use super::*;
+use crate::view_bytes::{Input, Output};
 use std::f64::consts::{PI, TAU};
 #[path = "map_curve.rs"]
 mod curve;
@@ -532,6 +533,40 @@ impl Projection {
                 }
             },
         );
+    }
+}
+
+impl MapCamera {
+    pub(super) fn save_pose(&self, out: &mut Output) {
+        out.number(self.angle);
+        out.number(self.tilt);
+        out.number(self.zoom);
+        out.body(self.body);
+        out.optional(self.fixed, |out, pivot| {
+            out.vector(pivot.center);
+            out.number(pivot.radius);
+        });
+    }
+    pub(super) fn load_pose(input: &mut Input<'_>) -> Option<Self> {
+        let angle = input.number(0., TAU)?;
+        let tilt = input.number(0., PI)?;
+        let zoom = input.number(0., 48.)?;
+        let body = input.body()?;
+        let fixed = input.optional(|v| {
+            Some(Framing {
+                center: v.vector(1e23)?,
+                radius: v.number(1., 1e23)?,
+            })
+        })?;
+        Some(Self {
+            angle,
+            tilt,
+            zoom,
+            body,
+            fixed,
+            last: fixed,
+            ..Self::default()
+        })
     }
 }
 

@@ -1,0 +1,127 @@
+use super::*;
+use astral_explorers::{
+    craft::Craft,
+    flight::{Body, Maneuver},
+    pilot::Command,
+    recording::Start,
+};
+use std::{fs, time::Duration};
+
+fn pad() -> (Session, Mission) {
+    let mut s = Session::new(Craft::default(), Start::Pad).unwrap();
+    s.command(Command::Suspend(true));
+    let m = Mission::from_run(s.run().clone());
+    (s, m)
+}
+
+#[test]
+fn t09_flight_record_bounds_and_view_reject_invalid_fields_before_replay() {
+    let (mut saved, mut m) = pad();
+    let plain = Display::capture(&m);
+    let original = encode(&saved, &plain).unwrap();
+    let decoded = decode(&original).unwrap();
+    assert_eq!(decoded.expected, state::observed(saved.run()));
+    assert_eq!(&decoded.tape, saved.recording().unwrap());
+    for n in 0..original.len() {
+        assert!(decode(&original[..n]).is_err(), "cut at {n}");
+    }
+    let mut trailing = original.clone();
+    trailing.push(0);
+    assert!(decode(&trailing).is_err());
+    let mut bad = original.clone();
+    bad[3] += 1;
+    assert!(decode(&bad).is_err());
+    let at_state = 8 + decoded.tape.encode().unwrap().len();
+    let at_view = at_state + 4 + decoded.expected.len();
+    for offset in [4, at_state, at_view] {
+        let mut bad = original.clone();
+        bad[offset..offset + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(decode(&bad).is_err());
+    }
+    // View, translation keys, optional burn, follow mode, active mode,
+    // yaw, elevation, zoom and the final overlay flags.
+    for offset in [0, 1, 2, 3, 4, plain.len() - 1] {
+        let mut data = plain.clone();
+        data[offset] = 255;
+        assert!(Display::read(&data, 0.).is_none());
+    }
+    for (offset, value) in [(5, f64::NAN), (13, 1.49), (21, 0.)] {
+        let mut data = plain.clone();
+        data[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        assert!(Display::read(&data, 0.).is_none());
+    }
+    m.chart.add_node(Maneuver {
+        time: 10.,
+        prograde: 1.,
+        normal: 2.,
+        radial: f64::INFINITY,
+    });
+    assert!(Display::read(&Display::capture(&m), 0.).is_none());
+    saved.command(Command::Suspend(false));
+    assert!(encode(&saved, &plain).is_err());
+    assert!(
+        Session::unrecorded(saved.run().clone())
+            .checkpoint()
+            .is_err()
+    );
+}
+
+#[test]
+fn t09_warm_and_cold_flight_loads_reject_a_different_boundary_with_valid_outer_checksum() {
+    let dir = std::env::temp_dir().join(format!(
+        "astral-explorers-replay-check-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let (s, m) = pad();
+    let mut bytes = encode(&s, &Display::capture(&m)).unwrap();
+    let at = 8 + s.recording().unwrap().encode().unwrap().len() + 4;
+    bytes[at + 8] = 1; // witness now says Lune
+    assert_eq!(s.run().sim.body, Body::Vale);
+    CheckpointStore::open(&dir)
+        .unwrap()
+        .publish(LIMIT, &bytes, |b| decode(b).map(drop))
+        .unwrap();
+    for cached in [None, Some(Arc::new(s))] {
+        let failure = load(&dir, cached, |_, _| true).err().unwrap();
+        assert_eq!(failure.kind(), io::ErrorKind::InvalidData);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn t09_cold_replay_can_stop_midway_and_warm_replay_requires_the_same_tape() {
+    let dir = std::env::temp_dir().join(format!(
+        "astral-explorers-replay-progress-{}",
+        std::process::id()
+    ));
+    fs::create_dir(&dir).unwrap();
+    let mut s = Session::new(Craft::default(), Start::Pad).unwrap();
+    s.command(Command::Stage);
+    for _ in 0..130 {
+        s.tick();
+    }
+    s.command(Command::Suspend(true));
+    s.account_step(Duration::from_millis(50));
+    let m = Mission::from_run(s.run().clone());
+    publish(&dir, &s, &Display::capture(&m)).unwrap();
+    let mut ticks = Vec::new();
+    let result = load(&dir, None, |i, n| {
+        ticks.push((i, n));
+        i < 64
+    });
+    assert_eq!(result.err().unwrap().kind(), io::ErrorKind::Interrupted);
+    assert_eq!(ticks, [(0, 130), (64, 130)]);
+    let mut steps = 0;
+    let (_, cold, _) = load(&dir, Some(Arc::new(pad().0)), |_, _| {
+        steps += 1;
+        true
+    })
+    .unwrap();
+    assert_eq!(steps, 4);
+    assert_eq!(cold.run().timing.steps, 0);
+    assert_eq!(cold.run().sim.sample(), s.run().sim.sample());
+    let (_, warm, _) = load(&dir, Some(cold.clone()), |_, _| panic!("unexpected replay")).unwrap();
+    assert!(Arc::ptr_eq(&warm, &cold));
+    fs::remove_dir_all(dir).unwrap();
+}
