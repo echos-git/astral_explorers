@@ -11,6 +11,8 @@ use std::{
     },
 };
 
+#[path = "flight_capture.rs"]
+mod capture;
 #[cfg(test)]
 #[path = "flight_file_tests.rs"]
 mod tests;

@@ -102,3 +102,50 @@ samples after each verification and exclude transient peaks. These
 recordings use default views. The separate menu tests exercise a live
 map with two burns, terrain edits, camera switches, stage cuts, a
 parked warp and a different craft in the editor.
+
+## Fresh process frames
+
+`recording` takes a KMR file and an optional `--tick N`. It plays through
+the commands on that boundary and keeps the trail flown so far. Omit the
+tick to use the end. The optional `--save-flight DIR` writes a paused KFS
+checkpoint into an explicit directory. `saved-flight DIR` reconstructs
+the latest checkpoint. Both normally close the menu to show the same
+flight view. Use `--menu` to inspect the pause controls instead.
+
+The following zsh commands reproduced 13 pairs of identical KFR frame
+records and identical PNG bytes at 3456 × 2234, 4× MSAA, on the M3 Max.
+Each pair uses two separate processes. They cover both Kestrel cuts,
+Lune entry, the start of the late debris contacts, the last controlled
+step, landing and both ships on the approach, collision and miss paths.
+
+```zsh
+set -e
+RUSTC_WRAPPER= cargo build --frozen --release --bin astral-explorers
+bin=target/release/astral-explorers
+root=$(mktemp -d)
+export ASTRAL_EXPLORERS_PANEL=1
+compare_flight_checkpoint() {
+    local tape=$1 tick=$2
+    shift 2
+    local p="$root/$tape-$tick"
+    ASTRAL_EXPLORERS_RECORD_FRAME="$p.kfr" "$bin" --capture "$p.png" \
+        recording "benchmarks/mission/$tape.kmr" --tick "$tick" "$@" --save-flight "$p"
+    ASTRAL_EXPLORERS_RECORD_FRAME="$p-copy.kfr" "$bin" --capture "$p-copy.png" \
+        saved-flight "$p"
+    cmp "$p.kfr" "$p-copy.kfr"
+    cmp "$p.png" "$p-copy.png"
+}
+compare_flight_checkpoint lune 0
+compare_flight_checkpoint lune 21501 --camera chase 1.4 --aero
+compare_flight_checkpoint lune 65717 --loads
+compare_flight_checkpoint lune 994303 --map 77 38 4 --node 16600 1 2 3 --focus-node
+compare_flight_checkpoint lune 1287531
+compare_flight_checkpoint lune 1289235 --camera locked 0.8
+compare_flight_checkpoint lune 1289236
+compare_flight_checkpoint formation 145 --map
+compare_flight_checkpoint closing 31
+compare_flight_checkpoint impact 7
+compare_flight_checkpoint impact 68
+compare_flight_checkpoint avoid 19 --map 43 39 2 --node 50 35 -8 4
+compare_flight_checkpoint avoid 234
+```

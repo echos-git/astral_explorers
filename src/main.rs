@@ -223,6 +223,8 @@ fn main() -> Result<(), &'static str> {
             if !matches!(
                 mode.as_str(),
                 "" | "bay"
+                    | "recording"
+                    | "saved-flight"
                     | "pad"
                     | "flight"
                     | "map"
@@ -234,7 +236,7 @@ fn main() -> Result<(), &'static str> {
                     | "program"
             ) {
                 return Err(
-                    "Unknown view. Use bay, pad, flight, entry, splash, jets, rendezvous, slide, program, track or map",
+                    "Unknown view. Use bay, pad, flight, entry, splash, jets, rendezvous, slide, program, track, map, recording or saved-flight",
                 );
             }
             if mode == "bay"
@@ -289,7 +291,32 @@ fn main() -> Result<(), &'static str> {
                 game.editor.report = craft.check();
                 game.editor.craft = craft;
             }
-            if !mode.is_empty() && mode != "bay" {
+            let replay = matches!(mode.as_str(), "recording" | "saved-flight");
+            if replay {
+                let source = args
+                    .next()
+                    .ok_or("Expected recording path or saved flight directory")?;
+                let source = std::path::Path::new(&source);
+                let m = if mode == "recording" {
+                    let tick = if args.as_slice().first().is_some_and(|flag| flag == "--tick") {
+                        args.next();
+                        Some(
+                            args.next()
+                                .ok_or("Missing control tick")?
+                                .parse()
+                                .map_err(|_| "Expected a nonnegative control tick")?,
+                        )
+                    } else {
+                        None
+                    };
+                    platform::protect_capture_input(source, &path)?;
+                    Mission::capture_recording(source, tick)?
+                } else {
+                    Mission::protect_slots(source, &path)?;
+                    Mission::capture_saved(source)?
+                };
+                game.screen = Screen::Flight(Box::new(m));
+            } else if !mode.is_empty() && mode != "bay" {
                 let pair_map =
                     mode == "map" && args.as_slice().first().is_some_and(|s| s == "--rendezvous");
                 if pair_map {
@@ -372,27 +399,35 @@ fn main() -> Result<(), &'static str> {
             let mut cursor = None;
             let mut right_click = false;
             let mut args = args.peekable();
-            if matches!(
-                mode.as_str(),
-                "flight"
-                    | "entry"
-                    | "map"
-                    | "pad"
-                    | "splash"
-                    | "jets"
-                    | "rendezvous"
-                    | "slide"
-                    | "program"
-            ) {
+            let mut menu = false;
+            let mut store = None;
+            if replay
+                || matches!(
+                    mode.as_str(),
+                    "flight"
+                        | "entry"
+                        | "map"
+                        | "pad"
+                        | "splash"
+                        | "jets"
+                        | "rendezvous"
+                        | "slide"
+                        | "program"
+                )
+            {
                 let number = |s: String| {
                     s.parse::<f64>()
                         .ok()
                         .filter(|v| v.is_finite())
                         .ok_or("Expected a finite number")
                 };
-                if mode == "map"
-                    && let Some(angle) = args.next_if(|s| !s.starts_with("--"))
-                {
+                let map = if replay && args.next_if(|s| s == "--map").is_some() {
+                    game.mission().view = View::Map;
+                    true
+                } else {
+                    game.mission().view == View::Map
+                };
+                if map && let Some(angle) = args.next_if(|s| !s.starts_with("--")) {
                     let angle = number(angle)?;
                     let tilt = number(args.next().ok_or("Missing tilt in degrees")?)?;
                     let zoom = number(args.next().ok_or("Missing zoom factor")?)?;
@@ -405,19 +440,27 @@ fn main() -> Result<(), &'static str> {
                     }
                 }
                 while let Some(flag) = args.next() {
-                    if flag == "--aero" && mode != "map" {
+                    if flag == "--menu" {
+                        menu = true;
+                        continue;
+                    }
+                    if flag == "--save-flight" && mode == "recording" && store.is_none() {
+                        store = Some(args.next().ok_or("Missing save directory")?);
+                        continue;
+                    }
+                    if flag == "--aero" && !map {
                         game.mission().show_aero();
                         continue;
                     }
-                    if flag == "--loads" && mode != "map" {
+                    if flag == "--loads" && !map {
                         game.mission().show_loads();
                         continue;
                     }
-                    if flag == "--ground" && mode != "map" {
+                    if flag == "--ground" && !map && !replay {
                         game.mission().preview_ground();
                         continue;
                     }
-                    if flag == "--camera" && mode != "map" {
+                    if flag == "--camera" && !map {
                         let name = args.next().ok_or("Missing camera mode")?;
                         let zoom = number(args.next().ok_or("Missing camera zoom factor")?)?;
                         game.mission().camera.set_view(&name, zoom)?;
@@ -427,7 +470,7 @@ fn main() -> Result<(), &'static str> {
                         right_click = true;
                         continue;
                     }
-                    if flag == "--focus-node" && mode == "map" {
+                    if flag == "--focus-node" && map {
                         game.mission().chart.focus_node();
                         continue;
                     }
@@ -450,6 +493,14 @@ fn main() -> Result<(), &'static str> {
                         return Err("Maneuver outside planning range");
                     }
                     flight.chart.add_node(node);
+                }
+                if let Some(dir) = store {
+                    let dir = std::path::Path::new(&dir);
+                    Mission::protect_slots(dir, &path)?;
+                    game.mission().publish_capture(dir)?;
+                }
+                if replay || menu {
+                    game.mission().capture_menu(menu);
                 }
             }
             // A live presentation profile starts the worker on the first
@@ -492,7 +543,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

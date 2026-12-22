@@ -389,6 +389,15 @@ fn same_file(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> 
         || matches!((a.metadata(), b.metadata()), (Ok(l),Ok(r)) if l.dev() == r.dev() && l.ino() == r.ino())
 }
 
+pub(crate) fn protect_capture_input(file: &std::path::Path, png: &str) -> Result<(), &'static str> {
+    if same_file(file, png)
+        || std::env::var_os("ASTRAL_EXPLORERS_RECORD_FRAME").is_some_and(|p| same_file(file, p))
+    {
+        return Err("Choose separate paths for flight data and capture outputs");
+    }
+    Ok(())
+}
+
 fn invoke<F: FnMut(&Input, &mut Frame)>(
     name: &str,
     mut surface: Surface,
