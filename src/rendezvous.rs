@@ -11,7 +11,48 @@ pub enum Approach {
     Impact,
 }
 
+/// Relative motion of the two mass centres, sampled at the same
+/// accepted time in the common inertial frame. Closing is positive.
+#[derive(Clone, Copy, Debug)]
+pub struct RelativeMotion {
+    pub range: f64,
+    pub closing: f64,
+    pub drift: f64,
+    pub bearing: Vec3,
+}
+
 impl Flight {
+    pub fn relative_motion(&self) -> Option<RelativeMotion> {
+        let target = self.target()?;
+        let offset = target.pos - self.pos;
+        let range = offset.len();
+        if range < 1e-6 {
+            return None;
+        }
+        let bearing = offset * range.recip();
+        let velocity = self.vel - target.vel;
+        Some(RelativeMotion {
+            range,
+            closing: velocity.dot(bearing),
+            drift: velocity.cross(bearing).len(),
+            bearing,
+        })
+    }
+
+    pub(super) fn tracking_target(&self) -> bool {
+        matches!(self.hold, Hold::Target | Hold::AntiTarget)
+            || self.reference == Reference::Target
+                && matches!(
+                    self.hold,
+                    Hold::Prograde
+                        | Hold::Retrograde
+                        | Hold::Normal
+                        | Hold::AntiNormal
+                        | Hold::RadialOut
+                        | Hold::RadialIn
+                )
+    }
+
     /// The target slot is stable. After a fracture it follows the
     /// component containing the first surviving physical member.
     pub fn target(&self) -> Option<&Debris> {
@@ -54,6 +95,7 @@ impl Flight {
         }
         self.target = Some(self.debris.len());
         self.debris.push(target);
+        self.reference = Reference::Target;
         Ok(())
     }
 }
@@ -117,6 +159,41 @@ mod tests {
     }
 
     #[test]
+    fn rendezvous_steering_uses_the_same_target_time_at_each_tick() {
+        let pilot = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
+        let mut f = Flight::try_new(&pilot).unwrap();
+        f.set_hold(Hold::Target);
+        assert_ne!(f.hold(), Hold::Target);
+        f.rendezvous_test(&Craft::default(), Approach::Formation)
+            .unwrap();
+        f.set_rcs(false);
+        f.set_hold(Hold::Target);
+        let start = f.relative_motion().unwrap();
+        assert!(start.closing.abs() < 1e-9 && start.drift > 0.05);
+        assert!((start.drift - f.reference_velocity().len()).abs() < 1e-10);
+        assert!((start.bearing + f.hold_direction(Hold::AntiTarget).unwrap()).len() < 1e-10);
+        let mut direct = f.clone();
+        for _ in 0..180 {
+            f.step(CONTROL_DT);
+        }
+        direct.step_to(f.time);
+        let end = direct.relative_motion().unwrap();
+        eprintln!(
+            "formation at {} s {:?} direction {:?} versus {:?}",
+            direct.time,
+            end,
+            direct.direction(),
+            f.direction()
+        );
+        assert!((direct.time - 3.).abs() < 1e-12);
+        assert!((start.range - end.range).abs() < 1e-6);
+        assert!((start.bearing - end.bearing).len() > 0.009);
+        assert!((direct.direction() - f.direction()).len() < 1e-8);
+        assert!((direct.angular_velocity() - f.angular_velocity()).len() < 1e-8);
+        assert!(direct.direction().dot(end.bearing) > 0.9999);
+    }
+
+    #[test]
     fn rendezvous_contacts_advance_both_frames() {
         let pilot = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
         let target = Craft::decode("KSP6 0 AaBaDa").unwrap();
@@ -124,6 +201,15 @@ mod tests {
             let mut f = Flight::try_new(&pilot).unwrap();
             f.rendezvous_test(&target, mode).unwrap();
             let relative = (f.vel - f.target().unwrap().vel).len();
+            let motion = f.relative_motion().unwrap();
+            assert_eq!(motion.closing, relative);
+            assert_eq!(motion.drift, 0.);
+            assert!(
+                motion
+                    .bearing
+                    .dot(f.hold_direction(Hold::Prograde).unwrap())
+                    > 0.9999
+            );
             let mut direct = f.clone();
             direct.time_warp_to(60., 10.);
             eprintln!("seek {:?} at {} {:?}", mode, direct.time, direct.encounters);
@@ -188,6 +274,7 @@ mod tests {
         let wet = f.mass();
         f.translate(Vec3::Z);
         f.step_to(3.);
+        assert!(f.relative_motion().unwrap().drift > 0.5);
         assert!(f.mass() < wet && f.under_thrust());
         assert_eq!(f.encounters.cache_hits, 0);
         f.translate(Vec3::ZERO);

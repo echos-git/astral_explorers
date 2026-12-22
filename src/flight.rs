@@ -17,7 +17,7 @@ pub mod wind;
 pub use debris::Debris;
 #[path = "rendezvous.rs"]
 mod rendezvous;
-pub use rendezvous::Approach;
+pub use rendezvous::{Approach, RelativeMotion};
 #[path = "ground.rs"]
 mod ground;
 use ground::{Ground, Sweep};
@@ -809,6 +809,7 @@ pub enum Reference {
     Auto,
     Orbit,
     Surface,
+    Target,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Hold {
@@ -816,6 +817,8 @@ pub enum Hold {
     Inertial,
     Stability,
     Maneuver,
+    Target,
+    AntiTarget,
     Prograde,
     Retrograde,
     Normal,
@@ -1181,7 +1184,8 @@ impl Flight {
     }
     pub fn orbital_reference(&self) -> bool {
         match self.reference {
-            Reference::Auto => {
+            Reference::Target if self.target().is_some() => false,
+            Reference::Auto | Reference::Target => {
                 if self.body == Body::Vale {
                     self.center_altitude() > ATMOSPHERE
                 } else {
@@ -1193,6 +1197,11 @@ impl Flight {
         }
     }
     pub fn reference_velocity(&self) -> Vec3 {
+        if self.reference == Reference::Target
+            && let Some(target) = self.target()
+        {
+            return self.vel - target.vel;
+        }
         if self.orbital_reference() {
             self.arc().local.v
         } else {
@@ -1215,6 +1224,7 @@ impl Flight {
     }
     pub fn set_hold(&mut self, hold: Hold) {
         if self.status == Status::Crashed
+            || matches!(hold, Hold::Target | Hold::AntiTarget) && self.target().is_none()
             || hold == Hold::Maneuver && self.maneuver_direction.is_none()
         {
             return;
@@ -1229,6 +1239,7 @@ impl Flight {
         let vector = match hold {
             Hold::Inertial => return None,
             Hold::Maneuver => return self.maneuver_direction,
+            Hold::Target | Hold::AntiTarget => self.target()?.pos - self.pos,
             Hold::Stability => return self.attitude.stability.map(|target| target.nose),
             Hold::Upright => return Some(self.up()),
             Hold::Prograde | Hold::Retrograde => self.reference_velocity(),
@@ -1245,7 +1256,10 @@ impl Flight {
         if speed <= 0.1 {
             return None;
         }
-        let reverse = matches!(hold, Hold::Retrograde | Hold::AntiNormal | Hold::RadialIn);
+        let reverse = matches!(
+            hold,
+            Hold::Retrograde | Hold::AntiNormal | Hold::RadialIn | Hold::AntiTarget
+        );
         Some(vector * if reverse { -1. / speed } else { 1. / speed })
     }
     pub fn vertical_speed(&self) -> f64 {

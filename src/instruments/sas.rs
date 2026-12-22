@@ -19,6 +19,8 @@ pub(super) fn name(mode: Hold) -> &'static str {
         Hold::RadialIn => "RADIAL IN",
         Hold::Upright => "LOCAL UP",
         Hold::Inertial => "INERTIAL",
+        Hold::Target => "TARGET",
+        Hold::AntiTarget => "ANTI-TARGET",
     }
 }
 
@@ -32,20 +34,31 @@ pub(super) fn controls(
     let live = matches!(f.status, Status::Pad | Status::Flying);
     let mut input = None;
     let left = x - 237.;
-    g.rounded(rect(left, y - 133., 77., 241.), 6., 0x1d2429e8);
+    let pair = f.target().map(|_| {
+        [
+            (Hold::Target, target::VIOLET),
+            (Hold::AntiTarget, target::VIOLET),
+        ]
+    });
+    let extra = if pair.is_some() { 34.5 } else { 0. };
+    g.rounded(
+        rect(left, y - 133. - extra, 77., 241. + extra),
+        6.,
+        0x1d2429e8,
+    );
     let button = |dy| rect(left + 5., y + dy, 67., 28.);
-    if key(g, button(-128.), "PILOT  H", f.autopilot) {
+    if key(g, button(-128. - extra), "PILOT  H", f.autopilot) {
         input = Some(Command::Autopilot);
     }
-    if key(g, button(-97.), "SAS  T", live && f.sas()) {
+    if key(g, button(-97. - extra), "SAS  T", live && f.sas()) {
         input = Some(Command::Sas);
     }
     let special = [(Hold::Stability, WHITE), (Hold::Maneuver, BLUE)];
     let axes = AXES.map(|(a, b, color)| [(a, color), (b, color)]);
-    for (row, pair) in std::iter::once(special).chain(axes).enumerate() {
+    for (row, pair) in std::iter::once(special).chain(axes).chain(pair).enumerate() {
         for (col, (mode, color)) in pair.into_iter().enumerate() {
             let cx = left + 21.5 + col as f32 * 34.;
-            let cy = y - 50. + row as f32 * 34.5;
+            let cy = y - 50. - extra + row as f32 * 34.5;
             let hot = (g.mx - cx).hypot(g.my - cy) <= 16.5;
             let available = mode != Hold::Maneuver || has_burn;
             let on = live && f.hold() == mode;
@@ -107,6 +120,18 @@ pub(super) fn controls(
 pub(super) fn symbol(g: &mut Canvas, x: f32, y: f32, r: f32, mode: Hold, color: Color, width: f32) {
     let point = |dx: f32, dy: f32| (x + r * dx, y + r * dy);
     match mode {
+        Hold::Target | Hold::AntiTarget => {
+            for x in [-1., 1.] {
+                for y in [-1., 1.] {
+                    let corner = point(0.76 * x, 0.76 * y);
+                    g.line(corner, point(0.76 * x, 0.31 * y), width, color);
+                    g.line(corner, point(0.31 * x, 0.76 * y), width, color);
+                }
+                if mode == Hold::AntiTarget {
+                    g.line(point(-0.36 * x, -0.36), point(0.36 * x, 0.36), width, color);
+                }
+            }
+        }
         Hold::Stability => {
             for angle in [0., PI] {
                 g.arc(

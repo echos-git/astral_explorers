@@ -13,6 +13,8 @@ mod jets;
 mod sas;
 #[path = "instruments/skin.rs"]
 mod skin;
+#[path = "instruments/target.rs"]
+mod target;
 #[path = "instruments/trajectory.rs"]
 mod trajectory;
 use skin::{key, lamp, panel, screw, well};
@@ -111,6 +113,8 @@ impl Mission {
                 || self.run.sim.has_rcs() && g.over(jets::bounds(g.w))
                 || g.over(rect(0., g.h - 70., 162., 70.))
                 || g.over(rect(center - 237., g.h - 253., 474., 253.))
+                || self.run.sim.target().is_some()
+                    && g.over(rect(center - 237., g.h - 288., 77., 36.))
                 || g.over(rect(g.w - 244., g.h - 178., 244., 178.))
                 || self.hud.help && g.over(HELP)
                 || (self.run.sim.status == Status::Landed)
@@ -547,8 +551,13 @@ impl Mission {
         skin::ball_rim(g, x, y);
         // Show the visible end of the velocity axis, plus the selected
         // plane or radial axis when the pilot asks to track one.
-        for &(positive, negative, color) in &sas::AXES {
-            if positive != Hold::Prograde && ![positive, negative].contains(&f.hold()) {
+        let bearing = f
+            .target()
+            .map(|_| (Hold::Target, Hold::AntiTarget, target::VIOLET));
+        for (positive, negative, color) in sas::AXES.into_iter().chain(bearing) {
+            if !matches!(positive, Hold::Prograde | Hold::Target)
+                && ![positive, negative].contains(&f.hold())
+            {
                 continue;
             }
             let Some(v) = f.hold_direction(positive) else {
@@ -560,10 +569,11 @@ impl Mission {
                 (positive, v)
             };
             let (vx, vy) = (v.dot(right) as f32, v.dot(top) as f32);
-            let k = (r + 1.).min((r - 8.) / vx.hypot(vy));
+            let size = if positive == Hold::Target { 19. } else { 13. };
+            let k = (r + 1.).min((r + 5. - size) / vx.hypot(vy));
             let (mx, my) = (x + vx * k, y - vy * k);
-            sas::symbol(g, mx, my, 13., mode, 0x10151aff, 4.);
-            sas::symbol(g, mx, my, 13., mode, color, 2.);
+            sas::symbol(g, mx, my, size, mode, 0x10151aff, 4.);
+            sas::symbol(g, mx, my, size, mode, color, 2.);
         }
         if let Some(dv) = self.burn_vector {
             let v = dv.normalized();
@@ -586,7 +596,10 @@ impl Mission {
         let speed = rect(x - 89., y - 132., 178., 34.);
         panel(g, speed.inset(-2.));
         well(g, speed.inset(4.));
-        let label = if f.orbital_reference() {
+        let relative = f.reference == Reference::Target && f.target().is_some();
+        let label = if relative {
+            "TARGET"
+        } else if f.orbital_reference() {
             "ORBIT"
         } else {
             "SURFACE"
@@ -605,14 +618,22 @@ impl Mission {
         g.right(
             speed.right() - 12.,
             speed.y + 7.,
-            if velocity.len() >= 1000. && label == "SURFACE" {
+            if velocity.len() >= 1000. && label != "ORBIT" {
                 13.
             } else {
                 15.
             },
             MINT,
             MONO,
-            format_args!("{:.1} m/s", velocity.len()),
+            format_args!(
+                "{:.*} m/s",
+                if relative && velocity.len() < 100. {
+                    2
+                } else {
+                    1
+                },
+                velocity.len()
+            ),
         );
         if g.clicked(speed) {
             input = Some(Command::Reference);
@@ -1461,6 +1482,9 @@ impl Mission {
         }
         self.clock(g);
         self.altimeter(g);
+        if self.view == View::Pilot {
+            target::draw(g, &self.run.sim);
+        }
         self.stages(
             g,
             enabled || (manual && self.run.sim.status == Status::Landed),

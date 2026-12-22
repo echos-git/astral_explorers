@@ -347,4 +347,27 @@ fn rendezvous_bay_keeps_both_designs_through_edit_and_launch() {
     assert_eq!(game.mission().camera.active(), spatial::Follow::Free);
     act(&mut game, b'C', 0., 0.);
     assert_eq!(game.mission().camera.active(), spatial::Follow::Pair);
+    use klone::flight::{Hold, Reference};
+    for (x, mode) in [(455., Hold::Target), (489., Hold::AntiTarget)] {
+        act(&mut game, 0, x, 785.);
+        assert_eq!(game.mission().run.sim.hold(), mode);
+    }
+    for mode in [
+        Reference::Auto,
+        Reference::Orbit,
+        Reference::Surface,
+        Reference::Target,
+    ] {
+        act(&mut game, 0, 670., 614.);
+        assert_eq!(game.mission().run.sim.reference, mode);
+    }
+    act(&mut game, 0, 300., 240.);
+    for name in ["TARGET", "RANGE", "CLOSING", "DRIFT"] {
+        assert!(
+            frame.texts[..frame.active_labels]
+                .iter()
+                .any(|t| t.text == name),
+            "{name}"
+        );
+    }
 }

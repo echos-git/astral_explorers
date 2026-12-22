@@ -60,6 +60,8 @@ Choose **Jets**, then **K · Rendezvous**. The preview shows both designs facing
 | **2** | Slow | Close at 1 m/s. Hold **U** for one second near the start to slide clear or coast into gentle contact after about 27 seconds. |
 | **3** | Fast | Close at 25 m/s from farther away. With Jets and the standard target, watch both capsules take damage after about six seconds. |
 
+In rendezvous, **TARGET** speed is your speed relative to the other craft. Purple brackets on the navball point toward its centre of mass. A cross inside the brackets points away. The matching SAS buttons track either direction. Green shows relative motion when **TARGET** is selected. The strip under the altimeter shows centre-to-centre range, closing or opening speed and sideways drift. Line up the green prograde mark with the open brackets to approach. Use short jet pulses to reduce drift and keep closing speed low.
+
 The pilot uses the ordinary Orbit test ignition sequence. Solid boosters can change the approach immediately. The target starts unlit with all its fuel and hardware. The two vehicles coast, collide and take damage independently. Auto camera frames the nearby pair. **V** switches back to a pilot view and **C** resets to Auto.
 
 Use **Copy pilot here** to store a custom design as the target, then choose **Load Jets** or return to assembly with **Esc** and build a different pilot. **Swap designs** exchanges them so you can edit the target. The target slot lasts for this session. **Reset target** restores the three-part vehicle. The ordinary save command stores only the design in the bay.
@@ -156,7 +158,7 @@ Interactive rendering runs without a software FPS cap or display synchronization
 
 The **Debug frame stats** panel appears beside the warp clock in flight and on the map. FPS and the average, p95, p99 and maximum frame times use the last 120 intervals between render callbacks. **PHYS STEP** shows the average real time spent advancing physics per simulation tick since the last update, including any substeps. The display refreshes about four times a second. Dashes mean no samples were available.
 
-The fixed amber sight on the **navball** shows the nose. The green velocity symbol is a circle with a dot for prograde or a cross for retrograde. Blue is sky, brown is ground and the red meridian points north. Click the speed display to cycle through automatic, orbital and surface references. A green light marks automatic selection.
+The fixed amber sight on the **navball** shows the nose. The green velocity symbol is a circle with a dot for prograde or a cross for retrograde. Blue is sky, brown is ground and the red meridian points north. Click the speed display to cycle through automatic, orbital, surface and available target references. A green light marks automatic selection.
 
 The **SAS** switch sits above the direction buttons in both views. Hover over a symbol to see its name. Green holds prograde or retrograde, pink holds normal or anti-normal and cyan holds radial out or in. These directions follow the selected speed reference. **UP** points along the local vertical even on a steep climb. Selecting a direction takes control from the mission pilot and leaves the throttle in your hands.
 

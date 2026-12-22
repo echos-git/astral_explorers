@@ -285,7 +285,12 @@ impl Run {
                 self.sim.reference = match self.sim.reference {
                     klone::flight::Reference::Auto => klone::flight::Reference::Orbit,
                     klone::flight::Reference::Orbit => klone::flight::Reference::Surface,
-                    klone::flight::Reference::Surface => klone::flight::Reference::Auto,
+                    klone::flight::Reference::Surface if self.sim.target().is_some() => {
+                        klone::flight::Reference::Target
+                    }
+                    klone::flight::Reference::Surface | klone::flight::Reference::Target => {
+                        klone::flight::Reference::Auto
+                    }
                 }
             }
             Sticks(input) => {

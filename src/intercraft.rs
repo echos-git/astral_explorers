@@ -1976,13 +1976,18 @@ impl Workspace {
                 self.stats.limited = true;
                 break;
             }
-            let mut until = target.min(start + limit);
+            // Direction and relative-velocity holds sample the target
+            // from the same accepted epoch as the pilot. Do not run
+            // several servo updates against an old target pose.
+            let end = if world.tracking_target() {
+                target.min(start + CONTROL_DT)
+            } else {
+                target
+            };
+            let mut until = end.min(start + limit);
             let mut local = true;
             if start >= local_through && limit >= CONTROL_DT {
-                match self
-                    .index
-                    .screen(world, target, &mut self.stats, &mut budget)
-                {
+                match self.index.screen(world, end, &mut self.stats, &mut budget) {
                     Screen::ClearTo(t) => {
                         until = t;
                         local = false;
