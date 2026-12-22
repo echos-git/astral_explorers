@@ -7,6 +7,8 @@ mod body_menu;
 mod forecast_worker;
 #[path = "map_camera.rs"]
 mod map_camera;
+#[path = "map_details.rs"]
+mod map_details;
 #[path = "map_pass.rs"]
 mod map_pass;
 #[path = "map_track.rs"]
@@ -59,6 +61,7 @@ pub struct Chart {
     pub(crate) camera: MapCamera,
     planner: Planner,
     pins: Vec<apsis_ui::Pair>,
+    details: Vec<map_details::Pin>,
     tags: Tags,
     focus: Focus,
     body_menu: Option<body_menu::BodyMenu>,
@@ -82,6 +85,7 @@ impl Default for Chart {
             camera: MapCamera::default(),
             planner: Planner::default(),
             pins: Vec::new(),
+            details: Vec::new(),
             tags: Tags::default(),
             focus: Focus::Craft,
             body_menu: None,
@@ -232,6 +236,9 @@ impl Chart {
         if f.target().is_some() {
             self.passes
                 .update(f.time, &self.coast, &self.partner, &self.planner);
+            self.passes.input(g);
+        } else {
+            self.passes = Default::default();
         }
         frame.entry = self
             .planner
@@ -448,7 +455,9 @@ impl Chart {
                 false,
             );
         }
-        if let Some(menu) = self.body_menu {
+        if let Some(menu) = self.body_menu
+            && !g.i.right_pressed
+        {
             tags.reserve(menu.bounds.inset(-4.));
         }
         let over_node = if self.planner.active() {
@@ -478,17 +487,17 @@ impl Chart {
                 .unwrap_or(p);
             spacecraft(g, p, heading);
         }
-        let apsis_hover = apsis_ui::draw(g, area, tags, &self.pins, f.time, ship, !over_node);
+        let mut hover = apsis_ui::markers(g, area, tags, &self.pins, ship, !over_node);
         if let Some(p) = ship {
             tags.reserve(rect(p.0 - 16., p.1 - 16., 32., 32.));
         }
-        for impact in [
-            self.coast.data.impact,
-            first_burn.and(self.planner.track.data.impact),
-        ]
-        .into_iter()
-        .flatten()
-        {
+        for (track, path) in [
+            (&self.coast, Some(Path::Pilot)),
+            (&self.planner.track, first_burn.map(Path::Planned)),
+        ] {
+            let (Some(impact), Some(path)) = (track.data.impact, path) else {
+                continue;
+            };
             let center = frame.origin.center_at(impact.body, impact.time);
             if (center - frame.center(impact.body)).len() * map.scale > 1. {
                 map.sphere_outline(g, center, impact.body.radius(), false);
@@ -501,7 +510,17 @@ impl Chart {
                 for d in [-4., 4.] {
                     g.line((x - 4., y - d), (x + 4., y + d), 2.45, RED);
                 }
-                tags.callout(g, area, p, "IMPACT", RED);
+                let label = tags.callout(g, area, p, "IMPACT", RED);
+                if !over_node
+                    && (label.is_some_and(|r| g.over(r))
+                        || distance_sq(p, (g.mx, g.my)) <= 13. * 13.)
+                {
+                    hover = Some(map_details::Id::impact(
+                        path,
+                        impact.body,
+                        track.data.patches.len() - 1,
+                    ));
+                }
             }
         }
         for event in encounters() {
@@ -511,6 +530,14 @@ impl Chart {
                 && ship.is_none_or(|q| distance_sq(p, q) > 1024.)
             {
                 let color = if event.burns > 0 { PLAN } else { PATCH };
+                if !over_node && distance_sq(p, (g.mx, g.my)) <= 12. * 12. {
+                    let path = if event.burns > 0 {
+                        Path::Planned(first_burn.unwrap())
+                    } else {
+                        Path::Pilot
+                    };
+                    hover = Some(map_details::Id::crossing(path, event.body, event.patch));
+                }
                 g.circle(x, y, 7., DARK);
                 g.quad(
                     [(x, y - 6.), (x + 6., y), (x, y + 6.), (x - 6., y)],
@@ -532,7 +559,7 @@ impl Chart {
                 }
             }
         }
-        apsis_hover
+        self.draw_details(g, f, area, map, hover, !over_node)
     }
 }
 

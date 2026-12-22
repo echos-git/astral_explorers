@@ -13,6 +13,7 @@ struct Saved {
 pub(super) struct Passes {
     coast: Option<Saved>,
     planned: Option<Saved>,
+    pinned: [bool; 2],
 }
 
 fn update(slot: &mut Option<Saved>, pilot: &Track, target: &Track, from: f64) {
@@ -46,6 +47,15 @@ impl Passes {
             self.planned = None;
         }
     }
+    pub fn input(&mut self, g: &Canvas) {
+        for (i, slot) in [&self.coast, &self.planned].into_iter().enumerate() {
+            if slot.as_ref().is_none_or(|s| s.result.is_err()) {
+                self.pinned[i] = false;
+            } else if g.i.right_pressed && g.over(row(g.w, i)) {
+                self.pinned[i] = !self.pinned[i];
+            }
+        }
+    }
     pub fn panel(&self, g: &mut Canvas, now: f64) {
         let h = if self.planned.is_some() { 173. } else { 105. };
         g.rounded(rect(g.w - 205., 493., 191., h), 5., 0x171d22ef);
@@ -61,9 +71,15 @@ impl Passes {
             let r = row(g.w, i);
             let (x, y, right) = (r.x + 9., r.y, r.right() - 9.);
             well(g, r);
-            if g.over(r) {
-                g.fill(r.inset(1.), alpha(color, 25));
-            }
+            let color = if self.pinned[i] {
+                g.fill(r.inset(1.), alpha(MUTED, 24));
+                mix(color, MUTED, 0.48)
+            } else {
+                if g.over(r) {
+                    g.fill(r.inset(1.), alpha(color, 25));
+                }
+                color
+            };
             g.txt(x, y + 7., 10., color, BOLD, name);
             let p = match &entry.result {
                 Ok(p) => p,
@@ -158,7 +174,7 @@ impl Passes {
             else {
                 continue;
             };
-            let hot = g.over(row(g.w, i));
+            let hot = self.pinned[i] || g.over(row(g.w, i));
             // A node edit between the two layers can rebuild the track
             // before the updated path is laid out on the next frame.
             if hot != foreground
@@ -189,8 +205,13 @@ impl Passes {
                 let tip = (x + dx * 4., y + sign * 4.);
                 let left = (tip.0 + dx * size, tip.1 + sign * size * 0.2);
                 let right = (tip.0 + dx * size * 0.2, tip.1 + sign * size);
+                let r = if ink == TARGET { 16. } else { 22. };
+                let ink = if self.pinned[i] {
+                    mix(ink, MUTED, 0.48)
+                } else {
+                    ink
+                };
                 if hot {
-                    let r = if ink == TARGET { 16. } else { 22. };
                     g.ring(x, y, r, 4., DARK);
                     g.ring(x, y, r, 2., ink);
                 }

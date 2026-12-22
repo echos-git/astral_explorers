@@ -20,6 +20,7 @@ pub(super) struct Pick {
 }
 
 pub(super) struct Encounter {
+    pub patch: usize,
     pub body: Body,
     pub moon: Vec3,
     pub crossing: Vec3,
@@ -47,17 +48,22 @@ impl Track {
     }
     /// The sphere is centered on Lune at the crossing, in either direction.
     pub fn encounters(&self) -> impl Iterator<Item = Encounter> + '_ {
-        self.data.patches.windows(2).filter_map(|pair| {
-            let old = self.data.samples[pair[0].samples.start].body;
-            let next = &pair[1];
-            let s = self.data.samples[next.samples.start];
-            (old != s.body).then(|| Encounter {
-                body: s.body,
-                moon: self.origin.unwrap().center_at(Body::Lune, s.time),
-                crossing: self.points[next.samples.start],
-                burns: next.burns,
+        self.data
+            .patches
+            .windows(2)
+            .enumerate()
+            .filter_map(|(i, pair)| {
+                let old = self.data.samples[pair[0].samples.start].body;
+                let next = &pair[1];
+                let s = self.data.samples[next.samples.start];
+                (old != s.body).then(|| Encounter {
+                    patch: i + 1,
+                    body: s.body,
+                    moon: self.origin.unwrap().center_at(Body::Lune, s.time),
+                    crossing: self.points[next.samples.start],
+                    burns: next.burns,
+                })
             })
-        })
     }
     pub fn layout(&mut self, frame: Reference) {
         if self.origin == Some(frame.origin) {
@@ -217,6 +223,8 @@ impl Track {
             });
             if points.iter().any(Option::is_some) {
                 pins.push(apsis_ui::Pair {
+                    path,
+                    patch: index,
                     points,
                     color,
                     primary: (color, index) == view.readout,
@@ -230,7 +238,7 @@ impl Track {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Path {
     Pilot,
     Planned(usize),

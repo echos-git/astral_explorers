@@ -2,6 +2,8 @@
 use super::*;
 
 pub(super) struct Pair {
+    pub path: Path,
+    pub patch: usize,
     pub points: [Option<(Point, Sample)>; 2],
     pub color: Color,
     pub primary: bool,
@@ -9,15 +11,14 @@ pub(super) struct Pair {
     pub compact: bool,
 }
 
-pub(super) fn draw(
+pub(super) fn markers(
     g: &mut Canvas,
     area: Rect,
     tags: &mut Tags,
     sets: &[Pair],
-    now: f64,
     ship: Option<Point>,
     allow_hover: bool,
-) -> Option<(Sample, Color)> {
+) -> Option<map_details::Id> {
     let mut hover = None;
     let mut best = f32::INFINITY;
     for (index, pair) in sets.iter().enumerate() {
@@ -88,91 +89,17 @@ pub(super) fn draw(
             };
             if score < best {
                 best = score;
-                hover = Some((i, p, event, row, near_ship, pair));
+                hover = Some((i, event, pair));
             }
         }
     }
-    let (i, p, event, row, near_ship, pair) = hover?;
-    // Only a stationary primary lies on the line joining both epochs.
+    let (i, event, pair) = hover?;
     if pair.stationary
         && let [Some((a, _)), Some((b, _))] = pair.points
     {
         apsidal_line(g, tags, a, b);
     }
-    g.ring(p.0, p.1, if near_ship { 21. } else { 10. }, 1.6, WHITE);
-
-    // Leave room for either orientation of the leader and keep the readout
-    // anchored to its source as the pointer moves between marker and label.
-    let (w, h) = (182., 78.);
-    // Prefer the outer side of the orbit so the primary stays in view.
-    let clearance = if tags.used.iter().any(|r| r.has(p.0, p.1)) {
-        98.
-    } else {
-        57.
-    };
-    let left = p.0 - w - clearance;
-    let right = p.0 + clearance;
-    let (x, y) = if g.over(row) {
-        (area.right() - w - 5., row.cy())
-    } else if left < area.x || p.0 >= area.cx() && right + w <= area.right() {
-        (right, p.1)
-    } else {
-        (left, p.1)
-    };
-    let r = rect(
-        x.clamp(area.x, area.right() - w),
-        (y - 0.5 * h).clamp(area.y, area.bottom() - h),
-        w,
-        h,
-    );
-    tags.reserve(r.inset(-4.));
-    panel(g, r);
-    let (left, right) = (r.x + 14., r.right() - 14.);
-    g.txt(
-        left,
-        r.y + 7.,
-        12.,
-        WHITE,
-        BOLD,
-        ["APOAPSIS", "PERIAPSIS"][i],
-    );
-    g.right(
-        right,
-        r.y + 7.,
-        11.,
-        MUTED,
-        MONO,
-        if event.body == Body::Vale {
-            "VALE"
-        } else {
-            "LUNE"
-        },
-    );
-    well(g, rect(r.x + 7., r.y + 25., w - 14., 46.));
-    let altitude = event.local_radius() - event.body.radius();
-    let (value, unit, precision) = if altitude < 1000. {
-        (altitude, "m", 1)
-    } else {
-        (altitude / 1000., "km", 3)
-    };
-    g.right(
-        right,
-        r.y + 27.,
-        18.,
-        pair.color,
-        MONO,
-        format_args!("{value:.precision$} {unit}"),
-    );
-    let eta = (event.time - now).max(0.).ceil() as u64;
-    g.right(
-        right,
-        r.y + 50.,
-        13.,
-        GOLD,
-        MONO,
-        format_args!("T- {:02}:{:02}:{:02}", eta / 3600, eta / 60 % 60, eta % 60),
-    );
-    Some((event, pair.color))
+    Some(map_details::Id::apsis(pair.path, event.body, pair.patch, i))
 }
 
 fn apsidal_line(g: &mut Canvas, tags: &Tags, a: Point, b: Point) {

@@ -193,6 +193,8 @@ The map uses one reference body for the whole path. **Self** and **Trajectory** 
 
 In **Focus View**, the map panel shows the first future pass at the selected body. **PLAN** uses the orbit after the last planned burn in that pass. **COAST** shows the unpowered encounter when no burn affects it. **ENTRY** counts down to the change of primary. A predicted **IMPACT** takes its place. Select **Self** to return to the current orbit.
 
+**Right-click** an **Ap** or **Pe** marker, its label or instrument row, an impact, a gravity-transition diamond or a point on the trajectory to pin its readout. Pinned readouts stay slightly grey, update as you fly and can be combined. Right-click the marker or the card again to unpin it. Right-click a **Closest Approach** row to keep the corresponding pair highlighted.
+
 Hover **Ap** or **Pe** on any patch to read altitude and time to passage. Hover a map row to highlight the matching point if the path reaches it. A gold line joins a pair when its primary is the map’s reference body. Perspective preserves this line even when the distances look unequal. Circular orbits have no unique apsidal direction. A patch ending at a burn, impact or gravity transition only shows the extrema reached on that segment.
 
 Drag with either mouse button to rotate. Zoom out from even a very short arc to solar-system distances. When the Vale system is too small to resolve, distance rings and a single **Vale / Lune** marker replace the overlapping symbols. Click it to return to the system. The scale bar measures distance in the plane of the camera pivot. Press **C** to reset the camera and follow your craft.

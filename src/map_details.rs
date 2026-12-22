@@ -1,0 +1,438 @@
+//! Keep a reference to the event, never its old screen position or countdown.
+use super::*;
+use map_camera::Projection;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Apsis(usize),
+    Impact,
+    Crossing,
+    Point(f64),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Id {
+    path: Path,
+    body: Body,
+    patch: usize,
+    kind: Kind,
+}
+
+pub(super) struct Pin {
+    id: Id,
+    bounds: Option<Rect>,
+}
+
+impl Id {
+    pub fn apsis(path: Path, body: Body, patch: usize, i: usize) -> Self {
+        Self {
+            path,
+            body,
+            patch,
+            kind: Kind::Apsis(i),
+        }
+    }
+    pub fn impact(path: Path, body: Body, patch: usize) -> Self {
+        Self {
+            path,
+            body,
+            patch,
+            kind: Kind::Impact,
+        }
+    }
+    pub fn crossing(path: Path, body: Body, patch: usize) -> Self {
+        Self {
+            path,
+            body,
+            patch,
+            kind: Kind::Crossing,
+        }
+    }
+    fn color(self) -> Color {
+        match self.path {
+            Path::Planned(_) => PLAN,
+            Path::Target => TARGET,
+            Path::Pilot if self.patch == 0 => ORBIT,
+            Path::Pilot => PATCH,
+        }
+    }
+    fn sample(self, chart: &Chart, f: &Flight) -> Option<Sample> {
+        let track = match self.path {
+            Path::Pilot => &chart.coast,
+            Path::Target if f.target().is_some() => &chart.partner,
+            Path::Planned(n) if chart.planner.preview_start() == Some(n) => &chart.planner.track,
+            _ => return None,
+        };
+        let data = &track.data;
+        let patch = data.patches.get(self.patch)?;
+        let s = match self.kind {
+            Kind::Apsis(0) => patch.apsides.apo?,
+            Kind::Apsis(_) => patch.apsides.peri?,
+            Kind::Impact if self.patch + 1 == data.patches.len() => data.impact?,
+            Kind::Crossing
+                if data.samples[patch.samples.start.checked_sub(1)?].body != self.body =>
+            {
+                data.samples[patch.samples.start]
+            }
+            Kind::Point(t) => track.at_epoch(t, f.time)?.1,
+            _ => return None,
+        };
+        (s.body == self.body && s.time >= f.time).then_some(s)
+    }
+}
+
+impl Track {
+    /// Find the point on the current forecast, including the wrapped end of
+    /// a cached closed orbit. Never interpolate across an impulse.
+    fn at_epoch(&self, t: f64, now: f64) -> Option<(usize, Sample)> {
+        let samples = &self.data.samples;
+        let last = *samples.last()?;
+        if t < now
+            || t > last.time && (!self.data.closed || t > now + (last.time - samples[0].time))
+        {
+            return None;
+        }
+        let i = samples.partition_point(|s| s.time <= t).checked_sub(1)?;
+        let patch = self.data.patches.partition_point(|p| p.samples.end <= i);
+        let a = samples[i];
+        let s = if a.time == t {
+            a
+        } else if let Some(s) = a.coast_at(t) {
+            s
+        } else {
+            let b = *samples.get(i + 1)?;
+            let u = (t - a.time) / (b.time - a.time);
+            Sample {
+                pos: a.pos + (b.pos - a.pos) * u,
+                time: t,
+                ..a
+            }
+        };
+        Some((patch, s))
+    }
+}
+
+impl Chart {
+    fn point_under_cursor(&self, g: &Canvas, f: &Flight, map: &Projection) -> Option<Id> {
+        if f.status != Status::Flying
+            || f.grounded()
+            || self.body_menu.is_some()
+            || self.planner.active()
+                && (g.over(node_controls::PANEL) || g.over(planner::FOCUS_BUTTON))
+        {
+            return None;
+        }
+        let (path, track) = match self.planner.preview_start() {
+            Some(n) => (Path::Planned(n), &self.planner.track),
+            None => (Path::Pilot, &self.coast),
+        };
+        let pick = track.pick(map, g, f, 0).filter(|p| p.distance_sq <= 121.)?;
+        let (patch, sample) = track.at_epoch(pick.time, f.time)?;
+        Some(Id {
+            path,
+            patch,
+            body: sample.body,
+            kind: Kind::Point(pick.time),
+        })
+    }
+
+    pub(super) fn draw_details(
+        &mut self,
+        g: &mut Canvas,
+        f: &Flight,
+        area: Rect,
+        map: &Projection,
+        mut hover: Option<Id>,
+        allow: bool,
+    ) -> Option<(Sample, Color)> {
+        let mut pins = std::mem::take(&mut self.details);
+        pins.retain(|pin| pin.id.sample(self, f).is_some());
+        let right = allow && g.i.right_pressed;
+        if allow && hover.is_none() {
+            // A pinned point remains pickable between forecast refreshes.
+            hover = pins
+                .iter()
+                .find(|pin| {
+                    (right && pin.bounds.is_some_and(|r| g.over(r)))
+                        || (g.over(area)
+                            && pin
+                                .id
+                                .sample(self, f)
+                                .and_then(|s| map.project(map.origin.position(s)))
+                                .is_some_and(|p| distance_sq(p, (g.mx, g.my)) <= 100.))
+                })
+                .map(|pin| pin.id);
+        }
+        if right {
+            if hover.is_none() && g.over(area) {
+                hover = self.point_under_cursor(g, f, map);
+            }
+            if let Some(id) = hover {
+                if let Some(i) = pins.iter().position(|pin| pin.id == id) {
+                    pins.remove(i);
+                } else {
+                    pins.push(Pin { id, bounds: None });
+                }
+                self.body_menu = None;
+            }
+        }
+        let mut snap = None;
+        let mut draw = |id: Id, pinned: bool| -> Option<Rect> {
+            let s = id.sample(self, f)?;
+            let p = map.project(map.origin.position(s))?;
+            let hot = Some(id) == hover;
+            if !hot && !rect(0., 0., g.w, g.h).has(p.0, p.1) {
+                return None;
+            }
+            if hot {
+                snap = Some((s, id.color()));
+            }
+            let row = match id.kind {
+                Kind::Apsis(i) if hot && g.over(apsis_row(g.w, i)) => Some(apsis_row(g.w, i)),
+                _ => None,
+            };
+            let near = map
+                .project(map.origin.position(f.sample()))
+                .is_some_and(|ship| distance_sq(ship, p) < 324.);
+            g.ring(
+                p.0,
+                p.1,
+                if near { 21. } else { 10. },
+                1.45,
+                if hot { WHITE } else { MUTED },
+            );
+            let r = place(&self.tags, area, p, row, matches!(id.kind, Kind::Point(_)));
+            self.tags.reserve(r.inset(-4.));
+            id.card(g, r, s, f.time, pinned);
+            Some(r)
+        };
+        for pin in &mut pins {
+            pin.bounds = draw(pin.id, true);
+        }
+        if let Some(id) = hover
+            && !pins.iter().any(|pin| pin.id == id)
+        {
+            draw(id, false);
+        }
+        if right && hover.is_some() {
+            // This press belongs to the detail, not the camera or editor.
+            (g.mx, g.my) = (-1000., -1000.);
+        }
+        self.details = pins;
+        snap
+    }
+}
+
+// Try the outer side first and keep simultaneous readouts clear of labels.
+fn place(tags: &Tags, area: Rect, p: Point, row: Option<Rect>, small: bool) -> Rect {
+    let (w, h) = if small { (157., 24.) } else { (182., 78.) };
+    let gap = if tags.used.iter().any(|r| r.has(p.0, p.1)) {
+        98.
+    } else {
+        57.
+    };
+    let sides = [p.0 - gap - w, p.0 + gap];
+    let first = usize::from(p.0 >= area.cx());
+    let mut fallback = None;
+    for dy in [0., -1., 1., -2., 2., -3., 3.] {
+        for side in [first, 1 - first] {
+            let (x, y) = row.map_or((sides[side], p.1), |r| (area.right() - w - 5., r.cy()));
+            let r = rect(
+                x.clamp(area.x, (area.right() - w).max(area.x)),
+                (y - h * 0.5 + dy * (h + 7.)).clamp(area.y, (area.bottom() - h).max(area.y)),
+                w,
+                h,
+            );
+            fallback.get_or_insert(r);
+            if !r.inset(-12.).has(p.0, p.1)
+                && !tags.used.iter().any(|t| {
+                    t.x < r.right() && t.right() > r.x && t.y < r.bottom() && t.bottom() > r.y
+                })
+            {
+                return r;
+            }
+        }
+    }
+    fallback.unwrap()
+}
+
+impl Id {
+    fn card(self, g: &mut Canvas, r: Rect, event: Sample, now: f64, muted: bool) {
+        let tint = |color| {
+            if muted {
+                mix(color, 0x8c969ffa, 0.48)
+            } else {
+                color
+            }
+        };
+        let eta = (event.time - now).max(0.).ceil() as u64;
+        let (h, m, s) = (eta / 3600, eta / 60 % 60, eta % 60);
+        let title = match self.kind {
+            Kind::Apsis(0) => "APOAPSIS",
+            Kind::Apsis(_) => "PERIAPSIS",
+            Kind::Impact => "IMPACT",
+            Kind::Crossing => "SOI ENTRY",
+            Kind::Point(_) => {
+                g.rounded(r, 5., DARK);
+                g.center(
+                    r.cx(),
+                    r.y + 5.,
+                    12.,
+                    tint(PLAN),
+                    MONO,
+                    format_args!("+ NODE  T-{h:02}:{m:02}:{s:02}"),
+                );
+                return;
+            }
+        };
+        let (left, right) = (r.x + 14., r.right() - 14.);
+        panel(g, r);
+        let body = if self.body == Body::Vale {
+            "VALE"
+        } else {
+            "LUNE"
+        };
+        if muted {
+            // Pin head and stem beside the title.
+            let (x, y) = (left + 4., r.y + 12.);
+            g.circle(x, y, 3.3, MUTED);
+            g.line((x, y + 2.), (x, y + 7.), 1.4, MUTED);
+        }
+        g.txt(
+            left + if muted { 14. } else { 0. },
+            r.y + 7.,
+            12.,
+            tint(WHITE),
+            BOLD,
+            title,
+        );
+        g.right(right, r.y + 7., 11., tint(MUTED), MONO, body);
+        well(g, rect(r.x + 7., r.y + 25., r.w - 14., 46.));
+        let altitude = event.local_radius() - event.body.radius();
+        let (value, unit, precision) = if altitude < 1000. {
+            (altitude, "m", 1)
+        } else {
+            (altitude / 1000., "km", 3)
+        };
+        let color = if self.kind == Kind::Impact {
+            RED
+        } else {
+            self.color()
+        };
+        g.right(
+            right,
+            r.y + 27.,
+            18.,
+            tint(color),
+            MONO,
+            format_args!("{value:.precision$} {unit}"),
+        );
+        g.right(
+            right,
+            r.y + 50.,
+            13.,
+            tint(GOLD),
+            MONO,
+            format_args!("T- {h:02}:{m:02}:{s:02}"),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{Frame, test_input};
+    use astral_explorers::craft::Craft;
+
+    fn draw(chart: &mut Chart, f: &Flight, p: Point, right: bool) -> Vec<(String, Color)> {
+        let mut input = test_input();
+        (input.mx, input.my) = p;
+        input.right_pressed = right;
+        input.right_down = right;
+        let mut out = Frame::default();
+        let mut g = Canvas::new(&mut out, &input);
+        chart.draw(&mut g, f, false);
+        g.f.texts[..g.text_count]
+            .iter()
+            .map(|t| (t.text.clone(), t.color))
+            .collect()
+    }
+
+    #[test]
+    fn multiple_pins_follow_the_forecast_and_release_individually() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.set_autopilot(true);
+        f.launch();
+        f.step(540.);
+        let mut chart = Chart::default();
+        chart.focus_body(Body::Vale);
+        let away = (0., 0.);
+        let row = |i| {
+            let r = apsis_row(test_input().width, i);
+            (r.cx(), r.cy())
+        };
+        assert!(draw(&mut chart, &f, row(0), false).contains(&("APOAPSIS".into(), WHITE)));
+        draw(&mut chart, &f, row(0), true);
+        draw(&mut chart, &f, row(1), true);
+        assert_eq!(chart.details.len(), 2);
+        f.step(1.);
+        let texts = draw(&mut chart, &f, away, false);
+        for name in ["APOAPSIS", "PERIAPSIS"] {
+            assert_eq!(
+                texts
+                    .iter()
+                    .filter(|(s, c)| s == name && *c != WHITE)
+                    .count(),
+                1
+            );
+        }
+        let a = chart.details[0].bounds.unwrap();
+        let b = chart.details[1].bounds.unwrap();
+        assert!(!a.has(b.cx(), b.cy()));
+        draw(&mut chart, &f, (a.cx(), a.cy()), true);
+        assert_eq!(chart.details.len(), 1);
+        let p = chart.pins.iter().find(|pair| pair.primary).unwrap().points[1]
+            .unwrap()
+            .0;
+        draw(&mut chart, &f, p, true);
+        assert!(chart.details.is_empty());
+        assert!(!chart.camera.dragging() && chart.body_menu.is_none());
+        assert!(!chart.planner.active());
+    }
+
+    #[test]
+    fn a_pinned_time_stays_on_the_curve_until_it_expires() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.orbit_test();
+        let mut chart = Chart::default();
+        chart.focus_body(Body::Vale);
+        let away = (0., 0.);
+        draw(&mut chart, &f, away, false);
+        let frame = Reference::new(&f, chart.focus);
+        let area = rect(210., 105., 925., 500.);
+        let map = chart.camera.view(area, chart.focus, frame, &f, &[], false);
+        let p = map
+            .project(chart.coast.points[chart.coast.points.len() / 4])
+            .unwrap();
+        draw(&mut chart, &f, p, true);
+        assert!(!chart.camera.dragging() && chart.body_menu.is_none());
+        let id = chart.details[0].id;
+        let Kind::Point(t) = id.kind else {
+            panic!("expected time pin")
+        };
+        let pos = id.sample(&chart, &f).unwrap().pos;
+        assert!((pos.len() - f.pos.len()).abs() < 0.01);
+        let texts = draw(&mut chart, &f, away, false);
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|(s, _)| s.starts_with("+ NODE"))
+                .count(),
+            1
+        );
+        f.step(t + 1.);
+        assert!(f.time > t);
+        draw(&mut chart, &f, away, false);
+        assert!(chart.details.is_empty());
+    }
+}

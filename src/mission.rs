@@ -483,7 +483,7 @@ impl Mission {
                 // trajectory. Keep drags that started on the map active.
                 let cursor = (g.mx, g.my);
                 if (self.hud.help && g.over(instruments::HELP) || self.over_dial(g))
-                    && (g.i.pressed || !g.i.down && !g.i.right_down)
+                    && (g.i.pressed || g.i.right_pressed || !g.i.down && !g.i.right_down)
                 {
                     (g.mx, g.my) = (-1., -1.);
                 }
