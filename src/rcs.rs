@@ -222,6 +222,19 @@ impl Flight {
         let stage = &self.stages[row];
         let count = self.layout.groups[row].instances.len();
         let omega = self.attitude.omega(props.inertia);
+        // At rest between translations the wheel servo can finish damping.
+        // Do not spend a fractional jet pulse (and rebase the coast) on
+        // residual spin below one microradian/s. Preserve explicit demands,
+        // steering, pointing and trim on a powered main engine.
+        if self.reaction.request.is_none()
+            && self.reaction.axes == Vec3::ZERO
+            && self.attitude.axes == Vec3::ZERO
+            && self.attitude.aim.is_none()
+            && omega.dot(omega) < 1e-12
+            && self.main_thrust() == 0.
+        {
+            return routing.pulse(row, self.throttle);
+        }
         let damping = assisted
             && (self.attitude.aim.is_some()
                 || self.attitude.axes != Vec3::ZERO
@@ -323,6 +336,30 @@ mod tests {
         assert_eq!(f.coast_epoch(), Some(0.));
         f.set_rcs(true);
         f
+    }
+
+    #[test]
+    fn wheels_finish_damping_after_jet_release_without_rebasing_the_coast() {
+        let craft = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.orbit_test();
+        let props = f.airframe.properties(&f.stages);
+        let spin = Vec3::X * 2e-8;
+        f.attitude.momentum = f.attitude.basis.world(props.inertia.body.apply(spin));
+        let mass = f.mass();
+        f.step(1. / 60.);
+        assert!(!f.under_thrust() && f.angular_velocity().len() < spin.len());
+        f.time_warp_to(1., 50.);
+        assert_eq!(f.time, 1.);
+        assert_eq!(f.coast_epoch(), Some(0.));
+        assert_eq!(f.mass(), mass);
+        f.request_rcs(Some(Wrench {
+            torque: Vec3::X * 0.01,
+            ..Default::default()
+        }))
+        .unwrap();
+        f.step(1. / 60.);
+        assert!(f.under_thrust() && f.mass() < mass);
     }
 
     #[test]
