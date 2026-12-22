@@ -308,6 +308,13 @@ impl Editor {
             grip.rotate_input(g);
             return;
         }
+        if control(g)
+            && g.hit(b'D')
+            && let Some(i) = self.selected
+        {
+            self.duplicate(g, i);
+            return;
+        }
         if self.tools.tool == Tool::Rotate
             && let Some(index) = self.selected
             && let Some((axis, sign)) = gizmo::keyboard(g)
@@ -667,14 +674,20 @@ impl Editor {
         if turn_left || turn_right {
             self.rotate(j, turn_left);
         }
-        for (i, (dx, w, label)) in [(0., 58., "Up"), (61., 62., "Down"), (126., 86., "Remove")]
-            .into_iter()
-            .enumerate()
+        for (i, (dx, w, label)) in [
+            (0., 37., "Up"),
+            (39., 51., "Down"),
+            (92., 49., "Copy"),
+            (143., 69., "Remove"),
+        ]
+        .into_iter()
+        .enumerate()
         {
             if key(g, rect(x + dx, y + 74., w, 32.), label, false) {
                 match i {
                     0 | 1 => self.apply(self.craft.nudge(j, i == 0, control(g))),
-                    2 => self.remove(j),
+                    2 => self.duplicate(g, j),
+                    3 => self.remove(j),
                     _ => {}
                 }
             }
@@ -1263,5 +1276,29 @@ mod tests {
         keypress(&mut e, 27, false);
         assert_eq!(e.craft, Craft::default());
         assert!(e.handle.is_none());
+    }
+
+    #[test]
+    fn copy_shortcut_leaves_the_original_assembly_on_the_pad() {
+        let mut e = Editor {
+            selected: Some(6),
+            ..Editor::default()
+        };
+        keypress(&mut e, b'D', true);
+        assert_eq!(e.craft.floating_count(), 4);
+        assert_eq!(e.report.mass, 30000.);
+        let i = e.selected.unwrap();
+        assert!(e.craft.is_floating(i));
+        let part = e.focus_part(&e.craft, &e.report, i).unwrap();
+        let [x, y, z] = part.center();
+        let (mx, my) = camera(&e).project(x, -y, z);
+        assert!(
+            mx > LEFT
+                && mx < test_input().width - RIGHT
+                && my > TOP
+                && my < test_input().height - FOOT
+        );
+        keypress(&mut e, b'Z', false);
+        assert_eq!(e.craft, Craft::default());
     }
 }

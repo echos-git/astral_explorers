@@ -165,20 +165,17 @@ impl Craft {
         Ok(next)
     }
 
-    /// Park just the selected piece and the hardware mounted to it. When
-    /// removing it would leave an invalid joint, take the lower column too.
-    fn detach(&self, index: usize) -> Edit<(Self, Floating)> {
-        let mut remaining = self.removed(index);
+    fn copy_attachment(&self, index: usize, include_tail: bool) -> Edit<Floating> {
         let mut local = Self {
             stage_count: self.stage_count,
             ..Self::empty()
         };
         let root = match self.locate(index).ok_or(MISSING)? {
             Center(i) => {
-                let end = if remaining.is_ok() {
-                    i + 1
-                } else {
+                let end = if include_tail {
                     self.stack.len()
+                } else {
+                    i + 1
                 };
                 local.stack.extend_from_slice(&self.stack[i..end]);
                 for r in &self.rings {
@@ -188,13 +185,6 @@ impl Craft {
                             ..r.clone()
                         });
                     }
-                }
-                if remaining.is_err() {
-                    let mut upper = self.clone();
-                    upper.stack.truncate(i);
-                    upper.rings.retain(|r| r.host < i);
-                    upper.validate()?;
-                    remaining = Ok(upper);
                 }
                 0
             }
@@ -217,15 +207,41 @@ impl Craft {
                 }
             }
         };
-        Ok((
-            remaining?,
-            Floating {
-                position: [0; 3],
-                copies: self.copies(index),
-                local,
-                root,
-            },
-        ))
+        Ok(Floating {
+            position: [0; 3],
+            copies: self.copies(index),
+            local,
+            root,
+        })
+    }
+
+    /// Copy a parked group, a radial mount with its payload, or the entire
+    /// column below and including a central node. The source stays in place.
+    pub fn duplicated(&self, index: usize, position: [i32; 3]) -> Edit<(Self, usize)> {
+        let group = match self.floating_slot(index) {
+            Ok(slot) => self.floating[slot].clone(),
+            Err(_) => self.copy_attachment(index, true)?,
+        };
+        let mut next = self.clone();
+        let id = MAX_PARTS + next.floating.len();
+        next.floating.push(Floating { position, ..group });
+        next.validate()?;
+        Ok((next, id))
+    }
+
+    /// Park just the selected piece and the hardware mounted to it. When
+    /// removing it would leave an invalid joint, take the lower column too.
+    fn detach(&self, index: usize) -> Edit<(Self, Floating)> {
+        let mut remaining = self.removed(index);
+        let include_tail = remaining.is_err();
+        if include_tail && let Some(Center(i)) = self.locate(index) {
+            let mut upper = self.clone();
+            upper.stack.truncate(i);
+            upper.rings.retain(|r| r.host < i);
+            upper.validate()?;
+            remaining = Ok(upper);
+        }
+        Ok((remaining?, self.copy_attachment(index, include_tail)?))
     }
 
     /// A new drop or reposition uses centimetres from the center of the
@@ -395,6 +411,94 @@ mod tests {
     use super::*;
     use Placement::{Node, Surface};
     use Source::Existing;
+
+    #[test]
+    fn duplicate_carries_the_lower_stack_and_rebases_its_mounts() {
+        let mut c = Craft::default().insert_stage(0).unwrap();
+        c.rotate(6, false).unwrap();
+        c.set_pose(
+            7,
+            Pose {
+                offset: [10, 2, -3],
+                ..Pose::default()
+            },
+        )
+        .unwrap();
+        // The separator alone could be removed. Copying it still includes
+        // the adapter, core, engine and both boosters below it.
+        assert!(c.removed(4).is_ok());
+        let (p, id) = c.duplicated(4, [300, 980, -75]).unwrap();
+        assert_eq!(p.part(id), Some(Split));
+        assert_eq!(p.floating_count(), 6);
+        assert_eq!(p.floating_instances(0.).len(), 6);
+        assert_eq!(p.check().mass, c.check().mass);
+        assert_eq!(p.stage_rows(), c.stage_rows());
+        assert_eq!(p.discard_floating(id).unwrap(), c);
+        let p = Craft::decode(&p.encode()).unwrap();
+        let dock = Node {
+            index: 7,
+            top: false,
+        };
+        let (built, first) = p.placed(Existing(id), dock, false).unwrap();
+        assert_eq!(first, 8);
+        assert_eq!(&built.stack[first..], &c.stack[4..]);
+        assert_eq!(built.rings[0], c.rings[0]);
+        let mut copied = c.rings[0].clone();
+        copied.host = first + 2;
+        assert_eq!(built.rings[1], copied);
+        assert_eq!(built.count(), c.count() + 6);
+        assert_eq!(built.floating_count(), 0);
+    }
+
+    #[test]
+    fn copied_rails_and_their_parked_duplicates_are_independent() {
+        let mut c = Craft::empty();
+        c.insert(Core, 0).unwrap();
+        let rail = c.attach(Radial, 0, 0, 0, 2).unwrap();
+        let payload = c.mount(Booster, rail).unwrap();
+        let c = c.insert_stage(0).unwrap();
+        let (side, boosters) = c.duplicated(payload, [0, 500, 400]).unwrap();
+        assert_eq!(side.part(boosters), Some(Booster));
+        assert_eq!(side.floating_count(), 2);
+        let (p, a) = c.duplicated(rail, [500, 500, 0]).unwrap();
+        let (mut p, b) = p.duplicated(a, [-500, 500, 0]).unwrap();
+        assert_ne!(a, b);
+        assert_eq!(p.floating_count(), 8);
+        assert_eq!(p.copies(b), 2);
+        p.rotate(a, false).unwrap();
+        assert_eq!(p.degrees(a), 15);
+        assert_eq!(p.degrees(b), 0);
+        assert_eq!(p.degrees(rail), 0);
+        let p = Craft::decode(&p.encode()).unwrap();
+        let groups = p.floating_instances(0.);
+        assert!((groups[0].center()[0] - 5.).abs() < 1e-5);
+        assert!((groups[2].center()[0] + 5.).abs() < 1e-5);
+        let wall = Surface {
+            host: 0,
+            degrees: 90,
+            offset: 0,
+            copies: 2,
+        };
+        let (built, second) = p.placed(Existing(b), wall, false).unwrap();
+        assert_eq!(built.part(second), Some(Radial));
+        assert_eq!(built.part(second + 1), Some(Booster));
+        assert_eq!(built.action_stage(second), c.action_stage(rail));
+        assert_eq!(built.action_stage(second + 1), c.action_stage(payload));
+        assert_eq!(built.floating_count(), 4);
+        assert_eq!(built.degrees(a), 15);
+    }
+
+    #[test]
+    fn duplicates_share_the_limit_and_validate_positions() {
+        let c = Craft::decode(&format!("KSP3 {}", "Ba".repeat(MAX_PARTS / 2))).unwrap();
+        assert!(c.duplicated(usize::MAX, [0; 3]).is_err());
+        assert!(c.duplicated(0, [i32::MIN; 3]).is_err());
+        let (p, id) = c.duplicated(0, [500, 500, 500]).unwrap();
+        assert_eq!(p.count() + p.floating_count(), MAX_PARTS);
+        assert!(p.duplicated(0, [0; 3]).is_err());
+        assert!(p.duplicated(id, [0; 3]).is_err());
+        assert_eq!(Craft::decode(&p.encode()), Ok(p));
+    }
 
     #[test]
     fn center_mount_moves_with_children_and_does_not_fly_while_parked() {

@@ -61,6 +61,40 @@ fn over_hull(origin: Vec3, ray: Vec3, part: Instance) -> bool {
 }
 
 impl Editor {
+    /// Put a duplicate beside the vehicle, within the current camera view.
+    pub(super) fn duplicate(&mut self, g: &Canvas, index: usize) {
+        let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
+        let size = self.report.size;
+        let camera = spatial::bay_camera(bay, &self.orbit, size);
+        let source = self.focus_part(&self.craft, &self.report, index).unwrap();
+        let [x, y, z] = source.center();
+        let (u, v) = camera.project(x, -y, z);
+        let side = if u > bay.cx() + 80. { -1. } else { 1. };
+        let cursor = (
+            bay.cx() + side * ((g.w - LEFT - RIGHT) * 0.30),
+            v.clamp(bay.y + 156., bay.bottom() - 118.),
+        );
+        let point = camera.bay_point(cursor.0, cursor.1, size.height() * 0.5);
+        let edit = self
+            .craft
+            .duplicated(index, [0; 3])
+            .and_then(|(mut craft, id)| {
+                let root = craft
+                    .floating_instances(0.)
+                    .into_iter()
+                    .find(|p| p.index == id)
+                    .unwrap();
+                let delta = point - vec3(root.center());
+                craft.position_floating(
+                    id,
+                    [delta.x, delta.y, delta.z].map(|n| (n * 100.).round() as i32),
+                )?;
+                Ok((craft, id))
+            });
+        self.tools.tool = Tool::Place;
+        self.apply(edit);
+    }
+
     pub(super) fn park_candidate(
         &self,
         g: &Canvas,
