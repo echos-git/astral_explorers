@@ -128,8 +128,7 @@ impl TrackCamera {
         };
         let lune = flight::lune_pos(data.time);
         let terrain = klone::terrain::Terrain::default();
-        g.f.terrain.draw(&terrain, Body::Vale, eye, &view);
-        g.f.terrain.draw(&terrain, Body::Lune, eye - lune, &view);
+        g.f.terrain.draw_system(&terrain, [eye, eye - lune], &view);
         let s = &mut g.f.scene;
         s[8] = deck as f32;
         s[9] = flight::VALE_RADIUS as f32;

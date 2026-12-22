@@ -365,3 +365,101 @@ per build measured GPU p95 at 6.55 and 5.05 ms on the paired track, 4.07
 and 4.06 ms at 45 s, and 3.61 and 3.72 ms at 295 s, old shader first.
 The pilot checks cost during a correctness fix. It is too short to
 establish a performance improvement.
+
+## Repeated terrain and sky views
+
+The landscape can retain a completed view across draws. Its key covers
+the terrain revision, both eye positions and the entire view. It keeps
+refining an incomplete map. When the view changes, a patch fully snapped
+to its parent projects 25 distinct points into the original 81 slots.
+In tests the per-vertex implementation checks every emitted field.
+
+The Metal sky pass compares every scene word except the plume clock.
+A matching image must have the right dimensions and a completed or
+already submitted producer on the same queue. The renderer never waits
+for that producer on the CPU. Fixed-frame replay forces a fresh sky pass
+so comparisons still include rendering the sky.
+
+```sh
+cargo test --frozen --bin klone landscape::
+MTL_DEBUG_LAYER=1 cargo test --frozen --release --bin klone t08_metal_resource_turnover -- --ignored --nocapture
+```
+
+The turnover check covers each of the 92 scene words, an unsubmitted
+producer, in-flight and completed producers, resizing and forced
+regeneration. It compares resolved images at 1× and 4× MSAA.
+
+For the [paired measurements](world.csv.gz), both builds used the same
+physics and CPU timing instrumentation. From the repository root use
+Rust 1.95.0, the default features and the release profile. Keep the
+temporary directory outside the checkout.
+
+```sh
+mkdir -p target
+work=$(mktemp -d)
+git archive f7f7411 | tar -x -C "$work"
+git archive a19e71f native/host.m native/pipeline.metal | tar -x -C "$work"
+git diff -U1 c9c15cc^ c9c15cc -- src | (cd "$work" && git apply)
+(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
+cp "$work/target/release/klone" "$work/before"
+world=$(git log -1 --format=%H --diff-filter=A -- benchmarks/frame/world.csv.gz)
+git diff -U2 "$world^" "$world" -- native src | (cd "$work" && git apply)
+(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
+cp "$work/target/release/klone" "$work/world"
+python3 benchmarks/frame/compare.py target/world.csv.gz \
+    --compare "$work/before" "$work/world" --seed 2371 --pairs 60 --cpu \
+    --scene 'track 8.6 pair' --scene 'flight 295' --scene 'flight 45' \
+    --scene 'map 540' 2>target/world.log
+python3 benchmarks/frame/compare.py benchmarks/frame/world.csv.gz
+```
+
+M3 Max, 36 GiB, macOS 27.2.1 (26B131), nominal thermal state, low power
+off. All 480 processes used 3456 × 2234 with 4× MSAA. Each build had
+21,600 measured frames per scene. Every patch count sequence, final KFR
+and PNG agreed. Times are pooled serial elapsed p95 in ms, paired median
+changes with 95% intervals, and counts over 33.33 ms.
+
+| Scene | p95 before → after | Paired p95 change | Paired p99 change | Hitches |
+|---|---:|---:|---:|---:|
+| Fixed two-rover view | 6.929 → 5.277 | −23.24% [−23.42, −22.84] | −23.66% [−27.74, −22.85] | 6 → 0 |
+| Flight, 295 s | 9.075 → 8.916 | −2.15% [−2.49, −1.01] | −1.64% [−2.55, −0.89] | 2 → 7 |
+| Flight, 45 s | 8.577 → 8.405 | −4.28% [−5.09, −3.71] | −3.92% [−5.16, −2.92] | 2 → 3 |
+| Map, 540 s | 3.287 → 3.357 | −0.86% [−1.38, +0.31] | +1.48% [+0.40, +2.26] | 0 → 0 |
+
+The fixed view meets the 10% p95 target. Its callback p95 fell from
+1.668 to 0.021 ms. Under motion every paired p99 interval is within
+the 5% regression limit. Rare stalls remain. In the 295 s flight, the
+slowest new frame took 130.013 ms. Of its 124.888 ms callback, the
+render thread spent 5.694 ms on CPU. These measurements cannot identify
+the cause of the remaining delay.
+
+### Physical panel under motion
+
+On the same Mac with the built-in 120 Hz display awake, the two runs
+below used the terrain and sky change on the mission at `c9c15cc`
+with the same native host and shader as the paired test. Use the same
+`world` revision from above to reproduce these builds.
+
+```sh
+panel=$(mktemp -d)
+git archive c9c15cc | tar -x -C "$panel"
+git archive "$world" native/host.m native/pipeline.metal | tar -x -C "$panel"
+git diff -U2 "$world^" "$world" -- src | (cd "$panel" && git apply)
+(cd "$panel" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
+KLONE_PROFILE_CPU=1 KLONE_PROFILE=360 KLONE_PRESENT=1 "$panel/target/release/klone" \
+    --capture target/paced.png flight 295 >target/paced.csv
+KLONE_PROFILE_CPU=1 KLONE_PROFILE=600 KLONE_PRESENT=uncapped "$panel/target/release/klone" \
+    --capture target/live.png flight 295 --node 304.125 12 -7 5 >target/live.csv
+```
+
+| Mode | Displayed | Display rate | GPU p95 | Ready p99 | Interval p99 | Longest interval |
+|---|---:|---:|---:|---:|---:|---:|
+| [Paced flight](panel-motion-paced.csv.gz) | 360/360 | 60.00 fps | 6.495 ms | 12.387 ms | 16.670 ms | 25.003 ms |
+| [Live planned burn](panel-motion-live.csv.gz) | 581/600 | 112.26 fps | 6.388 ms | 22.853 ms | 16.668 ms | 25.000 ms |
+
+The paced run had 35.825 ms median acquisition-to-presentation latency.
+With the live clock, GPU completion was 115.80 fps. The worker advanced
+343 ticks in 5.640 ms of step time, covering 5.717 s of mission time in
+5.721 s wall time including warmup. Neither run had a presentation gap
+over 33.33 ms. The live run still exceeds 16.67 ms readiness at p99.
+These short runs do not qualify the fleet workload.

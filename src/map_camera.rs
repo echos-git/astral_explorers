@@ -341,10 +341,11 @@ impl Projection {
         if g.i.dt > 0. {
             g.f.terrain.stream_map();
         }
-        g.f.terrain
-            .draw(flight.terrain(), Body::Vale, self.eye - frame.vale, &view);
-        g.f.terrain
-            .draw(flight.terrain(), Body::Lune, self.eye - frame.lune, &view);
+        g.f.terrain.draw_system(
+            flight.terrain(),
+            [self.eye - frame.vale, self.eye - frame.lune],
+            &view,
+        );
         let s = &mut g.f.scene;
         for (i, c, r) in [(8, frame.vale, VALE_RADIUS), (12, frame.lune, LUNE_RADIUS)] {
             let v = self.view_point(c);

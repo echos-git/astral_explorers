@@ -146,6 +146,10 @@ pub struct Landscape {
     terrain: Terrain,
     frame: u64,
     map: MapStream,
+    // Keep exactly one set of output buffers. begin() takes them out of
+    // the public draw list so the bay cannot submit a stale landscape.
+    previous: Option<(Vec<Vertex>, Instances)>,
+    complete: Option<([Vec3; 2], View)>,
 }
 
 // Both bodies share the allowance for newly sampled grids.
@@ -157,6 +161,7 @@ struct MapStream {
     next: Vec<Tile>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
 pub struct View {
     pub axes: [Vec3; 3], // inertial right, up and forward
     pub size: [f64; 2],
@@ -187,9 +192,46 @@ impl Landscape {
     }
 
     pub fn begin(&mut self) {
+        if self.previous.is_none() {
+            self.previous = Some((
+                std::mem::take(&mut self.vertices),
+                std::mem::take(&mut self.trees),
+            ));
+        }
+        self.map.remaining = None;
+    }
+
+    /// Geometry depends on both camera-relative body origins, the view
+    /// and the physical terrain snapshot. A frame can repeat while paused
+    /// or when several draws consume one physics publication.
+    pub fn draw_system(&mut self, terrain: &Terrain, eyes: [Vec3; 2], view: &View) {
+        let key = (eyes, *view);
+        if self.complete == Some(key)
+            && self.terrain.same_snapshot(terrain)
+            && let Some(previous) = self.previous.take()
+        {
+            (self.vertices, self.trees) = previous;
+            return;
+        }
+        self.draw(terrain, Body::Vale, eyes[0], view);
+        self.draw(terrain, Body::Lune, eyes[1], view);
+        // A map that ran out of grid work still needs its next refinement.
+        if self.map.remaining != Some(0) {
+            self.complete = Some(key);
+        }
+    }
+
+    fn rebuild(&mut self) {
+        let Some(previous) = self.previous.take() else {
+            return;
+        };
+        (self.vertices, self.trees) = previous;
+        self.complete = None;
         self.vertices.clear();
         self.trees.models.clear();
         self.trees.sprites.clear();
+        // Count different views. A long pause cannot age the current
+        // patches out of the cache and force a cold start on resume.
         self.frame += 1;
         for cache in &mut self.cache {
             // Keep a small working set through camera motion and LOD changes.
@@ -198,7 +240,6 @@ impl Landscape {
                 cache.retain(|_, p| p.used + keep >= self.frame);
             }
         }
-        self.map.remaining = None;
     }
 
     fn sync(&mut self, terrain: &Terrain) {
@@ -224,7 +265,8 @@ impl Landscape {
         self.terrain = terrain.clone();
     }
 
-    pub fn draw(&mut self, terrain: &Terrain, body: Body, from_center: Vec3, view: &View) {
+    fn draw(&mut self, terrain: &Terrain, body: Body, from_center: Vec3, view: &View) {
+        self.rebuild();
         self.sync(terrain);
         let r = body.radius();
         let range = from_center.len();
@@ -471,32 +513,62 @@ impl Observer<'_> {
             }
         }
         let view = |v: Vec3| self.axes.map(|axis| v.dot(axis) as f32);
+        let vertex = |p: Point| Vertex {
+            view: view(p.pos - self.eye),
+            normal: view(p.normal),
+            material: p.material as f32,
+            biome: (p.biome * 32767.) as i16,
+            cover: (p.cover * 65535.) as u16,
+        };
+        let per_vertex = |i: usize| {
+            let (x, y) = (i % ROW, i / ROW);
+            let cube = tile.cube(x as f64 / N as f64, y as f64 / N as f64);
+            morph(self.lod(cube))
+        };
         out.reserve(COUNT);
-        for (i, &point) in patch.points.iter().enumerate() {
-            let mut p = point;
-            if let Some(parent) = parent {
-                let (x, y) = (i % ROW, i / ROW);
-                let per_vertex = || {
-                    let cube = tile.cube(x as f64 / N as f64, y as f64 / N as f64);
-                    morph(self.lod(cube))
-                };
-                let t = uniform.unwrap_or_else(per_vertex);
-                #[cfg(test)]
-                if uniform.is_some() {
-                    assert_eq!(t, per_vertex().clamp(0., 1.));
+        if let Some(parent) = parent.filter(|_| uniform != Some(0.)) {
+            if uniform == Some(1.) {
+                // All odd rows and columns have snapped onto the coarse
+                // grid. Project 25 distinct points, preserving the 81 slots
+                // addressed by the shared patch index buffer.
+                for y in 0..=N / 2 {
+                    let start = offset + y * ROW;
+                    let coarse: [_; N / 2 + 1] =
+                        std::array::from_fn(|x| vertex(parent.points[start + x]));
+                    let row: [_; ROW] = std::array::from_fn(|x| coarse[x / 2]);
+                    out.extend_from_slice(&row);
+                    if y < N / 2 {
+                        out.extend_from_slice(&row);
+                    }
                 }
-                // Odd edge vertices snap onto the same coarse endpoint.
-                if t > 0. {
-                    p = point.blend(parent.points[offset + (y / 2) * ROW + x / 2], t);
-                }
+            } else {
+                out.extend(patch.points.iter().enumerate().map(|(i, &point)| {
+                    let t = per_vertex(i);
+                    if t > 0. {
+                        let idx = offset + (i / ROW / 2) * ROW + i % ROW / 2;
+                        vertex(point.blend(parent.points[idx], t))
+                    } else {
+                        vertex(point)
+                    }
+                }));
             }
-            out.push(Vertex {
-                view: view(p.pos - self.eye),
-                normal: view(p.normal),
-                material: p.material as f32,
-                biome: (p.biome * 32767.) as i16,
-                cover: (p.cover * 65535.) as u16,
-            });
+        } else {
+            out.extend(patch.points.iter().copied().map(vertex));
+        }
+        #[cfg(test)]
+        if let Some(t) = uniform {
+            let parent = parent.unwrap();
+            for (i, emitted) in out[out.len() - COUNT..].iter().enumerate() {
+                assert_eq!(t, per_vertex(i).clamp(0., 1.));
+                let point = patch.points[i];
+                let idx = offset + (i / ROW / 2) * ROW + i % ROW / 2;
+                let expected = if t > 0. {
+                    point.blend(parent.points[idx], t)
+                } else {
+                    point
+                };
+                assert_eq!(*emitted, vertex(expected));
+            }
         }
     }
 }
@@ -588,6 +660,96 @@ mod tests {
             }
         }
         assert!(live.terrain.vertices == capture.terrain.vertices);
+        // A stream that consumed its final grid allowance exactly can
+        // confirm completion on the next frame. Only then can it reuse.
+        live.vertices.clear();
+        game.render(&test_input(), &mut live);
+        let frame = live.terrain.frame;
+        live.vertices.clear();
+        game.render(&test_input(), &mut live);
+        assert_eq!(live.terrain.frame, frame);
+        assert!(live.terrain.vertices == capture.terrain.vertices);
+    }
+
+    #[test]
+    fn t08_same_snapshot_reuses_both_bodies_until_any_input_changes() {
+        let mut mesh = Landscape::default();
+        let mut reference = Landscape::default();
+        let base = Terrain::default();
+        let mut view = view();
+        view.axes = [Vec3::X, Vec3::Y, Vec3::Z * -1.];
+        let mut eyes = [
+            Vec3::new(19., Body::Vale.radius() + 10., -80.),
+            Vec3::Z * 12e6,
+        ];
+        mesh.begin();
+        mesh.draw_system(&base, eyes, &view);
+        let storage = (
+            mesh.vertices.as_ptr(),
+            mesh.trees.models.as_ptr(),
+            mesh.trees.sprites.as_ptr(),
+        );
+        let frame = mesh.frame;
+        let grids = mesh.cache[0].len();
+        assert!(grids > 1200 && !mesh.trees.sprites.is_empty());
+        for i in 0..120 {
+            mesh.begin();
+            assert!(
+                mesh.vertices.is_empty()
+                    && mesh.trees.models.is_empty()
+                    && mesh.trees.sprites.is_empty()
+            );
+            if i == 50 {
+                continue;
+            } // an intervening frame in the assembly bay
+            mesh.draw_system(&base, eyes, &view);
+            assert_eq!(mesh.frame, frame);
+            assert_eq!(mesh.cache[0].len(), grids);
+            assert_eq!(
+                (
+                    mesh.vertices.as_ptr(),
+                    mesh.trees.models.as_ptr(),
+                    mesh.trees.sprites.as_ptr()
+                ),
+                storage
+            );
+        }
+        let mut check = |terrain: &Terrain, eyes: [Vec3; 2], view: &View| {
+            let before = mesh.frame;
+            mesh.begin();
+            mesh.draw_system(terrain, eyes, view);
+            assert_eq!(mesh.frame, before + 1);
+            reference.begin();
+            reference.draw(terrain, Body::Vale, eyes[0], view);
+            reference.draw(terrain, Body::Lune, eyes[1], view);
+            assert!(mesh.vertices == reference.vertices);
+            assert_eq!(mesh.trees.models, reference.trees.models);
+            assert_eq!(mesh.trees.sprites, reference.trees.sprites);
+        };
+        eyes[0].x += 0.01;
+        check(&base, eyes, &view);
+        eyes[1].x += 1.;
+        check(&base, eyes, &view);
+        view.time = 1. / 60.;
+        check(&base, eyes, &view);
+        view.focal += 3.;
+        check(&base, eyes, &view);
+        view.angle *= 1.6;
+        check(&base, eyes, &view);
+        view.size[1] += 1.;
+        check(&base, eyes, &view);
+        view.axes = view.axes.map(|axis| axis.rotated(Vec3::Y, 0.2));
+        check(&base, eyes, &view);
+        for depth in [0.3, 0.5] {
+            let mut changed = base.clone();
+            changed
+                .excavate(Body::Vale, eyes[0].normalized(), 16., depth)
+                .unwrap();
+            check(&changed, eyes, &view);
+        }
+        check(&base, eyes, &view);
+        view.map = true;
+        check(&base, eyes, &view);
     }
 
     #[test]

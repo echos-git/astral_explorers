@@ -146,6 +146,55 @@ static void faults(Renderer *r,Fixture *frame,MTLRenderPassDescriptor *pass){
     r->_device=bad->device;
 }
 
+static NSData *readColor(MTLRenderPassDescriptor *pass){
+    id<MTLTexture> out=pass.colorAttachments[0].resolveTexture?:pass.colorAttachments[0].texture;
+    NSMutableData *bytes=[NSMutableData dataWithLength:out.width*out.height*4];
+    [out getBytes:bytes.mutableBytes bytesPerRow:4*out.width
+       fromRegion:MTLRegionMake2D(0,0,out.width,out.height) mipmapLevel:0];
+    return bytes;
+}
+
+static void skyChanges(Renderer *r,Packet *p,MTLRenderPassDescriptor *a){
+    id<MTLTexture> target=a.colorAttachments[0].texture;
+    NSData *day=readColor(a);
+    // A nil command buffer cannot encode a compute pass. This succeeds
+    // only when the previously submitted field is already usable.
+    for(size_t i=0;i<sizeof(p->scene)/sizeof(float);i++){
+        float old=p->scene[i];
+        p->scene[i]=old==0?1:0;
+        BOOL hit=[r encodeSky:nil target:target packet:p];
+        require(hit==(i==7),"sky uniform dependency");
+        p->scene[i]=old;
+    }
+    p->scene[40]=-1;
+    id<MTLCommandBuffer> abandoned=[r->_queue commandBuffer];
+    require([r encodeSky:abandoned target:target packet:p],"encode without submitting");
+    require(![r encodeSky:nil target:target packet:p],"reject unsubmitted sky");
+
+    MTLRenderPassDescriptor *b=passFor(r,target.width,96);
+    id<MTLSharedEvent> start=[r->_device newSharedEvent];
+    id<MTLCommandBuffer> gate=[r->_queue commandBuffer];
+    [gate encodeWaitForEvent:start value:1];
+    [gate commit];
+    id<MTLCommandBuffer> first=nil,second=nil;
+    require([r render:a drawable:nil queued:&first],"night sky");
+    p->scene[7]+=1;
+    require([r render:b drawable:nil queued:&second],"reuse queued sky");
+    require(r->_skyWriter==first,"single sky producer for two submissions");
+    start.signaledValue=1;
+    [second waitUntilCompleted];
+    require(first.status==MTLCommandBufferStatusCompleted && second.status==MTLCommandBufferStatusCompleted,
+            "queued sky completion");
+    NSData *night=readColor(a);
+    require(![day isEqual:night] && [night isEqual:readColor(b)],"lighting change and queued readback");
+    require([r render:b drawable:nil queued:NULL],"reuse after completion");
+    require(!r->_skyWriter && [night isEqual:readColor(b)],"completed sky readback");
+    r->_forceSky=YES;
+    require(![r encodeSky:nil target:target packet:p],"full replay pass");
+    require([r render:b drawable:nil queued:NULL],"forced recompute");
+    require([night isEqual:readColor(b)],"cached and fresh sky agree");
+}
+
 static void exercise(id<MTLDevice> dev,NSString *code,NSUInteger samples){
     Fixture frame;
     Renderer *r=[Renderer new];
@@ -188,7 +237,8 @@ static void exercise(id<MTLDevice> dev,NSString *code,NSUInteger samples){
         require(r->_skyView.width==112 && r->_surfaceLight.width==112 && r->_skyCloud.width==112,"new sky set");
         check(c,five);
     }
-    fprintf(stderr,"%lux MSAA: 5 then 1 in flight, 6 allocation failures, 6 ring reuses passed\n",samples);
+    skyChanges(r,&frame.data,c);
+    fprintf(stderr,"%lux MSAA: 5 then 1 in flight, 6 allocation failures, 6 ring reuses and sky checks passed\n",samples);
 }
 
 int main(int argc,char **argv){

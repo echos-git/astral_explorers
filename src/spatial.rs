@@ -651,8 +651,8 @@ pub fn pilot(
         time: f.time,
     };
     let eye = f.pos + inertial(cam.eye);
-    g.f.terrain.draw(f.terrain(), Body::Vale, eye, &view);
-    g.f.terrain.draw(f.terrain(), Body::Lune, eye - lune, &view);
+    g.f.terrain
+        .draw_system(f.terrain(), [eye, eye - lune], &view);
     put(s, 84, ground_origin(eye, lune, f.time));
     s[9] = f.body.radius() as f32;
     // Above the limb the eye can be many radii from the craft's vertical.

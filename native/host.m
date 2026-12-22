@@ -312,6 +312,9 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     id<MTLTexture> _trees, _ground;
     id<MTLComputePipelineState> _sky;
     id<MTLTexture> _air, _noise, _weather, _skyView, _surfaceLight, _skyCloud;
+    id<MTLCommandBuffer> _skyWriter;
+    float _skyScene[92];
+    BOOL _hasSky, _forceSky;
     id<MTLDepthStencilState> _depth, _background, _overlay;
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
@@ -451,6 +454,25 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         id<MTLTexture> cloud=skyTexture(_device,MTLPixelFormatR8Unorm,w,h);
         if(!view||!light||!cloud)return NO;
         _skyView=view;_surfaceLight=light;_skyCloud=cloud;
+        _hasSky=NO;
+    }
+    // The plume clock at [7] continues while paused. Neither skyView nor
+    // its cloud march reads it. Compare every other word, including the
+    // map lens, spin, illumination and cloud quality, without tolerances.
+    if(!_forceSky && _hasSky && !memcmp(_skyScene,p->scene,7*sizeof(float)) &&
+       !memcmp(_skyScene+8,p->scene+8,sizeof(p->scene)-8*sizeof(float))){
+        if(!_skyWriter)return YES;
+        switch(_skyWriter.status){
+            case MTLCommandBufferStatusCompleted:
+                _skyWriter=nil;
+                return YES;
+            case MTLCommandBufferStatusCommitted:
+            case MTLCommandBufferStatusScheduled:
+                // Tracked textures on the same queue have a read-after-write
+                // dependency. Do not stall the CPU for an in-flight producer.
+                return YES;
+            default:break; // Failed or never committed. Write the field again.
+        }
     }
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
     if(!enc)return NO;
@@ -464,6 +486,9 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc setTexture:_skyCloud atIndex:5];
     [enc dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     [enc endEncoding];
+    _hasSky=!_forceSky;
+    if(_hasSky)memcpy(_skyScene,p->scene,sizeof(p->scene));
+    _skyWriter=_hasSky?cmd:nil;
     return YES;
 }
 // A caller submitting several offscreen frames can collect their completion
@@ -551,6 +576,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(outside&&![self encodeSky:cmd target:pass.colorAttachments[0].texture packet:&p]){
         dispatch_semaphore_signal(available);return NO;
     }
+    if(!outside && _skyWriter){_skyWriter=nil;_hasSky=NO;}
     id<MTLRenderCommandEncoder> enc=[cmd renderCommandEncoderWithDescriptor:pass];
     if(!enc){dispatch_semaphore_signal(available);return NO;}
     [enc setFragmentBytes:p.scene length:sizeof(p.scene) atIndex:0];
@@ -850,6 +876,8 @@ bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint3
         NSUInteger samples=[device supportsTextureSampleCount:4]?4:1;
         Renderer *renderer=[Renderer new];
         if(![renderer setup:device shader:[NSString stringWithUTF8String:shader] cb:callback host:ctx samples:samples])return false;
+        // Fixed-frame comparisons measure a full render on every iteration.
+        renderer->_forceSky=mode==ReplayOutput;
         NSString *name=[NSString stringWithUTF8String:title];
         FrameProfile *profile=nil;
         if(mode!=WindowOutput){
