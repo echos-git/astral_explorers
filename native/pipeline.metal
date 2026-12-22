@@ -66,8 +66,8 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     }
     if(flame) {
         float flicker=1.f+.052f*sin(75.f*s[7])+.038f*sin(125.f*s[7]);
-        // s[68] gates the exhaust draw. s[83] throttles only liquid motors,
-        // leaving solid charges (bit 29) lit at zero throttle. Collapse
+        // Only the pilot's liquid motors use the live throttle in s[83].
+        // Solids and released engines carry their own power (bit 29). Collapse
         // inactive triangles completely to avoid glowing disks at the exits.
         float throttle=(v.part & 0x20000000u)!=0u ? 1.f : s[83];
         p=throttle>0.f ? p+n*(flicker*sqrt(throttle)-1.f) : float3(0.f);

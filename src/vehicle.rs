@@ -610,12 +610,12 @@ impl Builder<'_> {
     }
 }
 
-/// The motor's available fraction at full throttle, including any damage,
-/// limiter or starvation. Liquid throttle is applied separately in Metal.
+/// Fraction of rated thrust. Only the controlled craft's liquid engines
+/// use the live throttle uniform. Fixed plumes already include their setting.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub struct Plume {
     pub power: f32,
-    pub solid: bool,
+    pub fixed: bool,
 }
 
 pub fn build(out: &mut Mesh, instances: &[Instance], deployed: bool, damage: &[u8]) {
@@ -626,9 +626,18 @@ pub fn build(out: &mut Mesh, instances: &[Instance], deployed: bool, damage: &[u
 
 /// Detached hardware shares the main vertex buffer and its index space.
 /// Its control surfaces stay neutral, independent of the pilot's commands.
-pub fn append_debris(out: &mut Mesh, instances: &[Instance], deployed: bool, damage: &[u8]) {
+pub fn append_debris(
+    out: &mut Mesh,
+    instances: &[Instance],
+    deployed: bool,
+    damage: &[u8],
+    exhaust: &[Plume],
+) {
     debug_assert!(!out.vertices.is_empty());
-    generate(out, instances, deployed, None, damage)
+    generate(out, instances, deployed, None, damage);
+    if !exhaust.is_empty() {
+        generate(out, instances, false, Some(exhaust), &[]);
+    }
 }
 
 pub fn exhaust(out: &mut Mesh, instances: &[Instance], outputs: &[Plume]) {
@@ -683,7 +692,7 @@ fn generate(
             origin: [0.; 3],
             part: instance.index as u32
                 | (u32::from(plume) << 31)
-                | (u32::from(nozzle.solid) << 29)
+                | (u32::from(nozzle.fixed) << 29)
                 | (u32::from(instance.floating) << 28),
             sides: 48,
         };
@@ -758,7 +767,7 @@ mod tests {
     use klone::craft::stock::{Booster, Engine, Main, Radial};
     const FULL: Plume = Plume {
         power: 1.,
-        solid: false,
+        fixed: false,
     };
 
     #[test]
@@ -847,7 +856,7 @@ mod tests {
                 Plume::default(),
                 Plume {
                     power: 0.25,
-                    solid: true,
+                    fixed: true,
                 },
             ],
         );

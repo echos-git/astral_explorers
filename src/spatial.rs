@@ -27,16 +27,28 @@ pub struct DebrisDraw {
 struct DebrisMesh {
     instances: Vec<Instance>,
     damage: Vec<u8>,
+    exhaust: Vec<Plume>,
     deployed: bool,
     first: u32,
     count: u32,
 }
 
 impl DebrisMesh {
+    fn plumes(d: &Debris) -> impl Iterator<Item = Plume> + '_ {
+        d.instances().iter().enumerate().map(|(slot, v)| {
+            let power = if v.firing {
+                (d.engine_output(slot) / v.part.spec().thrust) as f32
+            } else {
+                0.
+            };
+            Plume { power, fixed: true }
+        })
+    }
     fn matches(&self, d: &Debris) -> bool {
         self.deployed == (d.gear() == Gear::Deployed)
             && self.instances == d.instances()
             && self.damage == d.impact_damage()
+            && (self.exhaust.is_empty() || self.exhaust.iter().copied().eq(Self::plumes(d)))
     }
 }
 
@@ -118,12 +130,17 @@ impl Model {
             cached.damage.clear();
             cached.damage.extend_from_slice(d.impact_damage());
             cached.deployed = d.gear() == Gear::Deployed;
+            cached.exhaust.clear();
+            if d.instances().iter().any(|v| v.firing) {
+                cached.exhaust.extend(DebrisMesh::plumes(d));
+            }
             cached.first = self.mesh.indices.len() as u32;
             vehicle::append_debris(
                 &mut self.mesh,
                 d.instances(),
                 cached.deployed,
                 d.impact_damage(),
+                &cached.exhaust,
             );
             cached.count = self.mesh.indices.len() as u32 - cached.first;
         }
@@ -139,7 +156,7 @@ impl Model {
                 let available = stage.engine_output(slot, 1.);
                 if available > 0. {
                     plume.power = (available / v.part.spec().thrust) as f32;
-                    plume.solid = stage.engine_output(slot, 0.) > 0.;
+                    plume.fixed = stage.engine_output(slot, 0.) > 0.;
                     firing |= stage.engine_output(slot, f.throttle) > 0.;
                 }
             }
@@ -486,7 +503,8 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
     let radial = cam.eye + Vec3::Y * (f.body.radius() + altitude);
     for (cached, d) in g.f.model.debris.iter().zip(f.debris()) {
         let delta = local(d.pos - f.pos) - cam.eye;
-        let bound = d.radius();
+        // The longest exhaust extends 8 exit radii past the bell, plus flicker.
+        let bound = d.radius() + if cached.exhaust.is_empty() { 0. } else { 7. };
         if !cam.visible(delta, bound, g.w, g.h) {
             continue;
         }
@@ -559,6 +577,7 @@ mod tests {
     fn released_stage_moves_without_rebuilding_the_hulls() {
         let mut f = Flight::try_new(&Craft::default()).unwrap();
         f.launch();
+        f.set_throttle(0.4);
         f.pos = Vec3::Y * 690_000.;
         f.vel = Vec3::X * 2260.;
         let input = crate::platform::test_input();
@@ -583,7 +602,12 @@ mod tests {
             frame.model.mesh.indices.len()
         );
         assert_eq!(piece.pose, frame.scene[56..68]);
+        let plumes = &frame.model.debris[0].exhaust;
+        assert_eq!(plumes[3].power, 0.4);
+        assert_eq!(plumes[4].power, 1.);
+        assert!(plumes.iter().all(|p| p.fixed));
         let revision = frame.model.revision;
+        f.set_throttle(0.);
         f.step(0.5);
         draw(&f, &mut frame);
         assert_ne!(frame.model.draws[0].pose[..3], frame.scene[56..59]);
@@ -609,8 +633,8 @@ mod tests {
         f.launch();
         assert!(model.flight(report.instances(), true, &f));
         assert_eq!(model.outputs[1].power, 0.4);
-        assert!(!model.outputs[1].solid);
-        assert!(model.outputs[2].solid);
+        assert!(!model.outputs[1].fixed);
+        assert!(model.outputs[2].fixed);
         let revision = model.revision;
         f.set_throttle(0.);
         assert!(model.flight(report.instances(), true, &f));
