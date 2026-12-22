@@ -145,6 +145,7 @@ pub(super) struct Side {
     radius: f64,
     half: f64,
     nearby: u64,
+    other_columns: u64,
     clear_slope2: f64,
     center: Vec3,
     axis: Vec3,
@@ -187,6 +188,7 @@ impl Side {
                     radius: 0.5 * f64::from(spec.width),
                     half: 0.5 * f64::from(spec.height),
                     nearby: 0,
+                    other_columns: 0,
                     clear_slope2: f64::MAX,
                     center: site.center,
                     axis: site.axis,
@@ -200,7 +202,10 @@ impl Side {
                 }
                 let half = sides[i].half + sides[j].half;
                 let width = sides[i].radius + sides[j].radius;
-                let reach = half + 3.2 * width;
+                sides[i].other_columns |= 1 << j;
+                sides[j].other_columns |= 1 << i;
+                // Either center may move inside the cached bounds.
+                let reach = half + 3.2 * width + 2. * Self::SHIFT;
                 let d = a.center - b.center;
                 if d.dot(d) < reach * reach {
                     sides[i].include(j, d, half, width);
@@ -238,7 +243,14 @@ pub(super) fn shadow(
     let sides = &stack.sides;
     let sites = &stack.sites;
     let target = sides.get(i)?;
-    if target.nearby == 0
+    // The list of nearby columns itself depends on the pose. Changing
+    // only the angular test can miss a previously distant neighbour.
+    let mut mask = if stack.within_bounds {
+        target.nearby
+    } else {
+        target.other_columns
+    };
+    if mask == 0
         || speed <= 1e-8 * along.abs()
         || (stack.within_bounds && speed * speed < target.clear_slope2 * along * along)
     {
@@ -252,7 +264,6 @@ pub(super) fn shadow(
         fraction: 0.,
         centroid: Vec3::ZERO,
     };
-    let mut mask = target.nearby;
     while mask != 0 {
         let j = mask.trailing_zeros() as usize;
         mask &= mask - 1;
@@ -261,6 +272,12 @@ pub(super) fn shadow(
         let other = sides[j];
         let width = target.radius + other.radius;
         if depth <= 0. || depth >= 3. * width {
+            continue;
+        }
+        // Define wake reach in current geometry in both paths. This
+        // also excludes remote parts aligned with nearly axial flow.
+        let reach = target.half + other.half + 3.2 * width;
+        if delta.dot(delta) >= reach * reach {
             continue;
         }
         let height = p.axis.dot(delta) - depth * slope;
@@ -371,6 +388,81 @@ mod tests {
             let a = fast.loads(p, Gear::Stowed, flow, None);
             let b = direct.loads(p, Gear::Stowed, flow, None);
             assert_eq!((a.force, a.torque), (b.force, b.torque));
+        }
+    }
+
+    #[test]
+    fn t07_refresh_matches_a_new_bake_when_a_moving_column_enters_the_wake() {
+        let mut craft = Craft::empty();
+        for i in 0..2 {
+            craft.insert(Part::TestTank, i).unwrap();
+        }
+        let report = craft.check();
+        let thermal = crate::thermal::Thermal::new(
+            &report,
+            &crate::craft::structure::Structure::new(&craft, &report),
+        );
+        let mut parts = report.instances().to_vec();
+        parts[1].column = 1;
+        parts[1].depth = 0.;
+        parts[1].x = 20.;
+        let mut changed = Airframe::fragment(&parts);
+        assert_eq!(changed.stacks[0].sides[0].nearby, 0);
+        for (x, depth) in [(2., 0.), (2.25, 1.), (2., 14.), (20., 0.)] {
+            parts[1].x = x;
+            parts[1].depth = depth;
+            let rebuilt = Airframe::fragment(&parts);
+            changed.reposition(
+                0,
+                1,
+                Part::TestTank,
+                rebuilt.stacks[0].sites[1].center,
+                Vec3::Y,
+                Vec3::X,
+            );
+            changed.refresh_exposure(0);
+            for theta in 0..180 {
+                let (s, c) = (theta as f64 * std::f64::consts::PI / 90.).sin_cos();
+                let flow = Flow {
+                    density: 0.025,
+                    inverse_sound: 1. / 310.,
+                    velocity: Vec3::new(c, s, 0.) * 2200.,
+                    omega: Vec3::Z * 4.,
+                    fins: Vec3::ZERO,
+                };
+                let sample = |frame: &Airframe| {
+                    let p = frame.moments(0, [0.; 2].into_iter());
+                    let mut loads = [Loads::default(); 2];
+                    let mut watts = [0.; 2];
+                    let total = frame.loads(
+                        p,
+                        Gear::Stowed,
+                        flow,
+                        Some(Readings {
+                            entry: Some(crate::airframe::Entry::new(
+                                &thermal,
+                                p,
+                                flow.density,
+                                238.,
+                            )),
+                            sites: &mut loads,
+                            watts: &mut watts,
+                            stalled: &mut 0,
+                        }),
+                    );
+                    (
+                        total.force,
+                        total.torque,
+                        loads.map(|l| (l.force, l.torque)),
+                        watts,
+                    )
+                };
+                assert_eq!(
+                    sample(&changed),
+                    sample(&rebuilt),
+                    "offset {x}, {depth}, angle {theta}"
+                );
+            }
         }
     }
 
