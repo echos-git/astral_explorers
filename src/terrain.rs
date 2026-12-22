@@ -11,7 +11,8 @@ pub struct Surface {
     pub height: f64,
     /// Signed elevation before filling the oceans, or lunar rock brightness.
     pub material: f64,
-    pub moisture: f64,
+    /// Vale's continuous [biome] coordinate, unused on Lune.
+    pub biome: f64,
 }
 
 pub fn height(body: Body, up: Vec3, time: f64) -> f64 {
@@ -117,6 +118,32 @@ fn noise(p: Vec3, scale: f64, seed: u32) -> f64 {
     (layer(z) * (1. - w) + layer(z + 1) * w) * (2. / u32::MAX as f64) - 1.
 }
 
+/// Vale's climate at a unit direction in the rotating frame. The six
+/// colors run from desert through savanna, plains, forest and tundra to
+/// glacier at intervals of 0.2. Coast and elevation are independent.
+pub fn biome(unit: Vec3) -> f64 {
+    climate(unit * Body::Vale.radius())
+}
+
+fn climate(p: Vec3) -> f64 {
+    let latitude = p.z.abs() / Body::Vale.radius();
+    // A dry belt in each subtropical zone, broken up by regional rainfall.
+    let local = noise(p, 24000., 87);
+    let dry = 1. - smooth(0., 0.37, (latitude - 0.39).abs());
+    let rain = noise(p, 74000., 59) + 0.34 * local + 0.14 - 0.26 * dry;
+    let warm = 0.6 * smooth(-0.68, 0.68, rain);
+    // Let the tree line and ice margins wander across the parallels.
+    let cold = latitude + 0.07 * local;
+    warm + (0.8 - warm) * smooth(0.66, 0.83, cold) + 0.2 * smooth(0.89, 0.98, cold)
+}
+
+/// Local tree cover from clearing (0) to dense grove (1). Sample only
+/// at tree candidates so these small patches never alias in distant meshes.
+pub fn grove(unit: Vec3) -> f64 {
+    let p = unit * Body::Vale.radius();
+    smooth(-0.05, 0.52, noise(p, 84., 21) + 0.52 * noise(p, 31., 137))
+}
+
 const HILLS: [(f64, f64, u32); 6] = [
     (15000., 320., 75),
     (5200., 169., 17),
@@ -209,7 +236,7 @@ fn vale(p: Vec3, spacing: f64) -> Surface {
         } else {
             height + 32.
         },
-        moisture: noise(p, 74000., 59) * 0.5 + 0.5,
+        biome: climate(p),
     }
 }
 
@@ -282,7 +309,7 @@ fn lune(p: Vec3, up: Vec3, spacing: f64) -> Surface {
     Surface {
         height: height.clamp(-MAX_HEIGHT, MAX_HEIGHT),
         material,
-        moisture: 0.,
+        biome: 0.,
     }
 }
 
@@ -307,6 +334,45 @@ mod tests {
         }
         let near = (Vec3::Y * Body::Vale.radius() + Vec3::X * 250.).normalized();
         assert_eq!(height(Body::Vale, near, 0.), 0.);
+    }
+
+    #[test]
+    fn vale_has_all_six_land_biomes_and_two_ice_caps() {
+        for sign in [-1., 1.] {
+            assert_eq!(biome(Vec3::Z * sign), 1.);
+            let mut land = [0; 6];
+            for i in 0..4096 {
+                let z = sign * (i as f64 + 0.5) / 4096.;
+                let (x, y) = (i as f64 * 2.39996323).sin_cos();
+                let r = (1. - z * z).sqrt();
+                let up = Vec3::new(x * r, y * r, z);
+                let surface = sample(Body::Vale, up, 0.);
+                let b = biome(up);
+                assert!((0. ..=1.).contains(&b));
+                assert_eq!(b, surface.biome);
+                if surface.material >= 0. {
+                    land[(b * 5.).round() as usize] += 1;
+                }
+            }
+            assert!(land.iter().all(|&n| n > 20), "{land:?}");
+        }
+    }
+
+    #[test]
+    fn launch_plain_has_clearings_and_groves_at_all_mesh_levels() {
+        let ground = Vec3::Y * Body::Vale.radius();
+        let mut clear = 0;
+        let mut trees = 0;
+        for i in -16..=16 {
+            for j in -16..=16 {
+                let up = (ground + Vec3::new(i as f64 * 12., 0., j as f64 * 12.)).normalized();
+                assert!((0.38..0.42).contains(&biome(up)));
+                assert_eq!(sample(Body::Vale, up, 15000.).biome, biome(up));
+                clear += usize::from(grove(up) < 0.1);
+                trees += usize::from(grove(up) > 0.9);
+            }
+        }
+        assert!(clear > 100 && trees > 100, "{clear} clear, {trees} wooded");
     }
 
     #[test]

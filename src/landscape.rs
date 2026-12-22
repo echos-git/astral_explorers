@@ -17,7 +17,7 @@ pub struct Vertex {
     view: [f32; 3],
     normal: [f32; 3],
     material: f32,
-    moisture: f32, // negative on Lune
+    biome: f32, // negative on Lune
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
@@ -49,7 +49,7 @@ struct Point {
     pos: Vec3,
     normal: Vec3,
     material: f64,
-    moisture: f64,
+    biome: f64,
 }
 
 impl Point {
@@ -61,7 +61,7 @@ impl Point {
             pos: self.pos + (parent.pos - self.pos) * t,
             normal: self.normal + (parent.normal - self.normal) * t,
             material: self.material + (parent.material - self.material) * t,
-            moisture: self.moisture + (parent.moisture - self.moisture) * t,
+            biome: self.biome + (parent.biome - self.biome) * t,
         }
     }
 }
@@ -92,7 +92,7 @@ impl Patch {
                 pos,
                 normal: if n.dot(pos) < 0. { n * -1. } else { n },
                 material: s.material,
-                moisture: if body == Body::Lune { -1. } else { s.moisture },
+                biome: if body == Body::Lune { -1. } else { s.biome },
             }
         }));
         Self { used: 0, points }
@@ -306,7 +306,7 @@ impl Observer<'_> {
                 view: view(p.pos - self.eye),
                 normal: view(p.normal),
                 material: p.material as f32,
-                moisture: p.moisture as f32,
+                biome: p.biome as f32,
             });
         }
     }
@@ -340,7 +340,7 @@ mod tests {
         assert!(
             mesh.vertices
                 .iter()
-                .all(|v| v.view[2] > 0. && v.moisture < 0.)
+                .all(|v| v.view[2] > 0. && v.biome < 0.)
         );
         mesh.begin();
         mesh.draw(&Terrain::default(), body, near, &view);

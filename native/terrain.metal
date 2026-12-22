@@ -135,7 +135,7 @@ inline float3 waterLight(float3 pigment,float3 q,float3 p,float3 view,float3 nor
 // Positions and normals arrive in camera space, +Z forward.
 struct GroundVertex {
     packed_float3 view, normal;
-    float material, moisture;
+    float material, biome;
 };
 struct GroundRaster {
     float4 position [[position]];
@@ -153,13 +153,13 @@ vertex GroundRaster terrainVertex(uint vid [[vertex_id]],uint tile [[instance_id
     float2 size=float2(s[0],s[1]);
     float2 center=lens.xy/size*float2(2,-2)+float2(-1,1);
     float4 clip=float4(center*v.z+v.xy*(2*lens.z)/size,.1f,v.z);
-    return {clip,v,src.normal,float2(src.material,src.moisture),clip.xy*float2(.5f,-.5f)+.5f*v.z};
+    return {clip,v,src.normal,float2(src.material,src.biome),clip.xy*float2(.5f,-.5f)+.5f*v.z};
 }
 
 fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [[buffer(0)]],
                                  texture2d<float> sky [[texture(0)]],texture2d<float> clouds [[texture(1)]],
                                  texture3d<float> noise [[texture(2)]]){
-    bool lunar=in.land.y<0.f;
+    bool lunar=in.land.y<-.5f;
     bool map=s[2]>1.5f;
     bool primary=!map && lunar==(s[10]>.5f);
     float3x3 basis=map?chartBasis(s):float3x3(readAxis(s,26),readAxis(s,29),readAxis(s,23));
@@ -171,6 +171,8 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
     float3 vale=map?readAxis(s,8):(s[10]>.5f?readAxis(s,35):-float3(s[20],s[21]+s[8]+s[9],s[22]));
     float lit=dot(normal,sun);
     float value=in.land.x;
+    float biome=in.land.y;
+    float ice=smoothstep(.865f,.957f,biome);
     float3 soil;
     if(lunar){
         soil=float3(.464f,.472f,.498f)*(.45f+value);
@@ -178,16 +180,18 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
         float3 sea=mix(float3(.023f,.103f,.221f),float3(.077f,.389f,.458f),smoothstep(-350.f,0.f,value));
         float glint=pow(saturate(dot(reflect(ray,normal),sun)),96.f);
         sea+=float3(.64f,.64f,.55f)*glint*saturate(3.f*lit);
-        float3 land=mix(float3(.598f,.505f,.31f),float3(.151f,.323f,.181f),smoothstep(.12f,.62f,in.land.y));
-        land=mix(land,float3(.422f,.392f,.346f),smoothstep(450.f,1250.f,value));
+        // Regional rainfall divides the dry belt from grass and forest.
+        // Latitude and elevation control the tree line and snow cover.
+        float3 land=mix(float3(.803f,.622f,.376f),float3(.602f,.567f,.243f),smoothstep(.05f,.16f,biome));
+        land=mix(land,float3(.231f,.419f,.17f),smoothstep(.23f,.38f,biome));
+        land=mix(land,float3(.104f,.282f,.151f),smoothstep(.42f,.56f,biome));
+        land=mix(land,float3(.474f,.447f,.328f),smoothstep(.665f,.778f,biome));
+        land=mix(land,float3(.422f,.392f,.346f),smoothstep(630.f,1320.f,value));
         float coast=max(1.f,fwidth(value));
         float beach=1.f-smoothstep(0.f,31.f,value);
         land=mix(land,float3(.73f,.66f,.47f),beach*saturate(34.f/coast));
         soil=mix(sea,land,saturate(.5f+value/coast));
-        float3 radial=normalize((map?in.view:delta)-vale);
-        float latitude=abs((map?basis:flightBasis(s))*radial).z;
-        float ice=max(smoothstep(.928f,.98f,latitude+.032f*(in.land.y-.5f)),smoothstep(1330.f,1650.f,value));
-        soil=mix(soil,float3(.86f,.9f,.95f),ice);
+        soil=mix(soil,float3(.82f,.905f,.97f),max(ice,smoothstep(1330.f,1650.f,value)));
     }
     float2 spin=lunar?float2(s[54],s[55]):float2(s[52],s[53]);
     float3 offset=bodyAxes(flightBasis(s)*delta,spin);
@@ -211,7 +215,7 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
                                horizon;
             sea=mix(sea,horizon,smoothstep(.56f,2.f,aa));
             float fade=1.f-smoothstep(1200.f,2500.f,height);
-            soil=mix(soil,sea,fade*smoothstep(0.f,1.f,-value));
+            soil=mix(soil,sea,fade*(1.f-ice)*smoothstep(0.f,1.f,-value));
         }
         // Leave the deck and its recessed exhaust trench to the vehicle mesh.
         if(!lunar && length(readAxis(s,71)+eye)<260.f && length(delta-readAxis(s,71))<4.99f)discard_fragment();
