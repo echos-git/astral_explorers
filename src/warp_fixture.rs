@@ -256,3 +256,84 @@ fn t02_formation_with_a_shallow_inclined_crossing() {
         }
     }
 }
+
+/// Warm population timing with a fresh, deterministic clock for each
+/// stride. Use the absolute circular solution to check every end state.
+#[test]
+#[ignore]
+fn warp_sustained() {
+    const N: usize = 1000;
+    println!(
+        "scene step calls seconds sim_s/s median_us p99_us max_us batches hits resets intervals gaps casts limited"
+    );
+    for (scene, source) in [
+        ("shells", fleet(N, false, true)),
+        ("ring", fleet(N, true, true)),
+        ("tight", formation(N, 4.)),
+    ] {
+        for (h, steps) in [
+            (CONTROL_DT, 240),
+            (20. * CONTROL_DT, 240),
+            (64., 32),
+            (1600., 3),
+        ] {
+            let mut f = source.clone();
+            let mut elapsed = Vec::with_capacity(steps);
+            let mut total = EncounterStats::default();
+            for tick in 1..=steps {
+                let end = h * tick as f64;
+                let timer = Instant::now();
+                if h == CONTROL_DT {
+                    f.step_to(end);
+                } else {
+                    f.time_warp_to(end, if h > 64. { 100_000. } else { 1000. });
+                }
+                elapsed.push(timer.elapsed().as_secs_f64() * 1e6);
+                let s = f.encounters;
+                total.batches += s.batches;
+                total.cache_hits += s.cache_hits;
+                total.invalidations += s.invalidations;
+                total.curved_intervals += s.curved_intervals;
+                total.hull_gaps += s.hull_gaps;
+                total.casts += s.casts;
+                assert_eq!(f.collision_count, 0);
+                if s.limited {
+                    total.limited = true;
+                    break;
+                }
+                assert_eq!(f.time, end);
+            }
+            elapsed.sort_by(f64::total_cmp);
+            let n = elapsed.len();
+            println!(
+                "{scene} {h:.4} {n} {:.4} {:.1} {:.2} {:.2} {:.2} {} {} {} {} {} {} {}",
+                f.time,
+                f.time * 1e6 / elapsed.iter().sum::<f64>(),
+                elapsed[n / 2],
+                elapsed[(n * 99).div_ceil(100) - 1],
+                elapsed[n - 1],
+                total.batches,
+                total.cache_hits,
+                total.invalidations,
+                total.curved_intervals,
+                total.hull_gaps,
+                total.casts,
+                total.limited
+            );
+            assert_eq!(f.debris.len(), N);
+            assert!(f.debris.iter().all(|b| b.time == f.time));
+            for id in 0..=N {
+                let a = source.collider(id);
+                let b = f.collider(id);
+                let omega = (VALE_MU / a.pos.len().powi(3)).sqrt();
+                let (s, c) = (omega * f.time).sin_cos();
+                let position = a.pos * c + a.vel * (s / omega);
+                let velocity = a.vel * c - a.pos * (s * omega);
+                assert!((b.pos - position).len() < 1e-3);
+                assert!((b.vel - velocity).len() < 1e-6);
+            }
+            assert!(!total.limited);
+            assert_eq!(total.casts, 0);
+        }
+    }
+}

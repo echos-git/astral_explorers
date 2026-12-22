@@ -184,6 +184,7 @@ struct Shape {
     frames: Vec<Frame>,
     features: Vec<Feature>,
     solids: Vec<Solid>,
+    coast_extent: f64,
     cells: Vec<(usize, Cell)>,
 }
 
@@ -538,12 +539,30 @@ impl Hull {
                 extent = extent.max((frame.center - midpoint).len() + 4.90);
             }
         }
+        // A single rigid part has no joints that can bend. Its convex
+        // pieces give a much tighter rotation-safe sphere than the
+        // corners of the ground site's bounding box. Bell crush only
+        // removes volume. Keep the full envelope for moving linkages
+        // and for assemblies that may deflect during the search.
+        let coast_extent = if frames.len() == 1 && !frames[0].kind.gear() && !solids.is_empty() {
+            solids
+                .iter()
+                .map(|solid| {
+                    let (offset, r) = solid.piece.bounds();
+                    (offset - midpoint).len() + r
+                })
+                .fold(0., f64::max)
+                + crate::encounter::SUPPORT_BAND
+        } else {
+            extent
+        };
         Self {
             damage: vec![0; frames.len()],
             shape: std::sync::Arc::new(Shape {
                 frames,
                 features,
                 solids,
+                coast_extent,
                 cells,
             }),
             midpoint,
@@ -743,6 +762,10 @@ impl Hull {
     /// Conservative extent about a moving mass center, for both gear poses.
     pub fn radius(&self, center: Vec3) -> f64 {
         self.extent + self.growth + (self.midpoint - center).len()
+    }
+
+    pub fn coast_radius(&self, center: Vec3) -> f64 {
+        self.shape.coast_extent + self.growth + (self.midpoint - center).len()
     }
 
     pub fn invalidate_contact(&mut self) {

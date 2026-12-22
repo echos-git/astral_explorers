@@ -4,6 +4,7 @@ Run the release timing probe without a display.
 
 ```sh
 cargo test --locked --release --lib warp_population -- --ignored --nocapture
+cargo test --locked --release --lib warp_sustained -- --ignored --nocapture
 cargo test --locked --lib t02_fleet -- --nocapture
 ```
 
@@ -43,6 +44,18 @@ For conics sharing one primary until the common horizon, the maximum difference 
 
 The tight row reduces spacing to 4 m. All 1,000 adjacent pairs have overlapping spheres. A fixed axis between the centres still separates the convex hulls. Let *g* be the free space between support planes after deducting the contact band and a rounding allowance, *v* the nonnegative closing speed on that axis and *a* the previous acceleration bound. Restrict the interval to the first positive solution of *v t* + *a t²*/2 = *g*, or the existing common horizon if earlier. A spin, an active steering target, moving gear or frame motion precludes this shortcut.
 
-The 1,001-body tight row took 418 µs for the first tick and 637 µs for 64 s at 1,000×, medians of seven independent runs on the same machine. Of 2,280 pairs overlapping the sweep axis, 1,000 needed hull projections and none needed a detailed cast.
+At `8617ab8` the 1,001-body tight row took 418 µs for the first tick and 637 µs for 64 s at 1,000×, medians of seven independent runs on the same machine. Of 2,280 pairs overlapping the sweep axis, 1,000 needed hull projections and none needed a detailed cast.
 
 Run `cargo test --locked --lib warp_reuses_only -- --nocapture` to check reuse. Two steady tanks starting 4 m apart advance 1,600 s. Changing only angular momentum invalidates the gap on the next seek. The 2.9 m case starts rotating one tank at 1 rad/s after 0.1 s. At impact the transverse centre separation must equal half the height times sin(angle) plus half the diameter times (1 + cos(angle)) within 10 µm. The observed impact was at 0.25471916 s, within 1 µm.
+
+## Repeated advances
+
+The `warp_sustained` probe times successive calls on one live world for each stride. Each scene has 1,001 bodies. Check every clock, position and velocity against the analytic circular solution to 1 mm and 1 µm/s at the end of each run. The first two rows per scene represent 240 calls at strides of one and twenty control ticks. Then run 32 consecutive 64 s advances and three 1,600 s advances. The latter measure long seeks, with too few samples to estimate a tail percentile. The timer excludes setup and validation. Simulated seconds per real second refer to the stepping loop only.
+
+At `8617ab8` the first tight 1,600 s request stopped at 256 s after 4,096 intervals. A [baked sphere](../../src/contact.rs) around a single rigid part now encloses the real convex pieces with their contact allowance. Keep the existing envelope for hinges, multipart deformation and ground checks. Tight 60 Hz ticks went from 322 to 225 µs median with 239 cached calls and no detailed casts. All 4,800 s completed using 28 curved intervals. The ordinary budget is unchanged.
+
+| Scene | 1 tick p99 (µs) | 20 ticks p99 (µs) | 64 s median (µs) | 1,600 s median (ms) | Simulated s/s on long seeks |
+|---|---:|---:|---:|---:|---:|
+| Distinct YZ | 320 | 274 | 430 | 11.53 | 138,781 |
+| Shared YZ | 274 | 280 | 421 | 11.50 | 131,516 |
+| Tight YZ | 269 | 275 | 388 | 11.64 | 137,574 |

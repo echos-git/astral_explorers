@@ -97,7 +97,7 @@ impl Key {
         Some(Self {
             body: view.body,
             path,
-            radius: view.hull.radius(view.props.center),
+            radius: view.hull.coast_radius(view.props.center),
         })
     }
 
