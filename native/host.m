@@ -94,12 +94,29 @@ static id<MTLTexture> buildFont(id<MTLDevice> device,float *advances){
     return tex;
 }
 
+static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUInteger w,NSUInteger h){
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format width:w height:h mipmapped:NO];
+    d.storageMode=MTLStorageModePrivate;
+    d.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    return [device newTextureWithDescriptor:d];
+}
+
+static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLibrary> library,NSString *name){
+    id<MTLFunction> fn=[library newFunctionWithName:name];
+    NSError *err=nil;
+    id<MTLComputePipelineState> state=fn?[device newComputePipelineStateWithFunction:fn error:&err]:nil;
+    if(!state)NSLog(@"Metal kernel %@ failed: %@",name,err);
+    return state;
+}
+
 @interface Renderer : NSObject <MTKViewDelegate, NSWindowDelegate, NSApplicationDelegate> {
 @public Input input;
     float _adv[384];
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _pipelines[5];
+    id<MTLComputePipelineState> _sky;
+    id<MTLTexture> _air, _skyView;
     id<MTLDepthStencilState> _depth;
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
@@ -124,6 +141,19 @@ static id<MTLTexture> buildFont(id<MTLDevice> device,float *advances){
     NSError *err=nil;
     id<MTLLibrary> library=[device newLibraryWithSource:code options:nil error:&err];
     if(!library){NSLog(@"Metal shader error: %@",err);return NO;}
+    id<MTLComputePipelineState> bake=computePipeline(device,library,@"bakeAir");
+    _sky=computePipeline(device,library,@"skyView");
+    _air=skyTexture(device,MTLPixelFormatR16Float,256,128);
+    if(!bake||!_sky||!_air)return NO;
+    // Bake once on the same queue as the draws. Metal tracks the dependency.
+    id<MTLCommandBuffer> init=[_queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc=[init computeCommandEncoder];
+    if(!enc)return NO;
+    [enc setComputePipelineState:bake];
+    [enc setTexture:_air atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(_air.width,_air.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    [enc endEncoding];
+    [init commit];
     NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav"];
     for(int j=0;j<5;j++){
         MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
@@ -148,6 +178,25 @@ static id<MTLTexture> buildFont(id<MTLDevice> device,float *advances){
     _depth=[device newDepthStencilStateWithDescriptor:depth];
     _atlas=buildFont(device,_adv);
     return _atlas && _queue && _depth;
+}
+// Only the smooth atmospheric field is filtered. Planet silhouettes, surface
+// detail, stars, the vehicle and the UI still use the full drawable.
+-(BOOL)encodeSky:(id<MTLCommandBuffer>)cmd target:(id<MTLTexture>)target packet:(const Packet*)p {
+    double scale=MIN(.5,1152./MAX(target.width,target.height));
+    NSUInteger w=ceil(target.width*scale),h=ceil(target.height*scale);
+    if(_skyView.width!=w||_skyView.height!=h){
+        _skyView=skyTexture(_device,MTLPixelFormatRGBA16Float,w,h);
+        if(!_skyView)return NO;
+    }
+    id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+    if(!enc)return NO;
+    [enc setComputePipelineState:_sky];
+    [enc setBytes:p->scene length:sizeof(p->scene) atIndex:0];
+    [enc setTexture:_air atIndex:0];
+    [enc setTexture:_skyView atIndex:1];
+    [enc dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    [enc endEncoding];
+    return YES;
 }
 -(BOOL)render:(MTLRenderPassDescriptor*)pass drawable:(id<CAMetalDrawable>)drawable {
     Packet p={0};
@@ -176,10 +225,15 @@ static id<MTLTexture> buildFont(id<MTLDevice> device,float *advances){
     if(!buf||!cmd){dispatch_semaphore_signal(available);return NO;}
     if(bytes)memcpy(buf.contents,p.shapes,bytes);
     if(p.letterCount)memcpy((char*)buf.contents+split,p.letters,p.letterCount*20);
+    BOOL outside=p.scene[2]!=0;
+    if(outside&&![self encodeSky:cmd target:pass.colorAttachments[0].texture packet:&p]){
+        dispatch_semaphore_signal(available);return NO;
+    }
     id<MTLRenderCommandEncoder> enc=[cmd renderCommandEncoderWithDescriptor:pass];
     if(!enc){dispatch_semaphore_signal(available);return NO;}
     [enc setRenderPipelineState:_pipelines[0]];
     [enc setFragmentBytes:p.scene length:sizeof(p.scene) atIndex:0];
+    [enc setFragmentTexture:outside?_skyView:_air atIndex:0];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     if(showModel){
         [enc setRenderPipelineState:_pipelines[3]];

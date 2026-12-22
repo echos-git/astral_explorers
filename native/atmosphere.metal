@@ -1,0 +1,107 @@
+#include <metal_stdlib>
+using namespace metal;
+
+// All optical lengths in km. Match Vale's density profile in flight.rs, relative
+// to sea level. The RGB cross sections approximate a wavelength^-4 spectrum.
+constant float valeRadius = 600.f;
+constant float airHeight = 70.f;
+constant float3 rayleigh = float3(.010f,.022f,.049f);
+
+inline float airDensity(float h){
+    float x=h/airHeight;
+    float taper=saturate(1.f-x*x);
+    return exp(-h/5.5f)*taper*taper;
+}
+
+// Optical length to space. Parameterize the sun above the *local horizon*
+// so filtering never mixes lit rays with rays blocked by the planet. Give
+// the dense lower atmosphere more rows. The profile never changes with view.
+kernel void bakeAir(texture2d<float,access::write> table [[texture(0)]],
+                    uint2 gid [[thread_position_in_grid]]){
+    float2 uv=float2(gid)/float2(table.get_width()-1,table.get_height()-1);
+    float h=airHeight*uv.y*uv.y;
+    float r=valeRadius+h;
+    float along=mix(-sqrt(h*(2.f*valeRadius+h)),r,uv.x);
+    float top=valeRadius+airHeight;
+    float step=(sqrt(along*along+(top-r)*(top+r))-along)/96.f;
+    float mass=0.f;
+    for(int i=0;i<96;++i){
+        float t=(float(i)+.5f)*step;
+        mass+=airDensity(sqrt(r*r+t*(2.f*along+t))-valeRadius);
+    }
+    table.write(float4(mass*step),gid);
+}
+
+inline float3 sunlight(float h,float along,texture2d<float> table,float shadowWidth=0.f){
+    float horizon=-sqrt(h*(2.f*valeRadius+h));
+    // Fraction of this step outside the planet's shadow cylinder. A hard
+    // midpoint test leaves visible stripes at sunset on long grazing rays.
+    float lit=along>=0.f?1.f:saturate(.5f+(horizon*horizon-along*along)/max(.0001f,shadowWidth));
+    if(lit<=0.f)return float3(0);
+    float2 uv=float2(max(0.f,along-horizon)/(valeRadius+h-horizon),sqrt(h/airHeight));
+    float2 size=float2(table.get_width(),table.get_height());
+    constexpr sampler linearClamp(coord::normalized,filter::linear,address::clamp_to_edge);
+    float mass=table.sample(linearClamp,(uv*(size-1.f)+.5f)/size,level(0.f)).r;
+    return lit*exp(-rayleigh*mass);
+}
+
+// Work about the point of closest approach. Even from Lune, the sampled
+// positions stay within one atmosphere radius of Vale's centre.
+struct AirPath {
+    float3 closest;
+    float start, end;
+};
+inline AirPath airPath(float3 eye,float3 ray){
+    float3 closest=cross(ray,cross(eye,ray));
+    float side2=dot(closest,closest);
+    float origin=dot(ray,eye);
+    float top=valeRadius+airHeight;
+    float extent=sqrt(max(0.f,top*top-side2));
+    float ground=valeRadius*valeRadius-side2;
+    float end=origin<0.f&&ground>0.f ? -sqrt(ground) : extent;
+    return {closest,max(origin,-extent),end};
+}
+
+// Return in-scattered radiance per unit solar irradiance and column density.
+// The exact extinction over each constant-density step also weights its
+// contribution. Cluster samples toward the denser end on steep paths.
+inline float4 integrateAir(AirPath path,float3 ray,float3 sun,texture2d<float> table,int steps){
+    float span=path.end-path.start;
+    if(span<=0.f)return float4(0);
+    float3 transmission=1.f, light=0.f;
+    float mass=0.f;
+    float bias=clamp((path.start+path.end)/span,-1.f,1.f);
+    float mu=dot(ray,sun);
+    float t=path.start;
+    for(int i=1;i<=steps;++i){
+        float x=float(i)/float(steps);
+        float next=path.start+span*(x+bias*x*(x-1.f));
+        float3 p=path.closest+(.5f*(t+next))*ray;
+        float h=max(0.f,length(p)-valeRadius);
+        mass+=airDensity(h)*(next-t);
+        float3 remaining=exp(-rayleigh*mass);
+        float along=dot(p,sun);
+        float width=abs(t+next-2.f*along*mu)*(next-t);
+        light+=(transmission-remaining)*sunlight(h,along,table,width);
+        transmission=remaining;
+        t=next;
+    }
+    return float4(light*(3.f/(16.f*M_PI_F))*(1.f+mu*mu),mass);
+}
+
+inline float4 clearAir(float3 eye,float3 ray,float3 sun,texture2d<float> table,float pixel=0.f){
+    AirPath path=airPath(eye,ray);
+    // One sky texel can straddle the horizon. Filter the two optical
+    // columns separately there, leaving the full-resolution disc intact.
+    float delta=dot(path.closest,path.closest)-valeRadius*valeRadius;
+    float width=-3.f*valeRadius*dot(eye,ray)*pixel;
+    if(abs(delta)<width){
+        AirPath ground=path,space=path;
+        ground.end=-sqrt(max(0.f,-delta));
+        float top=valeRadius+airHeight;
+        space.end=sqrt(max(0.f,top*top-dot(path.closest,path.closest)));
+        return mix(integrateAir(ground,ray,sun,table,20),integrateAir(space,ray,sun,table,20),
+                   smoothstep(-width,width,delta));
+    }
+    return integrateAir(path,ray,sun,table,path.end-path.start<1.f?2:20);
+}

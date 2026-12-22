@@ -8,6 +8,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Active · 15, 30, 51** · Replace horizon scenery with body-fixed terrain, scattered lunar craters and distance-based sampling. Check landing and Metal views.
 
+**Active · 51** · Add volumetric clouds to the Rayleigh sky and measure the Metal cost from launch through orbit.
+
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 3. **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -41,7 +43,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Open | Programmable controllers with budgets, leases and faults T06. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Open | Shared-clock multiplayer, docking and impaired-link T10. |
-| 51 | Partial | [Metal scenery](native/scenery.metal). Physical terrain streaming, reference rays and T08 remain. |
+| 51 | Active | [Rayleigh scattering](native/atmosphere.metal) in flight and on the map. Cloud transport, terrain streaming, eclipse checks and T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
@@ -122,3 +124,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **30 · Trail and orbital outlines.** `cargo test --bin klone map_camera::curve` covers an inclined orbit, uninterrupted dash gaps, a parabolic history and culling behind the camera. Metal captures with `--capture target/curve-lunar.png map 1500 21 60 1.9` and `map 1500 0 20 22` show the transfer at system and close range. The full suite passed 109 tests and the signed build landed at 1.50 m/s. Recorded paths without a shared coast epoch use cubic interpolation. Full T08 timing and reference checks remain open.
 
 - **13 · TOML part definitions.** `cargo test --offline --locked` passed 109 tests. The README example built from TOML alone, and rebuilding rejected a duplicate code, unknown fields, non-finite fuel and invalid tank dimensions. All 12 generated stock and test definitions match the previous records. Against 6c7588f, `cargo run --release --example parts_perf` yielded median ten-part scans of 5.13 → 5.12 ns and flight setup of 6.38 → 6.37 µs over six alternating runs. `cargo run --release -- --mission` produced the same 1.50 m/s landing trace. The parser is a build dependency. General weld and resource graphs T03–04 remain open.
+
+- **51 · Rayleigh sky.** After `cargo build --release`, use `target/release/klone --capture target/limb.png flight 300` and repeat with `flight 45`, `flight 370` and `map 540`. Metal captures showed blue daylight, a continuous limb after filtering grazing rays, and a warm twilight edge. The 256 × 128 optical table is baked once. The sky updates at up to half width and height, capped at 1,152 texels on the long side. Full T08, eclipses and multiple scattering remain open.
