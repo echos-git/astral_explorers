@@ -123,7 +123,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _pipelines[5];
     id<MTLComputePipelineState> _sky;
-    id<MTLTexture> _air, _skyView;
+    id<MTLTexture> _air, _noise, _skyView, _cloudTransmission;
     id<MTLDepthStencilState> _depth;
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
@@ -149,9 +149,18 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     id<MTLLibrary> library=[device newLibraryWithSource:code options:nil error:&err];
     if(!library){NSLog(@"Metal shader error: %@",err);return NO;}
     id<MTLComputePipelineState> bake=computePipeline(device,library,@"bakeAir");
+    id<MTLComputePipelineState> clouds=computePipeline(device,library,@"bakeClouds");
     _sky=computePipeline(device,library,@"skyView");
     _air=skyTexture(device,MTLPixelFormatR16Float,256,128);
-    if(!bake||!_sky||!_air)return NO;
+    MTLTextureDescriptor *volume=[MTLTextureDescriptor new];
+    volume.textureType=MTLTextureType3D;
+    volume.pixelFormat=MTLPixelFormatRG8Unorm;
+    volume.width=volume.height=volume.depth=96;
+    volume.mipmapLevelCount=7;
+    volume.storageMode=MTLStorageModePrivate;
+    volume.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    _noise=[device newTextureWithDescriptor:volume];
+    if(!bake||!clouds||!_sky||!_air||!_noise)return NO;
     // Bake once on the same queue as the draws. Metal tracks the dependency.
     id<MTLCommandBuffer> init=[_queue commandBuffer];
     id<MTLComputeCommandEncoder> enc=[init computeCommandEncoder];
@@ -159,7 +168,14 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc setComputePipelineState:bake];
     [enc setTexture:_air atIndex:0];
     [enc dispatchThreads:MTLSizeMake(_air.width,_air.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    [enc setComputePipelineState:clouds];
+    [enc setTexture:_noise atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(_noise.width,_noise.height,_noise.depth) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
     [enc endEncoding];
+    id<MTLBlitCommandEncoder> mips=[init blitCommandEncoder];
+    if(!mips)return NO;
+    [mips generateMipmapsForTexture:_noise];
+    [mips endEncoding];
     [init commit];
     NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav"];
     for(int j=0;j<5;j++){
@@ -193,7 +209,8 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     NSUInteger w=ceil(target.width*scale),h=ceil(target.height*scale);
     if(_skyView.width!=w||_skyView.height!=h){
         _skyView=skyTexture(_device,MTLPixelFormatRGBA16Float,w,h);
-        if(!_skyView)return NO;
+        _cloudTransmission=skyTexture(_device,MTLPixelFormatR8Unorm,w,h);
+        if(!_skyView||!_cloudTransmission)return NO;
     }
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
     if(!enc)return NO;
@@ -201,6 +218,8 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc setBytes:p->scene length:sizeof(p->scene) atIndex:0];
     [enc setTexture:_air atIndex:0];
     [enc setTexture:_skyView atIndex:1];
+    [enc setTexture:_noise atIndex:2];
+    [enc setTexture:_cloudTransmission atIndex:3];
     [enc dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     [enc endEncoding];
     return YES;
@@ -241,6 +260,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc setRenderPipelineState:_pipelines[0]];
     [enc setFragmentBytes:p.scene length:sizeof(p.scene) atIndex:0];
     [enc setFragmentTexture:outside?_skyView:_air atIndex:0];
+    [enc setFragmentTexture:outside?_cloudTransmission:_air atIndex:1];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     if(showModel){
         [enc setRenderPipelineState:_pipelines[3]];

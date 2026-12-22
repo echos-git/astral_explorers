@@ -9,9 +9,14 @@ vertex Raster bgVertex(uint vid [[vertex_id]]) {
     return {float4(uv*float2(2,-2)+float2(-1,1),0,1),uv,float4(1)};
 }
 fragment float4 bgFragment(Raster in [[stage_in]],constant float* s [[buffer(0)]],
-                           texture2d<float> sky [[texture(0)]]) {
+                           texture2d<float> sky [[texture(0)]],texture2d<float> clouds [[texture(1)]]) {
     constexpr sampler ss(coord::normalized,filter::linear,address::clamp_to_edge);
-    float4 air=s[2]>.5f?sky.sample(ss,in.uv):float4(0);
+    SkyLight air={float3(0),float3(1)};
+    if(s[2]>.5f){
+        float4 field=sky.sample(ss,in.uv);
+        air.radiance=field.rgb;
+        air.transmission=exp(-rayleigh*field.a)*clouds.sample(ss,in.uv).r;
+    }
     return float4(scenery(in.uv*float2(s[0],s[1]),s,air),1);
 }
 vertex Raster shapeVertex(uint vid [[vertex_id]],constant float2 &size [[buffer(1)]],device const Shape *shapes [[buffer(0)]]){

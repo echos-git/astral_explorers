@@ -227,6 +227,8 @@ fn invoke<F: FnMut(&Input, &mut Frame)>(
     let code = CString::new(concat!(
         include_str!("../native/atmosphere.metal"),
         "\n",
+        include_str!("../native/clouds.metal"),
+        "\n",
         include_str!("../native/sky.metal"),
         "\n",
         include_str!("../native/scenery.metal"),

@@ -1,0 +1,147 @@
+// Independent fixed-exposure reference rays for Vale. Run from the project root.
+#import <Foundation/Foundation.h>
+#import <Metal/Metal.h>
+#import <simd/simd.h>
+#include <assert.h>
+
+typedef struct { simd_float3 eye, ray, sun; } Ray;
+static const simd_double3 beta={.010,.022,.049};
+
+static double density(simd_double3 p){
+    double h=simd_length(p)-600., taper=1.-h*h/4900.;
+    return exp(-h/5.5)*taper*taper;
+}
+
+// Uniform midpoint quadrature in camera coordinates. Integrate the path
+// to the Sun independently at each point, without the shader's table.
+static simd_double4 reference(Ray sample,int n){
+    simd_double3 o=__builtin_convertvector(sample.eye,simd_double3);
+    simd_double3 d=simd_normalize(__builtin_convertvector(sample.ray,simd_double3));
+    simd_double3 s=simd_normalize(__builtin_convertvector(sample.sun,simd_double3));
+    double b=simd_dot(o,d),delta=b*b-simd_dot(o,o);
+    if(delta+670.*670.<=0.)return (simd_double4){0};
+    double a=sqrt(delta+670.*670.), first=fmax(0.,-b-a), last=-b+a;
+    if(b<0.&&delta+600.*600.>0.)last=-b-sqrt(delta+600.*600.);
+    if(first>=last)return (simd_double4){0};
+    double ds=(last-first)/n, mass=0., cosTheta=simd_dot(d,s);
+    simd_double3 rgb={0};
+    for(int i=0;i<n;i++){
+        simd_double3 p=o+d*(first+(i+.5)*ds);
+        double dm=ds*density(p);
+        double c=simd_dot(p,s),r2=simd_dot(p,p);
+        if(c>=0.||r2-c*c>=600.*600.){
+            double step=(-c+sqrt(c*c+670.*670.-r2))/n, sunMass=0.;
+            for(int j=0;j<n;j++)sunMass+=density(p+s*((j+.5)*step))*step;
+            for(int k=0;k<3;k++)rgb[k]+=dm*beta[k]*exp(-beta[k]*(mass+.5*dm+sunMass));
+        }
+        mass+=dm;
+    }
+    return simd_make_double4(rgb*(3./(16.*M_PI)*(1.+cosTheta*cosTheta)),mass);
+}
+
+static double luminance(simd_double4 rgba){
+    return fmax(1e-4,simd_dot(rgba.xyz,(simd_double3){.2126,.7152,.0722}));
+}
+static int compare(const void *a,const void *b){
+    double x=*(const double*)a,y=*(const double*)b;
+    return (x>y)-(x<y);
+}
+
+int main(void){ @autoreleasepool {
+    const double heights[]={.01,1.,5.,10.,50.,100.,300.};
+    const double elevations[]={-90.,-5.,-.2,.2,2.,15.,70.};
+    const double suns[]={-45.,-6.,0.,45.};
+    enum { H=sizeof(heights)/sizeof(double), E=sizeof(elevations)/sizeof(double),
+           S=sizeof(suns)/sizeof(double), count=H*E*S };
+    Ray rays[count];
+    int used=0;
+    for(int i=0;i<H;i++){
+        double radius=600.+heights[i];
+        for(int j=0;j<E;j++){
+            double a=fmax(-M_PI_2,elevations[j]*M_PI/180.-acos(600./radius));
+            for(int k=0;k<S;k++){
+                double b=suns[k]*M_PI/180.;
+                rays[used++]=(Ray){{0,radius,0},{cos(a),sin(a),0},{cos(b),sin(b),0}};
+            }
+        }
+    }
+    id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
+    assert(gpu);
+    NSError *err=nil;
+    NSString *source=[NSString stringWithContentsOfFile:@"native/atmosphere.metal" encoding:NSUTF8StringEncoding error:&err];
+    NSString *clouds=[NSString stringWithContentsOfFile:@"native/clouds.metal" encoding:NSUTF8StringEncoding error:&err];
+    assert(source&&clouds);
+    source=[source stringByAppendingString:clouds];
+    source=[source stringByAppendingString:
+        @"\nstruct Ray {float3 eye,ray,sun;};"
+         "kernel void probe(device const Ray* rays [[buffer(0)]],device float4* out [[buffer(1)]],"
+         "texture2d<float> table [[texture(0)]],texture3d<float> noise [[texture(1)]],uint i [[thread_position_in_grid]]){"
+         "Ray r=rays[i]; out[2*i]=clearAir(r.eye,r.ray,r.sun,table);"
+         "CloudLight c=marchClouds(airPath(r.eye,r.ray),r.ray,r.sun,0.f,.5f,noise);"
+         "out[2*i+1]=float4(c.direct,c.ambient,c.distance,c.transmission);}"];
+    id<MTLLibrary> lib=[gpu newLibraryWithSource:source options:nil error:&err];
+    if(!lib){NSLog(@"%@",err);return 1;}
+    id<MTLBuffer> input=[gpu newBufferWithBytes:rays length:sizeof(rays) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output=[gpu newBufferWithLength:2*count*sizeof(simd_float4) options:MTLResourceStorageModeShared];
+    MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:256 height:128 mipmapped:NO];
+    desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    id<MTLTexture> table=[gpu newTextureWithDescriptor:desc];
+    // Replace procedural noise with white to force a continuous cloud shell.
+    MTLTextureDescriptor *volume=[MTLTextureDescriptor new];
+    volume.textureType=MTLTextureType3D;
+    volume.pixelFormat=MTLPixelFormatRG8Unorm;
+    volume.storageMode=MTLStorageModeShared;
+    id<MTLTexture> noise=[gpu newTextureWithDescriptor:volume];
+    uint16_t white=0xffff;
+    [noise replaceRegion:MTLRegionMake3D(0,0,0,1,1,1) mipmapLevel:0 slice:0 withBytes:&white bytesPerRow:2 bytesPerImage:2];
+    id<MTLCommandBuffer> cmd=[[gpu newCommandQueue] commandBuffer];
+    for(NSString *name in @[@"bakeAir",@"probe"]){
+        id<MTLComputePipelineState> pipeline=[gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&err];
+        if(!pipeline){NSLog(@"%@",err);return 1;}
+        id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
+        [enc setComputePipelineState:pipeline];
+        [enc setTexture:table atIndex:0];
+        if([name isEqual:@"probe"]){
+            [enc setTexture:noise atIndex:1];
+            [enc setBuffer:input offset:0 atIndex:0];
+            [enc setBuffer:output offset:0 atIndex:1];
+            [enc dispatchThreads:MTLSizeMake(count,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+        }else{
+            [enc dispatchThreads:MTLSizeMake(256,128,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+        }
+        [enc endEncoding];
+    }
+    [cmd commit];
+    [cmd waitUntilCompleted];
+    assert(cmd.status==MTLCommandBufferStatusCompleted);
+    double errors[count],refinement[count],worstT=0.;
+    for(int i=0;i<count;i++){
+        simd_float4 *result=output.contents;
+        simd_double4 pixel=__builtin_convertvector(result[2*i],simd_double4);
+        simd_float4 cloud=result[2*i+1];
+        for(int k=0;k<4;k++)assert(isfinite(cloud[k]));
+        assert(cloud.w>=0.f&&cloud.w<=1.f);
+        // Downward views below the base terminate at ground. Looking away
+        // above the layer, or missing its outer sphere, must be clear too.
+        Ray r=rays[i];
+        float side=simd_length(simd_cross(r.eye,r.ray));
+        if((r.eye.y<603.1f&&r.ray.y<0&&side<600.f)||
+           (r.eye.y>605.8f&&(r.ray.y>0||side>605.8f)))
+            assert(cloud.w==1.f);
+        else if((r.eye.y<603.1f&&r.ray.y>0)||(r.eye.y>605.8f&&r.ray.y<0&&side<603.1f))
+            assert(cloud.w<.02f);
+        simd_double4 expected=reference(rays[i],512);
+        for(int k=0;k<4;k++)assert(isfinite(pixel[k])&&pixel[k]>=0.);
+        for(int k=0;k<3;k++)
+            worstT=fmax(worstT,fabs(exp(-beta[k]*pixel.w)-exp(-beta[k]*expected.w)));
+        double y=luminance(expected);
+        errors[i]=fabs(log2(luminance(pixel)/y));
+        refinement[i]=fabs(log2(luminance(reference(rays[i],256))/y));
+    }
+    qsort(errors,count,sizeof(double),compare);
+    qsort(refinement,count,sizeof(double),compare);
+    int p95=(int)ceil(.95*count)-1;
+    printf("%d rays, p95 luminance error %.4f stops (refinement %.4f), max transmission error %.4f\n",
+           count,errors[p95],refinement[p95],worstT);
+    return errors[p95]>.25 || refinement[p95]>.02 || worstT>.02;
+}}

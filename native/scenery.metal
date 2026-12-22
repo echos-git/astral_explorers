@@ -207,9 +207,6 @@ inline SphereRay intersectSphere(float3 eye,float3 ray,float radius,float cleara
 }
 
 // Terrain is stationary in body coordinates. The stars stay inertial.
-inline float3 bodyAxes(float3 n,float2 spin){
-    return float3(n.x*spin.y-n.y*spin.x,n.y*spin.y+n.x*spin.x,n.z);
-}
 inline float crater(float2 uv,float blur){
     float2 cell=floor(uv);
     float2 q=fract(uv)-.5f-.36f*(float2(hash2(cell+3.f),hash2(cell-9.f))-.5f);
@@ -249,26 +246,8 @@ inline float3 surfaceColor(float3 n,float3 normal,float3 ray,float3 sun,bool lun
     ocean+=float3(.69f,.67f,.58f)*pow(shine,89.f)*saturate(3.f*lit);
     float3 continent=mix(float3(.121f,.339f,.223f),float3(.583f,.472f,.308f),smoothstep(.534f,.764f,d))+.136f*(fine-.5f);
     float3 c=mix(ocean,continent,land);
-    float clouds=.8f*globeNoise(n*float3(13.f,13.f,23.f)+1.6f*d)+.2f*fine;
-    float white=max(smoothstep(.531f,.692f,clouds),smoothstep(.96f,.99f,abs(n.z)+.18f*(fine-.5f)));
-    c=mix(c,float3(.889f,.923f,.972f),white)*light;
-    return c;
-}
-
-inline float3 cloudLayer(float3 c,float3 ray,float3 center,float radius,float clearance,
-                         float altitude,float3 sun,float3x3 basis,float2 spin){
-    if(altitude<3700.f && ray.y>.006f){
-        float layer=3700.f*(2.f*radius+3700.f)-clearance;
-        float b=dot(center,ray);
-        float t=layer/(max(.1f,b+sqrt(max(0.f,b*b+layer))));
-        float3 at=bodyAxes(basis*(center+t*ray),spin);
-        float density=fbm(at.xz*float2(.00037f,.00054f)+at.y*.00012f+float2(17,31));
-        float mask=smoothstep(.49f,.667f,density)*smoothstep(.008f,.133f,ray.y)
-                   *(1.f-smoothstep(2600.f,3700.f,altitude));
-        float3 cloud=mix(float3(.68f,.754f,.829f),float3(1.f,.98f,.913f),smoothstep(.36f,.706f,density));
-        c=mix(c,cloud*(.1f+.9f*smoothstep(-.18f,.32f,sun.y)),.855f*mask);
-    }
-    return c;
+    float ice=smoothstep(.96f,.99f,abs(n.z)+.18f*(fine-.5f));
+    return mix(c,float3(.889f,.923f,.972f),ice)*light;
 }
 
 // Approximate the shadow by projecting the stack axis onto the tangent
@@ -343,11 +322,11 @@ float3 ridges(float3 c,float3 worldEye,float3 worldRay,float altitude,float pitc
     return c;
 }
 
-float3 flightSky(float3 eye,float3 dir,float pixel,constant float* s,float4 air){
+float3 flightSky(float3 eye,float3 dir,float pixel,constant float* s,SkyLight air){
     float radius=s[9], height=s[12];
     bool lunar=s[10]>.5f;
     float3 sun=float3(s[39],s[40],s[41]);
-    float3x3 basis=float3x3(float3(s[43],s[44],s[45]),float3(s[46],s[47],s[48]),float3(s[49],s[50],s[51]));
+    float3x3 basis=flightBasis(s);
     float2 valeSpin=float2(s[52],s[53]),luneSpin=float2(s[54],s[55]);
     float2 spin=lunar?luneSpin:valeSpin;
     float3 center=float3(eye.x,radius+s[8]+eye.y,eye.z);
@@ -385,10 +364,7 @@ float3 flightSky(float3 eye,float3 dir,float pixel,constant float* s,float4 air)
         if(blend>0.f)land=mix(land,surfaceColor(n,normal,dir,sun,lunar),blend);
         background=mix(background,land,1.f-smoothstep(-pixel,pixel,local.edge));
     }
-    if(!lunar&&!foreground){
-        background=throughAir(background,air);
-        background=cloudLayer(background,dir,center,radius,clearance,height,sun,basis,spin);
-    }
+    if(!lunar&&!foreground)background=throughAir(background,air);
     if(height<2600.f&&dir.y>-.217f&&dir.y<.314f)
         background=ridges(background,bodyAxes(basis*center,spin),bodyAxes(basis*dir,spin),height,dir.y,pixel,lunar,sun.y);
     return background;
@@ -409,7 +385,7 @@ inline SphereRay chartSphere(float4 sphere,float3 ray){
     return {edge,clearance/(along+root)};
 }
 
-inline float3 chartSky(float2 p,float pixelSize,constant float* s,float4 air){
+inline float3 chartSky(float2 p,float pixelSize,constant float* s,SkyLight air){
     float3 view=float3(p.x-s[16],s[17]-p.y,s[18]);
     float invLength=rsqrt(dot(view,view));
     float3 ray=view*invLength;
@@ -443,7 +419,7 @@ inline float3 chartSky(float2 p,float pixelSize,constant float* s,float4 air){
         // Fade the near surface before crossing it and omit back faces.
         float coverage=1.f-smoothstep(-pixel,pixel,hit.edge);
         coverage*=smoothstep(0.f,.003f*sphere.w,length(sphere.xyz)-sphere.w);
-        if(!lunar||a.t<b.t)paint=throughAir(paint,air*atmosphere);
+        if(!lunar||a.t<b.t)paint=throughAir(paint,air,atmosphere);
         paintSum+=paint*(remaining*coverage);
         remaining*=1.f-coverage;
         if(remaining<=0.f)return paintSum;
@@ -453,10 +429,10 @@ inline float3 chartSky(float2 p,float pixelSize,constant float* s,float4 air){
     float3 sky=basis*normalize(float3(view.xy,min(view.z,.9f*s[1])));
     float2 dome=sky.xy*rsqrt(1.f+abs(sky.z));
     float3 space=stars(dome*1360.f+copysign(1521.f,sky.z),1.08f);
-    return paintSum+remaining*throughAir(space,air*atmosphere);
+    return paintSum+remaining*throughAir(space,air,atmosphere);
 }
 
-float3 scenery(float2 p,constant float* s,float4 air){
+float3 scenery(float2 p,constant float* s,SkyLight air){
    float2 size=max(float2(s[5],s[6]),float2(1));
    float2 uv=(p-float2(s[3],s[4]))/size;
    float aa=max(.00025f,abs(dfdy(uv.y)));

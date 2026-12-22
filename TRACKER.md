@@ -8,8 +8,6 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Active · 15, 30, 51** · Replace horizon scenery with body-fixed terrain, scattered lunar craters and distance-based sampling. Check landing and Metal views.
 
-**Active · 51** · Add volumetric clouds to the Rayleigh sky and measure the Metal cost from launch through orbit.
-
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 3. **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -43,7 +41,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Open | Programmable controllers with budgets, leases and faults T06. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Open | Shared-clock multiplayer, docking and impaired-link T10. |
-| 51 | Active | [Rayleigh scattering](native/atmosphere.metal) in flight and on the map. Cloud transport, terrain streaming, eclipse checks and T08 remain. |
+| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass. [Reference rays](benchmarks/sky/README.md) pass. Terrain streaming, eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
@@ -130,3 +128,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **20, 21 · Released components.** `cargo test pad_bounce` follows an 800 kg Atlas through mount failure, ground impact, 1,024 seconds on rotating Vale and another stage cut. `cargo test radial_release_preserves` checks the mass, spin and velocities of two fueled rail assemblies. `cargo test nested_cuts` separates simultaneous pad and fracture cuts. The release mission reached Lune at 1.50 m/s. Detached bodies retain impact wear and use fixed mass and diagonal inertia. Powered debris, further fracture, thermal evolution and mutual contacts remain open.
 
 - **21, 30 · Detached hardware in the flight view.** `cargo test released_stage_moves` checks mesh reuse and continuity at the cut. Fit paired radial decouplers to Kestrel’s boosters, disable the pilot, launch for 0.5 s, stage and reduce throttle to 55%. In a Metal capture at 2.15 s, the craft climbed to 10.45 m while both boosters rested on the pad with 53% impact damage. In orbit, stage at 540 s and burn for 1.1 s to see the assemblies diverge. Debris has no map markers or separate camera target yet.
+
+- **51 · Cloud transport.** The [Metal check](benchmarks/sky/README.md) passed 196 rays with 0.0065 stops p95 clear-sky error and 0.0015 maximum transmittance error. The solid-shell fixture blocked rays through the layer and left misses clear. Flight captures at 22, 29 and 45 s showed cloud bases, an in-layer horizon and tops. On the M3 Max at 3456 × 2234 with 4× MSAA, paired offscreen median GPU times for pad / flight 29 / 45 / 300 were 18.88 / 21.94 / 20.56 / 24.44 ms before and 17.76 / 17.57 / 17.22 / 20.52 ms after. These isolated renderer checks used the original spherical terrain. Timing varied with other GPU loads and did not meet the full-frame target. Check grazing-angle shimmer, exposure and eclipses in T08.
