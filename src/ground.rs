@@ -621,14 +621,19 @@ impl Flight {
             &mut arc.local,
             &mut self.attitude,
             props,
-            &mut self.ground.loss,
-            self.gear,
+            contact::Surface {
+                loss: &mut self.ground.loss,
+                gear: self.gear,
+                field: impulse::Field::new(&self.structure, self.stages.len() - 1, &self.stress),
+            },
         );
         if !hit.touching {
             self.ground.touching = false;
             self.ground.settling = 0.;
             return;
         }
+        self.structure
+            .attenuate(self.stages.len() - 1, &mut self.stress, hit.remaining);
         // The first real impact ends automatic descent. A manual pilot
         // retains throttle and can lift off during a soft brush.
         if !self.ground.touching {
@@ -749,11 +754,18 @@ mod tests {
         for speed in [1., 4., 9.] {
             let mut f = drop_lander(speed, false);
             assert_eq!(f.status, Status::Flying);
-            assert!(f.stress.vibration_energy > 0. && f.stress.damping_loss > 0.);
+            assert!(
+                f.stress.vibration_energy + f.stress.contact_transfer > 0.
+                    && f.stress.damping_loss > 0.
+            );
             let damage = f.impact_damage()[2];
             assert_eq!(f.impact_damage(), [0, 0, damage]);
             if speed == 1. {
                 assert_eq!(damage, 0);
+                // The bell remains in contact and transfers its inward
+                // vibration into the support during this step.
+                assert!(f.stress.contact_transfer > 0.);
+                assert!(f.stress.vibration_energy < 1e-9);
             } else if speed == 4. {
                 // 1/2 * 3850 kg * (4² - 2²) m²/s² is about 20% of a bell.
                 assert!((19..=21).contains(&damage));

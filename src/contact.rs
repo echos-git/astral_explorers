@@ -3,7 +3,7 @@
 //! Only the current contact set needs planetary precision.
 use super::{
     Attitude, Body, Deflection, Gear, LAND_HORIZONTAL, LAND_VERTICAL, PartPose, State, Vec3,
-    impulse::{Motion, friction},
+    impulse::{Field, Motion, friction, normal_step},
     rotation::Basis,
 };
 use crate::{
@@ -60,6 +60,13 @@ pub(super) struct Contact {
     pub damaged: bool,
     pub supported: bool,
     pub speed: f64,
+    pub remaining: f64,
+}
+
+pub(super) struct Surface<'a> {
+    pub loss: &'a mut [f64],
+    pub gear: Gear,
+    pub field: Field<'a>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -619,8 +626,7 @@ impl Hull {
         local: &mut State,
         attitude: &mut Attitude,
         props: Properties,
-        loss: &mut [f64],
-        gear: Gear,
+        Surface { loss, gear, field }: Surface<'_>,
     ) -> Contact {
         attitude.parts.fill(Loads::default());
         self.points.clear();
@@ -638,6 +644,7 @@ impl Hull {
         };
         let origin = basis.local(position - patch.offset) - props.center;
         let mut motion = Motion {
+            mode: field.mode(),
             vel: basis.local(local.v - body.surface_velocity(position)),
             spin: attitude.omega(props.inertia) + basis.local(Vec3::Z * body.angular_speed()),
             inv_mass: props.mass.recip(),
@@ -650,7 +657,8 @@ impl Hull {
             gear,
             &self.poses,
             |arm, normal, feature| {
-                self.points.push(motion.point(arm, normal, feature));
+                let axis = motion.mode.axis(field.at(feature.part, arm + props.center));
+                self.points.push(motion.point(arm, normal, feature, axis));
             },
         );
         // Only the final accumulated impulses are applied to the vehicle.
@@ -661,9 +669,9 @@ impl Hull {
         if self.points.len() > 1 {
             let share = props.mass / self.points.len() as f64;
             for point in &mut self.points {
-                let vn = before.at(point.arm).dot(point.normal);
+                let vn = before.at(point.arm, point.axis).dot(point.normal);
                 point.push = (point.rebound - vn).max(0.) * share;
-                motion.apply(point.arm, point.normal * point.push);
+                motion.apply(point.arm, point.axis, point.normal * point.push);
             }
         }
         for _ in 0..24 {
@@ -675,13 +683,18 @@ impl Hull {
                 break;
             }
         }
-        let mut result = Contact::default();
+        let mut result = Contact {
+            remaining: motion.mode.factor(),
+            ..Contact::default()
+        };
         let mut total = Loads::default();
         let mut budget = super::impulse::Loss::default();
         if self.points.len() > 1 {
             for point in &self.points {
                 let impulse = point.normal * point.push + point.friction;
-                let mid = (before.at(point.arm) + motion.at(point.arm)) * 0.5;
+                let mid = (before.at(point.arm, point.axis)
+                    + motion.work_end(point.arm, point.axis))
+                    * 0.5;
                 budget.add(-impulse.dot(mid));
             }
         }
@@ -693,7 +706,7 @@ impl Hull {
             }
             result.touching = true;
             let frame = &self.shape.frames[point.part];
-            result.speed = result.speed.max(before.at(point.arm).len());
+            result.speed = result.speed.max(before.at(point.arm, point.axis).len());
             let damage = &mut loss[frame.id];
             if point.push > 0. && *damage < 1. {
                 let work = point.damaging_work(&before, &motion) * scale;
@@ -723,6 +736,7 @@ impl Hull {
 
 #[derive(Debug, Clone, Copy)]
 struct Point {
+    axis: Vec3,
     part: usize,
     arm: Vec3,
     normal: Vec3,
@@ -741,14 +755,14 @@ impl Point {
     /// with midpoint velocity. Summing over a rim therefore shares one
     /// energy loss between its points, independent of iteration count.
     fn damaging_work(&self, before: &Motion, after: &Motion) -> f64 {
-        let incoming = before.at(self.arm);
+        let incoming = before.at(self.arm, self.axis);
         let normal = incoming.dot(self.normal);
         let slip = incoming - self.normal * normal;
         let slip2 = slip.dot(slip);
         if -normal <= self.cushion && slip2 <= LAND_HORIZONTAL.powi(2) {
             return 0.;
         }
-        let mid = (incoming + after.at(self.arm)) * 0.5;
+        let mid = (incoming + after.work_end(self.arm, self.axis)) * 0.5;
         let compression = -self.push * mid.dot(self.normal);
         let scrape = -self.friction.dot(mid);
         // Only energy above the soft-landing and slip allowances counts.
@@ -785,14 +799,15 @@ fn supported(points: &[Point], up: Vec3) -> bool {
 }
 
 impl Motion {
-    fn point(&self, arm: Vec3, normal: Vec3, feature: &Feature) -> Point {
+    fn point(&self, arm: Vec3, normal: Vec3, feature: &Feature, axis: Vec3) -> Point {
         let foot = feature.gear == Some(Gear::Deployed);
-        let vn = self.at(arm).dot(normal);
-        let (n, t) = self.compliance(arm, normal);
+        let vn = self.at(arm, axis).dot(normal);
+        let (n, t) = self.compliance(arm, normal, axis);
         let normal_mass = n.recip();
         let tangent_mass = t.recip();
         let normal_limit = if foot { LAND_VERTICAL } else { 2. };
         Point {
+            axis,
             part: feature.part,
             arm,
             normal,
@@ -809,21 +824,26 @@ impl Motion {
         }
     }
     fn project(&mut self, p: &mut Point) -> bool {
-        let normal_speed = self.at(p.arm).dot(p.normal);
-        let push = (p.push + (p.rebound - normal_speed) * p.normal_mass).max(0.);
+        let normal_speed = self.at(p.arm, p.axis).dot(p.normal);
+        let step = normal_step(
+            p.rebound - normal_speed,
+            p.normal_mass,
+            [(self.mode, p.axis.dot(p.normal))],
+        );
+        let push = (p.push + step).max(0.);
         let dp = push - p.push;
-        self.apply(p.arm, p.normal * dp);
+        self.apply(p.arm, p.axis, p.normal * dp);
         p.push = push;
 
         let next = friction(
             p.friction,
-            self.at(p.arm),
+            self.at(p.arm, p.axis),
             p.normal,
             p.tangent_mass,
             p.grip * push,
         );
         let ds = next - p.friction;
-        self.apply(p.arm, ds);
+        self.apply(p.arm, p.axis, ds);
         p.friction = next;
         super::impulse::settled(dp, ds, p.normal_mass, p.tangent_mass)
     }
@@ -867,8 +887,11 @@ mod tests {
             &mut state,
             &mut attitude,
             props,
-            &mut loss,
-            Gear::Deployed,
+            Surface {
+                loss: &mut loss,
+                gear: Gear::Deployed,
+                field: Field::default(),
+            },
         );
         assert!(hit.touching && hit.supported && !hit.damaged);
         assert!((state.v - planet.surface_velocity(r)).len() < 0.001);
@@ -887,8 +910,11 @@ mod tests {
                     &mut state,
                     &mut attitude,
                     props,
-                    &mut loss,
-                    Gear::Deployed
+                    Surface {
+                        loss: &mut loss,
+                        gear: Gear::Deployed,
+                        field: Field::default()
+                    },
                 )
                 .touching
         );
@@ -916,8 +942,11 @@ mod tests {
             &mut state,
             &mut attitude,
             props,
-            &mut loss,
-            Gear::Deployed,
+            Surface {
+                loss: &mut loss,
+                gear: Gear::Deployed,
+                field: Field::default(),
+            },
         );
         assert!(hit.touching && !hit.supported && !hit.damaged);
         assert!(attitude.momentum.z < 0.);
@@ -933,8 +962,11 @@ mod tests {
             &mut state,
             &mut attitude,
             props,
-            &mut loss,
-            Gear::Deployed,
+            Surface {
+                loss: &mut loss,
+                gear: Gear::Deployed,
+                field: Field::default(),
+            },
         );
         assert!(hit.damaged && hit.speed > LAND_VERTICAL);
         assert!(loss[1] > 0. && loss[0] == 0. && loss[2] == 0.);

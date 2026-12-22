@@ -369,6 +369,12 @@ impl Debris {
         }
     }
 
+    pub(super) fn attenuate(&mut self, factor: f64) {
+        if let Some(f) = &mut self.frame {
+            f.structure.attenuate(0, &mut f.stress, factor);
+        }
+    }
+
     pub(super) fn collider(&self) -> intercraft::View<'_> {
         intercraft::View {
             coast: if let Motion::Free(c) = self.motion {
@@ -382,6 +388,12 @@ impl Debris {
                 None
             },
             hull: &self.hull,
+            field: self
+                .frame
+                .as_ref()
+                .filter(|_| !self.parked())
+                .map(|f| impulse::Field::new(&f.structure, 0, &f.stress))
+                .unwrap_or_default(),
             basis: self.attitude.basis,
             props: self.props,
             spin: self.attitude.basis.world(self.angular_velocity()),
@@ -563,8 +575,15 @@ impl Debris {
             &mut arc.local,
             &mut self.attitude,
             self.props,
-            &mut self.loss,
-            self.gear,
+            contact::Surface {
+                loss: &mut self.loss,
+                gear: self.gear,
+                field: self
+                    .frame
+                    .as_ref()
+                    .map(|f| impulse::Field::new(&f.structure, 0, &f.stress))
+                    .unwrap_or_default(),
+            },
         );
         if !hit.touching {
             self.quiet = 0.;
@@ -572,6 +591,7 @@ impl Debris {
         }
         arc.coast = None;
         if let Some(f) = &mut self.frame {
+            f.structure.attenuate(0, &mut f.stress, hit.remaining);
             f.transmitting = true;
             for (tail, impulse) in f.pending.iter_mut().zip(&self.attitude.parts) {
                 tail.force = tail.force + impulse.force;

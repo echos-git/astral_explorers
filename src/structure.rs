@@ -79,6 +79,9 @@ pub struct Stress {
     pub elastic_energy: f64,
     /// Kinetic energy relative to bulk motion, in joules.
     pub vibration_energy: f64,
+    /// Vibration spent on contacts since the last frame response. This
+    /// is included in the contact work, not an additional damage source.
+    pub contact_transfer: f64,
     /// Energy removed by viscous strain rates in this interval, in joules.
     pub damping_loss: f64,
     /// Largest permanent socket displacement, including rim travel.
@@ -585,6 +588,27 @@ impl Structure {
     pub fn deflection(&self, row: usize, slot: usize) -> Option<Deflection> {
         let id = self.stacks[row].members.get(slot)?.id;
         Some(self.pose[id])
+    }
+
+    /// Internal velocity at a material point, in vehicle coordinates.
+    /// The rate twist is based at the displaced center of this member.
+    pub fn rate_at(&self, row: usize, slot: usize, point: Vec3) -> Vec3 {
+        let p = &self.stacks[row].members[slot];
+        self.rates[p.id].at(point - p.center - self.pose[p.id].translation)
+    }
+
+    /// Contact can extract energy from existing vibration. Scaling the
+    /// entire internal field preserves its zero bulk momentum constraint.
+    pub fn attenuate(&mut self, row: usize, stress: &mut Stress, factor: f64) {
+        debug_assert!((0.0..=1.).contains(&factor));
+        if factor < 1. {
+            for p in &self.stacks[row].members {
+                self.rates[p.id] = self.rates[p.id] * factor;
+            }
+            let before = stress.vibration_energy;
+            stress.vibration_energy *= factor * factor;
+            stress.contact_transfer += before - stress.vibration_energy;
+        }
     }
 
     pub fn jammed(&self, row: usize, slot: usize) -> bool {

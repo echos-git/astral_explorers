@@ -11,6 +11,7 @@ const ELASTIC: Material = Material {
 
 fn mover(inv_mass: f64, speed: f64) -> Motion {
     Motion {
+        mode: impulse::Mode::default(),
         vel: Vec3::X * speed,
         spin: Vec3::ZERO,
         inv_mass,
@@ -126,6 +127,44 @@ fn centered(a: usize, b: usize) -> Constraint {
             penetration: 0.,
         },
     )
+}
+
+#[test]
+fn shared_vibration_can_drive_two_contacts_only_once() {
+    // Two equal masses each move at 1 m/s in opposing directions.
+    // The left one meets a stationary wall through two coincident rows.
+    // Also strike the wall while translating fast enough to exhaust
+    // the stored vibration, and with a tip moving away from the wall.
+    for (speed, tip, expected_impulse, factor) in
+        [(0., -1., 1., 0.5), (-3., -1., 6., 0.), (-3., 1., 4., 1.)]
+    {
+        let mut motion = [mover(0., 0.), mover(0.5, speed)];
+        motion[1].mode = impulse::Mode::new(1.);
+        let mut rows = [centered(0, 1), centered(0, 1)];
+        for c in &mut rows {
+            c.axes[1] = motion[1].mode.axis(Vec3::X * tip);
+            c.prepare(
+                Vec3::X,
+                &motion,
+                Material {
+                    restitution: 0.,
+                    ..ELASTIC
+                },
+            );
+        }
+        // Deliberately seed above the damping limit. Projection must
+        // recover the same solution after withdrawing this impulse.
+        rows[0].push = 9.;
+        rows[0].apply(&mut motion, Vec3::X * 9.);
+        solve(&mut rows, &mut motion, 16, &mut Vec::new());
+        let push = rows.iter().map(|r| r.push).sum::<f64>();
+        let transferred = rows.iter().map(|r| r.loss).sum::<f64>();
+        assert!((push - expected_impulse).abs() < 1e-12);
+        assert!((motion[1].mode.factor() - factor).abs() < 1e-12);
+        assert!(rows[0].relative(&motion).len() < 1e-12);
+        let after = motion[1].vel.dot(motion[1].vel) + factor * factor;
+        assert!((after + transferred - speed * speed - 1.).abs() < 1e-12);
+    }
 }
 
 #[test]

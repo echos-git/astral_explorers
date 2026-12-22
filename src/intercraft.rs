@@ -3,7 +3,7 @@
 //! encounter or concurrent breaks. Only nearby pairs need shape casts.
 use super::{
     contact::Hull,
-    impulse::{Motion, friction},
+    impulse::{Field, Motion, friction, normal_step},
     rotation::Basis,
     *,
 };
@@ -44,6 +44,7 @@ pub(super) struct View<'a> {
     pub coast: Option<Coast>,
     pub stationary: Option<ground::Parked>,
     pub hull: &'a Hull,
+    pub field: Field<'a>,
     pub props: Properties,
     pub basis: Basis,
     pub pos: Vec3,
@@ -53,6 +54,18 @@ pub(super) struct View<'a> {
     pub body: Body,
     pub rest: bool,
     pub thrust: f64,
+}
+
+impl View<'_> {
+    fn internal(&self, slot: usize, arm: Vec3) -> Vec3 {
+        self.basis.world(
+            self.field
+                .at(slot, self.props.center + self.basis.local(arm)),
+        )
+    }
+    fn surface(&self, slot: usize, arm: Vec3) -> Vec3 {
+        self.spin.cross(arm) + self.internal(slot, arm)
+    }
 }
 
 /// A sleeping load depends on its support. A subsequent strike or
@@ -141,6 +154,11 @@ impl Flight {
         View {
             coast: self.coast,
             stationary: self.ground.stationary(),
+            field: if rest {
+                Field::default()
+            } else {
+                Field::new(&self.structure, self.physical_row(), &self.stress)
+            },
             hull,
             props,
             basis,
@@ -226,6 +244,7 @@ impl Motion {
         let inverse = view.props.inertia.inverse;
         Self {
             vel: view.vel,
+            mode: view.field.mode(),
             spin: view.spin,
             inv_mass: view.props.mass.recip(),
             inv_i: Tensor::symmetric(|axis| basis.world(inverse.apply(basis.local(axis)))),
@@ -252,6 +271,7 @@ struct Constraint {
     ids: [usize; 2],
     slots: [usize; 2],
     features: [u32; 2],
+    axes: [Vec3; 2],
     hit: Touch,
     before: Vec3,
     normal_mass: f64,
@@ -269,6 +289,7 @@ impl Constraint {
             ids,
             slots,
             features: [0; 2],
+            axes: [Vec3::ZERO; 2],
             hit,
             before: Vec3::ZERO,
             normal_mass: 0.,
@@ -283,7 +304,14 @@ impl Constraint {
 
     fn relative(&self, motion: &[Motion]) -> Vec3 {
         let [a, b] = self.ids;
-        motion[b].at(self.hit.arm_b) - motion[a].at(self.hit.arm_a)
+        motion[b].at(self.hit.arm_b, self.axes[1]) - motion[a].at(self.hit.arm_a, self.axes[0])
+    }
+
+    fn mean_for_work(&self, motion: &[Motion]) -> Vec3 {
+        let [a, b] = self.ids;
+        let end = motion[b].work_end(self.hit.arm_b, self.axes[1])
+            - motion[a].work_end(self.hit.arm_a, self.axes[0]);
+        (self.before + end) * 0.5
     }
 
     fn prepare(&mut self, d: Vec3, motion: &[Motion], material: Material) {
@@ -295,8 +323,8 @@ impl Constraint {
         self.hit.arm_a = point;
         self.hit.arm_b = point - d;
         let n = self.hit.normal;
-        let (an, at) = motion[a].compliance(point, n);
-        let (bn, bt) = motion[b].compliance(point - d, n);
+        let (an, at) = motion[a].compliance(point, n, self.axes[0]);
+        let (bn, bt) = motion[b].compliance(point - d, n, self.axes[1]);
         self.normal_mass = (an + bn).recip();
         self.tangent_mass = (at + bt).recip();
         self.before = self.relative(motion);
@@ -313,7 +341,13 @@ impl Constraint {
     /// opposed supports. Alternating scalar updates converge like the
     /// mass ratio there. Keep actual masses, angular arms and torque.
     fn oppose(&mut self, other: &mut Self, shared: usize, motion: &mut [Motion]) {
-        if self.ids == other.ids {
+        if self.ids == other.ids
+            || self
+                .ids
+                .into_iter()
+                .chain(other.ids)
+                .any(|i| motion[i].mode.active())
+        {
             return;
         }
         let local = |c: &Self| {
@@ -359,14 +393,23 @@ impl Constraint {
 
     fn apply(&self, motion: &mut [Motion], impulse: Vec3) {
         let [a, b] = self.ids;
-        motion[a].apply(self.hit.arm_a, impulse * -1.);
-        motion[b].apply(self.hit.arm_b, impulse);
+        motion[a].apply(self.hit.arm_a, self.axes[0], impulse * -1.);
+        motion[b].apply(self.hit.arm_b, self.axes[1], impulse);
     }
 
     fn project(&mut self, motion: &mut [Motion]) -> bool {
         let n = self.hit.normal;
         let vn = self.relative(motion).dot(n);
-        let push = (self.push + self.normal_mass * (self.rebound - vn)).max(0.);
+        let [a, b] = self.ids;
+        let step = normal_step(
+            self.rebound - vn,
+            self.normal_mass,
+            [
+                (motion[a].mode, -self.axes[0].dot(n)),
+                (motion[b].mode, self.axes[1].dot(n)),
+            ],
+        );
+        let push = (self.push + step).max(0.);
         let dp = push - self.push;
         self.apply(motion, n * dp);
         self.push = push;
@@ -417,7 +460,7 @@ impl Account {
         }
         for c in rows.iter_mut() {
             let root = Self::root(accounts, c.ids[0]);
-            let mid = (c.before + c.relative(motion)) * 0.5;
+            let mid = c.mean_for_work(motion);
             let signed = -c.impulse().dot(mid);
             accounts[root].loss.add(signed);
             c.loss = signed.max(0.);
@@ -700,12 +743,12 @@ impl Workspace {
                         dt,
                         earliest,
                         slow,
-                        |h| dv + bv.spin.cross(h.arm_b) - av.spin.cross(h.arm_a),
+                        |h| dv + bv.surface(y.slot, h.arm_b) - av.surface(x.slot, h.arm_a),
                         |h| {
                             let after = end.collider(b);
                             let before = end.collider(a);
-                            after.vel - before.vel + after.spin.cross(h.arm_b)
-                                - before.spin.cross(h.arm_a)
+                            after.vel - before.vel + after.surface(y.slot, h.arm_b)
+                                - before.surface(x.slot, h.arm_a)
                         },
                     ) {
                         Cast::Clear => continue,
@@ -812,6 +855,7 @@ impl Workspace {
                         self.motion.push(Motion {
                             vel: origin.v + body.surface_velocity(view.pos - origin.r),
                             spin: Vec3::Z * (-body.angular_speed()),
+                            mode: impulse::Mode::default(),
                             inv_mass: 0.,
                             inv_i: Tensor::default(),
                         });
@@ -833,6 +877,16 @@ impl Workspace {
         for c in &mut self.contacts {
             let [a, b] = c.ids;
             let delta = self.frames[b].pos - self.frames[a].pos;
+            if self.motion[a].mode.active() || self.motion[b].mode.active() {
+                let point = (c.hit.arm_a + c.hit.arm_b + delta) * 0.5;
+                for (side, arm) in [point, point - delta].into_iter().enumerate() {
+                    let id = c.ids[side];
+                    let mode = self.motion[id].mode;
+                    if mode.active() {
+                        c.axes[side] = mode.axis(world.collider(id).internal(c.slots[side], arm));
+                    }
+                }
+            }
             c.prepare(delta, &self.motion, HARDWARE);
         }
         // Seed a face impact uniformly. A sequential first iterate on a
@@ -951,6 +1005,20 @@ impl Workspace {
             }
             world.collision_count += 1;
         }
+        // Settle each field exactly once, even for multiple simultaneous
+        // contacts. A zero-mass terrain proxy has no internal field.
+        for (id, body) in self.motion[..count].iter().enumerate() {
+            let factor = body.mode.factor();
+            if factor < 1. {
+                if id == 0 {
+                    world
+                        .structure
+                        .attenuate(world.physical_row(), &mut world.stress, factor);
+                } else {
+                    world.debris[id - 1].attenuate(factor);
+                }
+            }
+        }
         let mut last_pair = None;
         for c in &self.contacts {
             let [a, b] = c.ids;
@@ -971,7 +1039,7 @@ impl Workspace {
                 continue;
             }
             let closing = -c.before.dot(n);
-            let mid = (c.before + c.relative(&self.motion)) * 0.5;
+            let mid = c.mean_for_work(&self.motion);
             let slip = c.before + n * closing;
             let normal_loss = if closing > 2. {
                 (-c.push * n.dot(mid)).max(0.) * (1. - (2. / closing).powi(2))
