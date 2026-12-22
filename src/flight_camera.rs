@@ -1,0 +1,436 @@
+//! Follow frames are inertial until the final conversion into the renderer's
+//! local tangent frame. The camera never feeds a pose back to the simulation.
+use super::*;
+use crate::draw::{self, rect};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Follow {
+    #[default]
+    Auto,
+    Free,
+    Orbital,
+    Chase,
+    Locked,
+}
+impl Follow {
+    fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Free,
+            Self::Free => Self::Orbital,
+            Self::Orbital => Self::Chase,
+            Self::Chase => Self::Locked,
+            Self::Locked => Self::Auto,
+        }
+    }
+    fn resolve(self, f: &Flight) -> Self {
+        if self != Self::Auto {
+            return self;
+        }
+        let floor = if f.body == Body::Vale {
+            flight::ATMOSPHERE
+        } else {
+            0.
+        };
+        if f.status == Status::Flying && f.orbit().periapsis > floor {
+            Self::Orbital
+        } else {
+            Self::Free
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "AUTO",
+            Self::Free => "FREE",
+            Self::Orbital => "ORBITAL",
+            Self::Chase => "CHASE",
+            Self::Locked => "LOCKED",
+        }
+    }
+}
+
+// Unit vectors pointing from the subject toward the eye and to screen right.
+#[derive(Clone, Copy)]
+struct Look {
+    back: Vec3,
+    right: Vec3,
+}
+impl Look {
+    fn turn(self, axis: Vec3, angle: f64) -> Self {
+        Self {
+            back: self.back.rotated(axis, angle),
+            right: self.right.rotated(axis, angle),
+        }
+    }
+    fn orbit(self, yaw: f64, elevation: f64) -> Self {
+        let side = self.turn(self.back.cross(self.right), yaw);
+        side.turn(side.right, -elevation)
+    }
+    // Swing the sight line on a great circle, then level the horizon.
+    // Linear interpolation would collapse the axes at a half turn.
+    fn blend(self, to: Self, t: f64) -> Self {
+        let cross = self.back.cross(to.back);
+        let angle = cross.len().atan2(self.back.dot(to.back));
+        let axis = if cross.len() > 1e-10 {
+            cross.normalized()
+        } else {
+            self.right
+        };
+        let end = self.turn(axis, angle);
+        let roll = end
+            .right
+            .cross(to.right)
+            .dot(to.back)
+            .atan2(end.right.dot(to.right));
+        let pose = self.turn(axis, angle * t);
+        pose.turn(pose.back, roll * t)
+    }
+    // Keep the segment from the subject to the eye clear of the surface.
+    // Up to the horizon use sphere intersection, beyond it use the tangent.
+    fn above_ground(self, target: Vec3, radius: f64, distance: f64) -> Self {
+        let r = target.len();
+        let up = target.normalized();
+        let floor = radius + 0.55;
+        let tangent = ((r - floor) * (r + floor)).max(0.).sqrt();
+        let limit = if distance < tangent {
+            -(tangent * tangent + distance * distance) / (2. * r * distance)
+        } else {
+            -tangent / r
+        };
+        let sine = up.dot(self.back).clamp(-1., 1.);
+        if sine >= limit {
+            return self;
+        }
+        let axis = self.back.cross(up);
+        let axis = if axis.len() > 1e-9 {
+            axis.normalized()
+        } else {
+            self.right
+        };
+        self.turn(axis, limit.asin() - sine.asin())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Framing {
+    from_tip: f64,
+    span: f64,
+}
+impl Framing {
+    fn fit(size: StackSize, f: &Flight) -> Self {
+        let h = f64::from(size.height());
+        let landed = f.status == Status::Landed;
+        let scale = if landed {
+            1.95
+        } else {
+            1.43 + 0.38 * (1. - (-f.center_altitude().max(0.) / 600.).exp())
+        };
+        Self {
+            from_tip: h * 0.5 - f64::from(size.axial) + if landed { 0.84 } else { 0. },
+            span: h.max(9.) * scale,
+        }
+    }
+    fn blend(self, to: Self, t: f64) -> Self {
+        Self {
+            from_tip: self.from_tip + (to.from_tip - self.from_tip) * t,
+            span: self.span + (to.span - self.span) * t,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FlightCamera {
+    pub mode: Follow,
+    orbit: Orbit,
+    active: Option<Follow>,
+    heading: f64,
+    look: Option<Look>,
+    transition: Option<(Look, f64)>,
+    fit: Option<Framing>,
+    size: (f32, f32),
+    separation: Option<(Framing, f64)>,
+    pub distance: f64,
+}
+
+fn ease(t: f64) -> f64 {
+    t * t * (3. - 2. * t)
+}
+
+impl FlightCamera {
+    pub fn set_view(&mut self, name: &str, zoom: f64) -> Result<(), &'static str> {
+        self.mode = match name {
+            "auto" => Follow::Auto,
+            "free" => Follow::Free,
+            "orbital" => Follow::Orbital,
+            "chase" => Follow::Chase,
+            "locked" => Follow::Locked,
+            _ => return Err("Expected auto, free, orbital, chase or locked"),
+        };
+        self.orbit.zoom = zoom.clamp(1e-6, 3.) as f32;
+        Ok(())
+    }
+    pub fn update(&mut self, g: &Canvas, area: Rect, cycle: bool) {
+        if cycle {
+            self.mode = self.mode.next();
+            self.active = None;
+        }
+        if g.hit(b'C') {
+            *self = Self::default();
+        }
+        self.orbit.navigate(g, area, true, (1e-6, 3.), 0.112);
+    }
+    pub fn active(&self) -> Follow {
+        self.active.unwrap_or(self.mode)
+    }
+    fn follow(&mut self, f: &Flight, dt: f64) -> Look {
+        let up = f.up();
+        let east = f.east();
+        let south = east.cross(up);
+        let surface = Look {
+            back: south,
+            right: east,
+        };
+        let mode = self.mode.resolve(f);
+        let frame = match mode {
+            Follow::Auto => unreachable!(),
+            Follow::Free => surface,
+            // +X east and -Z north at the launch site. These axes stay
+            // fixed in space even as the local vertical rotates underneath.
+            Follow::Orbital => Look {
+                back: Vec3::Y,
+                right: Vec3::X,
+            },
+            Follow::Chase => {
+                let v = f.surface_velocity();
+                let (x, z) = (v.dot(east), v.dot(south));
+                if x.hypot(z) > 0.5 {
+                    self.heading = (-x).atan2(-z);
+                }
+                surface.orbit(self.heading, 0.)
+            }
+            Follow::Locked => Look {
+                back: f.direction() * -1.,
+                right: f.right(),
+            },
+        };
+        let horizon = (f.center_altitude() / flight::ATMOSPHERE).clamp(0., 1.);
+        let pitch = if mode == Follow::Free && self.mode == Follow::Auto {
+            -0.15 + 0.44 * ease(horizon)
+        } else {
+            0.
+        };
+        if self.active != Some(mode) {
+            self.transition = self.look.map(|prev| (prev, 0.));
+            if matches!(mode, Follow::Chase | Follow::Locked) {
+                self.orbit.yaw = 0.;
+                self.orbit.elevation = 0.18;
+            } else if self.look.is_some() || mode == Follow::Orbital {
+                // Keep the current bearing when switching reference frames.
+                let prev = self
+                    .look
+                    .unwrap_or_else(|| surface.orbit(self.orbit.yaw, self.orbit.elevation + 0.29));
+                let vertical = frame.back.cross(frame.right);
+                self.orbit.yaw = prev.back.dot(frame.right).atan2(prev.back.dot(frame.back));
+                self.orbit.elevation =
+                    (prev.back.dot(vertical).clamp(-1., 1.).asin() - pitch).clamp(-1.48, 1.48);
+            }
+            self.active = Some(mode);
+        }
+        let desired = frame.orbit(
+            self.orbit.yaw,
+            (self.orbit.elevation + pitch).clamp(-1.5, 1.5),
+        );
+        if let Some((start, elapsed)) = self.transition {
+            let t = (elapsed + dt) / 0.45;
+            self.transition = (t < 1.).then_some((start, elapsed + dt));
+            if t < 1. {
+                return start.blend(desired, ease(t));
+            }
+        }
+        desired
+    }
+
+    fn framing(&mut self, f: &Flight, size: StackSize, dt: f64) -> Framing {
+        let dimensions = (size.axial, size.overhang);
+        if self.size != dimensions {
+            // The model tip is continuous through a cut, even when the
+            // mass origin jumps. A second cut starts at the displayed pose.
+            self.separation = self.fit.map(|prev| (prev, 0.));
+            self.size = dimensions;
+        }
+        let mut fit = Framing::fit(size, f);
+        if let Some((start, elapsed)) = self.separation {
+            let t = elapsed / 0.78;
+            self.separation = (t < 1.).then_some((start, elapsed + dt));
+            if t < 1. {
+                fit = start.blend(fit, ease(t));
+            }
+        }
+        self.fit = Some(fit);
+        fit
+    }
+
+    fn view(&mut self, area: Rect, size: StackSize, f: &Flight, dt: f64) -> Camera {
+        let fit = self.framing(f, size, dt);
+        let near = fit.span * 1.38;
+        // Interpolate in log distance. At full pullback even a small lander
+        // has the same range as a tall booster, independent of stage changes.
+        let zoom = f64::from(self.orbit.zoom);
+        self.distance = if zoom >= 1. {
+            near / zoom
+        } else {
+            near * (30_000_000. / near).powf(zoom.log10() / -6.)
+        };
+        let tip = f.model_tip_offset();
+        let target = tip + f.direction() * fit.from_tip;
+        let primary = f.up() * (f.body.radius() + f.center_altitude());
+        let look =
+            self.follow(f, dt)
+                .above_ground(primary + target, f.body.radius(), self.distance);
+        self.look = Some(look);
+        let east = f.east();
+        let up = f.up();
+        let south = east.cross(up);
+        let local = |v: Vec3| Vec3::new(v.dot(east), v.dot(up), v.dot(south));
+        Camera {
+            eye: local(target + look.back * self.distance),
+            forward: local(look.back * -1.),
+            right: local(look.right),
+            up: local(look.back.cross(look.right)),
+            center: (area.cx(), area.cy()),
+            focal: 1.38 * f64::from(area.h),
+            tip: local(tip),
+        }
+    }
+
+    pub(super) fn compose(
+        &mut self,
+        g: &mut Canvas,
+        area: Rect,
+        size: StackSize,
+        f: &Flight,
+    ) -> Camera {
+        let cam = self.view(area, size, f, f64::from(g.i.dt.clamp(0., 0.1)));
+        let pixels = f64::from(size.height()) * cam.focal / self.distance;
+        if pixels < 16. {
+            let opacity = ((16. - pixels) / 9.).min(1.);
+            let (x, y) = cam.center;
+            for (c, w) in [(draw::INK, 4.), (draw::WHITE, 1.8)] {
+                let color = draw::alpha(c, (255. * opacity) as u8);
+                g.ring(x, y, 7., w, color);
+                for side in [-1., 1.] {
+                    g.line((x + 7. * side, y), (x + 13. * side, y), w, color);
+                }
+            }
+            g.fill(rect(x - 1.5, y - 1.5, 3., 3.), draw::GOLD);
+        }
+        cam
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use klone::craft::Craft;
+
+    const AREA: Rect = rect(0., 77., 1340., 520.);
+
+    fn parking() -> Flight {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.pos = Vec3::Y * 690_000.;
+        f.vel = Vec3::X * (flight::VALE_G * flight::VALE_RADIUS.powi(2) / f.pos.len()).sqrt();
+        f
+    }
+
+    #[test]
+    fn follow_frames_use_inertial_north_local_horizon_surface_heading_and_ship_roll() {
+        let mut f = parking();
+        let mut camera = FlightCamera::default();
+        let a = camera.follow(&f, 0.);
+        assert_eq!(camera.active(), Follow::Orbital);
+        assert!(a.right.z.abs() < 1e-12);
+        f.pos = Vec3::X * 690_000.;
+        f.vel = Vec3::Y * -f.vel.len();
+        assert!((camera.follow(&f, 1.).back - a.back).len() < 1e-12);
+        f.vel = f.body.surface_velocity(f.pos) + Vec3::Z * 25.;
+        let free = camera.follow(&f, 1.);
+        assert_eq!(camera.active(), Follow::Free);
+        assert!(free.right.dot(f.up()).abs() < 1e-12);
+        camera.mode = Follow::Chase;
+        let chase = camera.follow(&f, 1.);
+        assert!(chase.back.z < -0.98);
+        f.vel = f.body.surface_velocity(f.pos);
+        assert_eq!(camera.follow(&f, 1.).back, chase.back);
+        camera.mode = Follow::Locked;
+        let locked = camera.follow(&f, 1.);
+        assert_eq!(locked.right, f.right());
+        assert!(locked.back.dot(f.direction()) < -0.98);
+        f.vel = Vec3::Y * -2262.;
+        f.steer(0., 0., 1.);
+        f.step(0.5);
+        let rolled = camera.follow(&f, 1.);
+        assert!((rolled.right - locked.right).len() > 0.01);
+        assert!((rolled.right - f.right()).len() < 1e-10);
+    }
+
+    #[test]
+    fn cut_preserves_tip_on_screen_then_pans_and_zooms_to_survivor() {
+        let mut f = parking();
+        let report = Craft::default().check();
+        let size = |ship: &Flight| report.groups[ship.stages().len() - 1].size;
+        let mut camera = FlightCamera::default();
+        let before = camera.view(AREA, size(&f), &f, 0.);
+        let distance = camera.distance;
+        assert!(f.stage());
+        let start = camera.view(AREA, size(&f), &f, 0.1);
+        assert!((before.eye - before.tip - (start.eye - start.tip)).len() < 1e-8);
+        let mut previous = distance;
+        for _ in 0..8 {
+            camera.view(AREA, size(&f), &f, 0.1);
+            assert!(camera.distance <= previous);
+            assert!(previous - camera.distance < distance * 0.25);
+            previous = camera.distance;
+        }
+        let goal = Framing::fit(size(&f), &f);
+        assert!(camera.distance < distance);
+        assert_eq!(camera.distance, goal.span * 1.38);
+        assert_eq!(camera.fit.unwrap().from_tip, goal.from_tip);
+    }
+
+    #[test]
+    fn flight_zoom_clears_surface_and_leaves_coast_unchanged() {
+        let mut f = parking();
+        f.step(1.);
+        let state = (f.time, f.coast_epoch(), f.pos, f.vel);
+        let mut camera = FlightCamera::default();
+        let size = Craft::default().check().size;
+        let mut input = crate::platform::test_input();
+        input.mx = 540.;
+        input.my = 320.;
+        input.scroll = -200.;
+        let mut frame = crate::platform::Frame::default();
+        camera.update(&Canvas::new(&mut frame, &input), AREA, false);
+        let view = camera.view(AREA, size, &f, 0.);
+        assert!(camera.distance > 20_000_000.);
+        assert!((view.eye + Vec3::Y * f.pos.len()).len() > f.body.radius());
+        assert_eq!(state, (f.time, f.coast_epoch(), f.pos, f.vel));
+        let pad = Flight::try_new(&Craft::default()).unwrap();
+        for mode in [
+            Follow::Auto,
+            Follow::Free,
+            Follow::Orbital,
+            Follow::Chase,
+            Follow::Locked,
+        ] {
+            camera.mode = mode;
+            camera.orbit.elevation = -1.48;
+            let view = camera.view(AREA, size, &pad, 1.);
+            let center = view.eye + Vec3::Y * pad.pos.len();
+            let nearest =
+                center - view.forward * center.dot(view.forward).clamp(-camera.distance, 0.);
+            assert!(nearest.len() >= pad.body.radius());
+            assert!((view.forward.cross(view.up) - view.right).len() < 1e-9);
+        }
+    }
+}

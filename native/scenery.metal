@@ -352,14 +352,14 @@ inline float3 limbGlow(float edge,float clearance,float3 center,float3 dir,float
 }
 
 float3 flightSky(float3 eye,float3 dir,float pixel,constant float* s){
-    float radius=s[9], height=max(.1f,s[8]+eye.y);
+    float radius=s[9], height=s[12];
     bool lunar=s[10]>.5f;
     float3 sun=float3(s[39],s[40],s[41]);
     float3x3 basis=float3x3(float3(s[43],s[44],s[45]),float3(s[46],s[47],s[48]),float3(s[49],s[50],s[51]));
     float2 valeSpin=float2(s[52],s[53]),luneSpin=float2(s[54],s[55]);
     float2 spin=lunar?luneSpin:valeSpin;
-    float3 center=float3(eye.x,radius+height,eye.z);
-    float clearance=height*(2.f*radius+height)+dot(eye.xz,eye.xz);
+    float3 center=float3(eye.x,radius+s[8]+eye.y,eye.z);
+    float clearance=height*(2.f*radius+height);
     SphereRay local=intersectSphere(center,dir,radius,clearance);
     float3 farCenter=-float3(s[35],s[36],s[37]);
     float farRadius=s[38];

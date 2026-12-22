@@ -15,7 +15,7 @@ const NIGHT: Color = 0x0c141bff;
 const GLOW: Color = 0xc8ff48ff;
 const SILVER: Color = 0xd1dee7ff;
 const SLATE: Color = 0x233441ff;
-pub(super) const HELP: Rect = rect(14., 118., 302., 394.);
+pub(super) const HELP: Rect = rect(14., 118., 302., 417.);
 
 #[derive(Default)]
 pub(super) struct Instruments {
@@ -54,7 +54,51 @@ fn maneuver_marker(g: &mut Canvas, center: (f32, f32), r: f32, direction: flight
     }
 }
 
+pub(super) fn camera_key(width: f32) -> Rect {
+    rect(width - 161., 59., 151., 30.)
+}
+
 impl Mission {
+    fn camera_panel(&self, g: &mut Canvas) {
+        use crate::spatial::Follow;
+        let r = camera_key(g.w);
+        let camera = &self.camera;
+        panel(g, rect(g.w - 264., 51., 272., 47.));
+        let d = camera.distance;
+        let (distance, unit) = if d < 1000. {
+            (d, "m")
+        } else if d < 1_000_000. {
+            (d / 1000., "km")
+        } else {
+            (d / 1e6, "Mm")
+        };
+        well(g, rect(r.x - 93., r.y, 89., r.h));
+        g.right(
+            r.x - 12.,
+            r.y + 7.,
+            13.,
+            MINT,
+            MONO,
+            format_args!("{distance:.1} {unit}"),
+        );
+        let active = camera.active();
+        if camera.mode == Follow::Auto {
+            key(g, r, format_args!("V   AUTO / {}", active.label()), false);
+        } else {
+            key(g, r, format_args!("V   {}", active.label()), false);
+        }
+        if g.over(r) {
+            let hint = match camera.mode {
+                Follow::Auto => "Auto switches with periapsis",
+                Follow::Free => "Level with the local horizon",
+                Follow::Orbital => "Fixed in space, north up",
+                Follow::Chase => "Follow surface heading",
+                Follow::Locked => "Follow craft pitch, yaw and roll",
+            };
+            g.rounded(rect(r.right() - 244., 100., 244., 24.), 5., NIGHT);
+            g.right(r.right() - 10., 104., 13., WHITE, NORMAL, hint);
+        }
+    }
     fn clock(&mut self, g: &mut Canvas) {
         panel(g, rect(-7., -10., 267., 92.));
         let secs = self.sim.time as u64;
@@ -823,7 +867,7 @@ impl Mission {
                 "Warp   , / .     G   Gear"
             }
         } else if f.status == Status::Crashed {
-            "R   Retry        V   Assembly"
+            "R   Retry        B   Assembly"
         } else if f.status == Status::Pad {
             "SPACE   Ignite"
         } else if f.grounded() && f.stages().len() > 1 {
@@ -866,7 +910,8 @@ impl Mission {
                 ("T", "Toggle SAS rate damping"),
                 (", / .", "Warp down / up"),
                 ("M / P", "Map / pause"),
-                ("R / V", "Retry / assembly"),
+                ("R / B", "Retry / assembly"),
+                ("V", "Cycle flight camera"),
                 ("Drag / C", "Orbit / reset view"),
                 ("Scroll", "Zoom"),
                 ("Speed display", "Change reference"),
@@ -992,6 +1037,7 @@ impl Mission {
         self.stages(g, editor, enabled);
         self.navball(g, enabled);
         if self.view == View::Pilot {
+            self.camera_panel(g);
             self.attitude(g, enabled);
         }
         self.readout(g);

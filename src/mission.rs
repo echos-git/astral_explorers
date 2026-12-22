@@ -2,7 +2,7 @@ use crate::{
     draw::*,
     editor::Editor,
     platform,
-    spatial::{self, Orbit},
+    spatial::{self, FlightCamera},
 };
 use klone::flight::{Flight, Status};
 #[path = "instruments.rs"]
@@ -53,7 +53,7 @@ pub struct Mission {
     pub view: View,
     warp: Warp,
     paused: bool,
-    camera: Orbit,
+    pub(crate) camera: FlightCamera,
     pub(crate) chart: Chart,
     pending_ticks: f64,
     hud: instruments::Instruments,
@@ -67,7 +67,7 @@ impl Mission {
             view: View::Pilot,
             warp: Warp::Manual(0),
             paused: false,
-            camera: Orbit::default(),
+            camera: FlightCamera::default(),
             chart: Chart::default(),
             pending_ticks: 0.,
             hud: Default::default(),
@@ -154,7 +154,7 @@ impl Mission {
         if g.hit(b'/') {
             self.hud.help = !self.hud.help;
         }
-        if g.hit(b'V') {
+        if g.hit(b'B') {
             return Action::Revert;
         }
         if g.hit(b'R') {
@@ -274,12 +274,10 @@ impl Mission {
             View::Pilot => {
                 g.scene(1, viewport, time);
                 let area = rect(0., 77., g.w, g.h - 330.);
-                self.camera
-                    .update(g, rect(190., 80., g.w - 380., g.h - 330.), true);
-                if g.hit(b'C') {
-                    self.camera = Orbit::default();
-                }
-                spatial::pilot(g, area, &self.camera, group, &self.sim);
+                let cycle = g.hit(b'V') || g.clicked(instruments::camera_key(g.w));
+                let controls = rect(190., 80., g.w - 380., g.h - 330.);
+                self.camera.update(g, controls, cycle);
+                spatial::pilot(g, area, &mut self.camera, group, &self.sim);
             }
             View::Map => {
                 g.scene(2, viewport, time);

@@ -10,6 +10,9 @@ use klone::{
     flight::{self, Body, Flight, Gear, Status, Vec3},
 };
 use std::f32::consts::TAU;
+#[path = "flight_camera.rs"]
+mod flight_camera;
+pub(crate) use flight_camera::{FlightCamera, Follow};
 
 #[derive(Default)]
 pub struct Model {
@@ -173,18 +176,22 @@ impl Orbit {
         if g.over(area) && g.i.keys[crate::platform::SHIFT] != 0 {
             self.lift =
                 (self.lift + f64::from(g.i.scroll) * 0.026 / f64::from(self.zoom)).clamp(-0.5, 0.5);
-            self.navigate(g, area, allow_left_drag, (self.zoom, self.zoom));
+            self.navigate(g, area, allow_left_drag, (self.zoom, self.zoom), 0.);
         } else {
-            self.update(g, area, allow_left_drag);
+            self.navigate(g, area, allow_left_drag, (0.4, 3.), 0.048);
         }
     }
-    pub fn update(&mut self, g: &Canvas, area: Rect, allow_left_drag: bool) {
-        self.navigate(g, area, allow_left_drag, (0.4, 3.))
-    }
-    fn navigate(&mut self, g: &Canvas, area: Rect, allow_left_drag: bool, zoom: (f32, f32)) {
+    fn navigate(
+        &mut self,
+        g: &Canvas,
+        area: Rect,
+        allow_left_drag: bool,
+        zoom: (f32, f32),
+        rate: f32,
+    ) {
         let i = g.i;
         if g.over(area) {
-            self.zoom = (self.zoom * (i.scroll * 0.048).exp()).clamp(zoom.0, zoom.1);
+            self.zoom = (self.zoom * (i.scroll * rate).exp()).clamp(zoom.0, zoom.1);
             if i.right_pressed || i.pressed && allow_left_drag {
                 self.drag = Some((g.mx, g.my, i.right_pressed));
             }
@@ -332,9 +339,9 @@ pub fn bay(
 
 /// Transform the inertial pose once per display frame into a local tangent frame.
 /// The graphics origin follows the vehicle and leaves the conic epoch untouched.
-pub fn pilot(g: &mut Canvas, area: Rect, orbit: &Orbit, group: &Group, f: &Flight) {
+pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Group, f: &Flight) {
     let height = group.size.axial;
-    let h = f64::from(group.size.height());
+    let cam = camera.compose(g, area, group.size, f);
     let deployed = f.gear() == Gear::Deployed;
     let up = f.up();
     let east = f.east();
@@ -342,21 +349,7 @@ pub fn pilot(g: &mut Canvas, area: Rect, orbit: &Orbit, group: &Group, f: &Fligh
     let local = |v: Vec3| Vec3::new(v.dot(east), v.dot(up), v.dot(south));
     let nose = local(f.direction());
     let right = local(f.right());
-    let tip = local(f.model_tip_offset());
     let altitude = f.center_altitude();
-    let target = tip
-        + nose * (h * 0.5 - f64::from(height) + if f.status == Status::Landed { 0.84 } else { 0. });
-    let span = h.max(9.)
-        * if f.status == Status::Landed {
-            1.95
-        } else {
-            1.43 + 0.38 * (1. - (-altitude / 600.).exp())
-        };
-    let horizon = (altitude / 70_000.).clamp(0., 1.);
-    let mut adjusted = *orbit;
-    adjusted.elevation =
-        (orbit.elevation - 0.15 + 0.44 * horizon * horizon * (3. - 2. * horizon)).clamp(-1.5, 1.5);
-    let cam = Camera::new(&adjusted, area, target, tip, span, -altitude);
     let moon = f.body == Body::Lune;
     let (other, radius) = if moon {
         (Vec3::ZERO, flight::VALE_RADIUS)
@@ -371,6 +364,9 @@ pub fn pilot(g: &mut Canvas, area: Rect, orbit: &Orbit, group: &Group, f: &Fligh
     let s = &mut g.f.scene;
     s[8] = altitude as f32;
     s[9] = f.body.radius() as f32;
+    // Above the limb the eye can be many radii from the craft's vertical.
+    let radial = cam.eye + Vec3::Y * (f.body.radius() + altitude);
+    s[12] = (radial.len() - f.body.radius()).max(0.1) as f32;
     s[10] = if moon { 1. } else { 0. };
     s[14..18].copy_from_slice(&f.fin_angles());
     put(s, 35, local(other - f.pos) - cam.eye);

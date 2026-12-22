@@ -120,35 +120,43 @@ fn main() -> Result<(), &'static str> {
                     }
                 }
             }
-            // Reproduce map views and hover positions without a window.
+            // Reproduce camera views and planning controls without a window.
             let mut cursor = None;
             let mut args = args.peekable();
-            if mode == "map"
-                && let Some(angle) = args.next()
-            {
+            if matches!(mode.as_str(), "flight" | "map" | "pad") {
                 let number = |s: String| {
                     s.parse::<f64>()
                         .ok()
                         .filter(|v| v.is_finite())
-                        .ok_or("Invalid map camera value")
+                        .ok_or("Expected a finite number")
                 };
-                let angle = number(angle)?;
-                let tilt = number(args.next().ok_or("Missing tilt in degrees")?)?;
-                let zoom = number(args.next().ok_or("Missing zoom factor")?)?;
-                game.flight
-                    .as_mut()
-                    .unwrap()
-                    .chart
-                    .camera
-                    .set_view(angle, tilt, zoom);
-                if let Some(x) = args.next_if(|s| !s.starts_with("--")) {
-                    cursor = Some((
-                        number(x)? as f32,
-                        number(args.next().ok_or("Missing cursor Y")?)? as f32,
-                    ));
+                if mode == "map"
+                    && let Some(angle) = args.next_if(|s| !s.starts_with("--"))
+                {
+                    let angle = number(angle)?;
+                    let tilt = number(args.next().ok_or("Missing tilt in degrees")?)?;
+                    let zoom = number(args.next().ok_or("Missing zoom factor")?)?;
+                    game.flight
+                        .as_mut()
+                        .unwrap()
+                        .chart
+                        .camera
+                        .set_view(angle, tilt, zoom);
+                    if let Some(x) = args.next_if(|s| !s.starts_with("--")) {
+                        cursor = Some((
+                            number(x)? as f32,
+                            number(args.next().ok_or("Missing cursor Y")?)? as f32,
+                        ));
+                    }
                 }
                 while let Some(flag) = args.next() {
-                    if flag == "--focus-node" {
+                    if flag == "--camera" && mode != "map" {
+                        let name = args.next().ok_or("Missing camera mode")?;
+                        let zoom = number(args.next().ok_or("Missing camera zoom factor")?)?;
+                        game.flight.as_mut().unwrap().camera.set_view(&name, zoom)?;
+                        continue;
+                    }
+                    if flag == "--focus-node" && mode == "map" {
                         game.flight.as_mut().unwrap().chart.focus_node();
                         continue;
                     }
@@ -186,7 +194,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay|pad|flight|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]]"
+                "Usage: klone [--mission | --capture PATH [bay|pad|flight|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

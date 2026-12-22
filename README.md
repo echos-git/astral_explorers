@@ -21,8 +21,9 @@ During an unpowered orbit, you can use **1024×** while spinning freely, damping
 | Stabilize | T toggles SAS rate damping. With SAS off, releasing the keys leaves the craft spinning until a torque slows it. The flight panel shows turn rate, drag and the four fin deflections. |
 | Set thrust | Shift/Ctrl or I/K change throttle. Drag the THR gauge, use Z for full thrust or X to cut thrust. |
 | Stage and land | Space activates the highest numbered stage. Press again to work down to stage 0. G toggles all attached landing gear. |
+| Flight camera | Press V or click the camera mode below the top-right toolbar. Drag with either mouse button to orbit, scroll from close-up to planetary distance and press C to reset to Auto. |
 | Navigate | M toggles the orbital map. Drag to orbit the map pivot, scroll to zoom and use C to restore automatic framing. Comma and period decrease and increase time warp. |
-| Help and recovery | Click ? or press / for controls. P or Escape pauses. R retries from the pad. V returns to assembly. |
+| Help and recovery | Click ? or press / for controls. P or Escape pauses. R retries from the pad. B returns to assembly. |
 
 ## Build in the VAB
 
@@ -42,6 +43,12 @@ During an unpowered orbit, you can use **1024×** while spinning freely, damping
 - **Duplicate an assembly.** Select a part and click **Copy** or press **Ctrl+D**. A grey copy appears beside the original. A center part brings the stack below it and its side mounts. A rail brings its payload. Drag the copy into position or keep it as a spare.
 - **Balance.** Toggle **M** for the wet center of mass and **J** for the thrust line at ignition. The yellow marker includes all attached fuel. The blue arrow starts at the thrust-weighted center of firing engines and follows their combined direction. An unpowered first row has no arrow. Both update during placement and transform previews.
 - **Clearance.** Each copy counts toward the 64-part limit. The bay checks hull overlap before accepting a group. Leave space for fins and moving landing gear yourself.
+
+## Follow the craft
+
+**V** cycles through **Auto**, **Free**, **Orbital**, **Chase** and **Locked**. The display shows the camera distance and current mode. **Auto** uses Free near the ground and switches to Orbital when periapsis clears Vale’s atmosphere or Lune’s surface. **Free** keeps the local horizon level. **Orbital** keeps a fixed direction in space with north up. **Chase** follows the direction of horizontal travel over the surface, keeping the last heading during vertical flight. **Locked** follows the craft’s attitude, including roll.
+
+Drag to change the angle in any mode. The camera stays above the surface and eases toward the remaining vehicle after separation. A small ring marks the craft when you zoom far enough out to see the whole planet. The flight and map cameras keep separate settings.
 
 ## Read the instruments
 
