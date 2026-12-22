@@ -253,6 +253,7 @@ impl Road {
             force: local(r.push) * -1.,
             torque: local(r.angular[0]),
         };
+        let mut released = false;
         for (i, wheel) in self.rover.wheels.iter().enumerate() {
             let mount = &mut self.mounts[i];
             if mount.state == MountState::Detached {
@@ -263,6 +264,7 @@ impl Road {
             mount.respond(on_frame(r.support), on_frame(r.impact), self.dt);
             if mount.state == MountState::Detached {
                 self.rig.release(wheel.drive);
+                released = true;
                 // Now free to tumble. Use the real disk width for
                 // side contacts and let the rover roll over the wheel.
                 let disk = Piece::tapered(
@@ -287,6 +289,9 @@ impl Road {
             } else if old != mount.set() {
                 self.rover.bend(&mut self.rig, i, mount.set());
             }
+        }
+        if released {
+            self.rig.refit();
         }
     }
 

@@ -580,6 +580,14 @@ impl Mechanism {
         &self.bodies[id.0]
     }
 
+    /// Match a newly fitted collider to fixed supports before publishing
+    /// it. Any incoming speed is resolved at the next step's time zero.
+    pub(crate) fn refit(&mut self) -> bool {
+        self.scratch
+            .contacts
+            .refresh(&mut self.pairs, &mut self.bodies, &self.joints)
+    }
+
     /// Define coincident sockets in the present configuration. A zero
     /// rating creates a passive joint. Geometry and commands are independent.
     pub fn connect(
@@ -694,9 +702,7 @@ impl Mechanism {
         if dt == 0. {
             return Ok(());
         }
-        if self.scratch.contacts.scan(&mut self.pairs, &self.bodies)
-            || self.joints.iter().any(|j| j.strikes_stop(&self.bodies))
-        {
+        if self.refit() || self.joints.iter().any(|j| j.strikes_stop(&self.bodies)) {
             self.impact();
         }
         let steps = (dt / SUBSTEP).ceil() as usize;
@@ -824,7 +830,7 @@ impl Mechanism {
         for (body, m) in self.bodies.iter_mut().zip(motion.iter()) {
             body.integrate(m, h);
         }
-        let mut impact = contacts.scan(&mut self.pairs, &self.bodies);
+        let mut impact = contacts.refresh(&mut self.pairs, &mut self.bodies, &self.joints);
         for j in &mut self.joints {
             if let Some(i) = j.motor_row {
                 j.effort = rows[i].impulse / h;

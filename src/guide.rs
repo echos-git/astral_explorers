@@ -1,7 +1,7 @@
 //! Explicit collision permissions for a local mechanism. Mechanical
 //! connections do not imply either contact or a blanket exclusion.
 use super::super::intercraft::Constraint;
-use super::{BodyId, Mechanism, Motion, Rigid, Vec3};
+use super::{BodyId, Joint, Mechanism, Motion, Rigid, Vec3};
 use crate::encounter::{self, Path, Piece, Sweep, Touch};
 
 const TOUCH: f64 = 1e-6;
@@ -88,7 +88,46 @@ impl Contacts {
     /// Refresh witnesses only after an accepted move. For a newly
     /// approaching patch, resolve speed at fixed poses before applying
     /// a motor or gravity over the remaining interval.
-    pub fn scan(&mut self, pairs: &mut [Pair], bodies: &[Rigid]) -> bool {
+    pub fn refresh(&mut self, pairs: &mut [Pair], bodies: &mut [Rigid], joints: &[Joint]) -> bool {
+        let impact = self.scan(pairs, bodies);
+        // A tumbling body's lowest point can move around a rim during
+        // one step. Linear velocity constraints alone let the geometric
+        // residual accumulate. Remove that drift against fixed supports
+        // without a velocity kick. Never pull a joint out of alignment.
+        let mut moved = false;
+        for &(i, hit, _) in &self.points {
+            if hit.penetration <= 20e-6 {
+                continue;
+            }
+            let [a, b] = pairs[i].ids;
+            let (id, side, n) = match (bodies[a].mass, bodies[b].mass) {
+                (None, Some(_)) => (b, 1, hit.normal),
+                (Some(_), None) => (a, 0, hit.normal * -1.),
+                _ => continue,
+            };
+            if joints.iter().any(|j| j.attached && j.pair.contains(&id)) {
+                continue;
+            }
+            // Shared faces, adjacent panels and multiple witnesses can
+            // report the same error. Only apply the remaining displacement.
+            let applied = bodies[id].center - self.paths[i][side].center;
+            // A released 250 mm wheel can grow by up to 12.49 mm
+            // when switching from the rounded tread to the whole rim.
+            let depth = (hit.penetration - 2e-6).min(0.013) - applied.dot(n);
+            if depth > 1e-12 {
+                bodies[id].center = bodies[id].center + n * depth;
+                moved = true;
+            }
+        }
+        // Contact arms and cast origins must describe the accepted pose.
+        if moved {
+            self.scan(pairs, bodies)
+        } else {
+            impact
+        }
+    }
+
+    fn scan(&mut self, pairs: &mut [Pair], bodies: &[Rigid]) -> bool {
         self.points.clear();
         self.paths.clear();
         let mut impact = false;

@@ -1,5 +1,8 @@
 //! Optional mixed-control stress run. No graphics or pacing.
-use klone::flight::road::{Input, Pedal, Road};
+use klone::flight::{
+    mechanism::RunningGear,
+    road::{BALL, Input, MountState, Pedal, Road},
+};
 use std::time::Instant;
 
 fn main() {
@@ -13,6 +16,8 @@ fn main() {
     let mut peak_speed = 0f64;
     let mut worst_height = 0f64;
     let mut worst_travel = 0f64;
+    let mut floor_depth = 0f64;
+    let mut detached = 0;
     let runs = std::env::args()
         .nth(1)
         .map_or(24, |n| n.parse::<usize>().unwrap());
@@ -44,7 +49,23 @@ fn main() {
             assert!(v.frame.center.len().is_finite() && v.motor_work.is_finite());
             peak_speed = peak_speed.max(v.speed.abs());
             worst_height = worst_height.max(v.frame.center.y.abs());
+            assert!(
+                v.ball.center.y >= BALL - 0.0002,
+                "ball {course} {i} {:?}",
+                v.ball
+            );
             for w in v.wheels {
+                let height = if w.mount == MountState::Detached {
+                    detached += 1;
+                    let axis = w.pose.ahead.cross(w.pose.up);
+                    RunningGear::WIDTH * 0.5 * axis.y.abs()
+                        + RunningGear::RADIUS * axis.x.hypot(axis.z)
+                } else {
+                    RunningGear::RADIUS
+                };
+                let depth = height - w.pose.center.y;
+                floor_depth = floor_depth.max(depth);
+                assert!(depth < 0.0002, "wheel {course} {i} depth={depth} {w:?}");
                 peak_spin = peak_spin.max(w.spin.abs());
                 worst_travel = worst_travel.max(w.stroke.abs());
             }
@@ -63,6 +84,10 @@ fn main() {
     }
     elapsed.sort_unstable();
     let count = elapsed.len();
+    println!(
+        "{detached} detached wheel samples, peak tire intrusion {:.5} mm",
+        1000. * floor_depth
+    );
     let at = |p: usize| elapsed[p * count / 100] as f64 * 0.001;
     println!(
         "{count} ticks: p50/p95/p99 {:.2}/{:.2}/{:.2} µs, max {:.2} µs",

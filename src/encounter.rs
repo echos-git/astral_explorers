@@ -317,14 +317,79 @@ impl Path {
 /// A flat contact can support a moment across the common area. An edge
 /// graze or an isolated point must retain its original witness.
 pub(crate) fn patch(a: Path, b: Path, h: Touch) -> impl Iterator<Item = Touch> {
-    let (points, count) =
-        if matches!(a.piece.form, Form::Box { .. }) && matches!(b.piece.form, Form::Box { .. }) {
-            box_cast::patch(a, b, h)
-        } else {
-            cap_patch(a, b, h).map(|p| (p, 4))
-        }
-        .unwrap_or(([h; 4], 1));
+    let (points, count) = match (a.piece.form, b.piece.form) {
+        (Form::Box { .. }, Form::Box { .. }) => box_cast::patch(a, b, h),
+        (Form::Box { .. }, Form::Taper { .. }) => rim_patch(a, b, h, false),
+        (Form::Taper { .. }, Form::Box { .. }) => rim_patch(b, a, h, true),
+        _ => cap_patch(a, b, h).map(|p| (p, 4)),
+    }
+    .unwrap_or(([h; 4], 1));
     points.into_iter().take(count)
+}
+
+/// Both ends of a horizontal cylinder can carry load. When it tips
+/// onto a cap, sample the submerged arc instead. A single point can
+/// pivot straight through the plane when the lowest rim switches.
+fn rim_patch(panel: Path, round: Path, h: Touch, reverse: bool) -> Option<([Touch; 4], usize)> {
+    let slab = panel.piece.rotated(panel.spin, h.time);
+    let disk = round.piece.rotated(round.spin, h.time);
+    let Form::Box { axes, half: size } = slab.form else {
+        unreachable!()
+    };
+    let Form::Taper {
+        axis,
+        half,
+        base,
+        top,
+    } = disk.form
+    else {
+        unreachable!()
+    };
+    let n = if reverse { h.normal * -1. } else { h.normal };
+    let face = axes.iter().position(|v| v.dot(n).abs() > 1. - 1e-12)?;
+    let widths = [size.x, size.y, size.z];
+    let delta = round.center - panel.center + (round.velocity - panel.velocity) * h.time;
+    let center = delta + disk.offset - slab.offset - n * widths[face];
+    let s = axis.dot(n);
+    let radial = axis * s - n;
+    let down = if radial.dot(radial) > 1e-20 {
+        radial.normalized()
+    } else {
+        axes[(face + 1) % 3]
+    };
+    let mut out = [h; 4];
+    let mut count = 0;
+    let mut add = |r: Vec3| {
+        let gap = r.dot(n);
+        if gap > 0.00018 || (0..3).any(|k| k != face && r.dot(axes[k]).abs() > widths[k]) {
+            return;
+        }
+        let p = slab.offset + n * widths[face] + r - n * (gap * 0.5);
+        let q = p - delta;
+        let (arm_a, arm_b) = if reverse { (q, p) } else { (p, q) };
+        out[count] = Touch {
+            arm_a,
+            arm_b,
+            penetration: (-gap).max(0.),
+            ..h
+        };
+        count += 1;
+    };
+    if s.abs() > 0.9 {
+        let r = if s > 0. { base } else { top };
+        if r < 1e-4 {
+            return None;
+        }
+        let c = center - axis * half.copysign(s);
+        let side = axis.cross(down);
+        for v in [down, side, down * -1., side * -1.] {
+            add(c + v * r);
+        }
+    } else {
+        add(center - axis * half + down * base);
+        add(center + axis * half + down * top);
+    }
+    (count > 1).then_some((out, count))
 }
 
 /// Two facing end caps can transmit moments across their common area.
@@ -609,7 +674,9 @@ impl Pair {
     // A round rim resting on a large panel can lose the last
     // micrometre of its GJK lower bound. If the support point projects
     // inside the face, the separating plane and that point certify the
-    // same distance. Edges and deep overlaps use the general solver.
+    // same distance. While the centre is outside the face, retain
+    // the actual rim even as it digs in. A simplex containing the
+    // origin gives a common interior point with a spurious lever arm.
     fn face(self) -> Option<Gap> {
         let Form::Box { axes, half } = self.a.form else {
             return None;
@@ -629,7 +696,7 @@ impl Pair {
         let witness = self.delta + self.b.support(n * -1.);
         let p = witness - self.a.offset;
         let gap = p.dot(n) - spans[face];
-        if gap < -0.0002 {
+        if largest < 0. && gap < -0.0002 {
             return None;
         }
         for i in 0..3 {
@@ -988,6 +1055,30 @@ mod tests {
         // The face plane alone would hit, but the wheel misses its edge.
         disk.center.x = -25.5;
         assert!(matches!(sweep(slab, disk, 0.1), Sweep::Clear));
+        // The loaded side and the flat cap need different supports.
+        // Start below the plane to catch an interior GJK witness.
+        for (axis, extent, count) in [(Vec3::Z, 0.25, 2), (Vec3::Y, 0.08, 4)] {
+            disk.piece = Piece::tapered(Vec3::ZERO, axis, 0.16, 0.25, 0.25);
+            disk.center = Vec3::Y * (extent - 0.003);
+            for (a, b) in [(slab, disk), (disk, slab)] {
+                let (touch, gap) = support(a, b, 0.).unwrap();
+                assert!((gap + 0.003).abs() < 1e-12);
+                let mut sum = Vec3::ZERO;
+                assert_eq!(
+                    patch(a, b, touch)
+                        .inspect(|p| {
+                            let pa = a.center + p.arm_a;
+                            let pb = b.center + p.arm_b;
+                            assert!((pa - pb).len() < 1e-12);
+                            assert!((pa.y + 0.0015).abs() < 1e-12);
+                            sum = sum + pa;
+                        })
+                        .count(),
+                    count
+                );
+                assert!(sum.x.hypot(sum.z) < 1e-12);
+            }
+        }
     }
 
     #[test]
