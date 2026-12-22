@@ -335,6 +335,21 @@ pub(super) enum Screen {
 }
 
 impl Index {
+    /// A cached frontier selects the first local step. Rebuilding it
+    /// from a later epoch can change the rounding of a subsequent hit.
+    /// Retain the proof and its validity checks, never the search scratch.
+    pub fn copy_clearance(&mut self, source: &Self) {
+        self.from = source.from;
+        self.through = source.through;
+        if source.through > source.from {
+            self.certified.clone_from(&source.certified);
+            self.gaps.clone_from(&source.gaps);
+        } else {
+            self.certified.clear();
+            self.gaps.clear();
+        }
+    }
+
     /// Valid only immediately after ClearTo. A free assembly can
     /// fracture before the pilot reaches its endpoint, so the usual
     /// trial and rollback path still owns those worlds.

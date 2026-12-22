@@ -265,6 +265,40 @@ mod tests {
     // A small partial step has both a load and remaining closing velocity.
     // Neither an input nor a stage cut may apply that impulse again.
     #[test]
+    fn t23_cloned_coast_reaches_the_exact_same_first_contact() {
+        use crate::pilot::{Command, Run, WarpMode};
+        let pilot = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
+        let target = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let mut flight = Flight::try_new(&pilot).unwrap();
+        flight.set_autopilot(true);
+        flight.rendezvous_test(&target, Approach::Closing).unwrap();
+        let mut live = Run::new(flight);
+        live.command(Command::Select(WarpMode::Time, 7));
+        let mut reused = live.clone();
+        for _ in 0..60 {
+            let mut fresh = live.clone();
+            reused.clone_from(&live);
+            live.tick();
+            for copy in [&mut fresh, &mut reused] {
+                copy.tick();
+                assert_eq!(copy.sim.time, live.sim.time);
+                assert_eq!(copy.sim.sample(), live.sim.sample());
+                assert_eq!(
+                    copy.sim.target().unwrap().sample(),
+                    live.sim.target().unwrap().sample()
+                );
+                assert_eq!(copy.sim.coast_epoch(), live.sim.coast_epoch());
+                assert_eq!(copy.warp(), live.warp());
+                assert_eq!(copy.sim.collision_count, live.sim.collision_count);
+            }
+            if live.sim.last_collision.is_some() {
+                return;
+            }
+        }
+        panic!("closing approach never made contact");
+    }
+
+    #[test]
     fn t04_live_compression_and_interruption() {
         let target = Craft::decode("KSP6 0 AaBaDa").unwrap();
         let mut f = Flight::try_new(&target).unwrap();

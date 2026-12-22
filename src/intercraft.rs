@@ -1228,13 +1228,17 @@ impl std::fmt::Debug for Workspace {
     }
 }
 
-// Scratch is never part of a replay or a renderer publication. In
-// particular cloning a trial cannot recursively clone its own scratch.
+// A checkpoint needs the accepted coast window. A trial cannot
+// recursively clone its own scratch or revive a retired work buffer.
 impl Clone for Workspace {
     fn clone(&self) -> Self {
-        Self::default()
+        let mut copy = Self::default();
+        copy.clone_from(self);
+        copy
     }
-    fn clone_from(&mut self, _: &Self) {}
+    fn clone_from(&mut self, source: &Self) {
+        self.index.copy_clearance(&source.index);
+    }
 }
 
 impl Workspace {
@@ -2855,6 +2859,8 @@ mod tests {
         turning.debris[0].vel = turning.vel;
         turning.time_warp_to(0.1, 1000.);
         assert_eq!(turning.encounters.hull_gaps, 1);
+        // Restoring an interval must keep the per-pair rotation checks.
+        turning = turning.clone();
         let view = turning.collider(0);
         turning.attitude.momentum = view
             .basis
