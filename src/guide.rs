@@ -1,0 +1,222 @@
+//! Explicit collision permissions for a local mechanism. Mechanical
+//! connections do not imply either contact or a blanket exclusion.
+use super::super::intercraft::Constraint;
+use super::{BodyId, Mechanism, Motion, Rigid, Vec3};
+use crate::encounter::{self, Path, Piece, Sweep, Touch};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContactId(usize);
+
+/// Integrated impulse on the second member, signed mechanical loss,
+/// worst penetration and latest slip during a single call to step.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ContactReading {
+    pub impulse: Vec3,
+    pub loss: f64,
+    pub penetration: f64,
+    pub slip: f64,
+    pub touching: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Unresolved {
+    pub pair: ContactId,
+    pub elapsed: f64,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct Pair {
+    ids: [usize; 2],
+    pieces: [Piece; 2],
+    grip: f64,
+    state: ContactReading,
+}
+
+#[derive(Default)]
+pub(super) struct Contacts {
+    paths: Vec<[Path; 2]>,
+    points: Vec<(usize, Touch)>,
+    rows: Vec<Constraint>,
+}
+
+impl Mechanism {
+    /// The pieces use their respective member's local coordinates.
+    /// Register only surfaces intended to collide. Multiple solid rails
+    /// can bound an empty guide without constraining it mechanically.
+    pub fn collide(&mut self, pair: [BodyId; 2], pieces: [Piece; 2], grip: f64) -> ContactId {
+        assert!(pair[0] != pair[1] && grip.is_finite() && grip >= 0.);
+        assert!(pair.iter().any(|&id| self.body(id).mass.is_some()));
+        let id = ContactId(self.pairs.len());
+        self.pairs.push(Pair {
+            ids: pair.map(|id| id.0),
+            pieces,
+            grip,
+            state: ContactReading::default(),
+        });
+        id
+    }
+    pub fn contact(&self, id: ContactId) -> ContactReading {
+        self.pairs[id.0].state
+    }
+}
+
+impl Contacts {
+    pub fn reset(pairs: &mut [Pair]) {
+        for p in pairs {
+            p.state = ContactReading::default();
+        }
+    }
+
+    /// Refresh witnesses only after an accepted move. For a newly
+    /// approaching patch, resolve speed at fixed poses before applying
+    /// a motor or gravity over the remaining interval.
+    pub fn scan(&mut self, pairs: &mut [Pair], bodies: &[Rigid]) -> bool {
+        self.points.clear();
+        self.paths.clear();
+        let mut impact = false;
+        for (i, p) in pairs.iter_mut().enumerate() {
+            let [a, b] = std::array::from_fn(|j| {
+                let body = &bodies[p.ids[j]];
+                Path {
+                    piece: p.pieces[j].transform(|v| body.direction(v)),
+                    center: body.center,
+                    velocity: body.velocity,
+                    spin: body.spin,
+                }
+            });
+            self.paths.push([a, b]);
+            p.state.touching = false;
+            if let Some(hit) = encounter::support(a, b) {
+                p.state.touching = true;
+                p.state.penetration = p.state.penetration.max(hit.penetration);
+                for point in encounter::patch(a, b, hit) {
+                    let relative = b.velocity - a.velocity + b.spin.cross(point.arm_b)
+                        - a.spin.cross(point.arm_a);
+                    impact |= relative.dot(point.normal) < -1e-6;
+                    self.points.push((i, point));
+                }
+            }
+        }
+        impact
+    }
+
+    pub fn prepare(&mut self, pairs: &[Pair], motion: &[Motion], h: f64) {
+        self.rows.clear();
+        self.rows.extend(self.points.iter().map(|&(i, hit)| {
+            let [a, b] = &self.paths[i];
+            let p = &pairs[i];
+            Constraint::guide(p.ids, hit, b.center - a.center, motion, p.grip, h)
+        }));
+    }
+
+    pub fn project(&mut self, motion: &mut [Motion]) -> bool {
+        let mut quiet = true;
+        for row in &mut self.rows {
+            quiet &= row.project(motion);
+        }
+        quiet
+    }
+
+    pub fn record(&self, pairs: &mut [Pair], motion: &[Motion]) {
+        for (&(i, _), row) in self.points.iter().zip(&self.rows) {
+            let state = &mut pairs[i].state;
+            let (impulse, loss, slip) = row.result(motion);
+            state.impulse = state.impulse + impulse;
+            state.loss += loss;
+            state.slip = slip;
+        }
+    }
+
+    /// Sweep the same mean velocities as the position update. The actual
+    /// pose at a shortened event is rechecked by scan. Never skip an
+    /// unresolved interval, including an unresolved rotating shape.
+    pub fn horizon(
+        &self,
+        pairs: &[Pair],
+        bodies: &[Rigid],
+        motion: &[Motion],
+        h: f64,
+    ) -> Result<f64, ContactId> {
+        let mut until = h;
+        for (i, p) in pairs.iter().enumerate() {
+            if p.state.touching {
+                continue;
+            }
+            let [a, b] = std::array::from_fn(|j| {
+                // A simultaneous impulse can change the initial rates after
+                // the scans. Only the shape and pose stay valid across it.
+                let old = &bodies[p.ids[j]];
+                let after = &motion[p.ids[j]];
+                Path {
+                    velocity: (old.velocity + after.vel) * 0.5,
+                    spin: (old.spin + after.spin) * 0.5,
+                    ..self.paths[i][j]
+                }
+            });
+            let next = match encounter::sweep(a, b, until) {
+                Sweep::Clear => continue,
+                Sweep::Hit(hit) => hit.time,
+                Sweep::Unresolved(t) => {
+                    if t > 0. {
+                        t.min(0.5 * until)
+                    } else {
+                        0.5 * until
+                    }
+                }
+            };
+            if next <= 1e-13 {
+                return Err(ContactId(i));
+            }
+            until = until.min(next);
+        }
+        Ok(until)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Drive, JointKind};
+    use super::*;
+
+    #[test]
+    fn rails_leave_the_channel_open_and_stop_a_fast_slider() {
+        for clearance in [0.002, 0.005, 0.01, 0.02] {
+            let mut world = Mechanism::default();
+            let rail = world.insert(Rigid::fixed(Vec3::ZERO));
+            let size = Vec3::new(0.1, 0.06, 0.2);
+            let sled =
+                world.insert(Rigid::block(Vec3::ZERO, size, 1.).moving(Vec3::Z * 0.2, Vec3::ZERO));
+            let car = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, size * 0.5);
+            let pairs = [1., -1.].map(|side| {
+                let wall = Piece::cuboid(
+                    Vec3::X * ((0.051 + clearance) * side),
+                    Vec3::X,
+                    Vec3::Y,
+                    Vec3::new(0.001, 0.1, 2.),
+                );
+                world.collide([rail, sled], [wall, car], 0.)
+            });
+            let mut fired = world.clone();
+            world.step(5., Vec3::ZERO).unwrap();
+            assert!((world.body(sled).center() - Vec3::Z).len() < 1e-9);
+            for id in pairs {
+                assert_eq!(world.contact(id).impulse, Vec3::ZERO);
+            }
+            fired.bodies[sled.0].velocity = Vec3::X * 20_000.;
+            let guide = fired.connect([rail, sled], JointKind::Slider, Vec3::ZERO, Vec3::X, 10.);
+            fired.command(guide, Drive::Effort(10.));
+            fired.step(1. / 60., Vec3::ZERO).unwrap();
+            let hit = fired.contact(pairs[0]);
+            eprintln!(
+                "gap {clearance} x={} V={} {hit:?}",
+                fired.body(sled).center().x,
+                fired.body(sled).velocity().x
+            );
+            assert!((fired.body(sled).center().x - clearance).abs() < 1e-6);
+            assert!(fired.body(sled).velocity().len() < 1e-6);
+            assert!((hit.impulse.x + 20_000. + 10. / 60.).abs() < 1e-5);
+            assert!((hit.loss - 200_000_000. - 10. * clearance).abs() < 1e-3);
+            assert_eq!(fired.contact(pairs[1]).impulse, Vec3::ZERO);
+        }
+    }
+}

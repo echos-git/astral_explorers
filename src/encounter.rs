@@ -715,6 +715,34 @@ pub fn sweep(a: Path, b: Path, duration: f64) -> Sweep {
     query(a, b, duration, TOL)
 }
 
+/// Static support after an articulated cast. Include small positive
+/// gaps so a rounded TOI still creates the common inelastic patch. The
+/// continuous query remains authoritative for all other motion.
+pub(crate) fn support(a: Path, b: Path) -> Option<Touch> {
+    let delta = b.center - a.center;
+    let d = delta + b.piece.offset - a.piece.offset;
+    let diameter = a.piece.size() + b.piece.size() + 1e-6;
+    if d.dot(d) > diameter * diameter {
+        return None;
+    }
+    let pair = Pair {
+        a: a.piece,
+        b: b.piece,
+        delta,
+    };
+    let gap = pair.gap(None);
+    if gap.upper > 1e-6 {
+        return None;
+    }
+    Some(Touch {
+        time: 0.,
+        normal: gap.normal,
+        arm_a: gap.point,
+        arm_b: gap.point - delta,
+        penetration: (-gap.upper).max(0.),
+    })
+}
+
 /// Early candidate band for slow close neighbours. The flight solver
 /// confirms contact on the end pose before accepting a resting constraint.
 pub(crate) fn neighbour(a: Path, b: Path, duration: f64) -> Sweep {

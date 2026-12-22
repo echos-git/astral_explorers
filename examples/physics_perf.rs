@@ -65,7 +65,7 @@ fn main() {
     let mut dual = rig.clone();
     measure("Motor hinge (one 60 Hz tick)", 1_000, || {
         dual.clone_from(&rig);
-        dual.step(1. / 60., Vec3::ZERO);
+        dual.step(1. / 60., Vec3::ZERO).unwrap();
         black_box(&dual);
     });
     let mut pilot = Flight::try_new(&Craft::default()).unwrap();

@@ -8,6 +8,10 @@ use super::{
 };
 use crate::inertia::{Inertia, Tensor};
 use std::f64::consts::{PI, TAU};
+#[path = "guide.rs"]
+mod guide;
+pub use guide::{ContactId, ContactReading, Unresolved};
+use guide::{Contacts, Pair};
 #[path = "joint_row.rs"]
 mod joint_row;
 use joint_row::{Axis, Row};
@@ -424,6 +428,7 @@ impl Joint {
 
 #[derive(Default)]
 struct Scratch {
+    contacts: Contacts,
     motion: Vec<Motion>,
     rows: Vec<Row>,
 }
@@ -441,11 +446,13 @@ impl Clone for Scratch {
 pub struct Mechanism {
     bodies: Vec<Rigid>,
     joints: Vec<Joint>,
+    pairs: Vec<Pair>,
     scratch: Scratch,
 }
 reuse_clone!(Mechanism {
     bodies,
     joints,
+    pairs,
     scratch
 });
 
@@ -550,25 +557,44 @@ impl Mechanism {
                 .sum::<f64>()
     }
 
-    pub fn step(&mut self, dt: f64, gravity: Vec3) {
+    /// Advance to a requested duration. A failed cast reports the
+    /// elapsed prefix and leaves the first unverified interval unspent.
+    pub fn step(&mut self, dt: f64, gravity: Vec3) -> Result<(), Unresolved> {
         assert!(dt >= 0. && dt.is_finite());
-        let steps = (dt / SUBSTEP).ceil() as usize;
-        for _ in 0..steps {
-            self.advance(dt / steps as f64, gravity);
+        Contacts::reset(&mut self.pairs);
+        if dt == 0. {
+            return Ok(());
         }
-    }
-
-    fn advance(&mut self, dt: f64, gravity: Vec3) {
-        if self.joints.iter().any(|j| j.strikes_stop(&self.bodies)) {
+        if self.scratch.contacts.scan(&mut self.pairs, &self.bodies)
+            || self.joints.iter().any(|j| j.strikes_stop(&self.bodies))
+        {
             self.impact();
         }
+        let steps = (dt / SUBSTEP).ceil() as usize;
+        let h = dt / steps as f64;
+        for i in 0..steps {
+            self.advance(h, gravity, i as f64 * h)?;
+        }
+        Ok(())
+    }
+
+    fn advance(&mut self, dt: f64, gravity: Vec3, at: f64) -> Result<(), Unresolved> {
         let mut remaining = dt;
         while remaining > 0. {
             let mut h = remaining;
             loop {
                 self.solve(h, gravity);
-                let mut earliest = h;
-                let Scratch { motion, rows } = &self.scratch;
+                let Scratch {
+                    motion,
+                    rows,
+                    contacts,
+                } = &self.scratch;
+                let mut earliest = contacts
+                    .horizon(&self.pairs, &self.bodies, motion, h)
+                    .map_err(|pair| Unresolved {
+                        pair,
+                        elapsed: at + (dt - remaining),
+                    })?;
                 for j in &self.joints {
                     if let Some(s) = j.stops {
                         let r = &rows[s.row];
@@ -585,16 +611,22 @@ impl Mechanism {
             self.commit(h);
             remaining -= h;
         }
+        Ok(())
     }
 
     fn solve(&mut self, h: f64, gravity: Vec3) {
-        let Scratch { motion, rows } = &mut self.scratch;
+        let Scratch {
+            motion,
+            rows,
+            contacts,
+        } = &mut self.scratch;
         motion.clear();
         motion.extend(self.bodies.iter().map(Rigid::motion));
         rows.clear();
         for joint in &mut self.joints {
             joint.emit(&self.bodies, motion, rows, h);
         }
+        contacts.prepare(&self.pairs, motion, h);
         // The work integral starts at the original velocity, including
         // when a motor must hold its carriage against gravity.
         for m in motion.iter_mut() {
@@ -607,7 +639,7 @@ impl Mechanism {
             for row in rows.iter_mut() {
                 peak = peak.max(row.solve(motion));
             }
-            if peak < 1e-10 {
+            if contacts.project(motion) && peak < 1e-10 {
                 break;
             }
         }
@@ -615,7 +647,12 @@ impl Mechanism {
 
     fn impact(&mut self) {
         self.solve(0., Vec3::ZERO);
-        let Scratch { motion, rows } = &self.scratch;
+        let Scratch {
+            motion,
+            rows,
+            contacts,
+        } = &self.scratch;
+        contacts.record(&mut self.pairs, motion);
         for (body, m) in self.bodies.iter_mut().zip(motion.iter()) {
             body.velocity = m.vel;
             body.spin = m.spin;
@@ -628,11 +665,16 @@ impl Mechanism {
     }
 
     fn commit(&mut self, h: f64) {
-        let Scratch { motion, rows } = &self.scratch;
+        let Scratch {
+            motion,
+            rows,
+            contacts,
+        } = &mut self.scratch;
+        contacts.record(&mut self.pairs, motion);
         for (body, m) in self.bodies.iter_mut().zip(motion.iter()) {
             body.integrate(m, h);
         }
-        let mut impact = false;
+        let mut impact = contacts.scan(&mut self.pairs, &self.bodies);
         for j in &mut self.joints {
             if let Some(i) = j.motor_row {
                 j.effort = rows[i].impulse / h;
@@ -664,20 +706,20 @@ mod tests {
         let joint = rig.connect([base, slider], JointKind::Slider, Vec3::ZERO, Vec3::X, 2.);
         let gravity = Vec3::Y * (-9.81);
         rig.command(joint, Drive::Rate(100.));
-        rig.step(0.5, gravity);
+        rig.step(0.5, gravity).unwrap();
         let first = rig.reading(joint);
         assert!((first.effort - 2.).abs() < 1e-12);
         assert!((first.travel - 0.25).abs() < 1e-10);
         assert!((first.motor_work - 0.5).abs() < 1e-10);
         assert!((rig.energy() - first.motor_work).abs() < 1e-10);
         rig.command(joint, Drive::Off);
-        rig.step(5., gravity);
+        rig.step(5., gravity).unwrap();
         let cut = rig.reading(joint);
         assert_eq!(cut.motor_work, first.motor_work);
         assert_eq!(cut.effort, 0.);
         assert!(cut.error < 1e-8 && ((cut.travel - first.travel) - 5.).abs() < 1e-8);
         rig.release(joint);
-        rig.step(0.5, gravity);
+        rig.step(0.5, gravity).unwrap();
         assert!((rig.body(slider).velocity() - Vec3::new(1., -4.905, 0.)).len() < 1e-9);
     }
 
@@ -695,17 +737,17 @@ mod tests {
             let id = rig.connect([a, b], kind, Vec3::ZERO, Vec3::X, 18.);
             rig.limit(id, -0.05, 0.13);
             rig.command(id, Drive::Effort(18.));
-            rig.step(0.3, Vec3::ZERO);
+            rig.step(0.3, Vec3::ZERO).unwrap();
             let forward = rig.reading(id);
             eprintln!("{kind:?} forward {forward:?}");
             assert!((forward.travel - 0.13).abs() < 1e-9 && rig.energy() < 1e-14);
             assert!((forward.stop_loss - 18. * 0.13).abs() < 1e-8);
             assert!((forward.motor_work - forward.stop_loss).abs() < 1e-9);
             rig.command(id, Drive::Rate(3.));
-            rig.step(0.1, Vec3::ZERO);
+            rig.step(0.1, Vec3::ZERO).unwrap();
             assert_eq!(rig.reading(id).motor_work, forward.motor_work);
             rig.command(id, Drive::Effort(-18.));
-            rig.step(0.3, Vec3::ZERO);
+            rig.step(0.3, Vec3::ZERO).unwrap();
             let reverse = rig.reading(id);
             assert!((reverse.travel + 0.05).abs() < 1e-9 && rig.energy() < 1e-14);
             assert!((reverse.stop_loss - 18. * 0.31).abs() < 1e-8);
@@ -721,7 +763,7 @@ mod tests {
         let id = rig.connect([a, b], JointKind::Hinge, Vec3::ZERO, Vec3::Z, 1.);
         rig.limit(id, -1., 0.45);
         rig.command(id, Drive::Effort(1.));
-        rig.step(0.5, Vec3::ZERO);
+        rig.step(0.5, Vec3::ZERO).unwrap();
         let read = rig.reading(id);
         eprintln!("lever {read:?}, E {}", rig.energy());
         assert!((read.travel - 0.45).abs() < 1e-6 && read.error < 2e-5);
@@ -739,7 +781,7 @@ mod tests {
             let mut worst: f64 = 0.;
             let mut peak: f64 = 0.;
             for _ in 0..300 {
-                rig.step(1. / 60., Vec3::Y * (-10.));
+                rig.step(1. / 60., Vec3::Y * (-10.)).unwrap();
                 let state = rig.reading(joint);
                 peak = peak.max(-state.travel);
                 let gravity_work = -state.travel * 10.;
@@ -774,12 +816,12 @@ mod tests {
         let b = rig.insert(block(12.));
         let id = rig.connect([a, b], JointKind::Hinge, Vec3::ZERO, axis, 4.);
         rig.command(id, Drive::Effort(8.));
-        rig.step(1., Vec3::ZERO);
+        rig.step(1., Vec3::ZERO).unwrap();
         let motor = rig.reading(id);
         assert!((motor.travel - 3.).abs() < 1e-8);
         assert!((motor.motor_work - 12.).abs() < 1e-8);
         rig.command(id, Drive::Off);
-        rig.step(3., Vec3::ZERO);
+        rig.step(3., Vec3::ZERO).unwrap();
         let output = rig.reading(id);
         assert_eq!(output.motor_work, motor.motor_work);
         assert!((output.travel - 21.).abs() < 1e-8);
@@ -817,7 +859,7 @@ mod tests {
         let mut gap: f64 = 0.;
         let mut drift: f64 = 0.;
         for _ in 0..300 {
-            rig.step(1. / 60., Vec3::ZERO);
+            rig.step(1. / 60., Vec3::ZERO).unwrap();
             for id in joints {
                 let s = rig.reading(id);
                 gap = gap.max(s.error);

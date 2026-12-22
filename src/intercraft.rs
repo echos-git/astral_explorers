@@ -270,7 +270,7 @@ const HARDWARE: Material = Material {
     max_return: 2.,
 };
 
-struct Constraint {
+pub(super) struct Constraint {
     ids: [usize; 2],
     slots: [usize; 2],
     features: [u32; 2],
@@ -303,6 +303,41 @@ impl Constraint {
             grip: 0.,
             loss: 0.,
         }
+    }
+
+    pub(super) fn guide(
+        ids: [usize; 2],
+        hit: Touch,
+        delta: Vec3,
+        state: &[Motion],
+        grip: f64,
+        dt: f64,
+    ) -> Self {
+        let mut c = Self::new(ids, [0; 2], hit);
+        c.prepare(
+            delta,
+            state,
+            Material {
+                grip,
+                restitution: 0.,
+                cushion: 0.,
+                max_return: 0.,
+            },
+        );
+        if dt > 0. {
+            c.rebound = ((hit.penetration - 2e-6) * 0.2 / dt).clamp(0., 0.05);
+        }
+        c
+    }
+    pub(super) fn result(&self, motion: &[Motion]) -> (Vec3, f64, f64) {
+        let impulse = self.impulse();
+        let velocity = self.relative(motion);
+        let slip = velocity - self.hit.normal * velocity.dot(self.hit.normal);
+        (
+            impulse,
+            -impulse.dot(self.mean_for_work(motion)),
+            slip.len(),
+        )
     }
 
     fn relative(&self, motion: &[Motion]) -> Vec3 {
@@ -400,7 +435,7 @@ impl Constraint {
         motion[b].apply(self.hit.arm_b, self.axes[1], impulse);
     }
 
-    fn project(&mut self, motion: &mut [Motion]) -> bool {
+    pub(super) fn project(&mut self, motion: &mut [Motion]) -> bool {
         let n = self.hit.normal;
         let vn = self.relative(motion).dot(n);
         let [a, b] = self.ids;
