@@ -471,20 +471,6 @@ impl Arc {
             }
         }
     }
-    fn exposure(self, power: &[f64]) -> crate::thermal::Exposure<'_> {
-        if self.body == Body::Vale && self.local.r.len() < VALE_RADIUS + ATMOSPHERE {
-            crate::thermal::Exposure {
-                density: air_density(self.local.r.len() - VALE_RADIUS),
-                watts: power,
-            }
-        } else {
-            crate::thermal::Exposure {
-                density: 0.,
-                watts: &[],
-            }
-        }
-    }
-
     fn in_air(self) -> bool {
         if self.body != Body::Vale {
             return false;
@@ -1426,9 +1412,9 @@ impl Flight {
             let until_empty = pulse.duration;
             let mut arc = self.arc();
             let old = arc;
-            let torque = self
-                .attitude
-                .torque(burn.air, old.local, old.body, control, force, assisted);
+            let torque =
+                self.attitude
+                    .torque(burn.air, &old, &self.thermal, control, force, assisted);
             let transient = self.ground.transmitting || self.structure.vibrating();
             let coast_step = if transient
                 || torque != Vec3::ZERO
@@ -1447,7 +1433,14 @@ impl Flight {
                 coast_step
             };
             let until = target.min(self.time + until_empty.min(cap));
-            let exposure = old.exposure(&self.attitude.absorbed);
+            let exposure = crate::thermal::Exposure {
+                density: self.attitude.density,
+                watts: if self.attitude.density > 0. {
+                    &self.attitude.absorbed
+                } else {
+                    &[]
+                },
+            };
             let predict = |end| {
                 self.thermal.predict(
                     row,
@@ -1832,6 +1825,66 @@ mod tests {
             + f.angular_momentum()
             + d.angular_momentum();
         assert!((a + b).len() < 1e-7 && (total - l).len() < 1e-5);
+    }
+
+    #[test]
+    fn t07_entry_history_converges_and_respects_the_drag_budget() {
+        fn sample(steps: usize, horizontal: f64, vertical: f64) -> ([f64; 6], f64) {
+            let mut f = Flight::try_new(&Craft::decode("KSP5 0 Aa").unwrap()).unwrap();
+            f.launch();
+            f.set_throttle(0.);
+            f.ground.release();
+            f.pos = Vec3::Y * (VALE_RADIUS + 65_000.);
+            f.vel = Body::Vale.surface_velocity(f.pos) + Vec3::new(horizontal, -vertical, 0.);
+            let mut track = [0.; 6];
+            let mut peak: f64 = 0.;
+            let mut peak_watts: f64 = 0.;
+            let mut energy = 0.;
+            for j in 0..steps * 150 {
+                let t = (j + 1) as f64 / steps as f64;
+                let previous = f.time;
+                let velocity = f.surface_velocity();
+                f.step_to(t);
+                let watts = f.attitude.absorbed[0];
+                let work = -f.attitude.aero_force.dot(velocity);
+                assert!(
+                    watts >= 0. && watts <= work * 0.400_000_1 + 1e-5,
+                    "{watts} {work}"
+                );
+                energy += watts * (f.time - previous);
+                peak = peak.max(f.hottest_kelvin());
+                peak_watts = peak_watts.max(watts);
+                if (j + 1) % (steps * 25) == 0 {
+                    track[(j + 1) / (steps * 25) - 1] = f.hottest_kelvin();
+                }
+            }
+            eprintln!(
+                "entry {horizontal}/{vertical} at {steps} Hz, peak {peak:.4}K, {:.4}MW, {:.6}MJ, {:.0}m h, {:.0}m/s, {track:?}",
+                peak_watts * 1e-6,
+                energy * 1e-6,
+                f.center_altitude(),
+                f.speed()
+            );
+            let stored = (f.hottest_kelvin() - 288.) * 850. * f.mass();
+            assert!(stored > 0. && stored < energy && f.hottest_kelvin() < peak);
+            (track, peak)
+        }
+        let (a, slow) = sample(60, 2200., 450.);
+        let (b, _) = sample(120, 2200., 450.);
+        let (c, fine) = sample(240, 2200., 450.);
+        let (_, fast) = sample(60, 2900., 800.);
+        let (_, steep) = sample(60, 3600., 1250.);
+        assert!(slow > 700. && slow < fast && fast < steep && steep > 1450.);
+        assert!((slow - fine).abs() < 0.05);
+        let worst = |a: [f64; 6], b: [f64; 6]| {
+            a.into_iter()
+                .zip(b)
+                .map(|(x, y)| (x - y).abs())
+                .fold(0., f64::max)
+        };
+        let ab = worst(a, b);
+        let bc = worst(b, c);
+        assert!(ab < 1. && bc < ab * 0.65, "{ab}, {bc}");
     }
 
     #[test]

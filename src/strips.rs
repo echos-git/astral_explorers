@@ -84,7 +84,9 @@ impl Fins {
                 let force = normal * (q * speed2 * cn) + chord * (q * cd * along * speed);
                 total.apply(arm, force);
                 if let Some(out) = &mut parts {
-                    out.watts[self.site] -= force.dot(v);
+                    // The leading edge has a smaller effective radius than
+                    // the motor case. Use the actual rotating strip velocity.
+                    out.watts[self.site] += out.absorbed(self.site, speed2, -force.dot(v), 0.046);
                     out.sites[self.site].apply(arm - member, force);
                     if separated > 0. {
                         *out.stalled |= 1 << i;
@@ -141,6 +143,7 @@ mod tests {
                         member,
                         &mut w,
                         Some(&mut Readings {
+                            entry: None,
                             sites: &mut parts,
                             watts: &mut watts,
                             stalled: &mut stalled,

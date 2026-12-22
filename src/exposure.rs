@@ -58,7 +58,7 @@ impl Shoulder {
         total.apply(arm, force);
         if let Some(out) = parts {
             out.sites[self.slot].apply(self.offset, force);
-            out.watts[self.slot] -= force.dot(v);
+            out.watts[self.slot] += out.absorbed(self.slot, v.dot(v), -force.dot(v), site.transfer);
         }
     }
 }
@@ -320,6 +320,7 @@ mod tests {
                 Gear::Stowed,
                 flow,
                 Some(Readings {
+                    entry: None,
                     sites: &mut loads,
                     watts: &mut watts,
                     stalled: &mut 0,
@@ -426,6 +427,7 @@ mod tests {
                     Gear::Stowed,
                     flow,
                     Some(Readings {
+                        entry: None,
                         sites: &mut loads,
                         watts: &mut watts,
                         stalled: &mut 0,

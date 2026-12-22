@@ -482,7 +482,7 @@ impl Debris {
             let force = self.feed.thrust;
             let torque = self
                 .attitude
-                .torque(air, arc.local, arc.body, Vec3::ZERO, force, false);
+                .torque(air, &arc, &self.thermal, Vec3::ZERO, force, false);
             let burn = Burn {
                 air,
                 direction: self.attitude.basis.world(self.airframe.thrust_axis(0)),
@@ -506,7 +506,14 @@ impl Debris {
                 2.
             };
             let until = target.min(start + self.feed.duration.min(cap));
-            let exposure = old.exposure(&self.attitude.absorbed);
+            let exposure = crate::thermal::Exposure {
+                density: self.attitude.density,
+                watts: if self.attitude.density > 0. {
+                    &self.attitude.absorbed
+                } else {
+                    &[]
+                },
+            };
             let predict = |end| {
                 self.thermal
                     .predict(0, self.feed.masses(), exposure, old.time..end)

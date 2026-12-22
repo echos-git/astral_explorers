@@ -66,6 +66,7 @@ pub(super) struct Attitude {
     // overwrite these part-local loads or advance structural damage.
     pub parts: Vec<Loads>,
     pub absorbed: Vec<f64>,
+    pub density: f64,
 }
 
 reuse_clone!(Attitude {
@@ -80,6 +81,7 @@ reuse_clone!(Attitude {
     aero_force,
     parts,
     absorbed,
+    density,
 });
 impl Attitude {
     pub fn new(count: usize) -> Self {
@@ -98,6 +100,7 @@ impl Attitude {
             aero_force: Vec3::ZERO,
             parts: vec![Loads::default(); count],
             absorbed: vec![0.; count],
+            density: 0.,
         }
     }
 }
@@ -112,10 +115,7 @@ pub(super) struct Air<'a> {
     fins: Vec3,
 }
 impl Air<'_> {
-    fn loads(self, s: State, parts: Option<Readings<'_>>) -> Loads {
-        let Some(layer) = atmosphere::Layer::at(s.r.len() - VALE_RADIUS) else {
-            return Loads::default();
-        };
+    fn loads(self, s: State, layer: atmosphere::Layer, parts: Option<Readings<'_>>) -> Loads {
         let v = self.basis.local(s.v - Body::Vale.surface_velocity(s.r));
         let omega = self.omega - self.basis.local(Vec3::Z * -Body::Vale.angular_speed());
         self.frame.loads(
@@ -132,7 +132,10 @@ impl Air<'_> {
         )
     }
     pub fn force(self, s: State) -> Vec3 {
-        self.basis.world(self.loads(s, None).force)
+        let Some(layer) = atmosphere::Layer::at(s.r.len() - VALE_RADIUS) else {
+            return Vec3::ZERO;
+        };
+        self.basis.world(self.loads(s, layer, None).force)
     }
 }
 
@@ -208,29 +211,38 @@ impl Attitude {
     pub fn torque(
         &mut self,
         air: Air<'_>,
-        state: State,
-        body: Body,
+        arc: &Arc,
+        heat: &crate::thermal::Thermal,
         control: Vec3,
         force: f64,
         assisted: bool,
     ) -> Vec3 {
         self.parts.fill(Loads::default());
         self.stalled = 0;
-        let loads = if body == Body::Vale && state.r.len() < VALE_RADIUS + ATMOSPHERE {
+        let state = arc.local;
+        let body = arc.body;
+        let loads = if body == Body::Vale
+            && let Some(layer) = atmosphere::Layer::at(state.r.len() - VALE_RADIUS)
+        {
+            self.density = layer.density;
             self.absorbed.fill(0.);
-            let loads = air.loads(
+            air.loads(
                 state,
+                layer,
                 Some(Readings {
+                    entry: Some(crate::airframe::Entry::new(
+                        heat,
+                        air.props,
+                        layer.density,
+                        layer.temperature,
+                    )),
                     sites: &mut self.parts,
                     watts: &mut self.absorbed,
                     stalled: &mut self.stalled,
                 }),
-            );
-            for power in &mut self.absorbed {
-                *power = power.max(0.) * 0.08;
-            }
-            loads
+            )
         } else {
+            self.density = 0.;
             Loads::default()
         };
         self.aero_force = self.basis.world(loads.force);
@@ -318,16 +330,10 @@ mod tests {
         let props = frame.properties(&report.stages().unwrap());
         let mut attitude = Attitude::new(craft.count());
         let air = attitude.air(&frame, props, Gear::Missing);
-        let mut torque = |force, assisted| {
-            attitude.torque(
-                air,
-                State::default(),
-                Body::Lune,
-                Vec3::ZERO,
-                force,
-                assisted,
-            )
-        };
+        let thermal = crate::thermal::Thermal::new(&report, &Structure::new(&craft, &report));
+        let arc = Arc::new(Body::Lune, 0., Vec3::ZERO, Vec3::ZERO, None);
+        let mut torque =
+            |force, assisted| attitude.torque(air, &arc, &thermal, Vec3::ZERO, force, assisted);
         assert!(torque(1000., false).z > 0.);
         assert_eq!(torque(1000., true), Vec3::ZERO);
         // At full thrust the engine moment exceeds the steering budget.

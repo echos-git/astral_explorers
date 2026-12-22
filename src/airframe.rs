@@ -42,10 +42,58 @@ impl Loads {
     }
 }
 
+/// Convert positive local aerodynamic work into absorbed power. In
+/// calibration fixtures we can instead collect total drag dissipation.
+pub struct Entry<'a> {
+    stores: &'a crate::thermal::Thermal,
+    row: usize,
+    temperature: f64,
+    rarefaction: f64,
+}
+impl<'a> Entry<'a> {
+    pub fn new(
+        stores: &'a crate::thermal::Thermal,
+        props: Properties,
+        density: f64,
+        temperature: f64,
+    ) -> Self {
+        debug_assert!(density > 0.);
+        Self {
+            stores,
+            row: props.stack,
+            temperature,
+            rarefaction: density.sqrt().recip(),
+        }
+    }
+}
+
 pub struct Readings<'a> {
+    pub entry: Option<Entry<'a>>,
     pub sites: &'a mut [Loads],
     pub watts: &'a mut [f64],
     pub stalled: &'a mut u8,
+}
+
+impl Readings<'_> {
+    #[inline]
+    fn absorbed(&self, slot: usize, speed_sq: f64, loss: f64, coefficient: f64) -> f64 {
+        let Some(entry) = &self.entry else {
+            return loss;
+        };
+        if loss <= 0. {
+            return 0.;
+        }
+        // Gameplay approximation of a recovery temperature. A hotter skin
+        // stops collecting drag heat. Background cooling is accounted once
+        // by the thermal solver. The soft floor removes a low-speed singularity.
+        let rise = speed_sq * 0.000445;
+        let kelvin = entry.stores.part(Some(entry.row), slot).unwrap().kelvin;
+        let head = (entry.temperature + rise - kelvin).max(0.);
+        // In the high-speed cold-wall limit, drag power scales with rho*v³.
+        // The multiplier yields sqrt(rho/radius)*v³ up to the energy cap.
+        let fraction = (coefficient * entry.rarefaction).min(0.40);
+        loss * fraction * (head / (rise + 50.)).min(1.)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -93,6 +141,7 @@ struct Site {
     fore: f64,
     aft: f64,
     side: f64,
+    transfer: f64,
     gear: bool,
     thrust_share: f64,
 }
@@ -191,6 +240,7 @@ impl Airframe {
                     fore: disk * spec.face_cd,
                     aft: BASE_DRAG * disk,
                     side: spec.side_cd * height * radius * 2.,
+                    transfer: 0.021 / radius.sqrt(),
                     gear,
                     thrust_share: 0.,
                 });
@@ -467,7 +517,12 @@ impl Airframe {
                     force,
                     torque: moment,
                 };
-                out.watts[i] = -force.dot(v) - moment.dot(omega);
+                out.watts[i] = out.absorbed(
+                    i,
+                    speed_sq,
+                    -force.dot(v) - moment.dot(omega),
+                    site.transfer,
+                );
             }
         }
         for site in &stack.shoulders {
@@ -719,6 +774,7 @@ mod tests {
                 Gear::Stowed,
                 sample(Vec3::Y * speed, Vec3::ZERO),
                 Some(Readings {
+                    entry: None,
                     sites: &mut sites,
                     watts: &mut watts,
                     stalled: &mut 0,
@@ -736,12 +792,41 @@ mod tests {
         assert!(wave_drag(1.05) > wave_drag(1.));
         assert!(wave_drag(1.05) > wave_drag(1.2) && wave_drag(1.2) > wave_drag(2.));
         assert_eq!(wave_drag(20.), wave_drag(5.));
+        // Direction selects the exposed end. A rotating stack can heat
+        // both members even when there is no relative velocity at the COM.
+        let thermal = crate::thermal::Thermal::new(
+            &report,
+            &crate::craft::structure::Structure::new(&craft, &report),
+        );
+        for (velocity, omega, heated) in [
+            (Vec3::Y * 2200., Vec3::ZERO, [true, false]),
+            (Vec3::Y * (-2200.), Vec3::ZERO, [false, true]),
+            (Vec3::ZERO, Vec3::Z * 320., [true, true]),
+        ] {
+            watts.fill(0.);
+            let w = frame.loads(
+                props,
+                Gear::Stowed,
+                sample(velocity, omega),
+                Some(Readings {
+                    entry: Some(Entry::new(&thermal, props, 1., 288.)),
+                    sites: &mut sites,
+                    watts: &mut watts,
+                    stalled: &mut 0,
+                }),
+            );
+            assert_eq!(watts.map(|p| p > 0.), heated);
+            let loss = -w.force.dot(velocity) - w.torque.dot(omega);
+            assert!(watts.iter().sum::<f64>() < loss * 0.4);
+        }
+
         let flow = sample(Vec3::new(301., 120., -31.), Vec3::Z * 52.);
         let w = frame.loads(
             props,
             Gear::Stowed,
             sample(flow.velocity, flow.omega),
             Some(Readings {
+                entry: None,
                 sites: &mut sites,
                 watts: &mut watts,
                 stalled: &mut 0,

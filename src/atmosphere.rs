@@ -13,7 +13,7 @@ pub(super) fn air_density(height: f64) -> f64 {
 #[derive(Clone, Copy)]
 pub(super) struct Layer {
     pub density: f64,
-    temperature: f64,
+    pub temperature: f64,
     sound: f64,
 }
 
