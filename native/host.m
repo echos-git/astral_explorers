@@ -133,17 +133,17 @@ static unsigned keyIndex(NSEvent *e){
 // Run MTKView manually. Maintain at most two submissions, so the CPU can
 // prepare the next frame while the GPU is busy without building up latency.
 // All counters, drawing and input stay on AppKit's main thread.
--(BOOL)canDraw {
+-(BOOL)canSubmitFrame {
     return _continuous && _inFlight<2 && self.delegate &&
         (!self.controls || (self.window.occlusionState & NSWindowOcclusionStateVisible)) &&
         self.bounds.size.width>0 && self.bounds.size.height>0;
 }
 -(void)requestFrame {
-    if(_scheduled || ![self canDraw])return;
+    if(_scheduled || ![self canSubmitFrame])return;
     _scheduled=YES;
     dispatch_async(dispatch_get_main_queue(),^{
         self->_scheduled=NO;
-        if(![self canDraw])return;
+        if(![self canSubmitFrame])return;
         unsigned before=self->_inFlight;
         [self draw];
         if(before!=self->_inFlight){
@@ -225,7 +225,7 @@ static unsigned keyIndex(NSEvent *e){
 static id<MTLTexture> buildFont(id<MTLDevice> device,float *advances){
     const size_t w=1024,h=1728;
     CGColorSpaceRef space=CGColorSpaceCreateDeviceGray();
-    CGContextRef ctx=CGBitmapContextCreate(NULL,w,h,8,w,space,kCGImageAlphaNone);
+    CGContextRef ctx=CGBitmapContextCreate(NULL,w,h,8,w,space,(CGBitmapInfo)kCGImageAlphaNone);
     CGColorSpaceRelease(space);
     if(!ctx)return nil;
     CGContextSetGrayFillColor(ctx,1,1);
