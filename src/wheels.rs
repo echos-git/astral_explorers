@@ -1,8 +1,47 @@
 //! Physical wheels on independent suspension. The rounded tread
 //! uses a single spherical witness. On a level axle its rolling radius
 //! is exact, while lateral edges and strongly banked wheels are approximate.
-use super::{BodyId, JointId, JointKind, Mechanism, Rigid, Vec3};
+use super::{BodyId, Drive, JointId, JointKind, Mechanism, Rigid, Vec3};
 use crate::encounter::Piece;
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Steering {
+    pub angle: f64,
+    pub target: f64,
+    pub torque: f64,
+    pub rate: f64,
+    pub row: usize,
+    pub work: f64,
+}
+impl Mechanism {
+    /// Install a powered kingpin around the suspension axis. The axle
+    /// is still restrained in camber. Tire forces can backdrive the rack.
+    pub fn steerable(&mut self, id: JointId, torque: f64, rate: f64) {
+        assert!(torque > 0. && rate > 0. && (torque + rate).is_finite());
+        let joint = &mut self.joints[id.0];
+        assert!(
+            joint.attached
+                && matches!(joint.kind, JointKind::Wheel { .. })
+                && joint.steering.is_none()
+        );
+        joint.steering = Some(Steering {
+            angle: 0.,
+            target: 0.,
+            torque,
+            rate,
+            row: 0,
+            work: 0.,
+        });
+    }
+    pub fn steer(&mut self, id: JointId, radians: f64) {
+        assert!(radians.is_finite());
+        self.joints[id.0]
+            .steering
+            .as_mut()
+            .expect("fixed axle")
+            .target = radians.clamp(-1.4, 1.4);
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub struct Wheel {
@@ -55,18 +94,48 @@ impl RunningGear {
             let k = 6000.;
             world.suspend(drive, -Self::KG * g / (4. * k), k, 510.);
             world.limit(drive, -0.10, 0.10);
+            if i < 2 {
+                world.steerable(drive, 25., 1.8);
+            }
             Wheel { disk, drive }
         });
         Self { frame, wheels }
+    }
+
+    /// Ask all four wheels to follow concentric paths about the same
+    /// instantaneous turn center. Positive curvature turns toward −Z.
+    /// Rate commands specify the rear-center wheel speed in rad/s.
+    pub fn command(&self, world: &mut Mechanism, curvature: f64, drive: Drive) {
+        let k = curvature.clamp(-0.5, 0.5);
+        for (i, wheel) in self.wheels.iter().enumerate() {
+            let side = if i % 2 == 0 { -1. } else { 1. };
+            let along = 1. + k * side * Self::HALF_TRACK;
+            let across = if i < 2 { k * 2. * Self::HALF_BASE } else { 0. };
+            if i < 2 {
+                world.steer(wheel.drive, across.atan2(along));
+            }
+            let demand = match drive {
+                Drive::Rate(w) => Drive::Rate(w * (along * along + across * across).sqrt()),
+                other => other,
+            };
+            world.command(wheel.drive, demand);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::Drive;
     use super::*;
     const G: f64 = 9.81;
     const DT: f64 = 1. / 60.;
+
+    fn energy(w: &Mechanism) -> f64 {
+        w.energy()
+            + w.bodies
+                .iter()
+                .map(|b| b.mass.map_or(0., |m| m.kg * G * b.center.y))
+                .sum::<f64>()
+    }
 
     struct Run {
         end: Rigid,
@@ -95,13 +164,6 @@ mod tests {
         for wheel in gear.wheels {
             w.command(wheel.drive, drive);
         }
-        let energy = |w: &Mechanism| {
-            w.energy()
-                + w.bodies
-                    .iter()
-                    .map(|b| b.mass.map_or(0., |m| m.kg * G * b.center.y))
-                    .sum::<f64>()
-        };
         let initial = energy(&w);
         let (mut loss, mut error, mut depth, mut slip) = (0f64, 0f64, 0f64, 0f64);
         for _ in 0..(duration / dt).round() as usize {
@@ -122,7 +184,7 @@ mod tests {
         for wheel in gear.wheels {
             let r = w.reading(wheel.drive);
             loss += r.damping_loss + r.stop_loss;
-            work += r.motor_work;
+            work += r.motor_work + r.steering_work;
             if let Drive::Effort(torque) = drive {
                 assert!((r.rotation * torque - r.motor_work).abs() < 0.005);
             }
@@ -154,7 +216,7 @@ mod tests {
     #[test]
     fn wheels_cross_a_seam_and_steps() {
         let coast = run(0., 0.95, Drive::Off, DT, 5.);
-        assert_eq!(coast.work, 0.);
+        assert!(coast.work.abs() < 1e-10);
         assert!((coast.end.center.x - 3.6).abs() < 0.0002);
         assert!(coast.slip < 0.0001);
         let roll = |h, dt| {
@@ -178,5 +240,54 @@ mod tests {
         assert!(low.slip > 3. && high.slip < 0.02);
         assert!(high.end.velocity.x > low.end.velocity.x + 0.3);
         assert!((low.end.velocity.x - 1. - 0.05 * G * 0.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn steering_tracks_a_curve_and_brakes() {
+        let mut w = Mechanism::default();
+        let gear = RunningGear::install(&mut w, Vec3::ZERO, 2., G);
+        let slab = w.insert(Rigid::fixed(Vec3::Y * (-0.5)));
+        let surface = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(20., 0.5, 20.));
+        let ids = gear
+            .wheels
+            .map(|wheel| w.collide([slab, wheel.disk], [surface, RunningGear::tread()], 0.95));
+        let initial = energy(&w);
+        let mut loss = 0.;
+        gear.command(&mut w, 0.24, Drive::Rate(-8.));
+        for _ in 0..180 {
+            w.step(DT, Vec3::Y * -G).unwrap();
+            for pair in ids {
+                loss += w.contact(pair).loss;
+            }
+        }
+        let body = w.body(gear.frame);
+        let mut spent = 0.;
+        let mut tilt = 0f64;
+        let mut steering_work = 0.;
+        for wheel in gear.wheels {
+            let state = w.reading(wheel.drive);
+            loss += state.damping_loss + state.stop_loss;
+            spent += state.motor_work;
+            steering_work += state.steering_work;
+            tilt = tilt.max(state.misalignment);
+        }
+        let residual = energy(&w) - initial + loss - spent - steering_work;
+        eprintln!(
+            "yaw={:.6}rad/s motor={spent:.5} steer={steering_work:.5}J residual={residual:.6}J misalignment={tilt:.7}rad",
+            body.spin.y
+        );
+        assert!((body.spin.y - 2. * 0.24).abs() < 0.001);
+        assert!(tilt < 0.0001);
+        assert!(steering_work > 0. && residual.abs() < 0.001 * 244.);
+        let [inside, outside, ..] = gear.wheels.map(|wheel| w.reading(wheel.drive));
+        assert!(inside.steering > outside.steering && outside.steering > 0.2);
+        assert!(inside.rotation.abs() < outside.rotation.abs());
+        gear.command(&mut w, 0., Drive::Rate(0.));
+        for _ in 0..120 {
+            w.step(DT, Vec3::Y * -G).unwrap();
+        }
+        let stopped = w.body(gear.frame);
+        eprintln!("postbrake speed {:.6}m/s", stopped.velocity.len());
+        assert!(stopped.velocity.len() < 0.001 && stopped.spin.len() < 0.001);
     }
 }

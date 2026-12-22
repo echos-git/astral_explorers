@@ -147,6 +147,14 @@ impl Rigid {
         m
     }
 
+    // At fixed angular momentum the instantaneous drift of angular
+    // velocity is I⁻¹(L × ω). Predict it for the velocity constraints
+    // so a steering axle can react during the turn. Remove that same
+    // predictor before transporting momentum with the rotated tensor.
+    fn precession(&self, v: &Motion, h: f64) -> Vec3 {
+        v.inv_i.apply(self.angular_momentum().cross(self.spin)) * h
+    }
+
     fn integrate(&mut self, v: &Motion, h: f64) {
         let Some(mass) = self.mass else {
             return;
@@ -155,8 +163,9 @@ impl Rigid {
         // acceleration the motor work now equals effort times travel.
         self.center = self.center + (self.velocity + v.vel) * (0.5 * h);
         self.velocity = v.vel;
-        let average = (self.spin + v.spin) * 0.5;
-        self.spin = v.spin;
+        let kicked = v.spin - self.precession(v, h);
+        let average = (self.spin + kicked) * 0.5;
+        self.spin = kicked;
         if average != Vec3::ZERO {
             let l = self.angular_momentum();
             let half = self.direction(mass.inertia.body.apply(self.basis.local(average)));
@@ -277,6 +286,7 @@ impl Stops {
 
 #[derive(Clone, Copy, Debug)]
 struct Joint {
+    steering: Option<wheels::Steering>,
     stops: Option<Stops>,
     stop_loss: f64,
     spring: Option<Spring>,
@@ -301,6 +311,8 @@ pub struct Reading {
     pub travel: f64,
     /// Unwrapped shaft angle in radians. Zero for a linear drive.
     pub rotation: f64,
+    pub steering: f64,
+    pub steering_work: f64,
     pub error: f64,
     pub misalignment: f64,
     pub effort: f64,
@@ -315,9 +327,24 @@ impl Joint {
     fn frames(&self, bodies: &[Rigid]) -> [(Vec3, [Vec3; 3]); 2] {
         std::array::from_fn(|i| self.sockets[i].at(&bodies[self.pair[i]]))
     }
+    fn axle(&self, n: Vec3, u: Vec3, v: Vec3, guide: Vec3) -> (Vec3, Vec3) {
+        if self.steering.is_some() {
+            let spindle = guide - n * n.dot(guide);
+            if spindle.dot(spindle) > 1e-9 {
+                let direction = spindle.normalized();
+                return (direction, n.cross(direction));
+            }
+        }
+        (u, v)
+    }
     fn measure(&self, bodies: &[Rigid]) -> Reading {
         let [(a, [n, u, v]), (b, [axis, guide, third])] = self.frames(bodies);
         let gap = b - a;
+        let steering = if self.steering.is_some() {
+            v.dot(guide).atan2(u.dot(guide))
+        } else {
+            0.
+        };
         let unwrap = |angle: f64| self.rotation + (angle - self.rotation + PI).rem_euclid(TAU) - PI;
         let (travel, rotation, error, misalignment) = match self.kind {
             JointKind::Slider => {
@@ -335,6 +362,7 @@ impl Joint {
             }
             JointKind::Wheel { .. } => {
                 let d = n.dot(gap);
+                let (u, v) = self.axle(n, u, v, guide);
                 let angle = unwrap((-v.dot(axis)).atan2(n.dot(axis)));
                 (d, angle, (gap - n * d).len(), u.cross(guide).len())
             }
@@ -342,6 +370,8 @@ impl Joint {
         Reading {
             travel,
             rotation,
+            steering,
+            steering_work: self.steering.map_or(0., |s| s.work),
             error,
             misalignment,
             effort: self.effort,
@@ -388,6 +418,7 @@ impl Joint {
         let gap = b - a;
         let hinge = self.kind == JointKind::Hinge;
         let wheel = matches!(self.kind, JointKind::Wheel { .. });
+        let (u, v) = self.axle(n, u, v, guide);
         let turn = match self.kind {
             JointKind::Hinge => n.cross(axis),
             JointKind::Wheel { .. } => u.cross(guide),
@@ -413,8 +444,12 @@ impl Joint {
         // A suspended wheel eliminates the carrier, which would
         // otherwise put a very small rotational inertia in series
         // with both motor and suspension. Keep the two free axes.
-        let um = middle(u);
-        let vm = middle(v);
+        let (um, vm) = if self.steering.is_some() {
+            let yaw = n.dot(right.spin - left.spin) * half;
+            (middle(u + v * yaw), middle(v - u * yaw))
+        } else {
+            (middle(u), middle(v))
+        };
         lock(Axis::line(u, arms), Axis::line(um, mid_arms), gap.dot(u));
         if !wheel {
             lock(Axis::couple(u), Axis::couple(um), turn.dot(u));
@@ -428,7 +463,9 @@ impl Joint {
             lock(Axis::line(n, arms), along, gap.dot(n));
             spin
         } else {
-            lock(Axis::couple(n), spin, turn.dot(n));
+            if self.steering.is_none() {
+                lock(Axis::couple(n), spin, turn.dot(n));
+            }
             along
         };
         // A zero-duration projection removes incoming motion without
@@ -438,6 +475,12 @@ impl Joint {
                 s.row = rows.len();
                 let base = Row::new(self.pair, free, state, 0., LOCK);
                 rows.push(base.suspension(self.travel - s.rest, s.k, s.damping, h));
+            }
+            if let Some(rack) = &mut self.steering {
+                rack.row = rows.len();
+                let speed = (20. * (rack.target - rack.angle)).clamp(-rack.rate, rack.rate);
+                let torque = rack.torque * h;
+                rows.push(Row::new(self.pair, spin, state, speed, [-torque, torque]));
             }
             let capacity = self.rating * h;
             let motor = match self.drive {
@@ -535,6 +578,7 @@ impl Mechanism {
             rating,
             drive: Drive::Off,
             attached: true,
+            steering: None,
             stops: None,
             stop_loss: 0.,
             spring: None,
@@ -673,9 +717,10 @@ impl Mechanism {
         contacts.prepare(&self.pairs, motion, h);
         // The work integral starts at the original velocity, including
         // when a motor must hold its carriage against gravity.
-        for m in motion.iter_mut() {
-            if m.inv_mass > 0. {
+        for (m, body) in motion.iter_mut().zip(&self.bodies) {
+            if m.inv_mass > 0. && h > 0. {
                 m.vel = m.vel + gravity * h;
+                m.spin = m.spin + body.precession(m, h);
             }
         }
         for _ in 0..40 {
@@ -730,6 +775,12 @@ impl Mechanism {
             let state = j.measure(&self.bodies);
             j.travel = state.travel;
             j.rotation = state.rotation;
+            if let Some(s) = &mut j.steering {
+                s.angle = state.steering;
+                if j.attached {
+                    s.work += rows[s.row].work(motion);
+                }
+            }
             impact |= j.strikes_stop(&self.bodies);
         }
         if impact {
