@@ -28,7 +28,7 @@ use crate::{
     craft::{
         Craft, Group, MAX_PARTS, Part, Report,
         routing::Pulse,
-        structure::{Momentum, Structure},
+        structure::{Impact, Momentum, Structure},
     },
 };
 pub use prediction::{Apsides, Forecast, Maneuver, NodeState, Patch, Sample};
@@ -1414,7 +1414,7 @@ impl Flight {
                     &self.stages,
                     self.attitude.omega(props.inertia),
                     &self.attitude.parts,
-                    &self.ground.pending,
+                    &mut self.ground.pending,
                     elapsed,
                     |g, h| self.crew.advance(g, h),
                 );
@@ -1792,6 +1792,7 @@ mod tests {
         f.vel = Vec3::X * 1900.;
         f.set_throttle(0.);
         f.ground.pending[4].force = Vec3::X * 1500.;
+        f.ground.pending[4].joules = 500.;
         f.ground.transmitting = true;
         f.step(0.003);
         let props = f.airframe.properties(&f.stages);
@@ -1802,8 +1803,13 @@ mod tests {
         let expected = f.attitude.basis.world(motion.linear);
         assert!(expected.len() > 0.1);
         assert!(f.stress.vibration_energy > 0.);
+        let budget = f.pending_work();
+        assert!(budget > 0. && budget < 500.);
+        assert!((budget + f.stress.pulse_work + f.stress.pulse_loss - 500.).abs() < 1e-8);
         assert!(f.stage());
         let d = &f.debris[0];
+        assert_eq!(f.pending_work(), 0.);
+        assert_eq!(d.pending_work(), budget);
         let a = (f.vel - old.1) * f.mass();
         let b = (d.vel - old.1) * d.mass();
         let total = (f.pos - old.0).cross(a)

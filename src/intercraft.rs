@@ -37,6 +37,9 @@ pub(super) struct Strike {
     pub arm: Vec3,
     pub impulse: Vec3,
     pub shift: Vec3,
+    /// Work available to excite the struck component. The separate
+    /// wear index below rates severity, without spending energy again.
+    pub joules: f64,
     pub work: f64,
 }
 
@@ -1033,6 +1036,7 @@ impl Workspace {
                         arm: c.hit.arm_b,
                         impulse,
                         shift: Vec3::ZERO,
+                        joules: c.loss,
                         work: 0.,
                     },
                 );
@@ -1081,6 +1085,7 @@ impl Workspace {
                     arm: c.hit.arm_a,
                     impulse: impulse * -1.,
                     shift: shift * -ma,
+                    joules: 0.5 * c.loss,
                     work,
                 },
             );
@@ -1091,6 +1096,7 @@ impl Workspace {
                     arm: c.hit.arm_b,
                     impulse,
                     shift: shift * mb,
+                    joules: 0.5 * c.loss,
                     work,
                 },
             );
@@ -1394,6 +1400,7 @@ mod tests {
             arm: Vec3::ZERO,
             impulse,
             shift: Vec3::ZERO,
+            joules: 0.5 * impulse.dot(impulse) / kg,
             work: 0.,
         });
         f.step(CONTROL_DT);

@@ -60,7 +60,7 @@ pub(super) struct Ground {
     settling: f64,
     touching: bool,
     // Remaining part-local impulse, used only for the structural response.
-    pub(super) pending: Vec<Loads>,
+    pub(super) pending: Vec<Impact>,
     pub(super) transmitting: bool,
 }
 
@@ -77,7 +77,7 @@ reuse_clone!(Ground {
 });
 
 pub(super) fn transmit(
-    pending: &mut [Loads],
+    pending: &mut [Impact],
     transmitting: &mut bool,
     parts: &mut [Loads],
     dt: f64,
@@ -129,11 +129,11 @@ impl Ground {
         // A cut can move a surviving booster into a discarded one's slot.
         // Recover the unspent pulse by physical identity. Slot zero is
         // always the root, and moments are already about each part center.
-        let mut by_id = [Loads::default(); MAX_PARTS];
+        let mut by_id = [Impact::default(); MAX_PARTS];
         for (slot, _, id) in structure.attachments(old_row) {
             by_id[id] = self.pending[slot];
         }
-        self.pending[1..].fill(Loads::default());
+        self.pending[1..].fill(Impact::default());
         for (slot, _, id) in structure.attachments(old_row - 1) {
             self.pending[slot] = by_id[id];
         }
@@ -179,7 +179,7 @@ impl Ground {
             support: Support::Pad,
             settling: 0.,
             touching: false,
-            pending: vec![Loads::default(); report.instances().len()],
+            pending: vec![Impact::default(); report.instances().len()],
             transmitting: false,
         }
     }
@@ -394,8 +394,15 @@ impl Flight {
         self.vel = self.body.center(self.time).v + self.body.surface_velocity(arc.local.r);
         self.attitude
             .match_surface_spin(self.body, self.airframe.properties(&self.stages).inertia);
-        self.ground.support = Support::Parked(Parked::new(arc, self.attitude.basis));
+        self.settle(arc);
         self.coast = None;
+    }
+
+    fn settle(&mut self, arc: Arc) {
+        self.structure
+            .settle(&mut self.stress, &mut self.ground.pending);
+        self.ground.transmitting = false;
+        self.ground.support = Support::Parked(Parked::new(arc, self.attitude.basis));
     }
 
     /// Changes to the active shape never rewrite the shared editor mesh
@@ -407,6 +414,11 @@ impl Flight {
         if hull.deform(self.structure.poses()) {
             hull.update_sites(&mut self.airframe, row);
         }
+    }
+
+    /// Work remaining in the current component's contact pulses, in joules.
+    pub fn pending_work(&self) -> f64 {
+        self.ground.pending.iter().map(|p| p.joules).sum()
     }
 
     /// Render transforms indexed by the active physical slots. A straight
@@ -493,7 +505,7 @@ impl Flight {
     pub(super) fn break_attachments(&mut self) {
         let row = self.stages.len() - 1;
         let before = self.airframe.properties(&self.stages);
-        let mut pending = [Loads::default(); MAX_PARTS];
+        let mut pending = [Impact::default(); MAX_PARTS];
         pending[0] = self.ground.pending[0];
         for (slot, _, id) in self.structure.attachments(row) {
             pending[id] = self.ground.pending[slot];
@@ -585,6 +597,7 @@ impl Flight {
             let impulse = basis.local(hit.impulse);
             let arm = props.center + basis.local(hit.arm) - center;
             let tail = &mut self.ground.pending[hit.slot];
+            tail.joules += hit.joules;
             tail.force = tail.force + impulse;
             tail.torque = tail.torque + arm.cross(impulse);
             self.ground.transmitting = true;
@@ -623,6 +636,7 @@ impl Flight {
             props,
             contact::Surface {
                 loss: &mut self.ground.loss,
+                pulses: &mut self.ground.pending,
                 gear: self.gear,
                 field: impulse::Field::new(&self.structure, self.stages.len() - 1, &self.stress),
             },
@@ -678,7 +692,7 @@ impl Flight {
                 if self.status != Status::Crashed {
                     self.status = Status::Landed;
                 }
-                self.ground.support = Support::Parked(Parked::new(arc, self.attitude.basis));
+                self.settle(arc);
                 self.vel = self.body.center(self.time).v + self.body.surface_velocity(arc.local.r);
                 self.attitude.match_surface_spin(self.body, props.inertia);
                 self.load_g = self.body.mu() / (arc.local.r.dot(arc.local.r) * G0);
@@ -731,6 +745,7 @@ mod tests {
             arm: Vec3::ZERO,
             impulse: Vec3::Y * impulse,
             shift: Vec3::ZERO,
+            joules: Part::Capsule.spec().impact + 0.5 * impulse * impulse / mass,
             work: Part::Capsule.spec().impact,
         };
         f.strike(hit(-500.));
@@ -778,6 +793,7 @@ mod tests {
             assert!((output - 650. * f64::from(100 - damage)).abs() < 1e-6);
             f.step(3.);
             assert_eq!(f.status, Status::Landed, "{speed} m/s, {:?}", f.stress);
+            assert_eq!(f.pending_work(), 0.);
             assert!(f.altitude() < 0.001 && (f.touchdown_speed - speed).abs() < 0.02);
             assert_eq!(f.impact_damage()[2], damage);
             f.set_throttle(1.);

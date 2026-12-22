@@ -19,7 +19,7 @@ enum Motion {
 struct Frame {
     structure: Structure,
     stress: Stress,
-    pending: Vec<Loads>,
+    pending: Vec<Impact>,
     transmitting: bool,
 }
 
@@ -52,7 +52,7 @@ impl Frame {
         }
         let (stress, elapsed) =
             self.structure
-                .respond(rows, omega, loads, &self.pending, dt, |_, _| {});
+                .respond(rows, omega, loads, &mut self.pending, dt, |_, _| {});
         self.stress = stress;
         if self.transmitting {
             ground::transmit(&mut self.pending, &mut self.transmitting, loads, elapsed);
@@ -105,7 +105,7 @@ struct Parent<'a> {
     hull: &'a Hull,
     structure: &'a Structure,
     row: usize,
-    pending: &'a [Loads],
+    pending: &'a [Impact],
     transmitting: bool,
     loss: &'a [f64],
     attitude: &'a Attitude,
@@ -309,6 +309,11 @@ impl Debris {
     pub fn impact_damage(&self) -> &[u8] {
         &self.hull.damage
     }
+    pub fn pending_work(&self) -> f64 {
+        self.frame
+            .as_ref()
+            .map_or(0., |f| f.pending.iter().map(|p| p.joules).sum())
+    }
     pub fn stress(&self) -> Option<Stress> {
         self.frame.as_ref().map(|f| f.stress)
     }
@@ -358,8 +363,16 @@ impl Debris {
 
     pub(super) fn park_on_hardware(&mut self) {
         let arc = Arc::new(self.body, self.time, self.pos, self.vel, None);
-        self.motion = Motion::Rest(Parked::new(arc, self.attitude.basis));
+        self.settle(arc);
         self.follow_support(self.time);
+    }
+
+    fn settle(&mut self, arc: Arc) {
+        if let Some(f) = &mut self.frame {
+            f.structure.settle(&mut f.stress, &mut f.pending);
+            f.transmitting = false;
+        }
+        self.motion = Motion::Rest(Parked::new(arc, self.attitude.basis));
     }
 
     pub(super) fn wake(&mut self) {
@@ -427,6 +440,7 @@ impl Debris {
             let impulse = basis.local(hit.impulse);
             let arm = self.props.center + basis.local(hit.arm) - self.hull.member(hit.slot).1;
             let tail = &mut f.pending[hit.slot];
+            tail.joules += hit.joules;
             tail.force = tail.force + impulse;
             tail.torque = tail.torque + arm.cross(impulse);
             f.transmitting = true;
@@ -550,7 +564,7 @@ impl Debris {
             }
             if settled {
                 self.body = arc.body;
-                self.motion = Motion::Rest(Parked::new(arc, self.attitude.basis));
+                self.settle(arc);
                 self.follow_support(target);
                 return;
             }
@@ -570,6 +584,14 @@ impl Debris {
             self.quiet = 0.;
             return false;
         };
+        let (field, pulses) = if let Some(f) = &mut self.frame {
+            (
+                impulse::Field::new(&f.structure, 0, &f.stress),
+                f.pending.as_mut_slice(),
+            )
+        } else {
+            (impulse::Field::default(), &mut [][..])
+        };
         let hit = self.hull.solve(
             patch,
             &mut arc.local,
@@ -578,11 +600,8 @@ impl Debris {
             contact::Surface {
                 loss: &mut self.loss,
                 gear: self.gear,
-                field: self
-                    .frame
-                    .as_ref()
-                    .map(|f| impulse::Field::new(&f.structure, 0, &f.stress))
-                    .unwrap_or_default(),
+                field,
+                pulses,
             },
         );
         if !hit.touching {

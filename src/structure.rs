@@ -19,6 +19,16 @@ pub use frame::{Deflection, PartPose};
 /// E-folding time of a localized contact impulse in the gameplay shell.
 pub(crate) const PULSE_TIME: f64 = 0.025;
 
+/// Remainder of one or more contact impulses at a single material
+/// member, about its own center. Keep the energy with the source on
+/// a cut. The bulk impulses were already resolved at contact time.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Impact {
+    pub force: Vec3,
+    pub torque: Vec3,
+    pub joules: f64,
+}
+
 /// Instantaneous elastic load across one intact connection in body
 /// axes. Force and couple act on slots[0] at the common socket, and
 /// their negatives act on slots[1]. Slots refer to the current body.
@@ -82,6 +92,11 @@ pub struct Stress {
     /// Vibration spent on contacts since the last frame response. This
     /// is included in the contact work, not an additional damage source.
     pub contact_transfer: f64,
+    /// Signed work delivered to internal motion by contact pulses.
+    pub pulse_work: f64,
+    /// Pulse energy dissipated without exciting the frame, including
+    /// energy returned by the frame during unloading.
+    pub pulse_loss: f64,
     /// Energy removed by viscous strain rates in this interval, in joules.
     pub damping_loss: f64,
     /// Largest permanent socket displacement, including rim travel.
@@ -608,6 +623,19 @@ impl Structure {
             let before = stress.vibration_energy;
             stress.vibration_energy *= factor * factor;
             stress.contact_transfer += before - stress.vibration_energy;
+        }
+    }
+
+    /// Parking ends the transient. The sleeping body's current supported
+    /// shape remains, while residual vibration and contact tails settle.
+    pub fn settle(&mut self, stress: &mut Stress, pending: &mut [Impact]) {
+        self.rates.clear();
+        self.quiet = 0.;
+        stress.damping_loss += stress.vibration_energy;
+        stress.vibration_energy = 0.;
+        for p in pending {
+            stress.pulse_loss += p.joules;
+            *p = Impact::default();
         }
     }
 
@@ -1332,6 +1360,40 @@ mod tests {
     }
 
     #[test]
+    fn contact_pulses_cannot_spend_more_than_their_resolved_energy() {
+        let craft = Craft::decode("KSP5 0 BaDaEaFaHa").unwrap();
+        let report = craft.check();
+        let stages = report.stages().unwrap();
+        for budget in [0., 0.01, 500.] {
+            let mut frame = Structure::new(&craft, &report);
+            let mut pulse = [Impact::default(); 5];
+            pulse[4].force = Vec3::X * 1500.;
+            pulse[4].joules = budget;
+            let (s, elapsed) = frame.respond(
+                &stages,
+                Vec3::ZERO,
+                &[Loads::default(); 5],
+                &mut pulse,
+                0.003,
+                |_, _| {},
+            );
+            assert_eq!(elapsed, 0.003);
+            let spent = s.vibration_energy + s.elastic_energy + s.damping_loss;
+            let balance = spent + pulse[4].joules + s.pulse_loss;
+            eprintln!(
+                "pulse {budget:.3} J gave {spent:.8} J to frame, {:.8} J left, {:.8} J dissipated",
+                pulse[4].joules, s.pulse_loss
+            );
+            assert!((spent - s.pulse_work).abs() < 1e-7 && (balance - budget).abs() < 1e-7);
+            if budget < 1. {
+                assert_eq!(pulse[4].joules, 0.);
+            } else {
+                assert!(spent > 0.01 && pulse[4].joules > 0.);
+            }
+        }
+    }
+
+    #[test]
     fn a_tilted_stage_keeps_its_attitude_while_unloaded() {
         let craft = Craft::decode("KSP5 0 BaDaEaFaHa").unwrap();
         let report = craft.check();
@@ -1350,7 +1412,14 @@ mod tests {
         let stress = frame.retained(&stages);
         assert!(stress.vibration_energy < 1e-23 && stress.flex < 1e-14);
         let mut loads = [Loads::default(); 2];
-        let (response, _) = frame.respond(&stages, Vec3::ZERO, &loads, &loads, 0.015, |_, _| {});
+        let (response, _) = frame.respond(
+            &stages,
+            Vec3::ZERO,
+            &loads,
+            &mut [Impact::default(); 2],
+            0.015,
+            |_, _| {},
+        );
         assert!(response.elastic_energy + response.vibration_energy < 1e-20);
         let unchanged = |frame: &Structure| {
             for (a, b) in frame.pose.iter().zip(&before) {

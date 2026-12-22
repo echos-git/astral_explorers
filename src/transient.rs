@@ -272,7 +272,39 @@ impl Step<'_> {
     }
 }
 
-use super::{Material, PULSE_TIME, Relief, Stack, Stage, Stress, Structure};
+use super::{Impact, Material, PULSE_TIME, Relief, Stack, Stage, Stress, Structure};
+
+fn projected_work(
+    tail: &[Impact],
+    v: &[Deflection],
+    a: &[Deflection],
+    h: f64,
+    fraction: f64,
+) -> f64 {
+    let mut work = 0.;
+    for (i, p) in tail.iter().enumerate() {
+        let midpoint = v[i] + a[i] * (0.5 * h);
+        work += midpoint.translation.dot(p.force) + midpoint.rotation.dot(p.torque);
+    }
+    fraction * work
+}
+
+/// At fixed state the implicit midpoint acceleration is affine in
+/// forcing, so internal work at a partial load s has the form
+/// s*unforced+s²*(full-unforced). Solve for its positive root only
+/// when the original trial would overdraw the contact's kinetic loss.
+fn admissible_fraction(unforced: f64, full: f64, available: f64) -> f64 {
+    debug_assert!(full > available && available >= 0.);
+    let slope = (full - unforced).max(0.);
+    let root = (unforced * unforced + 4. * slope * available).sqrt();
+    if unforced < 0. {
+        (root - unforced) / (2. * slope)
+    } else if available == 0. {
+        0.
+    } else {
+        2. * available / (root + unforced)
+    }
+}
 
 /// Remove the six free modes in the current mass metric. Local solver
 /// roundoff, staging and consumption must never impart bulk momentum.
@@ -343,7 +375,7 @@ impl Structure {
         stages: &[Stage],
         omega: Vec3,
         loads: &[Loads],
-        tail: &[Loads],
+        tail: &mut [Impact],
         dt: f64,
         mut cabin: impl FnMut(f64, f64),
     ) -> (Stress, f64) {
@@ -351,6 +383,9 @@ impl Structure {
         let stack = &self.stacks[row];
         let fuel = &stages[row].loads;
         let n = stack.members.len();
+        let tail = &mut tail[..n];
+        let initial = tail.iter().map(|p| p.joules).sum::<f64>();
+        let mut remaining = initial;
         let mut masses = [Mass::default(); MAX_PARTS];
         let mut x = [Deflection::default(); MAX_PARTS];
         let mut v = x;
@@ -377,7 +412,9 @@ impl Structure {
         step_size = dt / nominal;
         while elapsed < dt {
             let h = step_size.min(dt - elapsed);
-            let rate = (-elapsed / PULSE_TIME).exp() * (-(-h / PULSE_TIME).exp_m1()) / h;
+            let decay = -(-h / PULSE_TIME).exp_m1();
+            let fraction = (-elapsed / PULSE_TIME).exp() * decay;
+            let rate = fraction / h;
             for i in 0..n {
                 force[i] = Loads {
                     force: loads[i].force + tail[i].force * rate,
@@ -401,6 +438,32 @@ impl Structure {
                 step_size = h * 0.5;
                 continue;
             }
+            let mut work = projected_work(tail, &v, &a, h, fraction);
+            if work > remaining {
+                // Solve the same linear system once without this pulse.
+                // Interpolate only internal acceleration. Bulk velocity
+                // and its integrated proper acceleration keep the full
+                // impulse that actually stopped the component.
+                force[..n].copy_from_slice(&loads[..n]);
+                stack.balance(fuel, omega, &mut force[..n]);
+                let mut base = [Deflection::default(); MAX_PARTS];
+                if step.acceleration(h, &x, &v, &force, &mut base).is_none() {
+                    assert!(h > 1e-9, "invalid unforced frame response");
+                    step_size = h * 0.5;
+                    continue;
+                }
+                let off = projected_work(tail, &v, &base, h, fraction);
+                let scale = admissible_fraction(off, work, remaining).min(1.);
+                for i in 0..n {
+                    a[i] = base[i] + (a[i] - base[i]) * scale;
+                }
+                work = remaining;
+            }
+            stress.pulse_work += work;
+            // Lost energy not coupled into this interval decays with
+            // the associated impulse. Never store returned work for a
+            // later, unrelated impact.
+            remaining = (remaining - work.max(0.)) * (1. - decay);
             stress.damping_loss += step.commit(h, &mut x, &mut v, &a);
             let mut g = 0_f64;
             for (i, p) in stack.members.iter().enumerate() {
@@ -426,6 +489,13 @@ impl Structure {
                 project(stack, &masses, &relief, &mut x, self.reference);
                 project(stack, &masses, &relief, &mut v, Deflection::default());
                 break;
+            }
+        }
+        stress.pulse_loss = (initial - remaining - stress.pulse_work).max(0.);
+        if initial > 0. {
+            let fraction = remaining / initial;
+            for p in tail {
+                p.joules *= fraction;
             }
         }
         for (slot, p) in stack.members.iter().enumerate() {

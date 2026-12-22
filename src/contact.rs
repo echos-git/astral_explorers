@@ -65,6 +65,7 @@ pub(super) struct Contact {
 
 pub(super) struct Surface<'a> {
     pub loss: &'a mut [f64],
+    pub pulses: &'a mut [super::Impact],
     pub gear: Gear,
     pub field: Field<'a>,
 }
@@ -626,7 +627,12 @@ impl Hull {
         local: &mut State,
         attitude: &mut Attitude,
         props: Properties,
-        Surface { loss, gear, field }: Surface<'_>,
+        Surface {
+            loss,
+            gear,
+            field,
+            pulses,
+        }: Surface<'_>,
     ) -> Contact {
         attitude.parts.fill(Loads::default());
         self.points.clear();
@@ -707,6 +713,12 @@ impl Hull {
             result.touching = true;
             let frame = &self.shape.frames[point.part];
             result.speed = result.speed.max(before.at(point.arm, point.axis).len());
+            if let Some(pulse) = pulses.get_mut(point.part) {
+                let mid = (before.at(point.arm, point.axis)
+                    + motion.work_end(point.arm, point.axis))
+                    * 0.5;
+                pulse.joules += (-impulse.dot(mid)).max(0.) * scale;
+            }
             let damage = &mut loss[frame.id];
             if point.push > 0. && *damage < 1. {
                 let work = point.damaging_work(&before, &motion) * scale;
@@ -889,6 +901,7 @@ mod tests {
             props,
             Surface {
                 loss: &mut loss,
+                pulses: &mut [],
                 gear: Gear::Deployed,
                 field: Field::default(),
             },
@@ -912,6 +925,7 @@ mod tests {
                     props,
                     Surface {
                         loss: &mut loss,
+                        pulses: &mut [],
                         gear: Gear::Deployed,
                         field: Field::default()
                     },
@@ -944,6 +958,7 @@ mod tests {
             props,
             Surface {
                 loss: &mut loss,
+                pulses: &mut [],
                 gear: Gear::Deployed,
                 field: Field::default(),
             },
@@ -964,6 +979,7 @@ mod tests {
             props,
             Surface {
                 loss: &mut loss,
+                pulses: &mut [],
                 gear: Gear::Deployed,
                 field: Field::default(),
             },
