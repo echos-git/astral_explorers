@@ -46,16 +46,16 @@ impl Tools {
             (73., 99., b'T', "Translate", Tool::Translate),
             (175., 83., b'G', "Rotate", Tool::Rotate),
         ] {
-            if (key(
-                g,
-                rect(x + left, y, width, 32.),
-                format_args!("{}  {label}", shortcut as char),
-                self.tool == tool,
-            ) || g.hit(shortcut))
-                && allow_switch
-            {
+            let button = rect(x + left, y, width, 32.);
+            if allow_switch && (g.clicked(button) || g.hit(shortcut)) {
                 self.tool = tool;
             }
+            key(
+                g,
+                button,
+                format_args!("{}  {label}", shortcut as char),
+                self.tool == tool,
+            );
         }
         let x = x + 268.;
         if self.tool != Tool::Place {

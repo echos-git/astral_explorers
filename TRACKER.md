@@ -63,3 +63,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **22, 42 · Heat.** `cargo test thermal::tests` checks heat balance, conduction after staging, separate radial copies, cooling and persistent damage. The guided mission still lands. The model deposits 8% of local drag work and uses gameplay material limits and an effective 288 K background. Reentry accuracy is unverified.
 
 - **31 · Detached hardware.** `cargo test floating` passed nine tests including picking after orbit, reattachment, parked stage edits, persistence, rejection of invalid records and exclusion from launch. A Metal frame confirmed the grey material. Side groups display one representative while parked.
+
+- **31, 32 · Shared instrument finish.** Built with `cargo build` and checked a Metal bay frame with two radial pairs and a parked adaptor. The selected tool, symmetry and snap state use the same amber keys as flight. The staging list keeps action icons and copy counts visible. No new flight controls.

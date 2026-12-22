@@ -288,52 +288,68 @@ pub fn bevel(g: &mut Canvas, r: Rect, k: f32, top: Color, bottom: Color) {
         [d, d, bottom, bottom],
     );
 }
+const EDGE: Color = 0x070d13ff;
+const BRASS: Color = 0xe2b66eff;
 pub fn panel(g: &mut Canvas, r: Rect) {
-    bevel(
-        g,
-        rect(r.x + 1., r.y + 3., r.w, r.h),
-        10.,
-        0x0000006f,
-        0x0000006f,
-    );
-    bevel(g, r, 10., 0x10161bff, 0x090d10ff);
-    bevel(g, r.inset(1.), 9., 0x9ba7acff, 0x202931ff);
-    bevel(g, r.inset(3.), 8., 0x59646eff, 0x303a43ff);
+    let k = (r.h * 0.2).min(10.);
+    let shadow = rect(r.x + 1., r.y + 3., r.w, r.h);
+    bevel(g, shadow, k, 0x00000070, 0x00000070);
+    bevel(g, r, k, EDGE, EDGE);
+    bevel(g, r.inset(1.), k - 0.5, 0xc9d3d9ff, 0x57636bff);
+    bevel(g, r.inset(2.), k - 1., 0x798894ff, 0x101b22ff);
+    bevel(g, r.inset(4.), k - 2., 0x43515fff, 0x1a2530ff);
 }
+
 pub fn well(g: &mut Canvas, r: Rect) {
-    bevel(g, r, 4., 0x0a1015ff, 0x7f8b92ff);
-    bevel(g, r.inset(1.5), 3., 0x080e10ff, 0x192622ff);
+    bevel(g, r, 4., 0x020507ff, 0x92a1aaff);
+    bevel(g, r.inset(1.5), 3., EDGE, 0x050d10ff);
+    bevel(g, r.inset(3.), 2., 0x0a171cff, 0x142d2cff);
+    g.gradient(
+        rect(r.x + 5., r.y + 3., r.w - 10., r.h * 0.34),
+        0xb3e9f21c,
+        0xb3e9f205,
+    );
 }
+
 pub fn screw(g: &mut Canvas, x: f32, y: f32) {
-    g.circle(x, y + 0.6, 3.5, 0x849097ff);
-    g.circle(x, y, 3.4, 0x10161bff);
-    g.circle(x, y, 2.6, 0x66727aff);
-    g.line((x - 1.5, y + 1.), (x + 1.5, y - 1.), 1.1, 0x17212aff);
+    g.circle(x, y + 1., 4.4, 0x788790ff);
+    g.circle(x, y, 4.5, EDGE);
+    g.circle(x, y, 3.3, 0x8a5d2eff);
+    g.circle(x, y - 0.7, 2.8, BRASS);
+    g.line((x - 1.8, y + 1.), (x + 1.8, y - 1.6), 1.3, 0x342311ff);
 }
+
 pub fn lamp(g: &mut Canvas, x: f32, y: f32, c: Color) {
-    g.circle(x, y, 5., 0x10161bff);
-    g.circle(x, y, 3.6, c);
-    g.circle(x - 0.8, y - 0.9, 1.6, 0xffffff97);
-    g.circle(x, y, 7., alpha(c, 32));
+    g.circle(x, y + 0.6, 6., 0x54697bff);
+    g.circle(x, y, 5.8, EDGE);
+    if c != 0x54697bff {
+        g.circle(x, y, 8., alpha(c, 29));
+        g.circle(x, y, 5., alpha(c, 68));
+    }
+    g.circle(x, y, 3.8, c);
+    g.circle(x - 1., y - 1.2, 1.5, mix(c, WHITE, 0.78));
 }
+
 pub fn key(g: &mut Canvas, r: Rect, title: impl Display, active: bool) -> bool {
     let hot = g.over(r);
-    bevel(g, r, 5., 0x151c20ff, 0x101519ff);
-    let (cap, base, label) = if active {
-        (0x468866ff, 0x1e4938ff, 0x9df4adff)
+    let (edge, top, base, label) = if active {
+        (0xffe5acff, 0xffcf69ff, 0xef9425ff, EDGE)
     } else if hot {
-        (0x798f9fff, 0x505b65ff, WHITE)
+        (0xffb844ff, 0x637686ff, 0x384e5eff, WHITE)
     } else {
-        (0x59656fff, 0x313b44ff, WHITE)
+        (0x90a3b0ff, 0x526473ff, 0x263541ff, WHITE)
     };
+    bevel(g, r, 5., EDGE, 0x080e14ff);
     bevel(
         g,
         r.inset(1.5),
         4.,
-        if active { 0x64e593ff } else { 0x89939bff },
-        0x10161bff,
+        edge,
+        if active { 0x885021ff } else { 0x0c141bff },
     );
-    bevel(g, r.inset(3.), 3., cap, base);
+    let cap = r.inset(3.);
+    bevel(g, cap, 3., if hot && active { WHITE } else { top }, base);
+    g.fill(rect(cap.x + 3., cap.y, cap.w - 6., 1.), 0xffffff54);
     g.center(r.cx(), r.cy() - 7.5, 12., label, BOLD, title);
     g.clicked(r)
 }

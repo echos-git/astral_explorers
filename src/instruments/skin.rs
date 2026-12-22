@@ -6,69 +6,7 @@ use std::f32::consts::{PI, TAU};
 const EDGE: Color = 0x070d13ff;
 const BRASS: Color = 0xe2b66eff;
 
-pub(super) fn panel(g: &mut Canvas, r: Rect) {
-    let k = (r.h * 0.2).min(10.);
-    let shadow = rect(r.x + 1., r.y + 3., r.w, r.h);
-    bevel(g, shadow, k, 0x00000070, 0x00000070);
-    bevel(g, r, k, EDGE, EDGE);
-    bevel(g, r.inset(1.), k - 0.5, 0xc9d3d9ff, 0x57636bff);
-    bevel(g, r.inset(2.), k - 1., 0x798894ff, 0x101b22ff);
-    bevel(g, r.inset(4.), k - 2., 0x43515fff, 0x1a2530ff);
-}
-
-pub(super) fn well(g: &mut Canvas, r: Rect) {
-    bevel(g, r, 4., 0x020507ff, 0x92a1aaff);
-    bevel(g, r.inset(1.5), 3., EDGE, 0x050d10ff);
-    bevel(g, r.inset(3.), 2., 0x0a171cff, 0x142d2cff);
-    g.gradient(
-        rect(r.x + 5., r.y + 3., r.w - 10., r.h * 0.34),
-        0xb3e9f21c,
-        0xb3e9f205,
-    );
-}
-
-pub(super) fn screw(g: &mut Canvas, x: f32, y: f32) {
-    g.circle(x, y + 1., 4.4, 0x788790ff);
-    g.circle(x, y, 4.5, EDGE);
-    g.circle(x, y, 3.3, 0x8a5d2eff);
-    g.circle(x, y - 0.7, 2.8, BRASS);
-    g.line((x - 1.8, y + 1.), (x + 1.8, y - 1.6), 1.3, 0x342311ff);
-}
-
-pub(super) fn lamp(g: &mut Canvas, x: f32, y: f32, c: Color) {
-    g.circle(x, y + 0.6, 6., METAL);
-    g.circle(x, y, 5.8, EDGE);
-    if c != METAL {
-        g.circle(x, y, 8., alpha(c, 29));
-        g.circle(x, y, 5., alpha(c, 68));
-    }
-    g.circle(x, y, 3.8, c);
-    g.circle(x - 1., y - 1.2, 1.5, mix(c, WHITE, 0.78));
-}
-
-pub(super) fn key(g: &mut Canvas, r: Rect, title: &str, active: bool) -> bool {
-    let hot = g.over(r);
-    let (edge, top, base, label) = if active {
-        (0xffe5acff, 0xffcf69ff, 0xef9425ff, EDGE)
-    } else if hot {
-        (AMBER, 0x637686ff, 0x384e5eff, WHITE)
-    } else {
-        (0x90a3b0ff, 0x526473ff, 0x263541ff, WHITE)
-    };
-    bevel(g, r, 5., EDGE, 0x080e14ff);
-    bevel(
-        g,
-        r.inset(1.5),
-        4.,
-        edge,
-        if active { 0x885021ff } else { NIGHT },
-    );
-    let cap = r.inset(3.);
-    bevel(g, cap, 3., if hot && active { WHITE } else { top }, base);
-    g.fill(rect(cap.x + 3., cap.y, cap.w - 6., 1.), 0xffffff54);
-    g.center(r.cx(), r.cy() - 7.5, 12., label, BOLD, title);
-    g.clicked(r)
-}
+pub(super) use crate::draw::{key, lamp, panel, screw, well};
 
 /// A flush bezel. Adjacent strips share vertices so the curved silhouette
 /// stays closed even on the thick shoulders of the throttle quadrant.

@@ -171,7 +171,11 @@ impl Editor {
                     if focus { 0x605035ff } else { 0x334452ff },
                     BLACK,
                 );
-                model::icon(g, p, tile.cx(), tile.y + 15., 24.);
+                if linked.is_some() {
+                    model::icon(g, p, tile.cx(), tile.y + 14., 24.);
+                } else {
+                    model::icon(g, p, tile.cx(), tile.cy(), 29.);
+                }
                 if let Some(number) = linked {
                     let copies = craft.copies(i);
                     g.center(
@@ -180,7 +184,7 @@ impl Editor {
                         10.,
                         MINT,
                         MONO,
-                        format_args!("{number}/{copies}x"),
+                        format_args!("{number} {copies}x"),
                     );
                 }
                 if hot {
