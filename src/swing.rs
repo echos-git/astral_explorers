@@ -257,8 +257,9 @@ impl<'a> Pair<'a> {
         let under_load = (a.proxy.swinging && a.view.gear.under_load())
             || (b.proxy.swinging && b.view.gear.under_load());
         let normal = prior();
+        let support = |skin| encounter::support(a.proxy.path, b.proxy.path, skin);
         let previous = if under_load || normal.is_some() {
-            encounter::support(a.proxy.path, b.proxy.path, encounter::SUPPORT_BAND)
+            support(encounter::SUPPORT_BAND)
         } else {
             None
         };
@@ -313,18 +314,16 @@ impl<'a> Pair<'a> {
         };
         let cast = Cast::Hit(h);
         if h.time > 0. {
-            // A just-unloaded face can start a few nanometres
-            // outside the articulated skin. Its rotating normal can
-            // put a second touch inside the wider witness tolerance
-            // even as the face opens. Keep fresh impacts on the cast
-            // path, including late returns to the same neighbour.
-            // Even a recent pair needs a strictly positive gap over
-            // the full interval. No resting slop applies here.
+            // A turning face just outside the articulated skin can
+            // appear to close on the original plane while opening on
+            // its own normal. Even without a prior load, try to prove
+            // strict separation over the entire interval. Never use
+            // the resting allowance for a new contact.
             if h.time < dt / 16.
                 && h.penetration <= encounter::GRAZE_GAP
-                && normal.is_some_and(|n| n.dot(h.normal) > 0.995)
+                && normal.is_none_or(|n| n.dot(h.normal) > 0.995)
                 && initial(h).dot(h.normal) > 0.
-                && let Some((first, gap)) = previous
+                && let Some((first, gap)) = previous.or_else(|| support(encounter::TOL))
                 && (0. ..=encounter::TOL).contains(&gap)
                 && first.normal.dot(h.normal) > 0.995
                 && initial(first).dot(first.normal) > 0.
@@ -449,6 +448,53 @@ mod tests {
                 pair.rolling_clear(first, dt, velocity, accel, 0.),
                 speed == 0.
             );
+        }
+
+        // A tilted panel's edge turns past a cylindrical wall. Their
+        // common spin and the panel center's tangent motion make the
+        // projection on the turning normal available in closed form.
+        let dt = CONTROL_DT / 96.;
+        let spin = 4.5;
+        let (s, c) = 0.01_f64.sin_cos();
+        let dir = Vec3::new(0., 1., -0.036).normalized();
+        let x = Vec3::X * c + dir * s;
+        let y = dir * c - Vec3::X * s;
+        let half = Vec3::new(0.23, 0.06, 0.28);
+        let d = Vec3::new(0.55, -2.27, 0.);
+        let edge = Vec3::new(1.325 + 13e-9, 0.89, 0.);
+        b.center = edge + x * half.x - y * half.y + x.cross(y) * 0.012 - d;
+        a.path.piece = encounter::Piece::tapered(Vec3::ZERO, Vec3::Y, 3.45, 1.325, 1.325);
+        b.path.piece = encounter::Piece::cuboid(b.center, x, y, half);
+        a.path.spin = Vec3::Y * spin;
+        b.path.spin = a.path.spin;
+        b.path.center = d;
+        w.sweeps[1].drift = Vec3::ZERO;
+        for speed in [1e-6, -0.001] {
+            b.path.velocity = b.path.spin.cross(d) + Vec3::X * speed;
+            let pair = Pair::new(
+                [a, b],
+                [&av, &bv],
+                &f,
+                [0, 1],
+                dt,
+                [&w.sweeps[0], &w.sweeps[1]],
+            );
+            let gap = |t: f64| {
+                let theta = spin * t;
+                13e-9 + d.x * (theta.cos() + theta * theta.sin() - 1.) + speed * t * theta.cos()
+            };
+            assert!(gap(0.) > 0. && gap(dt) > 0.);
+            let velocity = |h: Touch| b.path.velocity + b.path.spin.cross(h.arm_b - h.arm_a);
+            let cast = pair.first([dt, dt], || None, velocity, velocity);
+            if speed > 0. {
+                assert!(matches!(cast, Cast::Clear), "{cast:?}");
+            } else {
+                assert!(gap(0.5 * dt) < 0.);
+                assert!(
+                    matches!(cast, Cast::Hit(h) if h.time < 0.5 * dt),
+                    "{cast:?}"
+                );
+            }
         }
     }
 
