@@ -27,6 +27,42 @@ fn fixed(piece: Piece, center: Vec3) -> Path {
 }
 
 #[test]
+fn a_slow_sweep_can_cross_a_thin_plate_between_clear_endpoints() {
+    let plate = fixed(
+        Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.001, 1., 1.)),
+        Vec3::ZERO,
+    );
+    for gap in [0.00005, 0.002] {
+        let mut pin = fixed(Piece::sphere(Vec3::ZERO, 0.001), Vec3::X * (-0.002 - gap));
+        pin.velocity = Vec3::X * 0.5;
+        assert!(matches!(
+            encounter::sweep(pin.at(CONTROL_DT), plate, 0.),
+            Cast::Clear
+        ));
+        let velocity = |_| pin.velocity;
+        let Cast::Hit(hit) = first_contact(
+            &plate, &pin, CONTROL_DT, CONTROL_DT, true, velocity, velocity,
+        ) else {
+            panic!("lost a thin plate at {gap} m")
+        };
+        assert!((hit.time - gap / 0.5).abs() < 1e-7);
+        assert!(hit.normal.x < -0.9999);
+        let Cast::Hit(accelerating) = first_contact(
+            &plate,
+            &pin,
+            CONTROL_DT,
+            CONTROL_DT,
+            true,
+            |_| Vec3::ZERO,
+            velocity,
+        ) else {
+            panic!("missed initial acceleration into the plate")
+        };
+        assert_eq!(accelerating.time, hit.time);
+    }
+}
+
+#[test]
 fn t05_two_impacts_in_one_step_keep_the_remaining_time() {
     let walls = [-0.01, 1.01].map(|x| {
         fixed(

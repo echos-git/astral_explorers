@@ -478,6 +478,63 @@ struct Proxy {
     radius: f64,
 }
 
+/// A small displacement does not imply persistent support. A thin feature
+/// can enter and leave the contact band entirely within one slow step.
+/// Reserve the wider tolerance for existing, slowly closing contacts.
+fn first_contact(
+    a: &Path,
+    b: &Path,
+    dt: f64,
+    until: f64,
+    slow: bool,
+    initial: impl Fn(Touch) -> Vec3,
+    end: impl Fn(Touch) -> Vec3,
+) -> Cast {
+    let candidate = if slow {
+        encounter::neighbour(*a, *b, until)
+    } else {
+        encounter::sweep(*a, *b, until)
+    };
+    let Cast::Hit(h) = candidate else {
+        return candidate;
+    };
+    let relative = initial(h);
+    // A sliding rail can cross the contact tolerance repeatedly over
+    // a few micrometres of travel. Follow the same face to the endpoint.
+    if relative.dot(h.normal) >= -0.025
+        && (h.time == 0. || relative.len() * h.time < 0.0005)
+        && let Cast::Hit(last) = encounter::sweep(a.at(dt), b.at(dt), 0.)
+        && h.normal.dot(last.normal) > 0.95
+    {
+        if until < dt || (end(last).dot(last.normal) >= -1e-5 && last.penetration <= 0.00005) {
+            return Cast::Clear;
+        }
+        return Cast::Hit(Touch { time: dt, ..last });
+    }
+    let exact = if slow {
+        encounter::sweep(*a, *b, until)
+    } else {
+        candidate
+    };
+    let Cast::Hit(hit) = exact else { return exact };
+    let closing = -(b.velocity - a.velocity + b.spin.cross(hit.arm_b) - a.spin.cross(hit.arm_a))
+        .dot(hit.normal);
+    if hit.time == 0. && initial(hit).dot(hit.normal) >= -0.025 {
+        // Acceleration can drive two touching parts right through
+        // each other. Subdivide until there is an endpoint to support.
+        return if closing > 0.025 {
+            Cast::Unresolved(0.)
+        } else {
+            Cast::Clear
+        };
+    }
+    // A tangent counts geometrically but has no closing speed.
+    if hit.time > 0. && closing <= 1e-7 && hit.penetration == 0. {
+        return Cast::Clear;
+    }
+    exact
+}
+
 #[derive(Default)]
 pub(super) struct Workspace {
     index: intercept::Index,
@@ -636,13 +693,21 @@ impl Workspace {
                         + y.radius * y.path.spin.len())
                         * dt
                         < 0.018;
-                    let query = if slow {
-                        encounter::neighbour
-                    } else {
-                        encounter::sweep
-                    };
                     self.stats.casts += 1;
-                    let mut hit = match query(x.path, y.path, earliest) {
+                    let hit = match first_contact(
+                        &x.path,
+                        &y.path,
+                        dt,
+                        earliest,
+                        slow,
+                        |h| dv + bv.spin.cross(h.arm_b) - av.spin.cross(h.arm_a),
+                        |h| {
+                            let after = end.collider(b);
+                            let before = end.collider(a);
+                            after.vel - before.vel + after.spin.cross(h.arm_b)
+                                - before.spin.cross(h.arm_a)
+                        },
+                    ) {
                         Cast::Clear => continue,
                         Cast::Unresolved(t) => {
                             unresolved = unresolved.min(t);
@@ -650,48 +715,6 @@ impl Workspace {
                         }
                         Cast::Hit(t) => t,
                     };
-                    let speed = |h: Touch| {
-                        (dv + bv.spin.cross(h.arm_b) - av.spin.cross(h.arm_a)).dot(h.normal)
-                    };
-                    let relative = speed(hit);
-                    // A sliding rail can repeatedly cross the contact
-                    // tolerance after a few micrometres of travel. Treat
-                    // it like an existing constraint only for slow normal
-                    // closure and sub-millimetre motion to the witness.
-                    let resting = relative >= -0.025
-                        && (hit.time == 0.
-                            || (dv.len()
-                                + bv.spin.cross(hit.arm_b).len()
-                                + av.spin.cross(hit.arm_a).len())
-                                * hit.time
-                                < 0.0005);
-                    if slow || resting {
-                        if earliest < dt {
-                            continue;
-                        }
-                        let (p, q) = (x.path.at(dt), y.path.at(dt));
-                        let Cast::Hit(last) = encounter::sweep(p, q, 0.) else {
-                            continue;
-                        };
-                        let after = end.collider(b);
-                        let before = end.collider(a);
-                        let vn = (after.vel - before.vel + after.spin.cross(last.arm_b)
-                            - before.spin.cross(last.arm_a))
-                        .dot(last.normal);
-                        if vn >= -1e-5 && last.penetration <= 0.00005 {
-                            continue;
-                        }
-                        hit = Touch { time: dt, ..last };
-                    } else if hit.time > 0. {
-                        // A tangent counts geometrically but cannot exchange
-                        // momentum, and needs no replay of the partial step.
-                        let closing = -(v + y.path.spin.cross(hit.arm_b)
-                            - x.path.spin.cross(hit.arm_a))
-                        .dot(hit.normal);
-                        if closing <= 1e-7 && hit.penetration == 0. {
-                            continue;
-                        }
-                    }
                     if hit.time < earliest - 1e-10 {
                         self.contacts.clear();
                     }
