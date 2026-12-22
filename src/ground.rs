@@ -101,6 +101,54 @@ pub(super) struct Sweep<'a> {
 }
 
 impl Sweep<'_> {
+    /// A near-tangent pass can enter and leave the surface between two
+    /// separated samples. Estimate how far the height of any one site can
+    /// bow below the chord, then refine just those ambiguous intervals.
+    pub fn interior(
+        &self,
+        start: Arc,
+        end: Arc,
+        sample: impl Fn(f64) -> Result<Arc, InvalidCoast>,
+    ) -> Result<Option<Arc>, InvalidCoast> {
+        let dt = end.time - start.time;
+        if dt <= 0. || start.gap(Boundary::Ground) > self.radius + 2. {
+            return Ok(None);
+        }
+        let a = self.gap(start, 0.);
+        if a <= 1e-7 {
+            return Ok(None);
+        }
+        let travel = start.local.v.len().max(end.local.v.len()) * dt;
+        let (angle, turn) = if let Some(torque) = self.torque {
+            let rate = self.attitude.omega(self.inertia).len();
+            let min_i = self.inertia.x.min(self.inertia.y).min(self.inertia.z);
+            let turn = torque.len() / min_i * dt * dt;
+            (rate * dt + turn, turn)
+        } else {
+            (0., 0.)
+        };
+        // Linear interpolation error scales with acceleration * dt²/8.
+        // Include curvature of the spherical surface, translation and the
+        // rotating arm. Use a factor of two for changing acceleration.
+        let curvature = (travel + self.radius * angle).powi(2) / start.body.radius();
+        let sag = 0.25
+            * (curvature
+                + (end.local.v - start.local.v).len() * dt
+                + self.radius * (angle * angle + turn));
+        if a.min(self.gap(end, dt)) > sag {
+            return Ok(None);
+        }
+        // Bounded gameplay refinement targeting 1 µm of chord error.
+        let divisions = ((sag / 1e-6).sqrt().ceil() as usize).clamp(2, 64);
+        for i in 1..divisions {
+            let arc = sample(start.time + dt * (i as f64 / divisions as f64))?;
+            if self.gap(arc, arc.time - start.time) <= 0. {
+                return Ok(Some(arc));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn gap(&self, arc: Arc, dt: f64) -> f64 {
         let h = arc.gap(Boundary::Ground);
         if h > self.radius + 1. {
@@ -240,7 +288,16 @@ impl Flight {
         let mut arc = self.arc();
         let mass = self.mass();
         let hull = &mut self.ground.hulls[self.stages.len() - 1];
-        if arc.gap(Boundary::Ground) > hull.radius(props.center) + 1. {
+        if arc.gap(Boundary::Ground) > hull.radius(props.center) + 1.
+            || (!self.ground.touching
+                && hull.clearance(
+                    arc.body,
+                    arc.local.r,
+                    self.attitude.basis,
+                    props.center,
+                    self.gear,
+                ) > 1e-7)
+        {
             self.ground.touching = false;
             self.ground.settling = 0.;
             return;
@@ -311,6 +368,36 @@ impl Flight {
 mod tests {
     use super::*;
     use crate::craft::Part;
+
+    #[test]
+    fn high_speed_graze_between_clear_endpoints() {
+        // A horizontal tank travels 20 m in one near-ground step. At
+        // either end its center is 0.25 mm farther from the primary.
+        let mut craft = Craft::empty();
+        craft.insert(Part::Tank, 0).unwrap();
+        let radius = f64::from(Part::Tank.spec().width) * 0.5;
+        for (offset, expected) in [(-0.000025, Status::Crashed), (0.000025, Status::Flying)] {
+            let mut f = Flight::try_new(&craft).unwrap();
+            f.launch();
+            f.body = Body::Lune;
+            f.attitude.basis = f.attitude.basis.turn(Vec3::X * (TAU * 0.25));
+            f.pos = lune_pos(0.) + Vec3::new(-10., LUNE_RADIUS + radius + offset, 0.);
+            f.vel = lune_vel(0.) + Vec3::X * 20_000.;
+            assert!(f.altitude() > 0.0002);
+            if expected == Status::Flying {
+                // Stop at closest approach, inside the contact manifold's
+                // numerical margin. A margin cannot initiate an impact.
+                f.step(0.0005);
+            }
+            f.step_to(0.001);
+            assert_eq!(f.status, expected);
+            if expected == Status::Crashed {
+                assert!(f.time < 0.0005 && f.altitude() < 1e-6);
+            } else {
+                assert_eq!(f.coast.unwrap().epoch, 0.);
+            }
+        }
+    }
 
     #[test]
     fn tilted_lunar_strike_stops_at_the_same_footprint_as_the_map() {

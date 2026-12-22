@@ -462,7 +462,13 @@ impl Arc {
                 }
             };
             if gap(end) >= 0. {
-                continue;
+                if kind != Boundary::Ground {
+                    continue;
+                }
+                let Some(inside) = sweep.interior(start, end, sample)? else {
+                    continue;
+                };
+                end = inside;
             }
             // A sustained manifold consumes the whole contact tick. Only
             // bisect the first approach, or a parked foot stalls the clock.
