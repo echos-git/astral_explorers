@@ -24,6 +24,18 @@ pub enum Cue {
         other: Option<Part>,
     },
     Fracture,
+    Leak {
+        part: Part,
+        direction: Vec3,
+        rate: f64,
+    },
+    Fire {
+        part: Part,
+    },
+    Explosion {
+        part: Part,
+        kg: f64,
+    },
     Failure {
         part: Part,
     },
@@ -91,7 +103,7 @@ impl History {
         }
     }
 
-    fn push(&mut self, mut e: Event) {
+    pub(super) fn push(&mut self, mut e: Event) {
         // Coalesce solver substeps on a single patch in its moving frame.
         if matches!(e.cue, Cue::Slide { .. } | Cue::Impact { .. })
             && self.events.iter().rev().any(|old| {
@@ -114,13 +126,18 @@ impl History {
             let slot = self
                 .events
                 .iter()
-                .position(|v| matches!(v.cue, Cue::Slide { .. }))
+                .position(|v| {
+                    matches!(
+                        v.cue,
+                        Cue::Slide { .. } | Cue::Leak { .. } | Cue::Fire { .. }
+                    )
+                })
                 .or_else(|| {
                     self.events
                         .iter()
                         .position(|v| matches!(v.cue, Cue::Impact { .. }))
                 });
-            if slot.is_none() && !matches!(e.cue, Cue::Failure { .. }) {
+            if slot.is_none() && !matches!(e.cue, Cue::Failure { .. } | Cue::Explosion { .. }) {
                 return;
             }
             self.events.remove(slot.unwrap_or(0));
@@ -162,7 +179,10 @@ impl History {
         self.events.retain(|v| {
             now - v.time
                 <= match v.cue {
-                    Cue::Failure { .. } => 1.6,
+                    Cue::Failure { .. } => 1.2,
+                    Cue::Explosion { .. } => 1.6,
+                    Cue::Fire { .. } => 0.6,
+                    Cue::Leak { .. } => 0.45,
                     Cue::Fracture => 1.2,
                     Cue::Slide { .. } => 0.32,
                     Cue::Impact { .. } => 0.25,

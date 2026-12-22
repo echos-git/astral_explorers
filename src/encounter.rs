@@ -243,7 +243,7 @@ impl Piece {
 
     /// Signed distance and outward normal at the closest surface feature.
     /// A sphere cast only needs this point query, even at a corner or rim.
-    fn nearest(self, point: Vec3) -> (f64, Vec3) {
+    pub(crate) fn nearest(self, point: Vec3) -> (f64, Vec3) {
         let p = point - self.offset;
         match self.form {
             Form::Sphere(r) => {

@@ -1,0 +1,276 @@
+//! One accepted tank release, resolved at the common flight epoch. The
+//! inventory owner chooses the mass and schedules any resulting failures.
+use super::{
+    intercraft::{self, Strike},
+    *,
+};
+use crate::encounter::Piece;
+
+const EJECTA: f64 = 7.;
+const PRESSURE: f64 = 16.;
+
+struct Screen {
+    id: (usize, usize),
+    shape: Piece,
+}
+
+impl Screen {
+    // One sample on the centre ray per convex solid. This approximates
+    // partial coverage of a wide face or a sloping edge.
+    fn blocks(&self, target: &Receiver) -> bool {
+        if self.id == (target.body, target.hit.slot) {
+            return false;
+        }
+        let (center, radius) = self.shape.bounds();
+        let along = center.dot(target.ray);
+        if along <= 0. || along >= target.range {
+            return false;
+        }
+        let at = target.ray * along;
+        let delta = center - at;
+        delta.dot(delta) < radius * radius && self.shape.nearest(at).0 < 0.
+    }
+}
+
+struct Receiver {
+    body: usize,
+    hit: Strike,
+    ray: Vec3,
+    range: f64,
+    share: f64,
+}
+
+impl Flight {
+    pub(super) fn blast(&mut self, body: usize, slot: usize, kg: f64, sudden: bool) {
+        if kg <= 0. || !kg.is_finite() {
+            return;
+        }
+        let source = self.collider(body);
+        let (tank, center) = source.hull.member(slot);
+        let arm = source.basis.world(center - source.props.center);
+        let velocity = source.vel + source.spin.cross(arm);
+        let density = air_density((source.pos + arm).len() - VALE_RADIUS) / 1.225;
+        let reach = if density > 0. { PRESSURE } else { EJECTA };
+
+        // Game tuning per kg of lost inventory, in J and N·s. Reserve a
+        // quarter for bulk and spin, the rest for the local structural pulse.
+        // A slow burn uses the full store for the ceiling so subdividing the
+        // same exposure into smaller releases does not amplify its kick.
+        let (energy, push, ceiling) = if sudden {
+            (2200., 22_f64, kg)
+        } else {
+            (180., 1.2, tank.spec().fuel.max(kg))
+        };
+        let mut targets = Vec::new();
+        let mut screens = Vec::new();
+        for id in 0..=self.debris.len() {
+            let view = self.collider(id);
+            let offset = (view.pos - source.pos) - arm;
+            if offset.len() > reach + view.hull.radius(view.props.center) {
+                continue;
+            }
+            let source_local = view.props.center - view.basis.local(offset);
+            // Gather from one unchanged revision. A cluster of bells or
+            // several feet is one recipient, at its nearest physical face.
+            for solids in view.hull.solids().chunk_by(|a, b| a.slot == b.slot) {
+                let index = solids[0].slot;
+                if (id, index) == (body, slot) {
+                    continue;
+                }
+                let mut range = reach;
+                let mut ray = Vec3::ZERO;
+                for solid in solids {
+                    if solid.leg() && view.gear == Gear::Missing {
+                        continue;
+                    }
+                    let shape = intercraft::placed(
+                        view.hull.member_piece(solid, view.gear),
+                        view.hull.pose(index),
+                        source_local,
+                        view.basis,
+                    );
+                    let (distance, normal) = shape.nearest(Vec3::ZERO);
+                    if distance < reach {
+                        screens.push(Screen {
+                            id: (id, index),
+                            shape,
+                        });
+                    }
+                    if distance < range {
+                        range = distance.max(0.);
+                        ray = normal * -1.;
+                    }
+                }
+                if range >= reach {
+                    continue;
+                }
+                let lever = ray * range - offset;
+                let local = view.basis.local(lever.cross(ray));
+                let inverse_mass =
+                    view.props.mass.recip() + local.dot(view.props.inertia.inverse.apply(local));
+                let speed = (view.vel - velocity + view.spin.cross(lever))
+                    .dot(ray)
+                    .max(0.);
+                // Limit the positive kinetic work in the source frame. This
+                // includes spin even on long, light assemblies. The weighted
+                // sum obeys the same bound by convexity of kinetic energy.
+                let twice_budget = energy * 0.5;
+                let cap = twice_budget
+                    / (speed + (speed * speed + twice_budget * ceiling * inverse_mass).sqrt());
+                let radius = f64::from(view.hull.member(index).0.spec().width) * 0.5;
+                targets.push(Receiver {
+                    body: id,
+                    ray,
+                    range,
+                    share: 0.5 * radius.powi(2) / (radius.powi(2) + range.powi(2)),
+                    hit: Strike {
+                        slot: index,
+                        arm: lever,
+                        impulse: ray * push.min(cap),
+                        joules: energy * 0.75,
+                        work: energy * 0.75,
+                    },
+                });
+            }
+        }
+        let mut total = 0.;
+        for target in &mut targets {
+            let blocked = screens.iter().any(|s| s.blocks(target));
+            let falloff = |limit: f64| (1. - (target.range / limit).powi(2)).max(0.).powi(2);
+            // Ejecta need line of sight. Only a little of the atmospheric
+            // disturbance wraps around an intervening piece.
+            let direct = if blocked { 0. } else { 0.35 * falloff(EJECTA) };
+            let air = density * 0.65 * falloff(PRESSURE) * if blocked { 0.08 } else { 1. };
+            // The wear display rounds every positive loss up to at least
+            // one percent, which also opens a leak. Drop negligible exposure
+            // before scaling by the dose, so a longer timestep gains nothing.
+            target.share = (target.share * (direct + air) - 0.0001).max(0.);
+            total += target.share;
+        }
+        if total <= 0. {
+            return;
+        }
+
+        // A crowded stack shares one budget. Leave uncovered energy and
+        // momentum in the escaping exhaust. Wear measures the severity of
+        // the same structural work.
+        let scale = kg / total.max(1.);
+        for mut target in targets.into_iter().filter(|t| t.share > 0.) {
+            let amount = scale * target.share;
+            target.hit.impulse = target.hit.impulse * amount;
+            target.hit.joules *= amount;
+            target.hit.work *= amount;
+            self.deliver(target.body, target.hit);
+        }
+        self.recheck_supports();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn design(parts: &[Part]) -> Craft {
+        let mut craft = Craft::empty();
+        for &part in parts {
+            craft.insert(part, craft.stack_len()).unwrap();
+        }
+        craft
+    }
+
+    fn pair(height: f64, spacing: f64) -> Flight {
+        let tank = design(&[Part::Tank]);
+        let mut f = Flight::try_new(&tank).unwrap();
+        f.rendezvous_test(&tank, Approach::Formation).unwrap();
+        f.pos = Vec3::Y * (VALE_RADIUS + height);
+        f.vel = Vec3::ZERO;
+        f.debris[0].pos = f.pos + Vec3::Y * spacing;
+        f.debris[0].vel = Vec3::ZERO;
+        f
+    }
+
+    #[test]
+    fn attached_parts_receive_one_structural_pulse_and_slow_doses_add() {
+        let mut f = Flight::try_new(&design(&[Part::Capsule, Part::Tank, Part::Engine])).unwrap();
+        f.orbit_test();
+        let mut split = f.clone();
+        let mut fast = f.clone();
+        f.blast(0, 1, 1000., false);
+        for _ in 0..100 {
+            split.blast(0, 1, 10., false);
+        }
+        fast.blast(0, 1, 1000., true);
+        assert_eq!(f.impact_damage()[1], 0);
+        assert!(f.impact_damage()[0] > 0 && f.impact_damage()[2] > 0);
+        assert_eq!(f.impact_damage(), split.impact_damage());
+        assert!((f.pending_work() - split.pending_work()).abs() < 1e-7);
+        assert!((f.vel - split.vel).len() < 1e-9);
+        assert!(fast.pending_work() > f.pending_work());
+        assert!(fast.impact_damage()[2] > f.impact_damage()[2]);
+    }
+
+    #[test]
+    fn both_directions_wake_and_propel_only_the_recipient() {
+        let mut f = pair(0., 3.);
+        f.park_on_hardware();
+        f.debris[0].vel = f.vel;
+        let before = f.vel;
+        f.blast(1, 0, 0., true);
+        assert!(f.grounded());
+        f.blast(1, 0, 100., true);
+        assert!(!f.grounded() && f.vel.y < before.y);
+        assert!(f.impact_damage()[0] > 0);
+        assert_eq!(f.debris[0].impact_damage(), [0]);
+        assert_eq!(f.debris[0].vel, before);
+
+        let mut space = pair(100_000., 3.);
+        space.blast(0, 0, 100., true);
+        assert_eq!(space.vel, Vec3::ZERO);
+        assert!(space.debris[0].vel.y > 0.);
+        assert!(space.debris[0].vel.y < before.y - f.vel.y);
+    }
+
+    #[test]
+    fn pressure_falls_off_and_only_direct_ejecta_reach_vacuum_neighbors() {
+        let response = |height, distance, shield| {
+            let mut f = pair(height, distance);
+            if shield {
+                let mut screen = f.debris[0].clone();
+                screen.pos = f.pos + Vec3::Y * 3.;
+                f.debris.push(screen);
+            }
+            f.blast(0, 0, 100., true);
+            f.debris[0].vel.y
+        };
+        let air = response(0., 6., false);
+        let screened = response(0., 6., true);
+        assert!(screened > 0. && screened < air);
+        assert!(response(100_000., 6., false) > 0.);
+        assert_eq!(response(100_000., 6., true), 0.);
+        assert_eq!(response(100_000., 10., false), 0.);
+        assert_eq!(response(ATMOSPHERE - 1., 10., false), 0.);
+        assert!(response(0., 10., false) > 0. && response(0., 10., false) < air);
+        assert_eq!(response(0., 20., false), 0.);
+    }
+
+    #[test]
+    fn receding_neighbors_share_a_finite_kinetic_budget() {
+        let mut f = pair(0., 3.);
+        let speed = 1000.;
+        // Strike the cylindrical wall off centre to include angular work.
+        f.debris[0].pos = f.debris[0].pos + Vec3::X;
+        f.debris[0].vel = Vec3::Y * speed;
+        f.debris.resize(16, f.debris[0].clone());
+        f.blast(0, 0, 2000., true);
+        assert!(f.debris[0].angular_momentum().len() > 0.);
+        let work = f
+            .debris
+            .iter()
+            .map(|d| {
+                0.5 * d.mass() * (d.vel.dot(d.vel) - speed * speed)
+                    + 0.5 * d.angular_momentum().dot(d.collider().spin)
+            })
+            .sum::<f64>();
+        assert!(work > 0. && work <= 2000. * 2200. * 0.25);
+    }
+}

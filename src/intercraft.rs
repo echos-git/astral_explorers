@@ -293,7 +293,7 @@ impl Flight {
         if total > 1e-15 { work[0] / total } else { 0.5 }
     }
 
-    fn deliver(&mut self, id: usize, hit: Strike) {
+    pub(super) fn deliver(&mut self, id: usize, hit: Strike) {
         if hit.impulse == Vec3::ZERO {
             return;
         }
@@ -2663,9 +2663,26 @@ mod tests {
     }
 
     fn crossing(z: f64) -> Flight {
+        tank_crossing(z, true)
+    }
+
+    fn tank_crossing(z: f64, fueled: bool) -> Flight {
         let mut c = Craft::empty();
         for part in [Part::Tank, Part::Split, Part::Tank] {
             c.insert(part, c.stack_len()).unwrap();
+        }
+        if !fueled {
+            for slot in [0, 2] {
+                c.set_config(
+                    slot,
+                    crate::craft::Config {
+                        fuel: 0,
+                        oxidizer: 0,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            }
         }
         let mut f = Flight::try_new(&c).unwrap();
         f.launch();
@@ -2729,7 +2746,9 @@ mod tests {
 
     #[test]
     fn warp_stops_on_a_fast_off_center_hit_and_preserves_the_momentum_budget() {
-        let mut f = crossing(0.);
+        // Use dry tanks for a closed system. The fueled crossing below
+        // exports mass and momentum in two distinct bursts.
+        let mut f = tank_crossing(0., false);
         let mut before = f.clone();
         let origin = f.pos;
         f.time_warp_to(20., 1000.);
@@ -3020,7 +3039,15 @@ mod tests {
             g.encounters, g.cut_energy
         );
         assert!(!g.encounters.limited && g.encounters.refinements < 8);
-        assert_eq!(g.debris.iter().map(Debris::mass).sum::<f64>(), mass);
+        let lost = 2. * supply.iter().sum::<f64>();
+        assert_eq!(g.debris.iter().map(Debris::mass).sum::<f64>(), mass - lost);
+        assert_eq!(
+            g.events()
+                .iter()
+                .filter(|e| !e.cockpit && matches!(e.cue, Cue::Explosion { .. }))
+                .count(),
+            2
+        );
         assert!(conserved(&g, origin).2 < energy);
         assert!(g.cut_energy > 0.);
         for (i, piece) in g.debris.iter().enumerate() {
@@ -3032,7 +3059,7 @@ mod tests {
             } else {
                 assert_eq!(piece.instances()[0].part, Part::Tank);
                 assert_eq!(piece.impact_damage(), [100]);
-                assert_eq!(piece.propellants(0).unwrap(), supply);
+                assert_eq!(piece.propellants(0).unwrap(), [0.; 3]);
             }
         }
     }

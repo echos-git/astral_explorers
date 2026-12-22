@@ -1,0 +1,227 @@
+//! Service failed tanks only after all bodies have reached the same accepted
+//! epoch. A pulse may open more tanks, but it cannot compact physical slots.
+//! The resource inventory is the sole authority. No reads from effect history.
+use super::*;
+use crate::craft::routing::combustible;
+
+impl Flight {
+    fn ruptures(&self) -> impl Iterator<Item = (usize, usize, bool, [f64; 3])> + '_ {
+        self.layout
+            .routing
+            .ruptures(self.stages.len() - 1)
+            .map(|(slot, sudden, fuel)| (0, slot, sudden, fuel))
+            .chain(self.debris.iter().enumerate().flat_map(|(i, d)| {
+                d.ruptures()
+                    .map(move |(slot, sudden, fuel)| (i + 1, slot, sudden, fuel))
+            }))
+    }
+
+    pub fn rupturing(&self) -> bool {
+        self.ruptures().next().is_some()
+    }
+
+    fn source(&self, body: usize, slot: usize) -> (Part, Event) {
+        let view = self.collider(body);
+        let (part, center) = view.hull.member(slot);
+        let arm = view.basis.world(center - view.props.center);
+        (
+            part,
+            Event {
+                id: 0,
+                time: self.time,
+                pos: view.pos + arm,
+                vel: view.vel + view.spin.cross(arm),
+                cockpit: body == 0,
+                cue: Cue::Fire { part },
+            },
+        )
+    }
+
+    pub(super) fn vent(&mut self, body: usize, slot: usize, rate: f64) {
+        let (part, mut e) = self.source(body, slot);
+        let view = self.collider(body);
+        let direction = view.basis.world(view.hull.pose(slot).direction(Vec3::X));
+        let edge = direction * (0.5 * f64::from(part.spec().width));
+        e.pos = e.pos + edge;
+        e.vel = e.vel + view.spin.cross(edge);
+        e.cue = Cue::Leak {
+            part,
+            direction,
+            rate,
+        };
+        self.feedback.push(e);
+    }
+
+    pub(super) fn combust(&mut self, dt: f64) {
+        if !self.rupturing() {
+            return;
+        }
+        // One dose per already burning tank. A full shell empties in 1.2 s.
+        // Inert leftovers also escape but contribute no impulse or fire.
+        let burning: Vec<_> = self.ruptures().filter(|r| !r.2).collect();
+        for (body, slot, _, amounts) in burning {
+            let (part, e) = self.source(body, slot);
+            let mass = amounts.iter().sum::<f64>();
+            let rate = part.spec().fuel / 1.2;
+            let spent = self.drain_tank(body, slot, rate * dt / mass);
+            let kg = combustible(spent);
+            if (self.time * 10.).floor() > ((self.time - dt) * 10.).floor() || spent == amounts {
+                if kg > 0. {
+                    self.feedback.push(e);
+                } else {
+                    self.vent(body, slot, rate);
+                }
+            }
+            self.blast(body, slot, kg, false);
+        }
+
+        // Drain before delivery. Even a closed cycle of secondary failures
+        // can therefore produce at most one burst per original physical tank.
+        // The two launch designs each contain at most MAX_PARTS members.
+        for _ in 0..2 * MAX_PARTS {
+            let next = self.ruptures().find(|r| r.2);
+            let Some((body, slot, _, _)) = next else {
+                break;
+            };
+            let (part, mut e) = self.source(body, slot);
+            let removed = self.drain_tank(body, slot, 1.);
+            let kg = combustible(removed);
+            if kg > 0. {
+                e.cue = Cue::Explosion { part, kg };
+                self.feedback.push(e);
+                self.blast(body, slot, kg, true);
+            } else {
+                self.vent(body, slot, removed.iter().sum());
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tank() -> Craft {
+        Craft::decode("KSP6 0 Ba").unwrap()
+    }
+
+    fn damage(f: &mut Flight, fraction: f64) {
+        f.strike(intercraft::Strike {
+            slot: 0,
+            arm: Vec3::ZERO,
+            impulse: Vec3::ZERO,
+            joules: 0.,
+            work: Part::Tank.spec().impact * fraction,
+        });
+    }
+
+    #[test]
+    fn ground_slam_consumes_the_charge_once_and_pushes_a_nearby_body() {
+        let mut f = Flight::try_new(&tank()).unwrap();
+        let pad = f.pos;
+        f.rendezvous_test(&tank(), Approach::Formation).unwrap();
+        f.attitude.basis.nose = Vec3::Y;
+        f.attitude.basis.right = Vec3::X;
+        f.pos = pad + Vec3::Y * 0.03;
+        f.vel = f.body.surface_velocity(f.pos) - Vec3::Y * 42.;
+        f.debris[0].pos = f.pos + Vec3::X * 5. + Vec3::Y * 1.;
+        f.debris[0].vel = f.body.surface_velocity(f.debris[0].pos);
+        let mut replay = f.clone();
+        f.step(CONTROL_DT);
+        replay.step(CONTROL_DT);
+        assert_eq!(f.events(), replay.events());
+        assert_eq!(f.vel, replay.vel);
+        assert_eq!(f.propellants(0), Some([0.; 3]));
+        assert!(f.debris[0].vel.x > VALE_RADIUS * f.body.angular_speed() + 0.1);
+        assert!(f.debris[0].impact_damage()[0] > 0);
+        assert!(
+            f.events().iter().any(|e| e.cockpit
+                && matches!(e.cue, Cue::Explosion { kg, .. } if (kg-2200.).abs()<1e-6))
+        );
+        f.step(CONTROL_DT);
+        assert_eq!(
+            f.events()
+                .iter()
+                .filter(|e| matches!(e.cue, Cue::Explosion { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn a_leaking_tank_burns_out_in_stages_and_cannot_redetonate() {
+        let mut f = Flight::try_new(&tank()).unwrap();
+        f.orbit_test();
+        damage(&mut f, 0.98);
+        f.step(0.12);
+        assert!(f.events().iter().any(|e| matches!(e.cue, Cue::Leak { .. })));
+        let leaked = f.mass();
+        damage(&mut f, 0.03);
+        assert!(f.rupturing() && !f.leaking());
+        assert_eq!(f.time_warp_limit().0, 1.);
+        f.step(0.1);
+        assert!(f.mass() < leaked && f.mass() > 2000.);
+        assert!(f.events().iter().any(|e| matches!(e.cue, Cue::Fire { .. })));
+        damage(&mut f, 2.);
+        for _ in 0..80 {
+            f.step(CONTROL_DT);
+            assert!(
+                !f.events()
+                    .iter()
+                    .any(|e| matches!(e.cue, Cue::Explosion { .. }))
+            );
+        }
+        assert_eq!(f.mass(), Part::Tank.spec().dry);
+        assert!(!f.rupturing());
+    }
+
+    #[test]
+    fn fire_spreads_only_to_loaded_tanks_and_does_not_read_the_effect_buffer() {
+        let mut f = Flight::try_new(&tank()).unwrap();
+        f.rendezvous_test(&tank(), Approach::Formation).unwrap();
+        f.pos = Vec3::Y * (VALE_RADIUS + 100.);
+        f.debris[0].pos = f.pos + Vec3::Y * 3.;
+        damage(&mut f, 2.);
+        let mut clean = f.clone();
+        clean.feedback = Default::default();
+        for world in [&mut f, &mut clean] {
+            world.combust(CONTROL_DT);
+            assert_eq!(
+                world
+                    .events()
+                    .iter()
+                    .filter(|e| matches!(e.cue, Cue::Explosion { .. }))
+                    .count(),
+                2
+            );
+            assert_eq!(world.debris[0].mass(), Part::Tank.spec().dry);
+            assert!(!world.rupturing());
+        }
+        assert_eq!(f.vel, clean.vel);
+        assert_eq!(f.debris[0].vel, clean.debris[0].vel);
+    }
+
+    #[test]
+    fn missing_oxidizer_vents_without_an_explosion() {
+        let mut c = tank();
+        c.set_config(
+            0,
+            crate::craft::Config {
+                oxidizer: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut f = Flight::try_new(&c).unwrap();
+        f.orbit_test();
+        damage(&mut f, 2.);
+        f.step(CONTROL_DT);
+        assert_eq!(f.mass(), Part::Tank.spec().dry);
+        assert!(f.events().iter().any(|e| matches!(e.cue, Cue::Leak { .. })));
+        assert!(
+            !f.events()
+                .iter()
+                .any(|e| matches!(e.cue, Cue::Explosion { .. }))
+        );
+    }
+}

@@ -6,6 +6,20 @@ use crate::flight::Vec3;
 const EMPTY: f64 = 1e-8;
 type Tanks = [[f64; 3]; MAX_PARTS];
 
+pub(crate) fn combustible([liquid, oxidizer, solid]: [f64; 3]) -> f64 {
+    solid + (liquid / MIX[0]).min(oxidizer / MIX[1])
+}
+
+// Keep the first failure with the physical inventory through cuts. An
+// already venting tank cannot become a fresh burst on a later strike.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outlet {
+    Open,
+    Closed,
+    Gradual,
+    Sudden,
+}
+
 #[derive(Clone, Debug, Copy)]
 struct Site {
     dry: f64,
@@ -21,7 +35,7 @@ struct Site {
     axis: Vec3,
     loss: u8,
     loaded: bool,
-    isolated: bool,
+    outlet: Outlet,
 }
 
 /// One commanded valve fraction per physical slot. Main-only engines
@@ -57,6 +71,32 @@ impl Valves<'_> {
 }
 
 impl Site {
+    fn isolate(&mut self, sudden: bool) {
+        if self.outlet == Outlet::Open {
+            self.outlet = match (self.loaded, sudden) {
+                (false, _) => Outlet::Closed,
+                (true, true) => Outlet::Sudden,
+                (true, false) => Outlet::Gradual,
+            };
+        }
+    }
+
+    fn damage(&mut self, loss: u8) {
+        if loss == 100 {
+            self.isolate(self.loss < 35);
+        }
+        self.loss = loss;
+    }
+
+    fn rupture(&self, slot: usize, tank: [f64; 3]) -> Option<(usize, bool, [f64; 3])> {
+        let sudden = match self.outlet {
+            Outlet::Gradual => false,
+            Outlet::Sudden => true,
+            _ => return None,
+        };
+        (tank != [0.; 3]).then_some((slot, sudden, tank))
+    }
+
     fn available(&self, tank: &[f64; 3], circuit: &Circuit) -> f64 {
         if self.solid {
             tank[2]
@@ -66,7 +106,7 @@ impl Site {
     }
 
     fn limit(self, row: usize) -> f64 {
-        if self.isolated || self.ignition.is_none_or(|at| at < row) {
+        if self.outlet != Outlet::Open || self.ignition.is_none_or(|at| at < row) {
             0.
         } else {
             self.thrust * (1. - 0.01 * f64::from(self.loss))
@@ -121,7 +161,7 @@ struct Circuit {
 }
 impl Circuit {
     fn usable(self) -> f64 {
-        (self.pools[0].total / MIX[0]).min(self.pools[1].total / MIX[1])
+        combustible([self.pools[0].total, self.pools[1].total, 0.])
     }
 }
 
@@ -153,6 +193,14 @@ fn draw(tank: &mut [f64; 3], rates: &[f64; 3], dt: f64) {
             }
         }
     }
+}
+
+/// Unlike engine draw, a breach can lose either liquid without its
+/// counterpart. Return actual mass lost, including final traces.
+fn drain(tank: &mut [f64; 3], fraction: f64) -> [f64; 3] {
+    let before = *tank;
+    draw(tank, &before, fraction.clamp(0., 1.));
+    std::array::from_fn(|i| before[i] - tank[i])
 }
 
 /// Keep only the physical slots in this body, with draw rates valid
@@ -239,15 +287,28 @@ impl ReleasedFeed {
 
     pub fn isolate(&mut self, mut ids: u64) {
         while ids != 0 {
-            self.lines[ids.trailing_zeros() as usize].site.isolated = true;
+            self.lines[ids.trailing_zeros() as usize]
+                .site
+                .isolate(false);
             ids &= ids - 1;
         }
+    }
+
+    pub fn ruptures(&self) -> impl Iterator<Item = (usize, bool, [f64; 3])> + '_ {
+        self.lines
+            .iter()
+            .enumerate()
+            .filter_map(|(i, line)| line.site.rupture(i, line.tank))
+    }
+
+    pub fn drain(&mut self, slot: usize, fraction: f64) -> [f64; 3] {
+        drain(&mut self.lines[slot].tank, fraction)
     }
 
     pub fn plan(&mut self, damage: &[u8]) -> [f64; MAX_PARTS] {
         debug_assert_eq!(damage.len(), self.lines.len());
         for (line, &loss) in self.lines.iter_mut().zip(damage) {
-            line.site.loss = loss;
+            line.site.damage(loss);
         }
         let connected = self
             .lines
@@ -357,7 +418,7 @@ impl Routing {
                 isp: s.isp,
                 axis: Vec3::new(x.into(), y.into(), z.into()),
                 loss: 0,
-                isolated: false,
+                outlet: Outlet::Open,
                 loaded: amounts.iter().any(|a| *a > 0.),
             });
         }
@@ -396,18 +457,32 @@ impl Routing {
         }
     }
 
-    /// Disable a burned motor or close a tank's outlet. Keep the contents
-    /// in place as ballast. Intake and draw must exclude the same slots.
+    /// Disable a burned motor or close a tank's outlet immediately. Any
+    /// remaining charge belongs solely to its rupture until drained.
     pub(crate) fn isolate(&mut self, mut ids: u64) {
         while ids != 0 {
-            self.sites[ids.trailing_zeros() as usize].isolated = true;
+            self.sites[ids.trailing_zeros() as usize].isolate(false);
             ids &= ids - 1;
         }
     }
 
+    pub(crate) fn ruptures(
+        &self,
+        row: usize,
+    ) -> impl Iterator<Item = (usize, bool, [f64; 3])> + '_ {
+        self.connected(row)
+            .enumerate()
+            .filter_map(|(slot, (id, site))| site.rupture(slot, self.tanks[id]))
+    }
+
+    /// Use the hull's persistent pad ordinal even after a stack cut.
+    pub(crate) fn drain(&mut self, id: usize, fraction: f64) -> [f64; 3] {
+        drain(&mut self.tanks[id], fraction)
+    }
+
     pub(crate) fn apply_damage(&mut self, row: usize, damage: &[u8]) {
         for (site, &loss) in self.sites.iter_mut().filter(|p| p.cut <= row).zip(damage) {
-            site.loss = loss;
+            site.damage(loss);
         }
     }
     fn connected(&self, row: usize) -> impl Iterator<Item = (usize, &Site)> + Clone {
@@ -481,7 +556,7 @@ impl Routing {
     ) -> [Circuit; MAX_PARTS] {
         let mut circuits = [Circuit::default(); MAX_PARTS];
         for (_, p, tank) in connected {
-            if p.isolated {
+            if p.outlet != Outlet::Open {
                 continue;
             }
             for (k, pool) in circuits[p.network].pools.iter_mut().enumerate() {
@@ -571,7 +646,7 @@ impl Routing {
         }
         for (id, p, tank) in connected {
             let circuit = &circuits[p.network];
-            if p.isolated || circuit.demand == 0. {
+            if p.outlet != Outlet::Open || circuit.demand == 0. {
                 continue;
             }
             for (k, pool) in circuit.pools.iter().enumerate() {
@@ -636,7 +711,7 @@ impl Routing {
         for (i, p) in self.sites.iter().enumerate() {
             if p.cut == row && p.loaded {
                 had_tank = true;
-                if !p.isolated && tanks[i].iter().any(|a| *a > EMPTY) {
+                if p.outlet == Outlet::Open && tanks[i].iter().any(|a| *a > EMPTY) {
                     return false;
                 }
             }
@@ -726,6 +801,28 @@ mod tests {
         let mut config = c.config(i).unwrap();
         edit(&mut config);
         c.set_config(i, config).unwrap();
+    }
+    #[test]
+    fn rupture_closes_the_feed_and_follows_the_inventory_through_subsets() {
+        let mut r = stack(&[Capsule, Tank, Tank, Tank, Engine]).check().routing;
+        let fuel = r.amounts(0, 1).unwrap();
+        r.apply_damage(0, &[0, 34, 35, 0, 0]);
+        assert!(r.ruptures(0).next().is_none() && r.pulse(0, 1.).flow > 0.);
+        r.isolate(1 << 3);
+        r.apply_damage(0, &[0, 100, 100, 100, 0]);
+        r.isolate(1 << 1);
+        assert_eq!(r.pulse(0, 1.).flow, 0.);
+        assert_eq!(
+            r.ruptures(0).collect::<Vec<_>>(),
+            [(1, true, fuel), (2, false, fuel), (3, false, fuel)]
+        );
+        let released = r.release(0, 0b11110, Valves::direct(1.));
+        let mut piece = released.subset(0b1101);
+        piece.plan(&[100, 100, 0]);
+        assert_eq!(piece.thrust, 0.);
+        assert_eq!(piece.drain(1, 1.), fuel);
+        assert_eq!(piece.drain(1, 1.), [0.; 3]);
+        assert_eq!(piece.ruptures().collect::<Vec<_>>(), [(0, true, fuel)]);
     }
     #[test]
     fn t06_role_preserves_propellant_and_throttle_identity() {

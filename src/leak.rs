@@ -1,0 +1,254 @@
+//! Loss of propellant through damaged shells. A leak removes mass at the
+//! local material velocity, with no directed exhaust or free thrust.
+use super::*;
+
+impl Flight {
+    fn slot_count(&self, body: usize) -> usize {
+        if body == 0 {
+            self.impact_damage().len()
+        } else {
+            self.debris[body - 1].instances().len()
+        }
+    }
+
+    /// Kilograms per second and remaining liquid mass. As with collisions,
+    /// body zero is the pilot or wreck. A fully failed shell is accounted
+    /// for by its rupture alone, including when heat was the cause.
+    fn partial_leak(&self, body: usize, slot: usize) -> Option<(f64, f64)> {
+        let (part, impact, heat) = if body == 0 {
+            let impact = *self.impact_damage().get(slot)?;
+            (
+                self.display_group().instances[slot].part,
+                impact,
+                self.part_heat(slot)?,
+            )
+        } else {
+            let piece = self.debris.get(body - 1)?;
+            (
+                piece.instances().get(slot)?.part,
+                piece.impact_damage()[slot],
+                piece.part_heat(slot)?,
+            )
+        };
+        let damage = (f64::from(impact) * 0.01).max(heat.damage);
+        if damage <= 0. || damage >= 1. || part.spec().fuel == 0. {
+            return None;
+        }
+        let [fuel, oxidizer, _] = if body == 0 {
+            self.propellants(slot)?
+        } else {
+            self.debris[body - 1].propellants(slot)?
+        };
+        // Gameplay tuning: a half-damaged tank loses one full load in
+        // a minute. Both liquids vent in their actual remaining ratio.
+        let rate = part.spec().fuel * damage * damage / 15.;
+        let liquid = fuel + oxidizer;
+        (liquid > 0.).then_some((rate, liquid))
+    }
+
+    /// Partial liquid leak in kg/s at one physical slot of one body.
+    pub fn leak_rate(&self, body: usize, slot: usize) -> f64 {
+        self.partial_leak(body, slot).map_or(0., |(rate, _)| rate)
+    }
+
+    pub fn leaking(&self) -> bool {
+        (0..=self.debris.len()).any(|body| {
+            (0..self.slot_count(body)).any(|slot| self.partial_leak(body, slot).is_some())
+        })
+    }
+
+    fn debit(&mut self, body: usize, slot: usize, fraction: f64) -> [f64; 3] {
+        if body == 0 {
+            let id = self.ground.hulls[self.stages.len() - 1].id(slot);
+            self.layout.routing.drain(id, fraction)
+        } else {
+            self.debris[body - 1].debit(slot, fraction)
+        }
+    }
+
+    /// Only the owning assembly needs its moments and feed plan rebuilt.
+    /// Preserve all material positions and spin at this same epoch.
+    fn after_drain(&mut self, body: usize) {
+        if body > 0 {
+            self.debris[body - 1].after_drain();
+        } else {
+            let before = self.airframe.properties(&self.stages);
+            let on_pad = self.ground.on_pad() && self.grounded();
+            for (row, stage) in self.stages.iter_mut().enumerate() {
+                self.layout.routing.update(row, stage);
+                self.airframe.set_outputs(row, &stage.outputs);
+            }
+            self.prune_stages();
+            self.refresh_valves();
+            let after = self.airframe.properties(&self.stages);
+            let mut state = State {
+                r: self.pos,
+                v: self.vel,
+            };
+            self.attitude.recenter(&mut state, before, after);
+            if self.pos != state.r || self.vel != state.v {
+                self.coast = None;
+            }
+            self.pos = state.r;
+            self.vel = state.v;
+            if self.ground.stationary().is_some() {
+                self.park_on_hardware();
+            } else if on_pad {
+                self.retain_support(after);
+            }
+        }
+        self.recheck_supports();
+    }
+
+    /// Remove the given fraction of each remaining component, including
+    /// solid propellant on rupture. Return the quantities actually removed.
+    pub(super) fn drain_tank(&mut self, body: usize, slot: usize, fraction: f64) -> [f64; 3] {
+        let removed = self.debit(body, slot, fraction);
+        if removed != [0.; 3] {
+            self.after_drain(body);
+        }
+        removed
+    }
+
+    /// Debit the accepted interval only. Refresh once per affected assembly
+    /// even when several tanks have been punctured on the same craft.
+    pub(super) fn leak(&mut self, dt: f64) {
+        if dt <= 0. {
+            return;
+        }
+        let vent = (self.time * 10.).floor() > ((self.time - dt) * 10.).floor();
+        for body in 0..=self.debris.len() {
+            let mut changed = false;
+            for slot in 0..self.slot_count(body) {
+                if let Some((rate, mass)) = self.partial_leak(body, slot) {
+                    if vent {
+                        self.vent(body, slot, rate);
+                    }
+                    changed |= self.debit(body, slot, rate * dt / mass) != [0.; 3];
+                }
+            }
+            if changed {
+                self.after_drain(body);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lander() -> Flight {
+        Flight::try_new(&Craft::decode("KSP6 0 AaBaDa").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn centered_loss_preserves_the_original_coast_across_warp() {
+        let mut f = Flight::try_new(&Craft::decode("KSP6 0 Ba").unwrap()).unwrap();
+        f.orbit_test();
+        f.step(1.);
+        let epoch = f.coast_epoch().unwrap();
+        let mut intact = f.clone();
+        f.thermal.seed(
+            0,
+            PartHeat {
+                damage: 0.5,
+                ..PartHeat::default()
+            },
+        );
+        f.time_warp_to(61., 10.);
+        intact.time_warp_to(61., 10.);
+        assert_eq!(f.coast_epoch(), Some(epoch));
+        assert_eq!((f.pos, f.vel), (intact.pos, intact.vel));
+        assert_eq!(f.propellants(0), Some([0.; 3]));
+        assert!(!f.leaking());
+    }
+
+    #[test]
+    fn thermal_leak_preserves_spinning_hull_pose_and_site_velocity() {
+        let mut f = lander();
+        f.orbit_test();
+        f.step(1.);
+        assert!(f.coast_epoch().is_some() && !f.leaking());
+        f.attitude.momentum = Vec3::Z * 100.;
+        let tip = |f: &Flight| {
+            let arm = f.model_tip_offset();
+            let spin = f.attitude.basis.world(f.angular_velocity());
+            (f.pos + arm, f.vel + spin.cross(arm))
+        };
+        let (pos, vel) = tip(&f);
+        let mass = f.mass();
+        let wet = f.propellants(1).unwrap();
+        f.thermal.seed(
+            1,
+            PartHeat {
+                damage: 0.5,
+                ..PartHeat::default()
+            },
+        );
+        assert!(f.leaking());
+        f.leak(15.);
+        assert_eq!(f.propellants(1), Some(wet.map(|v| 0.75 * v)));
+        assert!((mass - f.mass() - 550.).abs() < 1e-8);
+        assert!((tip(&f).0 - pos).len() < 1e-8);
+        assert!((tip(&f).1 - vel).len() < 1e-8);
+        assert!(f.coast_epoch().is_none());
+        assert_eq!(f.thrust_delta_v, Vec3::ZERO);
+        assert_eq!(f.drain_tank(0, 1, 1.), wet.map(|v| 0.75 * v));
+        assert!(f.delta_v() == 0. && !f.leaking());
+    }
+
+    #[test]
+    fn parked_leak_moves_the_rotation_anchor_with_the_remaining_mass() {
+        let mut f = lander();
+        f.launch();
+        f.set_throttle(0.);
+        f.ground.release();
+        f.park_on_hardware();
+        let tip = f.pos + f.model_tip_offset();
+        let mass = f.mass();
+        f.thermal.seed(
+            1,
+            PartHeat {
+                damage: 0.5,
+                ..PartHeat::default()
+            },
+        );
+        f.step(15.);
+        f.step(15.);
+        let rotated = f.body.rotation().carry(tip, f.time);
+        assert!((f.pos + f.model_tip_offset() - rotated).len() < 1e-7);
+        assert!((mass - f.mass() - 1100.).abs() < 1e-8);
+        assert!(f.grounded() && f.vel == f.body.surface_velocity(f.pos));
+    }
+
+    #[test]
+    fn a_punctured_drop_loses_liquids_and_cuts_its_own_engine_only() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.orbit_test();
+        f.set_throttle(0.6);
+        assert!(f.stage());
+        let pilot = f.mass();
+        let lower = &mut f.debris[0];
+        let wet = lower.mass();
+        let solid = lower.propellants(4);
+        assert!(lower.engine_output(3) > 0.);
+        for slot in [2, 4] {
+            lower.strike(intercraft::Strike {
+                slot,
+                arm: Vec3::ZERO,
+                impulse: Vec3::ZERO,
+                joules: 0.,
+                work: lower.instances()[slot].part.spec().impact * 0.5,
+            });
+        }
+        assert!(f.leak_rate(1, 2) > 0. && f.leak_rate(1, 4) == 0.);
+        f.leak(90.);
+        let lower = &f.debris[0];
+        assert_eq!(lower.propellants(2), Some([0.; 3]));
+        assert_eq!(lower.propellants(4), solid);
+        assert!(lower.engine_output(3) == 0. && lower.engine_output(4) > 0.);
+        assert!((wet - lower.mass() - lower.instances()[2].part.spec().fuel).abs() < 1e-8);
+        assert_eq!(pilot, f.mass());
+    }
+}

@@ -1,0 +1,30 @@
+use super::*;
+
+impl Debris {
+    pub(in crate::flight) fn ruptures(&self) -> impl Iterator<Item = (usize, bool, [f64; 3])> + '_ {
+        self.feed.ruptures()
+    }
+
+    pub(in crate::flight) fn debit(&mut self, slot: usize, fraction: f64) -> [f64; 3] {
+        self.feed.drain(slot, fraction)
+    }
+
+    pub(in crate::flight) fn after_drain(&mut self) {
+        let after = self.airframe.moments(0, self.feed.masses());
+        let mut state = State {
+            r: self.pos,
+            v: self.vel,
+        };
+        self.attitude.recenter(&mut state, self.props, after);
+        self.props = after;
+        self.refresh_engines();
+        let moved = self.pos != state.r || self.vel != state.v;
+        self.pos = state.r;
+        self.vel = state.v;
+        if self.parked() {
+            self.park_on_hardware();
+        } else if moved {
+            self.motion = Motion::Free(None);
+        }
+    }
+}

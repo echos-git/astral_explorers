@@ -2,6 +2,8 @@
 //! Integrate independently between encounters, with the same accepted
 //! boundaries as the piloted craft whenever a contact may interrupt flight.
 use super::{contact::Hull, ground::Parked, *};
+#[path = "debris_leak.rs"]
+mod leak;
 use crate::{
     airframe::{Loads, Properties},
     craft::{Instance, routing::ReleasedFeed, structure::Release},

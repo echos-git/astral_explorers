@@ -18,6 +18,12 @@ mod debris;
 #[path = "feedback.rs"]
 mod feedback;
 pub use feedback::{Cue, Event, relative_density};
+#[path = "blast.rs"]
+mod blast;
+#[path = "combustion.rs"]
+mod combustion;
+#[path = "leak.rs"]
+mod leak;
 #[path = "wind.rs"]
 pub mod wind;
 pub use debris::Debris;
@@ -1634,6 +1640,9 @@ impl Flight {
     }
 
     pub fn physics_warp_limit(&self) -> (f64, &'static str) {
+        if self.rupturing() {
+            return (1., "Tank rupture");
+        }
         if self.compression.is_some() {
             return (1., "Vehicle contact");
         }
@@ -1675,6 +1684,9 @@ impl Flight {
     }
 
     pub fn time_warp_limit(&self) -> (f64, &'static str) {
+        if self.rupturing() {
+            return (1., "Tank rupture");
+        }
         if self.compression.is_some() {
             return (1., "Vehicle contact");
         }
@@ -1817,6 +1829,7 @@ impl Flight {
         if !target.is_finite() || target <= self.time {
             return;
         }
+        let start = self.time;
         if self.debris.is_empty() {
             self.advance_vehicle(target, warp_band);
         }
@@ -1825,6 +1838,8 @@ impl Flight {
             work.advance(self, target, warp_band);
             self.contacts = work;
         }
+        self.leak(self.time - start);
+        self.combust(self.time - start);
         self.collect_feedback();
     }
 
@@ -2584,7 +2599,7 @@ mod tests {
     }
 
     #[test]
-    fn isolated_hot_tank_keeps_its_contents_until_control_loss() {
+    fn isolated_hot_tank_burns_while_the_intact_tank_feeds_the_engine() {
         let craft = Craft::decode("KSP6 0 AaBaBaDa").unwrap();
         let mut f = Flight::try_new(&craft).unwrap();
         f.launch();
@@ -2599,9 +2614,18 @@ mod tests {
         f.set_throttle(0.5);
         f.step(0.1);
         assert!(f.under_thrust() && f.status == Status::Flying);
-        assert_eq!(f.propellants(1).unwrap(), fuel);
+        let remaining = f.propellants(1).unwrap();
+        for k in 0..2 {
+            assert!((remaining[k] - fuel[k] * (1. - 0.1 / 1.2)).abs() < 1e-8);
+        }
         assert!(f.propellants(2).unwrap()[0] < fuel[0]);
-        assert_eq!(f.impact_damage(), [0; 4]);
+        assert!(f.events().iter().any(|e| matches!(e.cue, Cue::Fire { .. })));
+        assert!(
+            !f.events()
+                .iter()
+                .any(|e| matches!(e.cue, Cue::Explosion { .. }))
+        );
+        assert!(f.impact_damage()[0] > 0 && f.impact_damage()[2] > 0);
         let burned = f.thermal.advance(&f.stages, 0., &[1.6e9, 0., 0., 0.], 1.);
         f.apply_failures(burned);
         assert!(f.overheated(0) && f.status == Status::Crashed);

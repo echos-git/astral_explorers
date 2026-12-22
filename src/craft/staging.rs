@@ -225,14 +225,22 @@ mod tests {
         assert_eq!(f.throttle, 1.);
         assert!((f.mass() - (2430. + core(34.) + 2. * motor(34.))).abs() < 1e-7);
         assert_eq!(f.stages()[1].thrust, 620_000.);
-        f.step(48.);
+        // A released rail can graze the core. Account for its leak
+        // separately from both the burn and the staged inventory.
+        let mut vented = 0.;
+        for tick in 1..=48 * 60 {
+            let start = f.time;
+            f.step_to(34. + f64::from(tick) / 60.);
+            vented += f.leak_rate(0, 0) * (f.time - start);
+        }
+        assert_eq!(f.time, 82.);
         for slot in [3, 5] {
             assert!((f.propellants(slot).unwrap()[2] - motor(82.)).abs() < 1e-8);
         }
         assert!(f.stage());
         assert_eq!(f.throttle, 1.);
-        assert!((f.mass() - (1540. + core(82.))).abs() < 1e-7);
-        assert!((f.stages()[0].fuel - core(82.)).abs() < 1e-7);
+        assert!((f.mass() - (1540. + core(82.) - vented)).abs() < 1e-7);
+        assert!((f.stages()[0].fuel - (core(82.) - vented)).abs() < 1e-7);
         assert_eq!(f.stages()[0].thrust, 360_000.);
     }
 

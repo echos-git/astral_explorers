@@ -412,6 +412,8 @@ impl Run {
                 || self.sim.gear().moving())
             && (self.sim.status != Status::Crashed
                 || !self.sim.grounded()
+                || self.sim.rupturing()
+                || self.sim.leaking()
                 || self.sim.debris().iter().any(|piece| !piece.parked()))
     }
 
