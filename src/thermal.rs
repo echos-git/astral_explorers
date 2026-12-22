@@ -57,6 +57,58 @@ reuse_clone!(Thermal {
     quiet
 });
 
+/// Integral of exp(-x t) over t in [0,1]. A series covers ordinary
+/// frame intervals (truncation < 1e-16) without calling libm per seam.
+#[inline]
+fn relaxation(x: f64) -> f64 {
+    if x < 0.002 {
+        1. - x * (0.5 - x * (1. / 6. - x * (1. / 24. - x / 120.)))
+    } else {
+        -(-x).exp_m1() / x
+    }
+}
+
+/// Each link transfers equal and opposite joules. Integrate the pair's
+/// temperature difference analytically, even for a high-conductance weld.
+/// The opposite sweep after the external loads cancels the ordering bias
+/// to second order. A lone pair is exact for any positive capacities.
+fn conduct(
+    kelvin: &mut [f64],
+    inverse: &[f64],
+    links: impl Iterator<Item = (usize, usize, f64)>,
+    dt: f64,
+) {
+    for (i, j, k) in links {
+        let scale = k * dt;
+        let q = (kelvin[j] - kelvin[i]) * scale * relaxation(scale * (inverse[i] + inverse[j]));
+        kelvin[i] += q * inverse[i];
+        kelvin[j] -= q * inverse[j];
+    }
+}
+
+impl PartHeat {
+    /// Integrate the square of the positive excess above the onset
+    /// temperature along the step's linear temperature history. A step
+    /// crossing the onset only accrues damage on its hot side.
+    fn soak(&mut self, next: f64, limit: f64, h: f64) {
+        if next >= limit {
+            self.damage = 1.;
+        } else if self.damage < 1. && next.max(self.kelvin) > 0.8 * limit {
+            let start = 5. * self.kelvin / limit - 4.;
+            let end = 5. * next / limit - 4.;
+            let a = start.max(0.);
+            let b = end.max(0.);
+            let fraction = if start.min(end) < 0. {
+                (a + b) / (end - start).abs()
+            } else {
+                1.
+            };
+            self.damage = (self.damage + h * fraction * (a * a + a * b + b * b) / 24.).min(1.);
+        }
+        self.kelvin = next;
+    }
+}
+
 impl Network {
     fn bake(parts: &[Instance], structure: Option<&Structure>, row: usize) -> Self {
         // The central root always has ordinal zero. After a cut into
@@ -207,52 +259,45 @@ impl Thermal {
         }
         let previous = self.failed;
         let stack = &self.stacks[row];
-        let mut capacity = [0.; MAX_PARTS];
-        for ((c, p), mass) in capacity.iter_mut().zip(&stack.stores).zip(fuel) {
-            *c = p.dry_capacity + mass * PROPELLANT_HEAT;
+        let n = stack.stores.len();
+        debug_assert!(drag_power.is_empty() || drag_power.len() >= n);
+        let mut inverse = [0.; MAX_PARTS];
+        let mut kelvin = [0.; MAX_PARTS];
+        for (i, (p, mass)) in stack.stores.iter().zip(fuel).enumerate() {
+            inverse[i] = (p.dry_capacity + mass * PROPELLANT_HEAT).recip();
+            kelvin[i] = self.cells[p.id].kelvin;
         }
-        debug_assert!(drag_power.is_empty() || drag_power.len() >= stack.stores.len());
         let convection = 18. * (density / 1.225).sqrt();
         let mut remaining = dt;
         while remaining > 0. {
-            // Two seconds bounds even a full-warp coast. With the baked
-            // stock parts the total conducted fraction per part stays <0.1.
             let h = remaining.min(2.);
             remaining -= h;
-            let mut joules = [0.; MAX_PARTS];
-            for &(a, b, k) in &stack.links {
-                let delta =
-                    self.cells[stack.stores[b].id].kelvin - self.cells[stack.stores[a].id].kelvin;
-                let transfer = delta * k * h;
-                joules[a] += transfer;
-                joules[b] -= transfer;
-            }
-            let mut peak = EQUILIBRIUM;
+            conduct(&mut kelvin, &inverse, stack.links.iter().copied(), 0.5 * h);
             for (i, p) in stack.stores.iter().enumerate() {
-                let t = self.cells[p.id].kelvin;
-                let capacity = capacity[i];
+                let t = kelvin[i];
                 let source = drag_power.get(i).copied().unwrap_or(0.).max(0.) * HEAT_FRACTION;
-                // Factor T⁴ − T₀⁴. Treat the final temperature difference
-                // implicitly so cooling alone cannot cross equilibrium.
+                // Factor the radiative fourth powers. With this conductance
+                // held constant the linear sink and input have an exact flow.
                 let radiation =
                     EMISSIVITY_SIGMA * (t + EQUILIBRIUM) * (t * t + EQUILIBRIUM * EQUILIBRIUM);
-                let sink = h * p.area * (radiation + convection);
-                let next =
-                    t + (joules[i] + h * source - sink * (t - EQUILIBRIUM)) / (capacity + sink);
-                self.cells[p.id].kelvin = next;
-                peak = peak.max(next);
-                // Soaking above 80% of the limit causes lasting damage.
-                // Reaching the limit fails the part on this update.
-                if next >= p.limit {
-                    self.cells[p.id].damage = 1.;
-                } else if next > 0.8 * p.limit {
-                    let excess = 5. * next / p.limit - 4.;
-                    self.cells[p.id].damage =
-                        (self.cells[p.id].damage + h * excess * excess / 8.).min(1.);
-                }
-                if self.cells[p.id].damage >= 1. {
+                let sink = p.area * (radiation + convection);
+                let scale = inverse[i] * h;
+                kelvin[i] += (source - sink * (t - EQUILIBRIUM)) * scale * relaxation(scale * sink);
+            }
+            conduct(
+                &mut kelvin,
+                &inverse,
+                stack.links.iter().rev().copied(),
+                0.5 * h,
+            );
+            let mut peak = EQUILIBRIUM;
+            for (p, &next) in stack.stores.iter().zip(&kelvin[..n]) {
+                let cell = &mut self.cells[p.id];
+                cell.soak(next, p.limit, h);
+                if cell.damage >= 1. {
                     self.failed |= 1 << p.id;
                 }
+                peak = peak.max(next);
             }
             self.quiet = peak - EQUILIBRIUM < 0.001;
             if self.quiet && drag_power.is_empty() {
@@ -286,20 +331,34 @@ mod tests {
         for stage in &mut stages {
             stage.loads.fill(0.);
         }
+        // Prescribe the conductance independently of the f32 hull diameter.
+        let link = &mut std::sync::Arc::make_mut(&mut heat.stacks)[1].links[0];
+        assert!((link.2 - 238.5).abs() < 1e-4);
+        link.2 = 238.5;
         heat.cells[0].kelvin = 400.;
         heat.cells[1].kelvin = 300.;
         heat.quiet = false;
-        for _ in 0..100 {
-            heat.advance(&stages, 0., &[], 0.1);
-        }
+        heat.advance(&stages, 0., &[], 10.);
         let (a, b) = (heat.cells[0].kelvin, heat.cells[1].kelvin);
         let expected = 100. * (-2_f64 * 238.5 * 10. / 200_000.).exp();
         assert!((a + b - 700.).abs() < 1e-10);
-        assert!((a - b - expected).abs() < 0.001);
+        assert!((a - b - expected).abs() < 1e-10);
         stages.pop();
         heat.advance(&stages, 0., &[], 10.);
         assert_eq!(heat.hottest(&stages), a);
         assert_eq!(heat.cells[1].kelvin, b);
+        // At extreme stiffness the pair must approach the weighted
+        // mean in a single sweep without crossing it or creating heat.
+        let mut temperatures = [400., 300.];
+        conduct(
+            &mut temperatures,
+            &[0.5, 0.125],
+            std::iter::once((0, 1, 1e6)),
+            1.,
+        );
+        for t in temperatures {
+            assert!((t - 320.).abs() < 1e-10);
+        }
     }
 
     #[test]
@@ -310,8 +369,8 @@ mod tests {
         let report = craft.check();
         let mut stages = report.stages().unwrap();
         let mut heat = Thermal::new(&report, &Structure::new(&craft, &report));
-        // The first step starts isothermal. Suppress cooling to isolate
-        // the effect of two different fills given the same heat input.
+        // Isolate the two fills from each other and from cooling.
+        std::sync::Arc::make_mut(&mut heat.stacks)[0].links.clear();
         for p in &mut std::sync::Arc::make_mut(&mut heat.stacks)[0].stores {
             p.area = 0.;
         }
@@ -336,7 +395,7 @@ mod tests {
         heat.advance(&stages, 1., &power, 1.);
         let hot = heat.hottest(&stages);
         assert_eq!(heat.damage(&stages), 1.);
-        assert_eq!(heat.cells[9].kelvin, EQUILIBRIUM);
+        assert!(heat.cells[9].kelvin < hot);
         heat.advance(&stages, 0., &[], 1.);
         assert!(heat.hottest(&stages) < hot && heat.cells[6].kelvin > EQUILIBRIUM);
         assert_eq!(heat.damage(&stages), 1.);
