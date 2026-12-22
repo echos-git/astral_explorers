@@ -663,6 +663,10 @@ fn slide_end(a: Path, b: Path, h: Touch, relative: Vec3, dt: f64) -> Option<Touc
     (nearest.penetration <= 0.0005).then_some(nearest)
 }
 
+// Below this normal speed a held contact can follow its face to the
+// end of the step. A faster approach needs an immediate impulse.
+const CLOSING: f64 = 0.025;
+
 /// A small displacement does not imply persistent support. A thin feature
 /// can enter and leave the contact band entirely within one slow step.
 /// Reserve the wider tolerance for existing, slowly closing contacts.
@@ -686,7 +690,7 @@ fn first_contact(
     let relative = initial(h);
     // A sliding rail can cross the contact tolerance repeatedly over
     // a few micrometres of travel. Follow the same face to the endpoint.
-    if relative.dot(h.normal) >= -0.025
+    if relative.dot(h.normal) >= -CLOSING
         && (h.time == 0.
             || relative.len() * h.time < 0.0005
             || encounter::support(*a, *b, 0.00012)
@@ -706,10 +710,10 @@ fn first_contact(
     let Cast::Hit(hit) = exact else { return exact };
     let closing = -(b.velocity - a.velocity + b.spin.cross(hit.arm_b) - a.spin.cross(hit.arm_a))
         .dot(hit.normal);
-    if hit.time == 0. && initial(hit).dot(hit.normal) >= -0.025 {
+    if hit.time == 0. && initial(hit).dot(hit.normal) >= -CLOSING {
         // Acceleration can drive two touching parts right through
         // each other. Subdivide until there is an endpoint to support.
-        return if closing > 0.025 {
+        return if closing > CLOSING {
             Cast::Unresolved(0.)
         } else {
             Cast::Clear
@@ -780,6 +784,12 @@ impl Workspace {
         self.pairs.sort_unstable();
     }
 
+    fn reset_proxies(&mut self, world: &Flight) {
+        self.solids.clear();
+        self.ranges.clear();
+        self.ranges.resize(world.debris.len() + 1, 0..0);
+    }
+
     fn proxy(&mut self, id: usize, start: &Flight, end: &Flight, dt: f64) {
         if !self.ranges[id].is_empty() {
             return;
@@ -788,21 +798,28 @@ impl Workspace {
         let new = end.collider(id);
         let origin = old.props.center;
         let center = old.pos;
-        let shift = new.basis.world(origin - new.props.center);
-        let velocity = (new.pos - center + shift) * dt.recip();
-        // Axis-angle log of the relative basis. Close-approach steps bound
-        // the turn to a fraction of a radian, so no winding is ambiguous.
         let x = old.basis;
         let y = new.basis;
-        let skew = (x.right.cross(y.right)
-            + x.nose.cross(y.nose)
-            + x.right.cross(x.nose).cross(y.right.cross(y.nose)))
-            * 0.5;
-        let sin = skew.len();
-        let spin = if sin < 1e-11 {
-            skew * dt.recip()
+        let (velocity, spin, inv_dt) = if dt == 0. {
+            // Preserve spin even in a snapshot. A rolling cylinder
+            // needs the same contact geometry as in the moving cast.
+            (old.vel, old.spin, 0.)
         } else {
-            skew * (sin.min(1.).asin() / (sin * dt))
+            let shift = y.world(origin - new.props.center);
+            // Axis-angle log of the relative basis. Close-approach steps
+            // bound the turn to a fraction of a radian.
+            let skew = (x.right.cross(y.right)
+                + x.nose.cross(y.nose)
+                + x.right.cross(x.nose).cross(y.right.cross(y.nose)))
+                * 0.5;
+            let sin = skew.len();
+            let inv_dt = dt.recip();
+            let spin = if sin < 1e-11 {
+                skew * inv_dt
+            } else {
+                skew * (sin.min(1.).asin() / (sin * dt))
+            };
+            ((new.pos - center + shift) * inv_dt, spin, inv_dt)
         };
         let index = self.solids.len();
         for (index, s) in old.hull.solids().iter().enumerate() {
@@ -825,7 +842,7 @@ impl Workspace {
                 velocity,
                 spin,
             };
-            let swinging = s.leg() && old.gear.moving();
+            let swinging = dt > 0. && s.leg() && old.gear.moving();
             if initial != final_pose || swinging {
                 // Transport the exact end center of this piece, including
                 // internal motion around an off-center fitting. The small
@@ -841,9 +858,9 @@ impl Workspace {
                     shape
                 };
                 let end_arm = y.world(final_pose.point(end_shape.bounds().0) - origin);
-                path.spin = spin + x.world(turn) * dt.recip();
+                path.spin = spin + x.world(turn) * inv_dt;
                 let rotated = path.at(dt).piece.bounds().0;
-                path.velocity = velocity + (end_arm - rotated) * dt.recip();
+                path.velocity = velocity + (end_arm - rotated) * inv_dt;
             }
             // Tip arc length bounds the displacement of the piece center
             // from the center's tangent-free, purely translating path.
@@ -861,8 +878,11 @@ impl Workspace {
     // If an impact is already happening, separating rows touching the
     // same body can carry load immediately. Include them in the same
     // solve. A fresh static cast keeps the wider neighbour band out.
-    fn simultaneous(&mut self, start: &Flight, end: &Flight, dt: f64) {
+    fn simultaneous(&mut self, start: &Flight, end: &Flight, dt: f64) -> bool {
         self.contacts.clear();
+        // first() already witnessed a closing contact on a positive span.
+        // A snapshot needs its own witness at the current pose.
+        let mut closing = dt > 0.;
         for i in 0..self.pairs.len() {
             let ids = self.pairs[i];
             let [a, b] = ids;
@@ -876,6 +896,13 @@ impl Workspace {
                     }
                     self.stats.casts += 1;
                     if let Cast::Hit(hit) = encounter::sweep(x.path, y.path, 0.) {
+                        if !closing {
+                            let va = start.collider(a);
+                            let vb = start.collider(b);
+                            let speed = vb.vel - va.vel + vb.surface(y, hit.arm_b)
+                                - va.surface(x, hit.arm_a);
+                            closing = speed.dot(hit.normal) < -CLOSING;
+                        }
                         self.contacts
                             .extend(encounter::patch(x.path, y.path, hit).map(|point| {
                                 Constraint {
@@ -887,6 +914,7 @@ impl Workspace {
                 }
             }
         }
+        closing
     }
 
     // Keep only the earliest simultaneous set. A resting or separating
@@ -900,9 +928,7 @@ impl Workspace {
         supported: bool,
     ) -> Result<f64, f64> {
         self.contacts.clear();
-        self.solids.clear();
-        self.ranges.clear();
-        self.ranges.resize(start.debris.len() + 1, 0..0);
+        self.reset_proxies(start);
         let mut earliest = dt;
         let mut unresolved = f64::INFINITY;
         let mut support_limit = f64::INFINITY;
@@ -1446,7 +1472,13 @@ impl Workspace {
         self.stats = EncounterStats::default();
         let mut budget = if warp.is_some() { 4096 } else { usize::MAX };
         let mut limit = 2_f64;
-        let mut supported = false;
+        #[derive(Clone, Copy, PartialEq)]
+        enum Phase {
+            Free,
+            JustHit,
+            Supported,
+        }
+        let mut phase = Phase::Free;
         let mut local_through = world.time;
         while world.time < target && world.status != Status::Pad {
             if !world.supports.is_empty() {
@@ -1490,6 +1522,20 @@ impl Workspace {
             } else {
                 self.pairs.clear();
             }
+            // One impact can drive a loose part into another surface
+            // already touching it. Check that exact pose before advancing
+            // every other body on a trial which would be discarded. Only
+            // try once at this epoch. All positive times still need a cast.
+            if phase == Phase::JustHit && !self.pairs.is_empty() && warp.is_none() {
+                phase = Phase::Free;
+                self.reset_proxies(world);
+                if self.simultaneous(world, world, 0.) {
+                    self.resolve(world, 0.);
+                    phase = Phase::Supported;
+                    continue;
+                }
+            }
+            let mut next_phase = Phase::Free;
             if self.pairs.is_empty() {
                 self.forward(world, until, warp);
             } else {
@@ -1521,7 +1567,7 @@ impl Workspace {
                 if dt <= 0. || trial.debris.len() != count {
                     std::mem::swap(world, trial.as_mut());
                 } else {
-                    match self.first(world, &trial, dt, supported) {
+                    match self.first(world, &trial, dt, phase == Phase::Supported) {
                         Err(shorter) => {
                             self.stats.refinements += 1;
                             self.trial = Some(trial);
@@ -1546,13 +1592,18 @@ impl Workspace {
                             if !self.contacts.is_empty() && world.debris.len() == count {
                                 self.resolve(world, world.time - start);
                                 if world.time == start {
-                                    debug_assert!(!supported);
-                                    supported = true;
+                                    debug_assert!(phase != Phase::Supported);
+                                    phase = Phase::Supported;
                                     self.trial = Some(trial);
                                     if warp.is_some() && impacts != world.collision_count {
                                         break;
                                     }
                                     continue;
+                                }
+                                // Probe short contact chains only. A second
+                                // static pass seldom pays on long intervals.
+                                if world.time - start < CONTROL_DT / 8. {
+                                    next_phase = Phase::JustHit;
                                 }
                                 until = until.min(start + t);
                             }
@@ -1572,7 +1623,7 @@ impl Workspace {
             } else {
                 2.
             };
-            supported = false;
+            phase = next_phase;
             if count != world.debris.len() {
                 continue;
             }
@@ -1667,8 +1718,12 @@ mod tests {
         let (p, l, e) = conserved(&f, origin);
         let mut w = Workspace::default();
         w.candidates(&f, CONTROL_DT);
+        w.reset_proxies(&f);
+        assert!(w.simultaneous(&f, &f, 0.));
+        let touching = w.contacts.len();
         let trial = w.trial(&f, CONTROL_DT, None);
         assert_eq!(w.first(&f, &trial, CONTROL_DT, false), Ok(0.));
+        assert_eq!(w.contacts.len(), touching);
         assert!(w.contacts.iter().any(|c| c.ids == [0, 2]));
         w.resolve(&mut f, 0.);
         assert!(f.debris[1].vel.x < -0.05);
