@@ -380,7 +380,10 @@ mod tests {
         input.hits[b'P' as usize] = 1;
         game.render(&input, &mut frame);
         let camera = |game: &Game| {
-            let camera = &game.flight.as_ref().unwrap().camera;
+            let crate::Screen::Flight(m) = &game.screen else {
+                panic!("expected flight")
+            };
+            let camera = &m.camera;
             (camera.mode, camera.orbit.yaw, camera.distance)
         };
         let original = camera(&game);
@@ -413,10 +416,10 @@ mod tests {
 
         input.hits[b'M' as usize] = 1;
         game.render(&input, &mut frame);
-        assert!(game.flight.as_ref().unwrap().view == View::Map);
+        assert!(game.mission().view == View::Map);
         input.mx += 350.;
         game.render(&input, &mut frame);
-        assert!(game.flight.as_ref().unwrap().view == View::Pilot);
+        assert!(game.mission().view == View::Pilot);
         assert_eq!(camera(&game), adjusted);
 
         for (key, mode) in [
@@ -432,13 +435,13 @@ mod tests {
         }
         assert_eq!(camera(&game), original);
         // Recovery shortcuts open the menu without discarding the flight.
-        game.flight.as_mut().unwrap().run.sim.launch();
+        game.mission().run.sim.launch();
         for (key, label) in [(b'R', "RESET TO LAUNCH PAD"), (b'B', "RETURN TO ASSEMBLY")] {
             let mut input = test_input();
             input.hits[key as usize] = 1;
             game.render(&input, &mut frame);
             assert_eq!(
-                game.flight.as_ref().unwrap().run.sim.status,
+                game.mission().run.sim.status,
                 if key == b'R' {
                     Status::Flying
                 } else {
@@ -455,7 +458,7 @@ mod tests {
             input.pressed = true;
             game.render(&input, &mut frame);
         }
-        assert!(game.flight.is_none());
+        assert!(matches!(game.screen, crate::Screen::Bay));
     }
 
     #[test]

@@ -176,7 +176,7 @@ mod tests {
         ignite.dt = 0.05;
         game.render(&ignite, &mut frame);
         assert_eq!(game.frame_stats.as_ref().unwrap().steps, 3);
-        let time = game.flight.as_ref().unwrap().run.sim.time;
+        let time = game.mission().run.sim.time;
         let mut map = test_input();
         map.hits[b'M' as usize] = 1;
         map.hits[b'P' as usize] = 1;
@@ -189,6 +189,6 @@ mod tests {
         assert!(has(&frame, "OFF") && !has(&frame, "FPS"));
         game.render(&escape, &mut frame);
         assert!(has(&frame, "ORBITAL MAP") && !has(&frame, "P99"));
-        assert_eq!(game.flight.as_ref().unwrap().run.sim.time, time);
+        assert_eq!(game.mission().run.sim.time, time);
     }
 }

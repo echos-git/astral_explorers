@@ -394,7 +394,7 @@ mod tests {
         let index = live.rows[0].site.slots;
         let mut frame = Frame::default();
         let mut draw = |e: &mut Editor, input: Input| {
-            assert!(!e.draw(&mut Canvas::new(&mut frame, &input), 0.));
+            assert!(e.draw(&mut Canvas::new(&mut frame, &input), 0.).is_none());
         };
         let hit = |key: u8| {
             let mut input = test_input();

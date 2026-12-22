@@ -89,11 +89,11 @@ mod tests {
         let mut frame = Frame::default();
         game.render(&press(b' '), &mut frame);
         assert_eq!(frame.scene[18], 2.);
-        let time = game.flight.as_ref().unwrap().run.sim.time;
+        let time = game.mission().run.sim.time;
         game.render(&press(27), &mut frame);
         for (number, label) in ["Off", "Fast", "Balanced", "High"].into_iter().enumerate() {
             game.render(&click(&frame, label), &mut frame);
-            assert_eq!(game.flight.as_ref().unwrap().run.sim.time, time);
+            assert_eq!(game.mission().run.sim.time, time);
             assert_eq!(frame.scene[18], number as f32);
             assert_eq!(
                 CloudQuality::parse(&label.to_lowercase()),
@@ -126,7 +126,7 @@ mod tests {
         assert_eq!(frame.scene[18], 3.);
         game.render(&press(27), &mut frame);
         game.render(&click(&frame, "RETURN TO ASSEMBLY"), &mut frame);
-        assert!(game.flight.is_none());
+        assert!(matches!(game.screen, crate::Screen::Bay));
         game.render(&test_input(), &mut frame);
         assert_eq!(frame.scene[18], 0.);
         game.launch();

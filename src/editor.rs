@@ -135,6 +135,11 @@ impl Grip {
     }
 }
 
+pub enum Destination {
+    Flight,
+    Track,
+}
+
 pub struct Editor {
     pub craft: Craft,
     pub report: Report,
@@ -773,7 +778,7 @@ impl Editor {
             }
         }
     }
-    fn toolbar(&mut self, g: &mut Canvas) -> bool {
+    fn toolbar(&mut self, g: &mut Canvas) -> Option<Destination> {
         g.gradient(rect(0., 0., g.w, TOP), 0x596774ff, 0x26313aff);
         g.fill(rect(0., 1., g.w, 1.), 0xb4c0c6ff);
         g.fill(rect(0., TOP - 3., g.w, 3.), BLACK);
@@ -831,17 +836,19 @@ impl Editor {
             }
         }
         let launch = rect(g.w - 173., 8., 159., 46.);
+        let track = rect(launch.x - 147., 11., 136., 40.);
+        let clicked = self.notice.is_none() && key(g, track, "P   Test track", false);
         if let Some((text, t)) = self.notice {
             let xx = (plate.right() + 126. + launch.x) * 0.5;
             let size = if text.len() > 29 { 12. } else { 14. };
             g.center(xx, 31. - size * 0.65, size, AMBER, BOLD, text);
             self.notice = (t > g.i.dt).then_some((text, t - g.i.dt));
         }
-        let enabled = !self.craft.is_empty()
-            && !self.part_window.is_some_and(config::Window::dragging)
+        let idle = !self.part_window.is_some_and(config::Window::dragging)
             && self.grip.is_none()
             && self.handle.is_none()
             && self.stage_drag.is_none();
+        let enabled = idle && !self.craft.is_empty();
         let (a, b, edge) = if !enabled {
             (0x445761ff, 0x25313aff, STEEL)
         } else if g.over(launch) {
@@ -860,7 +867,13 @@ impl Editor {
             g.line((x, y + dy - 3.), (x + 8., y + dy + 4.), 3., label);
         }
         g.txt(x + 19., y - 12., 18., label, BOLD, "LAUNCH");
-        enabled && (g.clicked(launch) || g.hit(13))
+        if idle && (clicked || g.hit(b'P')) {
+            Some(Destination::Track)
+        } else if enabled && (g.clicked(launch) || g.hit(13)) {
+            Some(Destination::Flight)
+        } else {
+            None
+        }
     }
 
     fn controls(&mut self, g: &mut Canvas) {
@@ -910,11 +923,11 @@ impl Editor {
         self.balance.loads = true;
     }
 
-    pub fn draw(&mut self, g: &mut Canvas, time: f32) -> bool {
+    pub fn draw(&mut self, g: &mut Canvas, time: f32) -> Option<Destination> {
         let ready = self.grip.is_none() && self.handle.is_none() && self.stage_drag.is_none();
         if self.welding.is_some() {
             self.draw_welds(g, time, true);
-            return false;
+            return None;
         }
         if ready
             && !self.part_window.is_some_and(config::Window::dragging)
@@ -922,7 +935,7 @@ impl Editor {
         {
             self.open_welds();
             self.draw_welds(g, time, false);
-            return false;
+            return None;
         }
         if !self.part_window.is_some_and(|w| w.dragging() || g.hit(27)) {
             self.keys(g, &PARTS);
@@ -960,7 +973,7 @@ impl Editor {
             self.selection(g);
         }
         self.controls(g);
-        let launch = self.toolbar(g);
+        let destination = self.toolbar(g);
         if let Some((part, y)) = hover
             && self.part_window.is_none()
         {
@@ -980,7 +993,7 @@ impl Editor {
         }
         (g.mx, g.my) = mouse;
         self.draw_part_window(g);
-        launch
+        destination
     }
 }
 fn info(g: &mut Canvas, p: Part, y: f32) {

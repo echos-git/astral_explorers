@@ -29,6 +29,8 @@ pub(crate) enum MapAction {
     Cancel,
 }
 
+#[path = "drive.rs"]
+pub(crate) mod drive;
 #[path = "physics_worker.rs"]
 mod physics_worker;
 #[path = "pilot.rs"]

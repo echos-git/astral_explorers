@@ -62,7 +62,7 @@ impl TrackCamera {
             }
         }
         let mut cam = Camera::new(&follow, area, target, body.center, 4.1, 0.);
-        cam.center.1 = g.h * 0.54;
+        cam.center.1 = g.h * 0.515;
         let (a, b) = (Body::Vale.angular_speed() * data.time).sin_cos();
         let (c, d) = (Body::Lune.angular_speed() * data.time).sin_cos();
         let east = Vec3::new(b, -a, 0.);

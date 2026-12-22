@@ -41,6 +41,12 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 | Cloud quality | Choose **Menu → Clouds** in flight or on the map. **Balanced** is the default. **Fast** simplifies lighting, **High** resolves fine edges and shadows, and **Off** keeps the atmosphere clear. The choice lasts until you quit. |
 | Frame stats | Open the flight menu and click **Debug frame stats** or press **F** there. The setting starts off and lasts until you quit. |
 
+## Drive the test track
+
+Press **P** or click **Test track** in the assembly bay. Your rocket stays on the workbench while you drive an independent 108 kg rover. The center lane has 1 cm and 5 cm steps followed by a loose 14 kg ball. **Esc → Jump ramp** and **Esc → Low grip** start new runs in the two side lanes. Use **Esc → Return to assembly** to go back to your design.
+
+Hold **W/S** to drive forward or reverse, **A/D** to steer, or use the arrows. Release to coast. **Space** brakes. **C** toggles a 1 m/s crawl, canceled by braking or taking manual drive. Right-drag to orbit the camera, scroll to zoom and use **F** to recenter. The lower-left instruments report spring travel from the installed position, vertical contact load and slip speed for each wheel. The center display shows forward speed, signed motor power and cumulative work. The test uses rigid, rounded wheel contacts and a box collider for the chassis. The sensor mast and antenna are visual details.
+
 ## Build in the VAB
 
 **Any nonempty design can go to the pad.** Try a tank on its own. A stage with no fuel or no exposed motor stays on the rotating pad. An underpowered motor can burn fuel until the craft becomes light enough to lift off. You can still stage on the pad and press **Z** to throttle up.

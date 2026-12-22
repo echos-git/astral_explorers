@@ -432,7 +432,7 @@ mod tests {
 
     fn draw(e: &mut Editor, input: Input) -> Frame {
         let mut frame = Frame::default();
-        assert!(!e.draw(&mut Canvas::new(&mut frame, &input), 0.));
+        assert!(e.draw(&mut Canvas::new(&mut frame, &input), 0.).is_none());
         frame
     }
 

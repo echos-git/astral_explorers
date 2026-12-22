@@ -12,28 +12,42 @@ mod spatial;
 mod vehicle;
 
 use draw::Canvas;
-use editor::Editor;
+use editor::{Destination, Editor};
 use klone::flight::Status;
-use mission::{Action, Mission, View};
+use mission::{Action, Mission, View, drive};
 use platform::{Frame, Input};
+
+#[derive(Default)]
+enum Screen {
+    #[default]
+    Bay,
+    Flight(Box<Mission>),
+    Track(Box<drive::Track>),
+}
 
 #[derive(Default)]
 struct Game {
     editor: Editor,
-    flight: Option<Mission>,
+    screen: Screen,
     frame_stats: Option<frame_stats::FrameStats>,
     clouds: clouds::CloudQuality,
     elapsed: f32,
     realtime: bool,
 }
 impl Game {
+    fn mission(&mut self) -> &mut Mission {
+        let Screen::Flight(mission) = &mut self.screen else {
+            panic!("expected a flight")
+        };
+        mission
+    }
     fn launch(&mut self) {
         match Mission::new(&self.editor) {
             Ok(mut f) => {
                 if self.realtime {
                     f.start_live();
                 }
-                self.flight = Some(f);
+                self.screen = Screen::Flight(Box::new(f));
                 // Keep the preference, but don't count time spent in assembly.
                 if self.frame_stats.is_some() {
                     self.frame_stats = Some(frame_stats::FrameStats::new());
@@ -41,21 +55,23 @@ impl Game {
             }
             Err(why) => {
                 self.editor.notify(why);
-                self.flight = None
+                self.screen = Screen::Bay
             }
         }
     }
     fn render(&mut self, input: &Input, frame: &mut Frame) {
         if input.focus_lost {
-            if let Some(mission) = &mut self.flight {
-                mission.release_controls();
+            match &mut self.screen {
+                Screen::Flight(mission) => mission.release_controls(),
+                Screen::Track(track) => track.release(),
+                Screen::Bay => {}
             }
             frame.active_labels = 0;
             return;
         }
         self.elapsed += input.dt.clamp(0., 0.1);
         let mut c = Canvas::new(frame, input);
-        if let Some(mission) = &mut self.flight {
+        if let Screen::Flight(mission) = &mut self.screen {
             if let Some(stats) = &mut self.frame_stats {
                 stats.sample(std::time::Instant::now());
             }
@@ -75,11 +91,20 @@ impl Game {
             }
             match action {
                 Action::Stay => {}
-                Action::Revert => self.flight = None,
+                Action::Revert => self.screen = Screen::Bay,
                 Action::Retry => self.launch(),
             }
-        } else if self.editor.draw(&mut c, self.elapsed) {
-            self.launch();
+        } else if let Screen::Track(track) = &mut self.screen {
+            if track.draw(&mut c) {
+                self.screen = Screen::Bay;
+            }
+            c.f.scene[18] = self.clouds as u8 as f32;
+        } else {
+            match self.editor.draw(&mut c, self.elapsed) {
+                Some(Destination::Flight) => self.launch(),
+                Some(Destination::Track) => self.screen = Screen::Track(Box::default()),
+                None => {}
+            }
         }
         // Keep unused text buffers for the next screen transition.
         c.f.active_labels = c.text_count;
@@ -112,7 +137,7 @@ fn main() -> Result<(), &'static str> {
         Some("--mission") => {
             let seconds = seconds(args.next(), 60_000.)?;
             game.launch();
-            let m = game.flight.as_mut().expect("valid reference craft");
+            let m = game.mission();
             m.run.sim.launch();
             let mut last = (m.run.sim.body, m.run.sim.stages().len());
             while m.run.sim.time < seconds && m.run.sim.status == Status::Flying {
@@ -150,36 +175,12 @@ fn main() -> Result<(), &'static str> {
             let path = args.next().ok_or("--capture requires a PNG path")?;
             let mode = args.next().unwrap_or_default();
             if mode == "track" {
-                use klone::flight::road::{Input as Driver, Pedal, Road, TICK};
-                let time = seconds(args.next(), 0.)?;
-                if time > 120. {
-                    return Err("Expected up to two minutes of driving");
-                }
-                let lane = match args.next().as_deref() {
-                    None | Some("steps") => 0.,
-                    Some("ramp") => 7.,
-                    Some("slick") => -7.,
-                    _ => return Err("Expected steps, ramp or slick"),
-                };
-                let mut run = Road::new(lane);
-                for _ in 0..(time / TICK).round() as usize {
-                    run.tick(Driver {
-                        pedal: Pedal::Forward,
-                        steering: 0,
-                    })
-                    .map_err(|_| "Unresolved wheel contact")?;
-                }
-                let data = run.view();
-                let mut camera = spatial::TrackCamera::default();
-                let quality = game.clouds;
-                return platform::screenshot(&path, 1440, 900, move |i, f| {
-                    let mut c = Canvas::new(f, i);
-                    camera.draw(&mut c, &data, false);
-                    c.f.scene[18] = quality as u8 as f32;
-                    c.f.active_labels = c.text_count;
-                })
-                .then_some(())
-                .ok_or("Could not draw the proving ground");
+                return drive::capture(
+                    &path,
+                    seconds(args.next(), 0.)?,
+                    args.next().as_deref(),
+                    game.clouds,
+                );
             }
             if !matches!(
                 mode.as_str(),
@@ -221,7 +222,7 @@ fn main() -> Result<(), &'static str> {
             }
             if !mode.is_empty() && mode != "bay" {
                 game.launch();
-                let m = game.flight.as_mut().expect("valid reference craft");
+                let m = game.mission();
                 if mode == "map" {
                     m.view = View::Map
                 }
@@ -259,12 +260,7 @@ fn main() -> Result<(), &'static str> {
                     let angle = number(angle)?;
                     let tilt = number(args.next().ok_or("Missing tilt in degrees")?)?;
                     let zoom = number(args.next().ok_or("Missing zoom factor")?)?;
-                    game.flight
-                        .as_mut()
-                        .unwrap()
-                        .chart
-                        .camera
-                        .set_view(angle, tilt, zoom);
+                    game.mission().chart.camera.set_view(angle, tilt, zoom);
                     if let Some(x) = args.next_if(|s| !s.starts_with("--")) {
                         cursor = Some((
                             number(x)? as f32,
@@ -276,7 +272,7 @@ fn main() -> Result<(), &'static str> {
                     if flag == "--camera" && mode != "map" {
                         let name = args.next().ok_or("Missing camera mode")?;
                         let zoom = number(args.next().ok_or("Missing camera zoom factor")?)?;
-                        game.flight.as_mut().unwrap().camera.set_view(&name, zoom)?;
+                        game.mission().camera.set_view(&name, zoom)?;
                         continue;
                     }
                     if flag == "--right-click" && cursor.is_some() {
@@ -284,7 +280,7 @@ fn main() -> Result<(), &'static str> {
                         continue;
                     }
                     if flag == "--focus-node" && mode == "map" {
-                        game.flight.as_mut().unwrap().chart.focus_node();
+                        game.mission().chart.focus_node();
                         continue;
                     }
                     if flag != "--node" {
@@ -297,7 +293,7 @@ fn main() -> Result<(), &'static str> {
                         normal: field()?,
                         radial: field()?,
                     };
-                    let flight = game.flight.as_mut().unwrap();
+                    let flight = game.mission();
                     if node.time < flight.run.sim.time
                         || [node.prograde, node.normal, node.radial]
                             .iter()
@@ -316,7 +312,7 @@ fn main() -> Result<(), &'static str> {
             if !platform::screenshot(&path, 1440, 900, |i, f| {
                 if profile_live
                     && timing.is_none()
-                    && let Some(flight) = &mut game.flight
+                    && let Screen::Flight(flight) = &mut game.screen
                 {
                     timing = Some((std::time::Instant::now(), flight.run.sim.time));
                     flight.start_live();
@@ -332,7 +328,7 @@ fn main() -> Result<(), &'static str> {
                 return Err("Failed to render or write image");
             }
             if let Some((start, initial)) = timing
-                && let Some(flight) = &mut game.flight
+                && let Screen::Flight(flight) = &mut game.screen
             {
                 let (steps, elapsed) = flight.profile_ticks();
                 eprintln!(
