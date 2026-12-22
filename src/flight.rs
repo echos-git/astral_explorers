@@ -67,7 +67,7 @@ use crate::{
     },
     terrain::Terrain,
 };
-pub use prediction::{Apsides, Forecast, Maneuver, NodeState, Patch, Sample};
+pub use prediction::{Apsides, Forecast, ForecastInput, Maneuver, NodeState, Patch, Sample};
 use rotation::{Air, Attitude};
 pub use splash::Immersion;
 use std::{

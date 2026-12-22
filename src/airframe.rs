@@ -14,7 +14,7 @@ use exposure::{BASE_DRAG, Face, Seam, Shoulder, Side};
 #[path = "strips.rs"]
 mod strips;
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub(crate) struct Airframe {
     stacks: Vec<Stack>,
 }
@@ -220,6 +220,13 @@ fn wave_drag(mach: f64) -> f64 {
 }
 
 impl Airframe {
+    /// A ballistic forecast cannot stage. Retain only the current row
+    /// and reuse its site buffers as the source burns or sheds hardware.
+    pub fn copy_active(&mut self, source: &Self, props: &mut Properties) {
+        std::slice::from_ref(&source.stacks[props.stack]).clone_into(&mut self.stacks);
+        props.stack = 0;
+    }
+
     /// Bake the visible columns after each cut. Only two faces on the
     /// same column shield one another, including across a stack decoupler.
     pub fn new(report: &Report) -> Self {

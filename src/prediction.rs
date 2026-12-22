@@ -2,7 +2,7 @@
 //! Times are absolute mission seconds. Every position is Vale-inertial.
 use super::*;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sample {
     pub pos: Vec3,
     /// Vale-inertial velocity, including the primary's motion.
@@ -44,7 +44,7 @@ impl Sample {
 }
 /// First radial turning points within this patch. A missing apsis may be
 /// outside the arc of interest or undefined.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Apsides {
     pub apo: Option<Sample>,
     pub peri: Option<Sample>,
@@ -186,7 +186,7 @@ impl Maneuver {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct NodeState {
     pub sample: Sample,
     /// Incoming vacuum period in seconds, before applying this impulse.
@@ -238,14 +238,14 @@ impl NodeState {
 
 /// Each range includes both endpoints in one primary's frame. Neighbouring
 /// ranges join at the same world position and time, including SOI changes.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Patch {
     pub samples: std::ops::Range<usize>,
     pub apsides: Apsides,
     pub burns: usize,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Forecast {
     pub samples: Vec<Sample>,
     pub patches: Vec<Patch>,
@@ -425,27 +425,119 @@ impl Arc {
         }
     }
 }
+
+struct Initial {
+    arc: Arc,
+    props: crate::airframe::Properties,
+    center: Vec3,
+    gear: Gear,
+    mass: f64,
+    active: bool,
+}
+
+impl Initial {
+    fn at(f: &Flight) -> (Self, &contact::Hull) {
+        let props = f.airframe.properties(&f.stages);
+        let (hull, center) = f.geometry(props);
+        let state = Self {
+            arc: f.arc(),
+            props,
+            center,
+            gear: f.gear,
+            mass: f.mass(),
+            active: f.status == Status::Flying && !f.grounded() && f.immersion().is_none(),
+        };
+        (state, hull)
+    }
+
+    fn forecast(
+        &self,
+        hull: &contact::Hull,
+        terrain: &Terrain,
+        attitude: &Attitude,
+        airframe: &Airframe,
+        out: &mut Forecast,
+        nodes: &[Maneuver],
+    ) {
+        let sweep = Sweep::new(
+            hull,
+            terrain,
+            self.center,
+            attitude,
+            self.gear,
+            self.props.inertia,
+            None,
+        );
+        let idle = Burn {
+            fluid: FluidForce::Sample,
+            air: attitude.air(airframe, self.props, self.gear),
+            force: 0.,
+            direction: Vec3::ZERO,
+            mass: self.mass,
+            flow: 0.,
+        };
+        self.arc
+            .forecast(out, sweep, idle, terrain, self.active, nodes);
+    }
+}
+
+/// An owned input for a prediction worker. It has no other craft,
+/// assembly graph, contact solver workspace or inactive stage rows.
+pub struct ForecastInput {
+    initial: Initial,
+    hull: contact::Hull,
+    terrain: Terrain,
+    attitude: Attitude,
+    airframe: Airframe,
+}
+
+impl ForecastInput {
+    pub fn new(f: &Flight) -> Self {
+        let (mut initial, hull) = Initial::at(f);
+        let mut airframe = Airframe::default();
+        airframe.copy_active(&f.airframe, &mut initial.props);
+        Self {
+            initial,
+            hull: hull.clone(),
+            terrain: f.terrain.clone(),
+            attitude: f.attitude.clone(),
+            airframe,
+        }
+    }
+
+    pub fn update(&mut self, f: &Flight) {
+        let (mut initial, hull) = Initial::at(f);
+        self.airframe.copy_active(&f.airframe, &mut initial.props);
+        self.initial = initial;
+        self.hull.clone_from(hull);
+        self.terrain.clone_from(&f.terrain);
+        self.attitude.clone_from(&f.attitude);
+    }
+
+    pub fn forecast_into(&self, out: &mut Forecast, nodes: &[Maneuver]) {
+        self.initial.forecast(
+            &self.hull,
+            &self.terrain,
+            &self.attitude,
+            &self.airframe,
+            out,
+            nodes,
+        );
+    }
+}
+
 impl Flight {
     /// Propagate the same conics, transitions and unpowered drag as live
     /// flight. Impulses modify only this local arc, never the ship or fuel.
     /// Supply future maneuvers in chronological order.
     pub fn forecast_into(&self, out: &mut Forecast, nodes: &[Maneuver]) {
-        let props = self.airframe.properties(&self.stages);
-        let sweep = self.sweep(props, None);
-        let idle = Burn {
-            fluid: FluidForce::Sample,
-            air: self.attitude.air(&self.airframe, props, self.gear),
-            force: 0.,
-            direction: Vec3::ZERO,
-            mass: self.mass(),
-            flow: 0.,
-        };
-        self.arc().forecast(
-            out,
-            sweep,
-            idle,
+        let (initial, hull) = Initial::at(self);
+        initial.forecast(
+            hull,
             &self.terrain,
-            self.status == Status::Flying && !self.grounded() && self.immersion().is_none(),
+            &self.attitude,
+            &self.airframe,
+            out,
             nodes,
         );
     }
@@ -466,6 +558,39 @@ impl Flight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forecast_input_keeps_one_instant_through_staging_and_terrain_edits() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        let mut input = ForecastInput::new(&f);
+        let mut expected = Forecast::default();
+        let mut actual = Forecast::default();
+        let mut compare = |f: &Flight, input: &ForecastInput| {
+            let nodes = [Maneuver {
+                time: f.time + 0.31,
+                normal: 5.,
+                ..Default::default()
+            }];
+            f.forecast_into(&mut expected, &nodes);
+            input.forecast_into(&mut actual, &nodes);
+            assert_eq!(expected, actual);
+        };
+        compare(&f, &input);
+        f.launch();
+        f.set_throttle(0.);
+        f.pos = Vec3::Y * (VALE_RADIUS + 100.);
+        f.vel = f.body.surface_velocity(f.pos) - Vec3::Y;
+        input.update(&f);
+        let before = f.clone();
+        assert!(f.stage());
+        f.excavate_below(16., 0.5).unwrap();
+        compare(&before, &input);
+        input.update(&f);
+        compare(&f, &input);
+        assert!(actual.impact.is_some());
+        before.forecast_into(&mut expected, &[]);
+        assert_ne!(actual.samples.first(), expected.samples.first());
+    }
 
     #[test]
     fn forecast_first_drag_matches_fresh_rk_stages_until_impact() {

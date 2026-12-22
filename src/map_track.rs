@@ -30,6 +30,9 @@ pub(super) struct Encounter {
 impl Track {
     pub fn forecast(&mut self, f: &Flight, nodes: &[Maneuver]) {
         f.forecast_into(&mut self.data, nodes);
+        self.invalidate_projection();
+    }
+    pub fn invalidate_projection(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.centers.clear();
     }
@@ -115,8 +118,7 @@ impl Track {
         terrain: &klone::terrain::Terrain,
     ) {
         t.forecast_into(&mut self.data, terrain);
-        self.revision = self.revision.wrapping_add(1);
-        self.centers.clear();
+        self.invalidate_projection();
     }
 
     /// Extend a fixed conic when an apsis passes or a gap opens up.

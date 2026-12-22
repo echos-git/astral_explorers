@@ -389,13 +389,16 @@ impl Mission {
             View::Pilot => {
                 g.scene(1, viewport, time);
                 self.chart.dismiss_node_controls();
-                if self.run.sim.status == Status::Flying && !self.run.sim.grounded() {
-                    self.chart.refresh(&self.run.sim);
-                }
                 let area = rect(0., 77., g.w, g.h - 330.);
                 let cycle = g.hit(b'V') || g.clicked(instruments::camera_key(g.w));
                 self.camera.update(g, cycle, self.flight_control_pressed(g));
-                let projection = spatial::pilot(g, area, &mut self.camera, group, &self.run.sim);
+                let sim = &self.run.sim;
+                let mut prepare = || spatial::pilot(g, area, &mut self.camera, group, sim);
+                let projection = if sim.status == Status::Flying && !sim.grounded() {
+                    self.chart.refresh_during(sim, true, prepare)
+                } else {
+                    prepare()
+                };
                 self.hud.draw_forces(g, &projection, group, &self.run.sim);
             }
             View::Map => {

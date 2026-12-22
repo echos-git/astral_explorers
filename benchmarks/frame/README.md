@@ -463,3 +463,59 @@ With the live clock, GPU completion was 115.80 fps. The worker advanced
 5.721 s wall time including warmup. Neither run had a presentation gap
 over 33.33 ms. The live run still exceeds 16.67 ms readiness at p99.
 These short runs do not qualify the fleet workload.
+
+## Concurrent forecasts
+
+When the last coast predicted an impact with at least 32 samples and
+the craft is at Vale, the chart can overlap its next coast calculation
+with preparing the pilot view or computing a maneuver path. A single
+worker takes a copy of the active airframe and kinematics. Both paths
+use the same atmospheric model and instant. The previous path only
+guides scheduling. The frame joins its own result before drawing.
+Failure to start or receive falls back to local computation.
+
+```sh
+cargo test --frozen --lib forecast_input_keeps_one_instant
+cargo test --frozen --bin klone forecast_worker::
+```
+
+Use the `work` directory and `world` binary from
+[the terrain and sky comparison](#repeated-terrain-and-sky-views).
+Apply only the next change under test.
+
+```sh
+worker=$(git log -1 --format=%H --diff-filter=A -- benchmarks/frame/worker.csv.gz)
+git diff -U2 "$worker^" "$worker" -- src | (cd "$work" && git apply)
+(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
+cp "$work/target/release/klone" "$work/worker"
+python3 benchmarks/frame/compare.py target/worker.csv.gz \
+    --compare "$work/world" "$work/worker" --seed 1751 --pairs 50 --cpu \
+    --scene 'flight 295 --node 304.125 12 -7 5' --scene 'flight 295' \
+    --scene 'flight 45' --scene 'map 540' \
+    --scene 'map 295 71 38 12 --node 304.125 12 -7 5' 2>target/worker.log
+python3 benchmarks/frame/compare.py benchmarks/frame/worker.csv.gz
+```
+
+[Full-panel comparison](worker.csv.gz) on the same M3 Max, macOS 27.2.1
+(26B131), 3456 × 2234, 4× MSAA. Each scene used 50 randomized pairs
+of processes, 30 warmup frames and 360 measurements per process.
+Times are pooled serial elapsed p95 in ms, paired median changes
+with 95% intervals and counts over 33.33 ms. The CPU counter measures
+the render thread alone. It excludes work done on the coast thread.
+
+| Scene | p95 before → after | Paired p95 change | Paired p99 change | Hitches |
+|---|---:|---:|---:|---:|
+| Flight, 295 s with node | 16.118 → 10.813 | −34.63% [−35.68, −34.08] | −32.19% [−34.99, −28.43] | 22 → 5 |
+| Flight, 295 s | 8.965 → 8.713 | −2.88% [−3.68, −2.57] | −6.17% [−6.87, −5.28] | 1 → 1 |
+| Flight, 45 s | 8.496 → 7.630 | −8.18% [−9.45, −7.75] | −7.44% [−7.88, −6.75] | 4 → 0 |
+| Map, 540 s | 3.573 → 3.606 | +0.03% [−0.47, +0.64] | +0.12% [−0.72, +1.00] | 0 → 0 |
+| Map, 295 s with node | 16.884 → 12.384 | −30.69% [−31.97, −28.52] | −25.87% [−26.91, −23.40] | 31 → 5 |
+
+All 250 pairs agreed on the patch sequence, final KFR and PNG. Every
+process reported nominal thermals with low power off. The two planned
+burns both clear the 10% p95 target. Frames over 16.67 ms fell from 513
+to 54 in the pilot view and from 1,334 to 65 on the map. The longest
+new frame took 83.169 ms on this map. Callback time was 80.162 ms
+including 11.674 ms of main thread CPU time. The remaining delay can
+include the coast worker and scheduling. The idle map did not start
+a worker. Its 95% interval still admits a 1% increase in p99 frame time.

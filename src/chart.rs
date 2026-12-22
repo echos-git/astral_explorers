@@ -3,6 +3,8 @@
 mod apsis_ui;
 #[path = "body_menu.rs"]
 mod body_menu;
+#[path = "forecast_worker.rs"]
+mod forecast_worker;
 #[path = "map_camera.rs"]
 mod map_camera;
 #[path = "map_pass.rs"]
@@ -63,6 +65,7 @@ pub struct Chart {
     flown: Vec<(Sample, Option<f64>)>,
     spacing: f64,
     coast: Track,
+    worker: forecast_worker::Worker,
     partner: Track,
     passes: map_pass::Passes,
     partner_source: Option<(usize, klone::flight::Gear, Option<f64>, bool)>,
@@ -83,6 +86,7 @@ impl Default for Chart {
             flown: Vec::with_capacity(1024),
             spacing: 10.,
             coast: Track::default(),
+            worker: Default::default(),
             partner: Track::default(),
             passes: Default::default(),
             partner_source: None,
@@ -145,6 +149,15 @@ impl Chart {
         self.select_focus(Focus::Node);
     }
     pub(crate) fn refresh(&mut self, f: &Flight) {
+        self.refresh_during(f, false, || ());
+    }
+
+    pub(crate) fn refresh_during<R>(
+        &mut self,
+        f: &Flight,
+        pilot: bool,
+        prepare: impl FnOnce() -> R,
+    ) -> R {
         // A cut can move the surviving center of mass during a coast.
         // Deploying gear changes impact time even on an unchanged orbit.
         let source = (f.stages().len(), f.gear(), f.coast_epoch());
@@ -156,12 +169,30 @@ impl Chart {
         let refresh = self.forecast_source != Some(source)
             || self.dirty
             || self.coast.expired(f.sample(), f.coast_epoch().is_some());
-        if refresh {
-            self.coast.forecast(f, &[]);
-            self.forecast_source = Some(source);
-            self.dirty = false;
+        if !refresh {
+            self.planner.refresh(f, false);
+            return prepare();
         }
-        self.planner.refresh(f, refresh);
+        // A long path into Vale's atmosphere costs many drag evaluations.
+        // The previous path only guides scheduling. Both predictions are
+        // rebuilt from the current snapshot before any result is displayed.
+        let overlap = (pilot || self.planner.active())
+            && f.body == Body::Vale
+            && self.coast.data.impact.is_some()
+            && self.coast.data.samples.len() >= 32;
+        let other_work = || {
+            self.planner.refresh(f, true);
+            prepare()
+        };
+        let result = if overlap {
+            self.worker.forecast(f, &mut self.coast, other_work)
+        } else {
+            self.coast.forecast(f, &[]);
+            other_work()
+        };
+        self.forecast_source = Some(source);
+        self.dirty = false;
+        result
     }
     pub fn draw(&mut self, g: &mut Canvas, f: &Flight, warping: bool) -> MapAction {
         let area = rect(210., 105., g.w - 415., g.h - 350.);
