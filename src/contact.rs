@@ -538,6 +538,7 @@ impl Hull {
                 motion.direction(f.right),
             );
         }
+        air.refresh_exposure(row);
     }
 
     /// Damage follows the pad ordinal through later cuts. Change the

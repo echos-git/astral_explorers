@@ -8,6 +8,9 @@ use crate::{
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 const MAX_THROW: f64 = PI / 12.;
+#[path = "exposure.rs"]
+mod exposure;
+use exposure::{BASE_DRAG, Face, Seam, Shoulder};
 #[path = "strips.rs"]
 mod strips;
 
@@ -57,6 +60,8 @@ pub struct Flow {
 #[derive(Debug)]
 struct Stack {
     sites: Vec<Site>,
+    seams: std::sync::Arc<[Seam]>,
+    shoulders: Vec<Shoulder>,
     thrust_moment: Vec3,
     thrust_axis: Vec3,
     has_gear: bool,
@@ -65,6 +70,8 @@ struct Stack {
 
 reuse_clone!(Stack {
     sites,
+    seams,
+    shoulders,
     thrust_moment,
     thrust_axis,
     has_gear,
@@ -149,7 +156,8 @@ impl Airframe {
             let mut sites = Vec::<Site>::with_capacity(group.len());
             // Column numbers are assigned once for the full vehicle. A cut
             // may leave gaps, but no column can lack a part before launch.
-            let mut previous: [Option<(usize, f64, Vec3)>; MAX_PARTS] = [None; MAX_PARTS];
+            let mut previous = [None; MAX_PARTS];
+            let mut seams = Vec::with_capacity(group.len().saturating_sub(1));
             let mut fins = None;
             let mut has_gear = false;
             for (i, instance) in group.iter().enumerate() {
@@ -164,19 +172,10 @@ impl Airframe {
                 tensor.accumulate(Tensor::shift(p), 1.);
 
                 let disk = PI * radius * radius;
-                let bottom = p - axis * (height * 0.5);
-                let top = p + axis * (height * 0.5);
-                let above = previous[instance.column].replace((i, disk, bottom));
-                let covered = if let Some((j, prev_disk, prev_bottom)) = above
-                    && (axis - sites[j].axis).len() < 1e-5
-                    && (top - prev_bottom).len() < 0.001
-                {
-                    let overlap = disk.min(prev_disk);
-                    sites[j].aft = (prev_disk - overlap) * 0.73;
-                    overlap
-                } else {
-                    0.
-                };
+                let face = Face::new(i, height, radius, spec.face_cd);
+                if let Some(above) = previous[instance.column].replace(face) {
+                    seams.push(Seam(above, face));
+                }
                 let gear = part.gear();
                 has_gear |= gear;
                 sites.push(Site {
@@ -184,8 +183,8 @@ impl Airframe {
                     axis,
                     dry: spec.dry,
                     tensor,
-                    fore: (disk - covered) * spec.face_cd,
-                    aft: 0.73 * disk,
+                    fore: disk * spec.face_cd,
+                    aft: BASE_DRAG * disk,
                     side: spec.side_cd * height * radius * 2.,
                     gear,
                     thrust_share: 0.,
@@ -202,8 +201,14 @@ impl Airframe {
                     });
                 }
             }
+            let mut shoulders = Vec::new();
+            for pair in &seams {
+                pair.update(&mut sites, &mut shoulders);
+            }
             frame.stacks.push(Stack {
                 sites,
+                seams: seams.into(),
+                shoulders,
                 thrust_moment: Vec3::ZERO,
                 thrust_axis: Vec3::ZERO,
                 fins,
@@ -213,8 +218,8 @@ impl Airframe {
         frame
     }
 
-    /// Only the moving site data changes. Keep engine commands, flow
-    /// coefficients and precomputed face overlap on the baked assembly.
+    /// Update the full moving pose before refreshing either side of a
+    /// seam. Leave commands and baked adjacency intact.
     pub(crate) fn reposition(
         &mut self,
         row: usize,
@@ -242,6 +247,14 @@ impl Airframe {
             let u = std::f64::consts::FRAC_1_SQRT_2;
             let (a, b) = ((right + front) * u, (right - front) * u);
             fins.radial = [a, b, a * -1., b * -1.];
+        }
+    }
+
+    pub(crate) fn refresh_exposure(&mut self, row: usize) {
+        let stack = &mut self.stacks[row];
+        stack.shoulders.clear();
+        for seam in stack.seams.iter() {
+            seam.update(&mut stack.sites, &mut stack.shoulders);
         }
     }
 
@@ -404,6 +417,15 @@ impl Airframe {
                 out.watts[i] = -force.dot(v);
             }
         }
+        for site in &stack.shoulders {
+            site.apply(
+                &stack.sites[site.slot],
+                props.center,
+                flow,
+                &mut result,
+                parts.as_mut(),
+            );
+        }
         if let Some(tail) = &stack.fins {
             tail.resolve(
                 flow,
@@ -434,7 +456,7 @@ mod tests {
         let a = Airframe::new(&report);
         let p = a.properties(&report.stages().unwrap());
         assert!((a.thrust_torque(p, 1.).z - 15240. / 16040.).abs() < 1e-9);
-        assert!(a.stacks[0].sites[1].fore > 0.);
+        assert!(a.stacks[0].shoulders.iter().any(|s| s.slot == 1));
         pose.rotation[2] = 90;
         c.set_pose(1, pose).unwrap();
         let report = c.check();
