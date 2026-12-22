@@ -460,6 +460,73 @@ including 11.674 ms of main thread CPU time. The remaining delay can
 include the coast worker and scheduling. The idle map did not start
 a worker. Its 95% interval still admits a 1% increase in p99 frame time.
 
+## Ballistic airframe geometry trial
+
+**Decision** — Keep the existing forecast implementation. The
+[experimental patch](pose.patch.gz) stays out of the game.
+
+A ballistic forecast holds attitude, mass distribution, angular velocity
+and fin commands fixed. On first use it computes the velocity due to spin
+at each site, candidate blocker geometry and fin strip directions. The
+cache expires with this forecast. Every integration stage still recomputes
+relative wind, wakes, pressure, Mach effects and stall. The flight solver
+continues to take current geometry, including flex and damage.
+
+```sh
+git show e65d933:benchmarks/frame/README.md
+```
+
+First make the `work` directory and `worker`
+binary in the historical instructions under **Repeated terrain and sky
+views** and **Concurrent forecasts** at `e65d933`. These use the release
+target and environment names from that revision. Apply only this change
+to its simulation sources and use the driver from that same revision.
+
+```sh
+gzip -dc benchmarks/frame/pose.patch.gz | (cd "$work" && git apply)
+(cd "$work" && RUSTC_WRAPPER= cargo test --frozen --lib t07_ballistic_force)
+(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
+git show e65d933:benchmarks/frame/compare.py > target/compare-historical.py
+python3 target/compare-historical.py target/pose.csv.gz \
+    --compare "$work/worker" "$work/target/release/klone" --seed 2381 --pairs 50 --cpu \
+    --scene 'flight 295 --node 304.125 12 -7 5' --scene 'flight 295' \
+    --scene 'flight 45' --scene 'map 540' \
+    --scene 'map 295 71 38 12 --node 304.125 12 -7 5' 2>target/pose.log
+python3 target/compare-historical.py target/pose-control.csv.gz \
+    --compare "$work/worker" "$work/target/release/klone" --seed 4093 --pairs 80 --cpu \
+    --scene 'map 540' 2>target/pose-control.log
+python3 benchmarks/frame/compare.py benchmarks/frame/pose.csv.gz
+```
+
+[Full-panel timings](pose.csv.gz) on the M3 Max with 36 GiB, macOS
+27.2.1 (26B131), Rust 1.95.0, 3456 × 2234 offscreen at 4× MSAA.
+Each scene had 50 randomized process pairs, 360 frames per build
+after 30 warmups. The idle map has 80 more pairs, numbered 50–129. The table gives pooled elapsed p95 in ms,
+median paired changes with 95% intervals and counts over 33.33 ms.
+The render thread CPU clock excludes the coast worker.
+
+| Scene | p95 before → after | Paired p95 change | Paired p99 change | Hitches |
+|---|---:|---:|---:|---:|
+| Flight, 295 s with node | 13.931 → 11.883 | −12.30% [−16.32, −10.51] | −13.37% [−18.52, −9.13] | 47 → 16 |
+| Flight, 295 s | 11.298 → 9.924 | −13.24% [−17.33, −9.91] | −16.34% [−20.64, −12.54] | 18 → 13 |
+| Flight, 45 s | 9.523 → 8.655 | −12.93% [−15.81, −11.04] | −13.49% [−15.74, −11.24] | 19 → 22 |
+| Map, 295 s with node | 13.733 → 12.060 | −14.76% [−18.60, −10.95] | −12.47% [−18.29, −8.75] | 79 → 53 |
+| Map, 540 s | 3.305 → 3.388 | +0.30% [−0.98, +1.94] | +2.14% [−0.91, +5.34] | 2 → 5 |
+
+All 330 pairs matched on patch counts throughout, final frame record
+and PNG. The separate forecast probe also matched all 2,730 traces.
+Of 660 processes, 447 reported nominal and 213 fair thermal state,
+all with low power off. The longest experimental frame took 159.635 ms
+on the map with a planned burn. Its Rust callback lasted 146.800 ms,
+including 7.710 ms of render thread CPU time.
+
+The first 50 idle map pairs gave a p99 change of +1.74% [−2.07, +6.36].
+The repeat alone gave +3.02% [−1.82, +6.30]. Across all 130 pairs
+the upper bound still exceeded the 5% regression limit. The callback
+itself measured −0.15% [−2.29, +2.47] at p99. The data do not show
+a definite slowdown, but the full-frame evidence remains inconclusive
+under the [adoption rule](../../design/validation.md#when-to-adopt-a-faster-path).
+
 ## Live shader replacement
 
 The [development menu](../../README.md#edit-metal-shaders-during-play)
