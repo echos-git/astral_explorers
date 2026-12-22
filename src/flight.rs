@@ -459,11 +459,18 @@ impl State {
 }
 
 #[derive(Clone, Copy, Debug)]
+enum FluidForce {
+    Sample,
+    // Measured at the initial state, shared by all trials from that state.
+    Initial(Vec3),
+    // Water and exposed air are held over the entire rate-limited step.
+    Immersed(Vec3),
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Burn<'a> {
     air: Air<'a>,
-    // Water and the remaining exposed air load are held over a
-    // rate-limited step, like thrust and attitude torque.
-    immersed: Option<Vec3>,
+    fluid: FluidForce,
     direction: Vec3,
     force: f64,
     mass: f64,
@@ -477,12 +484,13 @@ impl Burn<'_> {
         let r = start.r.len();
         let clearance = (VALE_RADIUS + ATMOSPHERE - r).min(r - 0.5 * VALE_RADIUS);
         let inverse_mass = (self.mass - self.flow * dt).max(1.).recip();
-        let (k, offset) = if self.immersed.is_some() {
-            (0., 0.)
+        let (k, offset, held) = if let FluidForce::Immersed(force) = self.fluid {
+            (0., 0., force.len())
         } else {
-            self.air.force_bound(radius)
+            let (k, offset) = self.air.force_bound(radius);
+            (k, offset, 0.)
         };
-        let applied = self.force * self.direction.len() + self.immersed.map_or(0., Vec3::len);
+        let applied = self.force * self.direction.len() + held;
         let speed = start.v.len();
         let mut bound = speed;
         // All four RK velocities start from v0 with a kick of at most
@@ -499,12 +507,15 @@ impl Burn<'_> {
     }
 
     fn proper(self, body: Body, s: State, dt: f64) -> Vec3 {
-        let drag = if let Some(force) = self.immersed {
-            force
-        } else if body == Body::Vale {
-            self.air.force(s)
-        } else {
-            Vec3::ZERO
+        let drag = match self.fluid {
+            FluidForce::Immersed(force) => force,
+            FluidForce::Initial(force) if dt == 0. => {
+                #[cfg(test)]
+                assert_eq!(force, self.air.force(s));
+                force
+            }
+            _ if body == Body::Vale => self.air.force(s),
+            _ => Vec3::ZERO,
         };
         (self.direction * self.force + drag) * (1. / (self.mass - self.flow * dt).max(1.))
     }
@@ -1818,7 +1829,7 @@ impl Flight {
                 mass,
                 flow: pulse.flow,
                 air,
-                immersed: self.attitude.immersed_force(),
+                fluid: self.attitude.fluid_force(),
             };
             if let Some(load) = contact {
                 torque = torque + load.apply(&mut self.attitude, &mut burn);

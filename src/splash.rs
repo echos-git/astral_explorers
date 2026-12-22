@@ -2,7 +2,7 @@
 //! vehicle coordinates near sea level. Space and dry terrain need no
 //! displacement queries, world-space meshes or per-tick allocations.
 use super::{
-    Arc, Attitude, Body, Flight, Vec3,
+    Arc, Attitude, Body, Flight, FluidForce, Vec3,
     contact::{GroundPatch, Hull},
 };
 use crate::{
@@ -80,8 +80,15 @@ impl Attitude {
         self.water.filter(|w| w.volume > 0.)
     }
 
-    pub fn immersed_force(&self) -> Option<Vec3> {
-        self.immersion().map(|_| self.aero_force)
+    /// Use immediately after the torque solve, before the pose advances.
+    pub(super) fn fluid_force(&self) -> FluidForce {
+        if self.immersion().is_some() {
+            FluidForce::Immersed(self.aero_force)
+        } else if self.density > 0. {
+            FluidForce::Initial(self.aero_force)
+        } else {
+            FluidForce::Sample
+        }
     }
 
     pub fn limit_water(&self, cap: f64) -> f64 {

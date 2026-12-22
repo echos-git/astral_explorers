@@ -274,12 +274,11 @@ impl Arc {
         let clear = h.dot(h) > floor * mu * (1. + state.eccentricity(mu).len());
         (period, clear)
     }
-    fn preview_air_step(self, idle: Burn<'_>) -> f64 {
+    fn preview_air_step(self, drag: Vec3) -> f64 {
         // A planning impulse can put even a bare, lightweight part into
         // hypersonic motion at sea level. Limit the fractional speed change
         // from drag to keep the explicit integrator stable in dense air.
         let velocity = self.local.v - self.body.surface_velocity(self.local.r);
-        let drag = idle.air.force(self.local) * (1. / idle.mass);
         let speed_sq = velocity.dot(velocity).max(1.);
         let accel_sq = drag.dot(drag);
         if accel_sq > speed_sq {
@@ -347,13 +346,18 @@ impl Arc {
                 steps -= 1;
                 let start = arc;
                 let air = start.in_air();
+                // The stability limit, RK step and apsis probes start
+                // from the same state. Discard its force at the next step.
+                let mut trial = idle;
                 let step = if air {
-                    start.preview_air_step(idle)
+                    let force = idle.air.force(start.local);
+                    trial.fluid = FluidForce::Initial(force);
+                    start.preview_air_step(force * idle.mass.recip())
                 } else {
                     start.preview_coast_step(clear, terrain)
                 };
                 let Ok(boundary) =
-                    arc.advance_to(end.min(start.time + step), idle, step, &sweep, None)
+                    arc.advance_to(end.min(start.time + step), trial, step, &sweep, None)
                 else {
                     break;
                 };
@@ -362,7 +366,7 @@ impl Arc {
                     break;
                 }
                 event = boundary;
-                if let Some(point) = apsides.locate(start, arc, air, idle, terrain)
+                if let Some(point) = apsides.locate(start, arc, air, trial, terrain)
                     && point.time > out.samples.last().unwrap().time
                     && point.time < arc.time
                 {
@@ -429,7 +433,7 @@ impl Flight {
         let props = self.airframe.properties(&self.stages);
         let sweep = self.sweep(props, None);
         let idle = Burn {
-            immersed: None,
+            fluid: FluidForce::Sample,
             air: self.attitude.air(&self.airframe, props, self.gear),
             force: 0.,
             direction: Vec3::ZERO,
@@ -462,6 +466,81 @@ impl Flight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forecast_first_drag_matches_fresh_rk_stages_until_impact() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.attitude.fins = Vec3::new(0.2, -0.3, 0.1);
+        let mut path = Forecast::default();
+        for (height, velocity, time) in [
+            (ATMOSPHERE + 300., Vec3::new(1400., -175., 13.), 31.125),
+            (900., Vec3::new(4600., -150., 27.), 0.315),
+        ] {
+            f.pos = Vec3::Y * (VALE_RADIUS + height);
+            f.vel = velocity;
+            let ship = (f.pos, f.vel, f.time, f.mass());
+            let impulse = Maneuver {
+                time,
+                prograde: -35.,
+                normal: 40.,
+                radial: -20.,
+            };
+            f.forecast_into(&mut path, &[impulse]);
+            assert_eq!(ship, (f.pos, f.vel, f.time, f.mass()));
+            assert_eq!(path.nodes.len(), 1);
+            assert_eq!(path.patches.len(), 2);
+            assert!(path.impact.is_some());
+
+            // Use the live stepper with no stored force, including all
+            // root probes. Compare the world state at every displayed knot.
+            let props = f.airframe.properties(&f.stages);
+            let sweep = f.sweep(props, None);
+            let idle = Burn {
+                air: f.attitude.air(&f.airframe, props, f.gear),
+                fluid: FluidForce::Sample,
+                direction: Vec3::ZERO,
+                force: 0.,
+                mass: f.mass(),
+                flow: 0.,
+            };
+            let mut arc = f.arc();
+            let mut event = None;
+            for patch in &path.patches {
+                let deadline = if patch.burns == 0 {
+                    time
+                } else {
+                    f64::INFINITY
+                };
+                for point in &path.samples[patch.samples.clone()] {
+                    while arc.time < point.time {
+                        assert_ne!(event, Some(Boundary::Ground));
+                        let dt = if arc.in_air() {
+                            let drag = idle.air.force(arc.local) * idle.mass.recip();
+                            arc.preview_air_step(drag)
+                        } else {
+                            arc.preview_coast_step(false, f.terrain())
+                        };
+                        let end = (arc.time + dt).min(deadline);
+                        assert!(end > arc.time);
+                        event = arc.advance_to(end, idle, dt, &sweep, None).unwrap();
+                    }
+                    assert_eq!(point.time, arc.time);
+                    assert_eq!(point.pos, arc.world().r);
+                    assert_eq!(point.vel, arc.world().v);
+                }
+                if patch.burns == 0 {
+                    assert!(arc.in_air());
+                    assert_eq!(arc.time, time);
+                    arc.local.v = arc.local.v + path.nodes[0].delta_v(impulse);
+                    arc.coast = None;
+                }
+            }
+            assert_eq!(event, Some(Boundary::Ground));
+            assert_eq!(arc.time, path.impact.unwrap().time);
+        }
+    }
 
     #[test]
     fn forecast_records_hull_impact_and_clears_it_on_reuse() {

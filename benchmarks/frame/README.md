@@ -173,6 +173,77 @@ faster. This keeps correlated frames together. Use the
 on representative and stress traces. Offscreen measurements exclude
 physical presentation and the live simulation worker.
 
+## Atmospheric forecasts
+
+To measure flight dynamics without drawing, run the [headless forecast
+probe](../../examples/forecast_perf.rs). It advances the default Kestrel
+at 60 Hz, runs 30 warmup frames, then times 360 simulation and forecast
+updates separately. `--burn` plans an impulse 9.125 s after the requested
+start, with 12 m/s prograde, −7 m/s normal and 5 m/s radial. The probe
+keeps the impulse out of the real flight.
+
+```sh
+cargo run --frozen --release --no-default-features --example forecast_perf -- 295 --burn
+cargo run --frozen --release --no-default-features --example forecast_perf -- 295 --burn --trace >target/knots.txt
+cargo test --frozen --lib forecast_first_drag
+```
+
+`--trace` includes warmup and prints the live state, dropped bodies and
+every forecast sample, apsis, patch and maneuver. Compare the two output
+files with `cmp`. With and without sharing the first drag sample, all
+2,730 forecasts were byte-identical at starts 0, 45, 295 and 540 s and at
+the last three starts with a planned burn. The library test checks entry
+from vacuum and a low hypersonic pass against a fresh force at each
+integration stage, through a planning impulse and surface contact.
+
+The [paired frame timings](forecast.csv.gz) use commit `f7f7411` with
+`native/host.m` and `native/pipeline.metal` from `895fa05` in both builds.
+Build 1 adds only the drag change. This isolates the physics edit from
+concurrent work on landing gear and rendering. Use Rust 1.95.0 with default features,
+ThinLTO and one codegen unit. From the repository root on a Mac, this
+recipe reconstructs both versions. A one-line patch context keeps the
+change independent of nearby contact code.
+
+```sh
+mkdir -p target
+work=$(mktemp -d)
+git archive f7f7411 | tar -x -C "$work"
+git archive 895fa05 native/host.m native/pipeline.metal | tar -x -C "$work"
+drag=$(git log -1 --format=%H --diff-filter=A -- examples/forecast_perf.rs)
+git show "${drag}:examples/forecast_perf.rs" >"$work/examples/forecast_perf.rs"
+(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
+cp "$work/target/release/klone" "$work/before"
+git diff -U1 "$drag^" "$drag" -- src | (cd "$work" && git apply)
+(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
+python3 benchmarks/frame/compare.py target/forecast.csv.gz \
+    --compare "$work/before" "$work/target/release/klone" --seed 733 --pairs 40 \
+    --scene 'flight 295 --node 304.125 12 -7 5' --scene 'flight 295' \
+    --scene 'flight 45' --scene 'map 540' 2>target/forecast.log
+python3 benchmarks/frame/compare.py benchmarks/frame/forecast.csv.gz
+```
+
+Apple M3 Max, 36 GiB, macOS 27.2.1 (26B131), nominal thermal state,
+low power off. All 320 runs used 3456 × 2234 offscreen with 4× MSAA.
+Every paired patch sequence, final KFR and final PNG matched. There
+were 14,400 warm frames per build per case. The table gives pooled
+end-to-end p95 in milliseconds, median paired changes with 95% intervals,
+and the count of serial frames over 33.33 ms.
+
+| Start | p95 before → after | Paired p95 change | Paired p99 change | Hitches |
+|---|---:|---:|---:|---:|
+| 295 s, planned burn | 17.280 → 15.585 | −13.36% [−14.21, −11.99] | −9.72% [−12.17, −8.38] | 29 → 1 |
+| 295 s | 10.713 → 9.683 | −1.16% [−3.34, +0.50] | −7.31% [−11.20, −3.65] | 0 → 2 |
+| 45 s | 9.061 → 8.479 | −10.55% [−11.20, −8.85] | −8.83% [−9.42, −7.32] | 3 → 1 |
+| Map, 540 s | 3.284 → 3.278 | −0.45% [−1.59, +0.62] | −0.30% [−2.10, +0.87] | 0 → 0 |
+
+The planned-burn view computes both the coast and the maneuver. It
+meets the 10% p95 target. None of the p99 intervals reaches a 5% loss.
+The 295 s view without a burn had a 15.25% paired callback improvement
+at p95 but a small, uncertain change in elapsed frame time. Its slowest
+frame rose from 14.75 to 88.70 ms. The planned burn still took over
+16.67 ms on 230 of 14,400 frames. This is a serial benchmark with a
+fixed clock. Presentation and the full fleet budget remain separate checks.
+
 ## Repeated vehicle draws
 
 The [readback check](FORMAT.md#repeated-readback) exposed occasional changes

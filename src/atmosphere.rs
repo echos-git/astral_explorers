@@ -197,12 +197,12 @@ mod tests {
 
     #[test]
     fn t07_directional_top_grazes_and_brief_entries() {
-        use crate::flight::{Arc, Boundary, Burn, Coast, Shell, State, VALE_MU};
+        use crate::flight::{Arc, Boundary, Burn, Coast, FluidForce, Shell, State, VALE_MU};
         let f = Flight::try_new(&Craft::default()).unwrap();
         let props = f.airframe.properties(&f.stages);
         let sweep = f.sweep(props, None);
         let idle = Burn {
-            immersed: None,
+            fluid: FluidForce::Sample,
             air: f.attitude.air(&f.airframe, props, f.gear),
             direction: Vec3::ZERO,
             force: 0.,

@@ -442,7 +442,7 @@ impl Debris {
             None,
         );
         let idle = Burn {
-            immersed: None,
+            fluid: FluidForce::Sample,
             air: self.attitude.air(&self.airframe, self.props, self.gear),
             force: 0.,
             direction: Vec3::ZERO,
@@ -643,7 +643,7 @@ impl Debris {
             );
             let mut burn = Burn {
                 air,
-                immersed: self.attitude.immersed_force(),
+                fluid: self.attitude.fluid_force(),
                 direction: self.attitude.basis.world(self.airframe.thrust_axis(0)),
                 force,
                 mass: self.props.mass,
