@@ -800,6 +800,49 @@ impl Pair {
     // Once any support plane excludes the remaining sweep, the exact
     // closest point is immaterial. The witnesses still bracket the gap.
     fn gap_until(self, hint: Option<Vec3>, stop_above: f64) -> Gap {
+        let mut gap = self.interval(hint, stop_above);
+        if gap.upper <= TOL && gap.lower <= 0. {
+            // Analytic contacts already have a signed depth.
+            if gap.lower < -GRAZE_GAP && gap.upper != gap.lower {
+                gap = self.penetration(gap);
+            }
+            gap.upper = gap.lower;
+        }
+        gap
+    }
+
+    // A simplex containing the origin establishes contact but gives
+    // no normal. An oblique rim can overlap every fixed face by several
+    // millimetres when the true overlap is less than a micrometre.
+    // Translate B just beyond a known separating translation. Its
+    // nearest witnesses supply a candidate plane for the original
+    // shapes. Only accept a verified smaller separating translation.
+    fn penetration(self, mut best: Gap) -> Gap {
+        for _ in 0..4 {
+            let shift = best.normal * (GRAZE_GAP - best.lower);
+            let shifted = Self {
+                delta: self.delta + shift,
+                ..self
+            };
+            let probe = shifted.interval(Some(best.normal), f64::INFINITY);
+            let normal = probe.normal;
+            let gap = -self.vertex(normal).w.dot(normal);
+            if gap <= best.lower + TOL {
+                break;
+            }
+            best.lower = gap;
+            best.normal = normal;
+            // The stored witness is the midpoint of A and B. Bring
+            // B back by the trial shift while leaving A fixed.
+            best.point = probe.point - shift * 0.5;
+            if gap >= -GRAZE_GAP {
+                break;
+            }
+        }
+        best
+    }
+
+    fn interval(self, hint: Option<Vec3>, stop_above: f64) -> Gap {
         if let Form::Sphere(r) = self.a.form {
             let (distance, out) = self.b.nearest(self.a.offset - self.delta);
             let gap = distance - r;
@@ -909,7 +952,6 @@ impl Pair {
                     Form::Sphere(_) => {}
                 }
             }
-            upper = lower;
         }
         Gap {
             lower,
@@ -1181,6 +1223,25 @@ mod tests {
         let dt = (c.time - time).abs();
         assert!(dt <= 1e-6 && dt * speed <= 0.001, "{c:?} at {time}");
         c
+    }
+
+    #[test]
+    fn oblique_box_edge_has_the_radial_depth_of_a_round_wall() {
+        let mut wall = path(0., 0., 1.);
+        wall.piece = Piece::tapered(Vec3::ZERO, Vec3::Y, 2., 1., 1.);
+        let mut rail = path(0., 0., 1.);
+        let h = Vec3::new(0.08, 1.5, 0.08);
+        rail.piece = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, h);
+        let (s, c) = 24_f64.to_radians().sin_cos();
+        let n = Vec3::new(c, 0., s);
+        // Closest vertical edge is exactly 0.1 mm inside the wall.
+        let depth = 0.0001;
+        rail.center = n * (1. - depth) + Vec3::new(h.x, 0., h.z);
+        for (a, b, axis) in [(wall, rail, n), (rail, wall, n * -1.)] {
+            let hit = check(sweep(a, b, 0.), 0., 0.);
+            assert!((hit.penetration - depth).abs() < 1e-6);
+            assert!(hit.normal.dot(axis) > 0.999999);
+        }
     }
 
     #[test]
