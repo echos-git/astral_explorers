@@ -1,6 +1,6 @@
 //! All platform pointers stay inside this module. AppKit drives the event loop on
 //! the main thread. Metal copies our slices synchronously before returning.
-use astral_explorers::render::{Glyph, Header, RecordedFrame};
+use astral_explorers::render::{Effect, Glyph, Header, MAX_EFFECTS, RecordedFrame};
 pub use astral_explorers::render::{Scene, Shape as Vertex};
 use std::{
     ffi::{CString, c_char, c_void},
@@ -66,6 +66,7 @@ pub struct Frame {
     pub active_labels: usize,
     pub scene: Scene,
     pub model: crate::spatial::Model,
+    pub effects: Vec<Effect>,
     pub terrain: crate::landscape::Landscape,
     pub terrain_quality: crate::terrain_quality::TerrainQuality,
 }
@@ -77,6 +78,7 @@ impl Default for Frame {
             active_labels: 0,
             scene: [0.; 92],
             model: Default::default(),
+            effects: Vec::new(),
             terrain: Default::default(),
             terrain_quality: Default::default(),
         }
@@ -105,6 +107,8 @@ struct Packet {
     sprites: *const crate::landscape::Tree,
     tree_count: usize,
     sprite_count: usize,
+    effects: *const Effect,
+    effect_count: usize,
 }
 // Keep the packet, vertex strides and event layout checked at build time.
 const _: () = {
@@ -112,7 +116,10 @@ const _: () = {
     assert!(std::mem::offset_of!(Surface, viewport) == 8);
     assert!(size_of::<Input>() == 1568);
     assert!(std::mem::offset_of!(Input, pilot_path) == 544);
-    assert!(size_of::<Packet>() == 528);
+    assert!(size_of::<Packet>() == 544);
+    assert!(std::mem::offset_of!(Packet, effects) == 528);
+    assert!(size_of::<Effect>() == 56);
+    assert!(MAX_EFFECTS * size_of::<Effect>() < 4096);
     assert!(std::mem::offset_of!(Packet, trees) == 496);
     assert!(size_of::<crate::landscape::Tree>() == 32);
     assert!(std::mem::offset_of!(Packet, flex) == 480);
@@ -194,6 +201,7 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             return self.packet();
         };
         self.frame.vertices.clear();
+        self.frame.effects.clear();
         draw(input, &mut self.frame);
         self.glyphs.clear();
         let adv = ADVANCE.get().unwrap();
@@ -251,6 +259,8 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             sprites: self.frame.terrain.trees.sprites.as_ptr(),
             tree_count: self.frame.terrain.trees.models.len(),
             sprite_count: self.frame.terrain.trees.sprites.len(),
+            effects: self.frame.effects.as_ptr(),
+            effect_count: self.frame.effects.len().min(MAX_EFFECTS),
         }
     }
 
@@ -278,6 +288,7 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             terrain: land.vertices,
             trees: land.trees.models,
             sprites: land.trees.sprites,
+            effects: self.frame.effects,
         }
     }
 }
@@ -289,6 +300,7 @@ impl Host<fn(&Input, &mut Frame)> {
         host.frame.vertices = record.shapes;
         host.glyphs = record.glyphs;
         host.frame.scene = h.scene;
+        host.frame.effects = record.effects;
         let model = &mut host.frame.model;
         model.mesh.vertices = record.vertices;
         model.mesh.indices = record.indices;
@@ -379,7 +391,9 @@ const SHADER: &str = concat!(
     "\n",
     include_str!("../native/terrain.metal"),
     "\n",
-    include_str!("../native/trees.metal")
+    include_str!("../native/trees.metal"),
+    "\n",
+    include_str!("../native/effects.metal")
 );
 
 fn same_file(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {

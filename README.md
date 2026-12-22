@@ -246,6 +246,16 @@ A hard landing can bounce, crush an engine bell or collapse a set of legs. A dam
 
 **Tank rupture** cuts the feed immediately. A hit taking a tank from less than 35% impact damage to 100% detonates its remaining usable mixture or solid charge. A tank that fails progressively or overheats burns more gently, emptying a full tank in 1.2 seconds at 1×. Unmatched liquids vent. Empty tanks cannot explode. Nearby hardware can be pushed, damaged or set off in turn. Direct ejecta reach up to 7 m in vacuum. Air adds a pressure pulse out to 16 m at sea level. Intervening hulls reduce the effect. These are gameplay distances measured from the tank center to the receiving surface.
 
+**Visible damage** includes a pale jet at a leak, sparks behind metal sliding on pavement or rock, and tumbling fragments at a broken fitting or crushed part. Burning tanks trail flame. A sudden detonation adds a flash and expanding fireball. Only the atmosphere sustains a smoke plume. The particles are cosmetic and the simulation tracks the surviving hardware.
+
+To compare failures after a release build, capture a full tank hitting the pad at 34 m/s and a tank skidding across it at 25 m/s. The last two frames show the same skid at different times.
+
+```sh
+target/release/astral-explorers --capture target/crash.png crash 0.2
+target/release/astral-explorers --capture target/scrape.png scrape 0.2
+target/release/astral-explorers --capture target/burn.png scrape 1.23
+```
+
 **After touchdown**, the craft stays fixed to the rotating ground while time and cooling continue. On Vale, physics warp remains available. On Lune, a landed craft can use time warp up to **100,000×**. The **Vehicle damage** panel shows the latest broken mount and up to three damaged parts, including lost thrust and collapsed gear. Press **Shift** or drag the throttle to ease back into flight. Click **Full Thrust** or press **Z** to command full power on surviving engines. **G** changes the landing gear and **Space** advances any remaining stages. These actions resume physics at 1×. A heavy vehicle can burn fuel without lifting off.
 
 **Landing gear.** Press **G** while resting on the engine bell to raise the craft onto its feet. The motor slows under load. **EXT** and **RET** show travel direction and the lamp goes green at full extension. **HOLD** means the motor has stalled under the load. Use thrust to take some weight off the feet or press **G** to reverse. **BLOCK** means another part limits extension. All rings share the command. Press **G** to fold back or separate the obstruction to let the legs continue. The freed part still has to move out of the way. **JAM** indicates damage. On retraction the legs lower the craft toward its hull before folding clear. A slope or unstable load can still tip it. A foot can also push another craft. The four feet share the ring’s torque, so a heavy neighbour slows the drive. Released hardware keeps its last command. Before ignition the launch stand holds the stack upright and lets the legs move freely while mission time stays at zero.

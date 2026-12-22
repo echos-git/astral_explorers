@@ -73,6 +73,7 @@ impl Game {
         }
     }
     fn render(&mut self, input: &Input, frame: &mut Frame) {
+        frame.effects.clear();
         if input.focus_lost {
             self.audio.stop();
             match &mut self.screen {
@@ -245,6 +246,8 @@ fn main() -> Result<(), &'static str> {
                     | "flight"
                     | "map"
                     | "entry"
+                    | "crash"
+                    | "scrape"
                     | "splash"
                     | "jets"
                     | "rendezvous"
@@ -252,7 +255,7 @@ fn main() -> Result<(), &'static str> {
                     | "program"
             ) {
                 return Err(
-                    "Unknown view. Use bay, pad, flight, entry, splash, jets, rendezvous, slide, program, track, map, recording, timeline or saved-flight",
+                    "Unknown view. Use bay, pad, flight, entry, crash, scrape, splash, jets, rendezvous, slide, program, track, map, recording, timeline or saved-flight",
                 );
             }
             if mode == "bay"
@@ -302,8 +305,13 @@ fn main() -> Result<(), &'static str> {
                     }
                 }
             }
-            if matches!(mode.as_str(), "entry" | "splash") {
-                let craft = astral_explorers::craft::Craft::decode("KSP6 0 Aa")?;
+            let drop_test = matches!(mode.as_str(), "crash" | "scrape");
+            if drop_test || matches!(mode.as_str(), "entry" | "splash") {
+                let craft = astral_explorers::craft::Craft::decode(if drop_test {
+                    "KSP6 0 AaBa"
+                } else {
+                    "KSP6 0 Aa"
+                })?;
                 game.editor.report = craft.check();
                 game.editor.craft = craft;
             }
@@ -380,19 +388,24 @@ fn main() -> Result<(), &'static str> {
                     } else if mode != "splash" {
                         m.run.sim.launch();
                     }
-                    let returning = mode == "entry";
-                    if returning {
+                    if mode == "entry" || drop_test {
                         use astral_explorers::flight::{VALE_RADIUS, Vec3};
                         let f = &mut m.run.sim;
                         f.set_autopilot(false);
                         f.set_throttle(0.);
-                        f.pos = Vec3::Y * (VALE_RADIUS + 65_000.);
-                        f.vel = f.body.surface_velocity(f.pos) + Vec3::new(3600., -1250., 0.);
+                        let (height, east, up) = match mode.as_str() {
+                            "scrape" => (f.pos.y + 0.07, 25., -1.2),
+                            "crash" => (f.pos.y + 1.5, 3., -34.),
+                            _ => (VALE_RADIUS + 65_000., 3600., -1250.),
+                        };
+                        f.pos = Vec3::Y * height;
+                        f.vel = f.body.surface_velocity(f.pos) + Vec3::new(east, up, 0.);
                     }
                     let stop = seconds(
                         args.next(),
                         match mode.as_str() {
                             "entry" => 52.,
+                            "crash" | "scrape" => 0.2,
                             "splash" => 5.,
                             "map" if pair_map => 1.,
                             "jets" | "rendezvous" => 1.,
@@ -403,8 +416,11 @@ fn main() -> Result<(), &'static str> {
                     // Headless flight has no intermediate draw calls. Sample
                     // at the same tick cadence for any requested load trace.
                     let trace = args.as_slice().iter().any(|arg| arg == "--loads");
-                    while m.run.sim.time < stop && m.run.sim.status == Status::Flying {
-                        m.advance(0.125);
+                    while m.run.sim.time < stop
+                        && m.run.running()
+                        && (drop_test || m.run.sim.status == Status::Flying)
+                    {
+                        m.advance(if drop_test { 1. / 60. } else { 0.125 });
                         if trace && stop - m.run.sim.time <= 12. {
                             m.record_capture_load();
                         }
@@ -422,6 +438,8 @@ fn main() -> Result<(), &'static str> {
                     mode.as_str(),
                     "flight"
                         | "entry"
+                        | "crash"
+                        | "scrape"
                         | "map"
                         | "pad"
                         | "splash"
@@ -579,7 +597,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|timeline FILE TICK TRACE.csv [--map]|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node | --focus-body vale|lune]]"
+                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|timeline FILE TICK TRACE.csv [--map]|pad|flight|entry|crash|scrape|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node | --focus-body vale|lune]]"
             );
             std::process::exit(2)
         }

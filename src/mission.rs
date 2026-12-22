@@ -465,7 +465,9 @@ impl Mission {
         // clicks through it. Keep the previous view and pause state.
         if self.menu {
             g.scene(1, viewport, time);
-            spatial::pilot(g, viewport, &mut self.camera.clone(), group, &self.run.sim);
+            let (_, observer) =
+                spatial::pilot_scene(g, viewport, &mut self.camera.clone(), group, &self.run.sim);
+            self.effects.draw(g, &observer, &self.run.sim);
             return self.flight_menu(g, frame_stats, clouds);
         }
         match self.view {
@@ -483,6 +485,7 @@ impl Mission {
                     prepare()
                 };
                 self.effects.listen(&observer, sim);
+                self.effects.draw(g, &observer, sim);
                 self.hud.draw_forces(g, &projection, group, &self.run.sim);
             }
             View::Map => {

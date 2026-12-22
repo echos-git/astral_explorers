@@ -154,6 +154,48 @@ static NSData *readColor(MTLRenderPassDescriptor *pass){
     return bytes;
 }
 
+static void bursts(Renderer *r,Packet *p,MTLRenderPassDescriptor *pass){
+    NSData *before=readColor(pass);
+    // Project at (18,22) behind the nearest terrain square. The fireball
+    // extends into clear sky and must never cover the center of the tile.
+    Effect burst={{1.125f,-1.375f,8.f},.09f,{0,1,0},.74f,{1,0,0},1.f,0,237};
+    p->effects=&burst;p->effectCount=1;
+    require([r render:pass drawable:nil queued:NULL],"explosion");
+    check(pass,YES); // no shared depth writes and HUD stays in front
+    NSData *flame=readColor(pass);
+    size_t offset=4*(pass.colorAttachments[0].texture.width*20+16);
+    require(![before isEqual:flame] &&
+            !memcmp((const char*)before.bytes+offset,(const char*)flame.bytes+offset,4),"effect depth");
+    burst.center[0]=5;burst.center[1]=-3;
+    burst.kind=1;burst.air=0;
+    require([r render:pass drawable:nil queued:NULL],"dry fragments");
+    NSData *dry=readColor(pass);
+    require(![before isEqual:dry],"chips in vacuum");
+    burst.kind=2;
+    require([r render:pass drawable:nil queued:NULL],"sparks");
+    NSData *sparks=readColor(pass);
+    require(![before isEqual:sparks] && ![dry isEqual:sparks],"distinct scrape");
+    burst.age=.33f;
+    require([r render:pass drawable:nil queued:NULL] && [before isEqual:readColor(pass)],"spark expiry");
+    burst.kind=3;burst.age=.12f;
+    require([r render:pass drawable:nil queued:NULL],"tank fire");
+    NSData *fire=readColor(pass);
+    require(![before isEqual:fire],"flame in vacuum");
+    burst.kind=4;
+    require([r render:pass drawable:nil queued:NULL],"leak");
+    NSData *mist=readColor(pass);
+    require(![before isEqual:mist] && ![fire isEqual:mist],"cold vent in vacuum");
+    burst.age=.46f;
+    require([r render:pass drawable:nil queued:NULL] && [before isEqual:readColor(pass)],"vent expiry");
+    burst.kind=3;
+    require([r render:pass drawable:nil queued:NULL] && [before isEqual:readColor(pass)],"no vacuum smoke");
+    burst.air=1;
+    require([r render:pass drawable:nil queued:NULL] && ![before isEqual:readColor(pass)],"trailing smoke");
+    burst.age=.61f;
+    require([r render:pass drawable:nil queued:NULL] && [before isEqual:readColor(pass)],"smoke expiry");
+    p->effects=NULL;p->effectCount=0;
+}
+
 static void skyChanges(Renderer *r,Packet *p,MTLRenderPassDescriptor *a){
     id<MTLTexture> target=a.colorAttachments[0].texture;
     NSData *day=readColor(a);
@@ -238,7 +280,8 @@ static void exercise(id<MTLDevice> dev,NSString *code,NSUInteger samples){
         check(c,five);
     }
     skyChanges(r,&frame.data,c);
-    fprintf(stderr,"%lux MSAA: 5 then 1 in flight, 6 allocation failures, 6 ring reuses and sky checks passed\n",samples);
+    bursts(r,&frame.data,c);
+    fprintf(stderr,"%lux MSAA: 5 then 1 in flight, 6 allocation failures, 6 ring reuses, sky and effect checks passed\n",samples);
 }
 
 int main(int argc,char **argv){

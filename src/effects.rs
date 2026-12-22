@@ -6,6 +6,7 @@ use astral_explorers::{
     craft::Part,
     flight::{Cue, Event, relative_density},
     pilot::Run,
+    render::{Effect, MAX_EFFECTS},
 };
 
 #[derive(Default)]
@@ -111,12 +112,16 @@ fn metallic(f: &Flight, e: &Event, part: Part, other: Option<Part>) -> bool {
     let up = e.pos.normalized();
     let (s, c) = (Body::Vale.angular_speed() * e.time).sin_cos();
     if f.terrain().has_launch_deck()
-        && (up - Vec3::new(s, c, 0.)).len() * flight::VALE_RADIUS <= 300.
+        && (up - Vec3::new(s, c, 0.)).len() * flight::VALE_RADIUS <= 260.
     {
-        return true;
+        // Match launchSite in native/terrain.metal. Most of the flat
+        // spaceport is grass, with a round apron and two paved roads.
+        let x = (up.x * c - up.y * s) * flight::VALE_RADIUS;
+        let z = up.z * flight::VALE_RADIUS;
+        return x.hypot(z) < 13.7 || (x.abs() < 3.88 && z >= -49.) || (z + 49.).abs() < 3.88;
     }
     let surface = f.terrain().surface(Body::Vale, up, e.time);
-    surface.height > 850. && surface.biome < 0.85
+    (850.0..1450.).contains(&surface.height) && surface.biome < 0.85
 }
 
 impl Effects {
@@ -198,6 +203,104 @@ impl Effects {
             _ => {}
         }
     }
+
+    pub fn draw(&self, g: &mut Canvas, cam: &Camera, f: &Flight) {
+        // Give failures priority over repeated spray packets. Reverse the
+        // selection for drawing so flashes land on top of older smoke.
+        let output = &mut g.f.effects;
+        for failure in [true, false] {
+            for e in f.events().iter().rev() {
+                if output.len() == MAX_EFFECTS {
+                    break;
+                }
+                if failure
+                    != matches!(
+                        e.cue,
+                        Cue::Failure { .. } | Cue::Explosion { .. } | Cue::Fracture
+                    )
+                {
+                    continue;
+                }
+                if let Some(effect) = self.burst(cam, f, e, g.w, g.h) {
+                    output.push(effect);
+                }
+            }
+        }
+        output.reverse();
+    }
+
+    fn burst(&self, cam: &Camera, f: &Flight, e: &Event, w: f32, h: f32) -> Option<Effect> {
+        let elapsed = f.time - e.time;
+        let age = elapsed + self.tail;
+        if !(0.0..e.cue.lifetime()).contains(&age) {
+            return None;
+        }
+        let up = f.up();
+        let east = f.east();
+        let south = east.cross(up);
+        let local = |v: Vec3| Vec3::new(v.dot(east), v.dot(up), v.dot(south));
+        let floats = |v: Vec3| [v.x as f32, v.y as f32, v.z as f32];
+        let radius = |part: Part| 0.5 * part.spec().width;
+        let mut n = Vec3::Y;
+        let mut travel = Vec3::ZERO;
+        let (kind, scale) = match e.cue {
+            Cue::Impact { .. } => return None,
+            Cue::Slide {
+                normal,
+                slip,
+                part,
+                other,
+            } => {
+                let speed = slip.len();
+                if speed < 1.8 || !metallic(f, e, part, other) {
+                    return None;
+                }
+                n = local(normal);
+                travel = local(slip) * (-1. / speed);
+                (Effect::SPARKS, (speed as f32 / 10.).clamp(0.25, 2.))
+            }
+            Cue::Fracture => (Effect::FRAGMENTS, 0.45),
+            Cue::Failure { part } => (Effect::FRAGMENTS, radius(part)),
+            Cue::Explosion { part, kg } => {
+                let fill = (kg / part.spec().fuel).cbrt().clamp(0.2, 1.);
+                (Effect::EXPLOSION, radius(part) * 1.35 * fill as f32)
+            }
+            Cue::Fire { part } => (Effect::FIRE, radius(part)),
+            Cue::Leak {
+                part,
+                direction,
+                rate,
+            } => {
+                n = local(direction);
+                (Effect::LEAK, radius(part) * level(rate, 1.) as f32)
+            }
+        };
+        // Preserve sub-metre detail in orbit. Use a short ballistic arc for
+        // the fragments. Sparks start on the surface and fall in the shader.
+        let mut center = local((e.pos - f.pos) + e.vel * elapsed) - cam.eye;
+        if kind != Effect::SPARKS {
+            let gravity = match f.body {
+                Body::Vale => flight::VALE_G,
+                Body::Lune => flight::LUNE_G,
+            } / (1. + f.center_altitude() / f.body.radius()).powi(2);
+            center.y -= 0.5 * gravity * age * age;
+        }
+        let bound = if kind == Effect::SPARKS {
+            8.
+        } else {
+            16. * f64::from(scale)
+        };
+        cam.visible(center, bound, w, h).then(|| Effect {
+            center: floats(center),
+            age: age as f32,
+            normal: floats(n),
+            scale,
+            direction: floats(travel),
+            air: relative_density(e.pos) as f32,
+            kind,
+            seed: (e.id as u32).wrapping_mul(0x85eb_ca6b),
+        })
+    }
 }
 
 #[cfg(test)]
@@ -218,6 +321,71 @@ mod tests {
             center: (720., 450.),
             focal: 860.,
         }
+    }
+
+    #[test]
+    fn skid_crosses_from_concrete_onto_grass_then_ruptures_gradually() {
+        let mut f = Flight::try_new(&Craft::decode("KSP6 0 AaBa").unwrap()).unwrap();
+        f.launch();
+        f.set_autopilot(false);
+        f.set_throttle(0.);
+        f.pos = f.pos + Vec3::Y * 0.07;
+        f.vel = f.body.surface_velocity(f.pos) + Vec3::new(25., -1.2, 0.);
+        let effects = Effects::default();
+        let cam = camera(25.);
+        let visible = |f: &Flight| {
+            f.events()
+                .iter()
+                .filter_map(|e| effects.burst(&cam, f, e, 1440., 900.))
+                .collect::<Vec<_>>()
+        };
+        for _ in 0..12 {
+            f.step(1. / 60.);
+        }
+        let early = visible(&f);
+        assert!(early.iter().any(|v| v.kind == Effect::LEAK));
+        assert!(
+            early
+                .iter()
+                .any(|v| v.kind == Effect::SPARKS && v.normal[1] > 0.99 && v.direction[0] < -0.9)
+        );
+        for _ in 0..62 {
+            f.step(1. / 60.);
+        }
+        let late = visible(&f);
+        assert!(late.iter().any(|v| v.kind == Effect::FIRE));
+        assert!(late.iter().any(|v| v.kind == Effect::FRAGMENTS));
+        assert!(
+            late.iter()
+                .all(|v| v.kind != Effect::EXPLOSION && v.kind != Effect::SPARKS)
+        );
+    }
+
+    #[test]
+    fn vacuum_flashes_move_with_the_ship_and_expire_after_the_wreck_stops() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.orbit_test();
+        let cam = camera(25.);
+        let mut fx = Effects::default();
+        let e = Event {
+            id: 12,
+            time: f.time - 0.1,
+            pos: f.pos - f.vel * 0.1 + f.east() * 0.25,
+            vel: f.vel,
+            cockpit: true,
+            cue: Cue::Explosion {
+                part: Part::Tank,
+                kg: 500.,
+            },
+        };
+        let flash = fx.burst(&cam, &f, &e, 1440., 900.).unwrap();
+        assert_eq!(flash.air, 0.);
+        assert_eq!(flash.kind, Effect::EXPLOSION);
+        assert!((flash.center[0] - 0.25).abs() < 1e-5);
+        assert_eq!(flash.center[2], -25.);
+        assert_eq!(Some(flash), fx.burst(&cam, &f, &e, 1440., 900.));
+        fx.tail = 1.6;
+        assert!(fx.burst(&cam, &f, &e, 1440., 900.).is_none());
     }
 
     #[test]

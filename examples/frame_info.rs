@@ -17,7 +17,7 @@ fn main() -> io::Result<()> {
     let encoded = start.elapsed();
     let h = &f.header;
     println!(
-        "KFR1 pixels={}x{} viewport={}x{} mode={} shader_time={} revision={}",
+        "KFR2 pixels={}x{} viewport={}x{} mode={} shader_time={} revision={}",
         h.pixels[0], h.pixels[1], h.viewport[0], h.viewport[1], h.scene[2], h.scene[7], h.revision
     );
     println!(
@@ -31,10 +31,11 @@ fn main() -> io::Result<()> {
         f.poses.len()
     );
     println!(
-        "patches={} trees={} sprites={} bytes={} load_us={} encode_us={}",
+        "patches={} trees={} sprites={} effects={} bytes={} load_us={} encode_us={}",
         f.terrain.len() / PATCH_VERTICES,
         f.trees.len(),
         f.sprites.len(),
+        f.effects.len(),
         bytes.len(),
         loaded.as_micros(),
         encoded.as_micros()

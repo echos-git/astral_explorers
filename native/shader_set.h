@@ -7,7 +7,7 @@
 // independent lifetimes and stay with the renderer.
 @interface ShaderSet : NSObject {
 @public
-    id<MTLRenderPipelineState> _pipelines[9];
+    id<MTLRenderPipelineState> _pipelines[10];
     id<MTLComputePipelineState> _sky;
 #ifdef ASTRAL_EXPLORERS_DEV_SHADERS
     NSMutableDictionary *_layout;
@@ -120,7 +120,7 @@
     [mips generateMipmapsForTexture:_weather];
     [mips endEncoding];
     [init commit];
-    NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav",@"terrain",@"tree",@"billboard",@"course"];
+    NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav",@"terrain",@"tree",@"billboard",@"course",@"effect"];
     for(NSUInteger j=0;j<prefix.count;j++){
         MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
         NSString *vertex=j==8?@"vehicle":prefix[j];
@@ -135,12 +135,13 @@
         pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
         MTLRenderPipelineColorAttachmentDescriptor *color=pd.colorAttachments[0];
         color.pixelFormat=MTLPixelFormatBGRA8Unorm;
-        color.blendingEnabled=(j>0 && j<5) || (j==7 && samples==1);
+        color.blendingEnabled=(j>0 && j<5) || (j==7 && samples==1) || j==9;
         // Tree opacity controls sample coverage. Covered samples belong
         // to the opaque scene, including when resolving to a PNG.
         pd.alphaToCoverageEnabled=j==7 && samples>1;
         pd.alphaToOneEnabled=pd.alphaToCoverageEnabled;
-        color.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;
+        // Premultiplied smoke and metal can share a draw with additive light.
+        color.sourceRGBBlendFactor=j==9?MTLBlendFactorOne:MTLBlendFactorSourceAlpha;
         color.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
         color.sourceAlphaBlendFactor=MTLBlendFactorOne;
         color.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;

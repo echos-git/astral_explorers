@@ -190,6 +190,10 @@ While both submissions are outstanding, a test allocator fails the
 vertex, index, upload and three sky texture allocations one at a time.
 The old resources must stay valid. The test then retries at 224 pixels
 and alternates one and five patches over two more turns of the ring.
+It also draws a fireball behind a terrain tile, checks occlusion and
+unchanged scene depth, compares fragments, scrape sparks, tank fire and
+leaking propellant in vacuum, and verifies that smoke lingers only in air.
+Expired sparks, mist and smoke must leave the original pixels intact.
 Run at one sample and, when available, 4× MSAA. All attachments in this
 check are offscreen.
 
@@ -530,7 +534,7 @@ under the [adoption rule](../../design/validation.md#when-to-adopt-a-faster-path
 ## Live shader replacement
 
 The [development menu](../../README.md#edit-metal-shaders-during-play)
-builds a new Metal library, nine draw pipelines, the sky compute pipeline
+builds a new Metal library, ten draw pipelines, the sky compute pipeline
 and five procedural textures. The new textures contain optical depth,
 cloud noise, ground noise, weather and tree silhouettes. The compiler
 uses a private command queue. It waits for the bake, checks an actual HUD

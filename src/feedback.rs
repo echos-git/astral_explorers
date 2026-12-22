@@ -41,6 +41,19 @@ pub enum Cue {
     },
 }
 
+impl Cue {
+    pub fn lifetime(self) -> f64 {
+        match self {
+            Self::Failure { .. } | Self::Fracture => 1.2,
+            Self::Explosion { .. } => 1.6,
+            Self::Fire { .. } => 0.6,
+            Self::Leak { .. } => 0.45,
+            Self::Slide { .. } => 0.32,
+            Self::Impact { .. } => 0.25,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Event {
     pub id: u64,
@@ -176,18 +189,7 @@ impl History {
     }
 
     fn expire(&mut self, now: f64) {
-        self.events.retain(|v| {
-            now - v.time
-                <= match v.cue {
-                    Cue::Failure { .. } => 1.2,
-                    Cue::Explosion { .. } => 1.6,
-                    Cue::Fire { .. } => 0.6,
-                    Cue::Leak { .. } => 0.45,
-                    Cue::Fracture => 1.2,
-                    Cue::Slide { .. } => 0.32,
-                    Cue::Impact { .. } => 0.25,
-                }
-        });
+        self.events.retain(|v| now - v.time <= v.cue.lifetime());
     }
 }
 

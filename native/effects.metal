@@ -1,0 +1,190 @@
+// A frame contains compact, already advected bursts. Generate their particles
+// analytically from simulation age, so pausing, skipping frames and replaying
+// a draw never require a particle buffer or a second clock.
+struct Effect {
+    packed_float3 center; float age;
+    packed_float3 normal; float scale;
+    packed_float3 direction; float air;
+    uint kind, seed;
+};
+enum Burst { Explosion, Fragments, Sparks, Fire, Leak };
+enum Particle { Puff, Flash, Shard, Streak, Mist, Spray };
+constant float2 burstCorners[6]={float2(-1,-1),float2(1,-1),float2(1,1),
+                                 float2(-1,-1),float2(1,1),float2(-1,1)};
+struct EffectRaster {
+    float4 clip [[position]];
+    float2 uv;
+    float4 tint [[flat]];
+    float2 variation [[flat]];
+    uint shape [[flat]];
+};
+
+// Three stable variates per quad, independent of the order of the bursts.
+inline float3 particleRandom(uint seed,uint quad){
+    uint h=seed+0x9e3779b9u*(quad+1u);
+    h=(h^(h>>16))*2246822519u;
+    h=(h^(h>>13))*3266489917u;
+    h^=h>>16;
+    return (float3(uint3(h,h>>10,h>>20)&1023u)+.5f)/1024.f;
+}
+
+// Perspective derivative in the same camera axes as the vehicle.
+inline float2 effectMotion(float3 v,float3 center,float depth,float3 right,float3 up,float3 forward){
+    float3 projected=v-center*(dot(v,forward)/depth);
+    return float2(dot(right,projected),dot(up,projected));
+}
+
+vertex EffectRaster effectVertex(uint vid [[vertex_id]],uint id [[instance_id]],
+                                  constant Effect *bursts [[buffer(0)]],
+                                  constant float *s [[buffer(2)]]){
+    Effect e=bursts[id];
+    uint i=vid/6;
+    // Several consecutive packets form a continuous leak or flame. Cull
+    // the unused quads before doing any particle or projection math.
+    if((e.kind==Fire && i>=5) || (e.kind==Leak && i>=8))
+        return {float4(0,0,-1,1),float2(0),float4(0),float2(0),Puff};
+    bool scrape=e.kind==Sparks, fire=e.kind==Explosion;
+    uint shape=scrape?Streak:(i<8?Puff:(i==8?Flash:(i<19?Shard:Streak)));
+    float t=e.age, r=clamp(e.scale,.18f,4.f);
+    float3 center=e.center, n=e.normal;
+    float3 a=particleRandom(e.seed,i), b=particleRandom(e.seed,i+32);
+    float3 ray=normalize(2.f*a-1.f);
+    float gravity=s[10]>.5f?1.63f:9.81f;
+    float3 right=readAxis(s,26), up=readAxis(s,29), forward=readAxis(s,23);
+    float2 axis=float2(1,0);
+    float width, radius;
+    float4 tint;
+    float2 variation=b.xy;
+    if(e.kind==Fire){
+        // A few tongues climb around the tank skin. Burning propellant
+        // carries its oxidizer. Only air supports a rising column of soot.
+        float3 side=ray-n*dot(ray,n);
+        side*=rsqrt(max(.0001f,dot(side,side)));
+        center+=r*(side*(.9f+.4f*t)+n*t*(2.6f+2.f*a.y));
+        center.y+=.5f*gravity*t*t*e.air;
+        radius=width=r*(.35f+.17f*b.x+.44f*t);
+        center-=forward*radius*.32f;
+        float heat=(.76f+.24f*a.x)*(1.f-smoothstep(.055f,.32f+.11f*b.y,t));
+        float smoke=.32f*sqrt(e.air)*(1.f-smoothstep(.23f,.6f,t));
+        tint=float4(heat,smoke,b.z,t);
+    }else if(e.kind==Leak && i==0){
+        // Overlap the next pulse to keep the jet joined to the puncture.
+        shape=Spray;
+        center+=n*r*.41f;
+        float depth=max(.1f,dot(center,forward));
+        float2 along=effectMotion(n,center,depth,right,up,forward);
+        float speed=length(along);
+        axis=speed>.001f?along/speed:axis;
+        width=.078f*r;
+        radius=.41f*r*speed+width*.2f;
+        tint=float4(.52f,.73f,.86f,.84f)*(1.f-smoothstep(.08f,.15f,t));
+    }else if(e.kind==Leak){
+        // A narrow stream broadens into a cone of droplets. The expelled
+        // material itself remains visible in vacuum and spreads faster.
+        shape=Mist;
+        float u=t/.45f;
+        float distance=(.04f+u*(1.6f+1.7f*a.x))*r;
+        float spread=distance*(.24f-.13f*e.air);
+        center+=n*distance+(ray-n*dot(ray,n))*spread;
+        radius=width=r*(.044f+.17f*u)+spread*(.28f+.43f*b.x);
+        tint=float4(.55f*(1.f-smoothstep(.06f,.45f,t)),0.f,b.z,t);
+    }else if(shape==Puff){
+        // Burn through the core quickly. Only a dense atmosphere leaves
+        // a buoyant trail after the luminous gas has expanded and cooled.
+        float heat=fire?1.f-smoothstep(.025f,.34f+.18f*b.y,t):0.f;
+        float smoke=sqrt(e.air)*(1.f-smoothstep(.23f,(fire?1.6f:1.2f)*(.7f+.3f*b.z),t));
+        float burst=1.f-exp2(-7.f*t);
+        radius=r*(fire?1.f:.67f)*(.45f+.53f*b.x+.54f*burst);
+        width=radius;
+        center+=ray*r*(.48f+burst*(fire?1.86f:1.2f));
+        center.y+=e.air*t*(1.9f+.5f*gravity*t);
+        center-=forward*radius*.4f;
+        tint=float4(heat,smoke*(fire?.71f:.36f),b.z,t);
+    }else if(shape==Flash){
+        float flash=1.f-smoothstep(.0f,fire?.24f:.095f,t);
+        radius=width=r*(fire?5.6f:2.35f)*(1.f+2.f*t);
+        center-=forward*r*.72f;
+        tint=float4(float3(1.f,.54f,.14f)*flash*(fire?1.f:.48f),0.f);
+    }else if(shape==Shard){
+        // Torn, tumbling slivers of skin catch the light as they turn.
+        float travel=t/(1.f+t*e.air*.52f);
+        center+=ray*r*(.65f+(3.f+6.f*b.x)*travel);
+        float spin=b.y*6.28f+t*(7.f+14.f*a.z);
+        axis=float2(cos(spin),sin(spin));
+        radius=r*(.071f+.131f*b.y);
+        width=radius*(.13f+.38f*abs(cos(spin*1.7f)));
+        float3 color=mix(float3(.09f,.11f,.14f),float3(.74f,.79f,.86f),smoothstep(.1f,1.f,sin(spin*1.7f)));
+        color+=float3(.9f,.23f,.02f)*(1.f-smoothstep(.0f,.26f,t));
+        tint=float4(color,1.f)*(1.f-smoothstep(.6f,1.2f,t));
+    }else{
+        float3 v;
+        float life;
+        if(scrape){
+            // Bias the shower against the slip and above the contact plane.
+            float3 tangent=ray-n*dot(ray,n);
+            v=(float3(e.direction)*(4.f+8.f*b.x)+tangent*5.f+n*(.9f+3.9f*b.z))*sqrt(r);
+            center+=v*t+n*.018f;
+            center.y-=.5f*gravity*t*t;
+            v.y-=gravity*t;
+            life=.32f;
+        }else{
+            v=ray*r*(7.f+13.f*b.x);
+            center+=v*(t/(1.f+e.air*t));
+            life=fire?.77f:.5f;
+        }
+        // Project the velocity into the image plane. Keep the hot core
+        // legible when its physical width drops below one screen sample.
+        float depth=max(.1f,dot(center,forward));
+        float2 along=effectMotion(v,center,depth,right,up,forward);
+        float speed=length(along);
+        axis=speed>.001f?along/speed:axis;
+        float pixel=depth/max(1.f,s[34]);
+        width=max(.033f*r,pixel*1.45f);
+        radius=width+speed*(.005f+.014f*b.z);
+        float k=t/(life*(.45f+.55f*b.y));
+        float fade=(1.f-smoothstep(.36f,1.f,k))*saturate(.17f*r/pixel);
+        tint=float4(1.7f,1.05f-.83f*k,.43f-.42f*k,0.f)*fade;
+    }
+
+    // All six vertices of a billboard share depth. Clip spent or near-eye
+    // quads here, before smoke texture sampling and blending.
+    float depth=dot(center,forward);
+    float2 size=float2(s[0],s[1]);
+    float2 corner=burstCorners[vid%6];
+    float2 offset=axis*radius*corner.x+float2(-axis.y,axis.x)*width*corner.y;
+    float2 xy=float2(dot(center,right),dot(center,up))+offset;
+    float2 pivot=float2(s[32],s[33])/size*float2(2,-2)+float2(-1,1);
+    float4 clip=float4(pivot*depth+xy*(2.f*s[34])/size,.1f,depth);
+    if(depth<.1f || !any(tint.xy>0.f))clip=float4(0,0,-1,1);
+    return {clip,corner,tint,variation,shape};
+}
+
+fragment float4 effectFragment(EffectRaster in [[stage_in]],texture3d<float> noise [[texture(2)]]){
+    float2 p=in.uv;
+    float d=dot(p,p);
+    if(in.shape==Puff || in.shape==Mist){
+        // Reuse the cloud volume for rolling, scalloped edges. One filtered
+        // read per covered fragment, no ray march or full-screen filter.
+        float3 uv=float3(.29f*p+in.variation,in.tint.z+in.tint.w*.42f);
+        float2 field=noise.sample(cloudSampler,uv).rg;
+        float billow=.76f*(field.x-.5f)+1.32f*(field.y-.5f);
+        float body=saturate(.91f-d+billow)*(1.f-smoothstep(.76f,1.f,d));
+        if(in.shape==Mist)
+            return float4(.76f,.91f,1.f,1.f)*(body*in.tint.x);
+        float heat=in.tint.x;
+        float light=saturate(heat*(.62f+.8f*body));
+        float3 flame=mix(float3(1.f,.16f,.015f),float3(1.f,.84f,.29f),light*light);
+        float3 ash=float3(.30f,.29f,.30f)+.13f*p.y+.27f*billow;
+        float alpha=body*max(in.tint.y,.76f*heat);
+        return float4(ash*alpha*(1.f-heat)+flame*body*heat,alpha);
+    }
+    if(in.shape==Flash)
+        return in.tint*max(0.f,1.f-d)/(1.f+22.f*d);
+    if(in.shape==Spray)
+        return in.tint*saturate(1.f-abs(p.y)/(.6f+.4f*p.x))*(1.f-smoothstep(-.92f,1.f,p.x));
+    if(in.shape==Shard)
+        return in.tint*(1.f-smoothstep(.74f,1.f,abs(p.x+.31f*p.y)+.57f*abs(p.y)));
+    float head=.5f+.5f*p.x;
+    float core=saturate(1.f-abs(p.y)*(2.1f-head));
+    return in.tint*(core+.2f*(1.f-p.y*p.y))*head*(1.f-smoothstep(.75f,1.f,p.x));
+}

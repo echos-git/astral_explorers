@@ -3,7 +3,7 @@
 // thread. The current set remains usable throughout a failed edit.
 static NSString *readShaders(NSString *directory){
     NSMutableArray *sources=[NSMutableArray array];
-    for(NSString *file in @[@"atmosphere",@"clouds",@"sky",@"scenery",@"navball",@"pipeline",@"terrain",@"trees"]){
+    for(NSString *file in @[@"atmosphere",@"clouds",@"sky",@"scenery",@"navball",@"pipeline",@"terrain",@"trees",@"effects"]){
         NSString *path=[directory stringByAppendingPathComponent:[file stringByAppendingPathExtension:@"metal"]];
         NSError *error=nil;
         NSString *part=[NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:&error];

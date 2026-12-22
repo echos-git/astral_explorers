@@ -1,4 +1,4 @@
-//! API-independent draw data and single-frame capture (KFR v1).
+//! API-independent draw data and single-frame capture (KFR v2).
 //! Coordinates and shader bindings are described in benchmarks/frame/FORMAT.md.
 //! No native handles, persistent buffer addresses, clocks or simulation state.
 use std::{
@@ -7,7 +7,7 @@ use std::{
     path::Path,
 };
 
-const TAG: &[u8; 4] = b"KFR\x01";
+const TAG: &[u8; 4] = b"KFR\x02";
 const LIMIT: usize = 128 << 20;
 pub const PATCH_VERTICES: usize = 81;
 pub type Scene = [f32; 92];
@@ -122,6 +122,26 @@ record!(Tree {
     height: f32,
     style: u32
 });
+// At most 3.5 KiB per frame. Each burst expands to a bounded set of
+// camera-facing quads on the GPU from its seed and simulation age.
+pub const MAX_EFFECTS: usize = 64;
+record!(Effect {
+    center: [f32; 3], // camera-relative metres, east/up/south
+    age: f32,         // seconds
+    normal: [f32; 3],
+    scale: f32,          // part radius or scrape intensity
+    direction: [f32; 3], // preferred spark travel
+    air: f32,            // local density relative to sea level
+    kind: u32,
+    seed: u32
+});
+impl Effect {
+    pub const EXPLOSION: u32 = 0;
+    pub const FRAGMENTS: u32 = 1;
+    pub const SPARKS: u32 = 2;
+    pub const FIRE: u32 = 3;
+    pub const LEAK: u32 = 4;
+}
 // A subrange of the shared mesh, its local origin and three axes, and
 // a subrange of the pose array. The two ranges can differ across draws.
 record!(Draw {
@@ -217,6 +237,7 @@ batches! {
     terrain: GroundVertex,
     trees: Tree,
     sprites: Tree,
+    effects: Effect,
 }
 
 impl RecordedFrame {
@@ -252,6 +273,13 @@ impl RecordedFrame {
             || self.draws.len() > 65_536
         {
             return Err(invalid("invalid frame geometry"));
+        }
+        if self.effects.len() > MAX_EFFECTS
+            || self.effects.iter().any(|e| {
+                e.kind > Effect::LEAK || e.age < 0. || e.scale <= 0. || !(0.0..=1.).contains(&e.air)
+            })
+        {
+            return Err(invalid("invalid effect batch"));
         }
         // Shared meshes may repeat a range. Bound expanded draw work
         // before visiting the indices so a tiny record cannot fan out

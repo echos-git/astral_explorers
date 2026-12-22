@@ -41,6 +41,11 @@ typedef struct {
 } HullVertex;
 _Static_assert(sizeof(HullVertex)==32 && offsetof(HullVertex,part)==28,"Hull layout mismatch");
 typedef struct {
+    float center[3],age,normal[3],scale,direction[3],air;
+    uint32_t kind,seed;
+} Effect;
+_Static_assert(sizeof(Effect)==56 && offsetof(Effect,kind)==48,"Effect layout mismatch");
+typedef struct {
     const void *shapes; size_t shapeCount;
     const void *letters; size_t letterCount;
     float scene[92];
@@ -54,8 +59,10 @@ typedef struct {
     const float (*flex)[8]; size_t flexCount;
     const void *trees, *sprites;
     size_t treeCount, spriteCount;
+    const Effect *effects;
+    size_t effectCount;
 } Packet;
-_Static_assert(sizeof(Input)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && sizeof(Packet)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Input)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && sizeof(Packet)==544 && offsetof(Packet,effects)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
 _Static_assert(offsetof(Packet,debris)==448 && sizeof(DebrisDraw)==64 && offsetof(DebrisDraw,pose)==8 && offsetof(DebrisDraw,flexStart)==56, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
@@ -307,7 +314,7 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     id<MTLCommandBuffer> _skyWriter;
     float _skyScene[92];
     BOOL _hasSky, _forceSky;
-    id<MTLDepthStencilState> _depth, _background, _overlay;
+    id<MTLDepthStencilState> _depth, _translucent, _background, _overlay;
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
     size_t _courseFirst, _courseEnd;
@@ -358,13 +365,14 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     depth.depthCompareFunction=MTLCompareFunctionGreater;
     depth.depthWriteEnabled=YES;
     _depth=[device newDepthStencilStateWithDescriptor:depth];
-    depth.depthCompareFunction=MTLCompareFunctionEqual;
     depth.depthWriteEnabled=NO;
+    _translucent=[device newDepthStencilStateWithDescriptor:depth];
+    depth.depthCompareFunction=MTLCompareFunctionEqual;
     _background=[device newDepthStencilStateWithDescriptor:depth];
     depth.depthCompareFunction=MTLCompareFunctionAlways;
     _overlay=[device newDepthStencilStateWithDescriptor:depth];
     _atlas=buildFont(device,_adv);
-    return _atlas && _queue && _depth && _background && _overlay;
+    return _atlas && _queue && _depth && _translucent && _background && _overlay;
 }
 // Only the smooth atmospheric field is filtered. Planet silhouettes, surface
 // detail, stars, the vehicle and the UI still use the full drawable.
@@ -603,6 +611,16 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
                                indexBuffer:_indices indexBufferOffset:sizeof(uint32_t)*d->first];
             }
         }
+    }
+    if(p.effectCount){
+        // One immediate copy (<=3584 bytes), independent of the mesh and
+        // sky caches. Expand each burst into 32 quads behind the HUD.
+        [enc setDepthStencilState:_translucent];
+        [enc setRenderPipelineState:_shaders->_pipelines[9]];
+        [enc setVertexBytes:p.effects length:p.effectCount*sizeof(Effect) atIndex:0];
+        [enc setVertexBytes:p.scene length:sizeof(p.scene) atIndex:2];
+        [enc setFragmentTexture:_shaders->_noise atIndex:2];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:32*6 instanceCount:p.effectCount];
     }
     // Draw the navball and HUD over the world without changing its depth.
     [enc setDepthStencilState:_overlay];

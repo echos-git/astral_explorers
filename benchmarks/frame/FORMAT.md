@@ -1,4 +1,4 @@
-# KFR v1
+# KFR v2
 
 A [recording](../../src/render.rs) describes one complete draw at the point
 where the client hands its geometry to the renderer. It has no pointers,
@@ -15,7 +15,7 @@ cargo run --frozen --release --no-default-features --example frame_info -- targe
 
 All scalars are little endian. Every floating-point value is IEEE binary32
 and must be finite. There is no padding. The first four bytes are ASCII
-`KFR` and a binary version byte (1). The last four bytes hold IEEE CRC-32
+`KFR` and a binary version byte (2). The last four bytes hold IEEE CRC-32
 of all preceding bytes. The fixed header begins at offset 4.
 
 | File offset | Field | Representation |
@@ -27,7 +27,7 @@ of all preceding bytes. The fixed header begins at offset 4.
 | 32 | Main pose block prefix | u32 record count |
 | 36 | Scene uniforms in [shader order](../../native/pipeline.metal) | 92 floats |
 
-Nine counted batches follow at offset 404. Each starts with its own u32
+Ten counted batches follow at offset 404. Each starts with its own u32
 element count, even when empty. Entries have the following field order.
 Colors are packed u32, red in bits 24–31 and alpha in bits 0–7.
 
@@ -42,6 +42,7 @@ Colors are packed u32, red in bits 24–31 and alpha in bits 0–7.
 | Terrain | 32 | view position (3), normal (3), material, signed i16 biome and u16 cover |
 | Trees | 32 | view position (3), up (3), height, u32 style |
 | Tree sprites | 32 | same layout as trees |
+| Effects | 56 | camera-relative center (3), age in seconds, normal (3), scale, direction (3), relative air density, u32 kind and seed |
 
 Positions are metres, except screen coordinates in points with top-left
 origin, +X right and +Y down. The scene's first two floats give its own
@@ -51,6 +52,16 @@ value of zero. Hull draws use indexed triangle lists. Each 9 × 9 terrain
 grid uses the same 384 indices. Shapes use triples and glyph quads use six
 vertices. The low seven integer bits of the first member tag count the
 members. Moving landing gear also needs the stroke record after them.
+
+Up to 64 [effects](../../native/effects.metal) use the hull's east, up and
+south axes. Explosions (kind 0) and fragment bursts (1) carry part radius
+in metres. Sparks (2) carry scrape intensity, a surface normal and the
+direction of travel. A sustained fire (3) emits five puffs around the
+tank center for up to 0.6 s. A leak (4) emits a jet and seven puffs
+along the puncture normal for up to 0.45 s. Both use tank radius in
+metres. Air density ranges from zero to one relative to sea level.
+Each seed and age reconstructs up to 32 quads in one instanced draw for
+the entire batch. They test against the scene depth and never write it.
 
 The reader limits files to 128 MiB and checks sizes before reserving each
 batch. It verifies indices, draw and pose spans, extra shader reads for fins
@@ -78,7 +89,7 @@ The host transfers ownership of its arrays after the GPU run and writes
 once. No recording or file checks run in the live draw loop. A KFR holds
 the scene's shader clock and draw inputs. It cannot resume simulation.
 
-All 22 original and replayed PNG pairs matched byte for byte on the M3 Max.
+All 22 original and replayed KFR v1 PNG pairs matched byte for byte on the M3 Max.
 We used both output sizes for `bay`, `flight 45`, `flight 117`, `map 540`,
 `track 8.6 pair` and `rendezvous 30`. Ten additional panel captures covered
 `bay --welds`, `bay --jets`, `bay --wind`, `entry 52`, `splash 12`, `jets 1`,
