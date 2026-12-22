@@ -8,8 +8,8 @@ use crate::{
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
 const MAX_THROW: f64 = PI / 12.;
-const FIN_RADIUS: f64 = 2.15;
-const FIN_AREA: f64 = 0.8;
+#[path = "strips.rs"]
+mod strips;
 
 #[derive(Debug)]
 pub(crate) struct Airframe {
@@ -39,6 +39,13 @@ impl Loads {
     }
 }
 
+pub struct Readings<'a> {
+    pub sites: &'a mut [Loads],
+    pub watts: &'a mut [f64],
+    pub stalled: &'a mut u8,
+}
+
+#[derive(Clone, Copy)]
 pub struct Flow {
     pub density: f64,
     pub inverse_sound: f64,
@@ -89,7 +96,7 @@ struct Fins {
 impl Fins {
     // Positive hinge rotation about R sends the leading edge toward R × Y.
     // The resulting normal force in forward flight gives a moment along
-    // arm.y * R - FIN_RADIUS * Y. The tail's arm.y is negative.
+    // arm.y * R - radius * Y. The tail's arm.y is negative.
     fn angle(radial: Vec3, command: Vec3) -> f64 {
         -MAX_THROW * (radial.dot(command) + command.y).clamp(-1., 1.)
     }
@@ -190,7 +197,7 @@ impl Airframe {
                         axis,
                         radial: std::array::from_fn(|j| {
                             let (x, z) = (FRAC_PI_4 + j as f64 * FRAC_PI_2).sin_cos();
-                            vector(pose.direction([x as f32, 0., z as f32]))
+                            vector(pose.direction([x as f32, 0., z as f32])).normalized()
                         }),
                     });
                 }
@@ -358,14 +365,14 @@ impl Airframe {
         props: Properties,
         gear: Gear,
         flow: Flow,
-        mut parts: Option<(&mut [Loads], &mut [f64])>,
+        mut parts: Option<Readings<'_>>,
     ) -> Loads {
         let Flow {
             density,
             inverse_sound,
             velocity,
             omega,
-            fins,
+            ..
         } = flow;
         let mut result = Loads::default();
         if density <= 0. {
@@ -392,33 +399,19 @@ impl Airframe {
             }
             let force = pressure * (-half_rho * wave);
             result.apply(arm, force);
-            if let Some((sites, watts)) = &mut parts {
-                sites[i].force = force;
-                watts[i] = -force.dot(v);
+            if let Some(out) = &mut parts {
+                out.sites[i].force = force;
+                out.watts[i] = -force.dot(v);
             }
         }
         if let Some(tail) = &stack.fins {
-            for r in tail.radial {
-                let arm = r * FIN_RADIUS + tail.center - props.center;
-                let v = velocity + omega.cross(arm);
-                let speed_sq = v.dot(v);
-                if speed_sq == 0. {
-                    continue;
-                }
-                let (s, c) = Fins::angle(r, fins).sin_cos();
-                let normal = r.cross(tail.axis) * c - tail.axis * s;
-                // A normal-pressure approximation provides lift and induced
-                // drag together. The slope softens toward broadside flow.
-                let incidence = v.dot(normal) / speed_sq.sqrt();
-                let cn = incidence * (2.3 - 1.15 * incidence * incidence);
-                let force = normal * (-half_rho * FIN_AREA * speed_sq * cn);
-                result.apply(arm, force);
-                if let Some((sites, watts)) = &mut parts {
-                    watts[tail.site] -= force.dot(v);
-                    sites[tail.site]
-                        .apply(arm - (stack.sites[tail.site].center - props.center), force);
-                }
-            }
+            tail.resolve(
+                flow,
+                props.center,
+                stack.sites[tail.site].center - props.center,
+                &mut result,
+                parts.as_mut(),
+            );
         }
         result
     }
@@ -642,7 +635,11 @@ mod tests {
                 props,
                 Gear::Stowed,
                 sample(Vec3::Y * speed, Vec3::ZERO),
-                Some((&mut sites, &mut watts)),
+                Some(Readings {
+                    sites: &mut sites,
+                    watts: &mut watts,
+                    stalled: &mut 0,
+                }),
             );
             let area = -2. * w.force.y / (speed * speed);
             if base == 0. {
@@ -661,7 +658,11 @@ mod tests {
             props,
             Gear::Stowed,
             sample(flow.velocity, flow.omega),
-            Some((&mut sites, &mut watts)),
+            Some(Readings {
+                sites: &mut sites,
+                watts: &mut watts,
+                stalled: &mut 0,
+            }),
         );
         let mut force = Vec3::ZERO;
         let mut torque = Vec3::ZERO;

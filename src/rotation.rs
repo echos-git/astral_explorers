@@ -2,7 +2,7 @@
 //! X points right, Y through the nose, Z out of the vehicle's front.
 //! Controller outputs are torques, never direct changes of attitude.
 use super::*;
-use crate::airframe::{Airframe, Flow, Loads, Properties};
+use crate::airframe::{Airframe, Flow, Loads, Properties, Readings};
 use crate::inertia::Inertia;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -59,6 +59,7 @@ pub(super) struct Attitude {
     pub axes: Vec3,
     pub sas: bool,
     pub fins: Vec3,
+    pub stalled: u8,
     pub drag: f64,
     pub aero_force: Vec3,
     // Live control tick only. Forecasts and intermediate RK stages cannot
@@ -74,6 +75,7 @@ reuse_clone!(Attitude {
     axes,
     sas,
     fins,
+    stalled,
     drag,
     aero_force,
     parts,
@@ -91,6 +93,7 @@ impl Attitude {
             axes: Vec3::ZERO,
             sas: false,
             fins: Vec3::ZERO,
+            stalled: 0,
             drag: 0.,
             aero_force: Vec3::ZERO,
             parts: vec![Loads::default(); count],
@@ -109,7 +112,7 @@ pub(super) struct Air<'a> {
     fins: Vec3,
 }
 impl Air<'_> {
-    fn loads(self, s: State, parts: Option<(&mut [Loads], &mut [f64])>) -> Loads {
+    fn loads(self, s: State, parts: Option<Readings<'_>>) -> Loads {
         let Some(layer) = atmosphere::Layer::at(s.r.len() - VALE_RADIUS) else {
             return Loads::default();
         };
@@ -212,9 +215,17 @@ impl Attitude {
         assisted: bool,
     ) -> Vec3 {
         self.parts.fill(Loads::default());
+        self.stalled = 0;
         let loads = if body == Body::Vale {
             self.drag_power.fill(0.);
-            air.loads(state, Some((&mut self.parts, &mut self.drag_power)))
+            air.loads(
+                state,
+                Some(Readings {
+                    sites: &mut self.parts,
+                    watts: &mut self.drag_power,
+                    stalled: &mut self.stalled,
+                }),
+            )
         } else {
             Loads::default()
         };

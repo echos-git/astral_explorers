@@ -1005,6 +1005,19 @@ impl Flight {
         self.airframe
             .fin_angles(self.airframe.properties(&self.stages), self.attitude.fins)
     }
+    /// One bit per fin in fin_angles order. At least one spanwise
+    /// station exceeded its pressure peak during the last active tick.
+    pub fn stalled_fins(&self) -> u8 {
+        if self.has_fins()
+            && !self.grounded()
+            && self.body == Body::Vale
+            && self.center_altitude() < ATMOSPHERE
+        {
+            self.attitude.stalled
+        } else {
+            0
+        }
+    }
     pub fn has_fins(&self) -> bool {
         self.airframe
             .has_fins(self.airframe.properties(&self.stages))
