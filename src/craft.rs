@@ -6,6 +6,7 @@ mod catalog;
 mod config;
 pub use config::{Config, EngineRole};
 mod floating;
+pub mod graph;
 pub(crate) mod routing;
 mod save;
 mod sequence;
