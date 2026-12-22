@@ -8,6 +8,9 @@ pub(super) const HORIZON: f64 = 64.;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EncounterStats {
     pub batches: usize,
+    /// Pairs that overlapped on the chosen sweep axis, before the
+    /// simultaneous displacement bounds and detailed search.
+    pub swept_pairs: usize,
     pub candidates: usize,
     pub curved_intervals: usize,
     pub cache_hits: usize,
@@ -100,7 +103,7 @@ impl Key {
         }
     }
 
-    fn accel(self) -> f64 {
+    fn accel(self, start: State, time: f64, dt: f64) -> f64 {
         // Includes centripetal acceleration of a moving primary.
         let primary = if self.body == Body::Lune {
             VALE_MU / LUNE_ORBIT.powi(2)
@@ -108,7 +111,18 @@ impl Key {
             0.
         };
         let local = match self.path {
-            Path::Conic(_) => self.body.mu() / self.body.radius().powi(2),
+            Path::Conic(_) => {
+                // Until the common patch horizon, gravity cannot exceed
+                // surface gravity. Bound inward travel using that coarse
+                // limit, then evaluate gravity at the lowest possible
+                // radius. Keep the moving primary's motion separate.
+                let s = start.relative_to(self.body.center(time));
+                let r = self.body.radius();
+                let mu = self.body.mu();
+                let reach = dt * (s.v.len() + 0.5 * dt * mu / (r * r));
+                let floor = r.max(s.r.len() - reach - 0.001);
+                mu / (floor * floor)
+            }
             Path::Surface(_) => {
                 self.body.angular_speed().powi(2)
                     * (self.body.radius() + crate::terrain::MAX_HEIGHT + 10_000.)
@@ -195,6 +209,49 @@ struct Extent {
     hi: f64,
     a: Vec3,
     b: Vec3,
+    inflate: f64,
+    accel: f64,
+}
+
+/// Pick an axis with a large spread of track centres relative to
+/// the average swept width. Selection only affects traversal cost.
+/// Skip the extra pass for the usual handful of released stages.
+pub(super) fn sweep_axis(tracks: impl ExactSizeIterator<Item = (Vec3, Vec3, f64)>) -> usize {
+    if tracks.len() < 8 {
+        return 0;
+    }
+    let mut low = [f64::INFINITY; 3];
+    let mut high = [f64::NEG_INFINITY; 3];
+    let mut width = [0.; 3];
+    for (a, b, r) in tracks {
+        let p = [a.x, a.y, a.z];
+        let q = [b.x, b.y, b.z];
+        for i in 0..3 {
+            let center = p[i] + q[i];
+            low[i] = low[i].min(center);
+            high[i] = high[i].max(center);
+            width[i] += (p[i] - q[i]).abs() + 2. * r;
+        }
+    }
+    let mut best = 0;
+    for i in 1..3 {
+        if (high[i] - low[i]) * width[best] > (high[best] - low[best]) * width[i] {
+            best = i;
+        }
+    }
+    best
+}
+
+pub(super) fn coordinate(v: Vec3, axis: usize) -> f64 {
+    [v.x, v.y, v.z][axis]
+}
+
+/// Relative displacement along the simultaneous straight chords is
+/// linear. If it stays outside the expanded interval on any one axis,
+/// neither acceleration nor a turn of either hull can close this gap.
+fn separated(p: Vec3, q: Vec3, r: f64) -> bool {
+    let clear = |a: f64, b: f64| (a > r && b > r) || (a < -r && b < -r);
+    clear(p.x, q.x) || clear(p.y, q.y) || clear(p.z, q.z)
 }
 
 #[derive(Default)]
@@ -260,16 +317,26 @@ impl Index {
             let Some(b) = key.at(end) else {
                 return Screen::Local;
             };
-            let inflate = key.radius + key.accel() * dt * dt * 0.125 + 1e-5;
+            let accel = key.accel(State { r: a, v: v.vel }, start, dt);
+            let inflate = key.radius + accel * dt * dt * 0.125 + 1e-5;
             self.extents.push(Extent {
                 id,
-                lo: a.x.min(b.x) - inflate,
-                hi: a.x.max(b.x) + inflate,
+                lo: 0.,
+                hi: 0.,
                 a,
                 b,
+                inflate,
+                accel,
             });
         }
         stats.batches += 1;
+        let axis = sweep_axis(self.extents.iter().map(|e| (e.a, e.b, e.inflate)));
+        for track in &mut self.extents {
+            let a = coordinate(track.a, axis);
+            let b = coordinate(track.b, axis);
+            track.lo = a.min(b) - track.inflate;
+            track.hi = a.max(b) + track.inflate;
+        }
         self.extents
             .sort_unstable_by(|a, b| a.lo.total_cmp(&b.lo).then(a.id.cmp(&b.id)));
         let mut frontier = end;
@@ -278,6 +345,12 @@ impl Index {
             for y in &self.extents[i + 1..] {
                 if y.lo > x.hi {
                     break;
+                }
+                stats.swept_pairs += 1;
+                let p = y.a - x.a;
+                let q = y.b - x.b;
+                if separated(p, q, x.inflate + y.inflate) {
+                    continue;
                 }
                 let b = self.keys[y.id];
                 if a.body == b.body
@@ -290,13 +363,13 @@ impl Index {
                 let result = first(
                     End {
                         time: start,
-                        delta: y.a - x.a,
+                        delta: p,
                     },
                     End {
                         time: end,
-                        delta: y.b - x.b,
+                        delta: q,
                     },
-                    a.accel() + b.accel(),
+                    x.accel + y.accel,
                     a.radius + b.radius + 1e-5,
                     &|t| Some(b.at(t)? - a.at(t)?),
                     budget,
@@ -377,3 +450,7 @@ mod tests {
         assert!(matches!(pass(0.,false,6),Span::Exhausted(t) if t>0. && t<29.933741));
     }
 }
+
+#[cfg(test)]
+#[path = "warp_fixture.rs"]
+mod fixture;

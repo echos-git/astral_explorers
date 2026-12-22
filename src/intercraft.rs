@@ -1073,6 +1073,19 @@ impl Workspace {
             self.tracks
                 .push(Track::new(id, &world.collider(id), world.time, dt));
         }
+        let axis = intercept::sweep_axis(
+            self.tracks
+                .iter()
+                .map(|t| (t.pos, t.pos + t.vel * dt, t.radius)),
+        );
+        if axis != 0 {
+            for t in &mut self.tracks {
+                let start = intercept::coordinate(t.pos, axis);
+                let end = start + intercept::coordinate(t.vel, axis) * dt;
+                t.left = start.min(end) - t.radius;
+                t.right = start.max(end) + t.radius;
+            }
+        }
         self.tracks
             .sort_unstable_by(|a, b| a.left.total_cmp(&b.left).then(a.id.cmp(&b.id)));
         for (i, a) in self.tracks.iter().enumerate() {
@@ -1080,6 +1093,7 @@ impl Workspace {
                 if b.left > a.right {
                     break;
                 }
+                self.stats.swept_pairs += 1;
                 if a.fixed.is_some() && a.fixed == b.fixed {
                     continue;
                 }
