@@ -571,7 +571,7 @@ pub enum Sweep {
     Unresolved(f64),
 }
 
-const TOL: f64 = 5e-8;
+pub(crate) const TOL: f64 = 5e-8;
 const GRAZE_GAP: f64 = 1e-6;
 
 #[derive(Clone, Copy, Debug, Default)]

@@ -993,6 +993,8 @@ fn center_wedges(pair: &mut [Constraint]) {
 
 struct Proxy {
     path: Path,
+    bend: Vec3,
+    sag: f64,
     feature: u32,
     swinging: bool,
     slot: usize,
@@ -1002,6 +1004,45 @@ struct Proxy {
     rotation_speed: f64,
 }
 impl Proxy {
+    fn curved(
+        &self,
+        other: &Self,
+        dt: f64,
+        prior: impl FnOnce() -> Option<Vec3>,
+        initial: impl FnOnce(Touch) -> Vec3,
+    ) -> bool {
+        if self.swinging || other.swinging {
+            return true;
+        }
+        let error = self.sag + other.sag;
+        if error <= encounter::TOL {
+            return false;
+        }
+        if error > 0.5 * SLOP {
+            return true;
+        }
+        // Within half the admitted support slop keep a loaded pair in
+        // the ordinary manifold. Two adjoining surfaces must not start
+        // alternating new impacts as they carry the same sliding load.
+        if prior().is_some() {
+            return false;
+        }
+        let (a, b) = (self.path, other.path);
+        let Some((h, gap)) = encounter::support(a, b, encounter::SUPPORT_BAND) else {
+            return true;
+        };
+        if gap <= 0. {
+            return false;
+        }
+        // Never drop a new strike on the evidence of the initial gap
+        // alone. Only a slow approach that actually reaches the final
+        // contact patch can use the endpoint support path.
+        // Bulk spin can be high even when this pair of surfaces
+        // touch near the rotation axis. Use the witness velocity.
+        initial(h).dot(h.normal) < -CLOSING
+            || !matches!(encounter::sweep(a.at(dt), b.at(dt), 0.), Cast::Hit(last) if h.normal.dot(last.normal)>0.995)
+    }
+
     // Bound translation and rotation independently along each axis.
     // Preserve the full neighbour band for resting constraints.
     #[inline]
@@ -1275,6 +1316,8 @@ impl Workspace {
             };
             ((new.pos - center + shift) * inv_dt, spin, inv_dt)
         };
+        let bend = old.spin - spin;
+        let deviation = bend.len();
         let index = self.solids.len();
         let stroke = if dt > 0. && old.gear.requested() {
             old.gear.through(new.gear, dt)
@@ -1331,15 +1374,25 @@ impl Workspace {
             let speed =
                 path.spin.cross(offset).len() + if swinging { gear::LINK_SPEED } else { 0. };
             let radius = radius + speed * dt + 1e-7;
+            // The endpoint chord of the rotation vector can miss the
+            // interior by at most |bend| * dt / 4. Skip the curved
+            // path when all points stay within the numerical skin.
+            let distance = offset.len();
+            let arm = distance + radius;
+            let rate = deviation * arm;
+            let sag = rate * dt * 0.25;
+            let radius = radius + deviation * distance * dt * 0.25;
             self.solids.push(Proxy {
                 path,
+                bend,
+                sag,
                 swinging,
                 feature: (index as u32) << 8 | u32::from(old.hull.damage[s.slot]),
                 slot: s.slot,
                 center: offset,
                 radius,
                 half: piece.half_extents(),
-                rotation_speed: speed + radius * path.spin.len(),
+                rotation_speed: speed + radius * path.spin.len() + rate * 0.25,
             });
         }
         self.ranges[id] = index..self.solids.len();
@@ -1435,8 +1488,8 @@ impl Workspace {
                         let p = &self.loaded[i];
                         (p.features == [x.feature, y.feature]).then_some(p.normal)
                     };
-                    let links = (x.swinging || y.swinging)
-                        .then(|| swing::Pair::new([x, y], [&av, &bv], end, ids, dt));
+                    let curved = x.curved(y, dt, prior, initial);
+                    let links = curved.then(|| swing::Pair::new([x, y], [&av, &bv], end, ids, dt));
                     let candidate = if let Some(moving) = &links {
                         moving.first([dt, earliest], prior, initial, finish)
                     } else {

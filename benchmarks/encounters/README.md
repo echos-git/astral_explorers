@@ -151,3 +151,15 @@ At first touch the shoe matches an opening hull or brakes against an incoming on
 Before this limit, the first 1.042 ms gave the two vehicles 70.7 kJ of relative kinetic energy. The drive could have supplied at most 0.75 kJ even at peak free speed for the whole interval. With torque limited, that energy was 0.56 J and the 200 ms radial speeds were 2.536 and 2.534 m/s. Continuous actuator load caused no impact notifications. Opposing drives matched their extension to within a millionth of the stroke before reversal.
 
 The two tests exercise free vehicles. The ground solve still handles the normal advance of a planted foot. A simultaneous encounter includes the ground in the impulse solve but the two solvers do not share a continuous motor state within each substep. In the 168 fixed-leg staging and crash replays all event and maximum trial counts matched. Per-thread CPU times reached 2.58 ms for the highest p95 and 11.11 ms for the worst single tick.
+
+## A turn that reverses within one tick
+
+Run `cargo test --locked --lib t02_reversing_spin` and `cargo test --locked --lib t02_moving_sole`.
+
+Two parallel T-22 tanks coast at 100 km. The pilot starts with the angular impulse of 35 kN·m applied for 1/120 s and holds the opposite torque for 1/60 s. The start and end axes coincide. For angular acceleration magnitude *a* and duration *D* the intervening angle is *a t (D − t) / 2*. The advancing rim adds *h sin θ + r (cos θ − 1)* to its reach, with half height *h* and radius *r*. The peak is 0.554924 mm. Both endpoint poses miss the target by 0.454924 mm.
+
+At `bcb1a6d` the 60 Hz step rejected this pair before a detailed cast. The [curved sweep](../../src/swing.rs) found it at 4.795572 ms. Separation speed was 0.01836119 m/s at 60 Hz and 0.01836120 m/s at 1,920 Hz. A tangent and a 0.1 mm miss gave less than 1 µm/s relative speed. Two opposed shoes swinging through their widest point had 0.017 µs and 0.135 µs timing errors at 0.1 and 0.01 mm overlap.
+
+The cast uses a quadratic in the rotation vector through the starting rate and accepted endpoint. This is exact for the fixed-axis, constant-torque example. It approximates changes of axis during a step. A sustained contact can use the ordinary support solver within half the 50 µm position allowance. A new approach through an open gap still needs an intersection.
+
+The 144 release-time and 24 scale cases above consumed 26.87 s of thread CPU on M3 Max, up from 25.02 s at `bcb1a6d`. The highest scenario p95 and p99 rose from 2.54 / 5.34 ms to 3.02 / 6.12 ms. The worst tick rose from 10.64 ms to 16.78 ms. Peak trial count fell from 132 to 105. These are single-machine stress replays with different post-impact states. They do not measure display deadlines.

@@ -1,12 +1,13 @@
-//! Continuous contact of a moving foot or strut with another hull.
-//! Carry the linkage in its fitting's frame and rotate the whole
-//! assembly. A chord across the endpoints misses the widest reach.
+//! Continuous contact of accelerating rotations and moving linkages.
+//! Carry each hinge in its fitting's frame and rotate the whole
+//! assembly. An endpoint-only turn can miss an interior reversal.
 use super::*;
 
 struct Shape<'a> {
     proxy: &'a Proxy,
     view: &'a View<'a>,
     gear: Gear,
+    inv_dt: f64,
 }
 
 impl<'a> Shape<'a> {
@@ -16,7 +17,12 @@ impl<'a> Shape<'a> {
         } else {
             Gear::Missing
         };
-        Self { proxy, view, gear }
+        Self {
+            proxy,
+            view,
+            gear,
+            inv_dt: if dt > 0. { dt.recip() } else { 0. },
+        }
     }
 
     fn at(&self, t: f64) -> Path {
@@ -31,6 +37,12 @@ impl<'a> Shape<'a> {
                 v.basis,
             );
         }
+        // The angular displacement is the log of the endpoint turn
+        // plus the unique quadratic matching the starting spin. This
+        // remains nonzero inside a turn that finishes where it began.
+        if self.proxy.bend != Vec3::ZERO {
+            path.spin = path.spin + self.proxy.bend * (1. - t * self.inv_dt);
+        }
         path.at(t)
     }
 
@@ -43,8 +55,15 @@ impl<'a> Shape<'a> {
             (0., 0.)
         };
         let r = p.center.len() + p.path.piece.bounds().1 + v * dt;
-        // Twice the cross term between rotation and the moving link.
-        (spin * r + v, spin * (spin * r + 2. * v) + a)
+        // For a rotation exp(R(t)), differentiating its exponential
+        // bounds the speed by |R'| * r and the acceleration by
+        // (|R'|² + |R''|) * r. Add the two mixed terms of a moving link.
+        let bend = p.bend.len();
+        let speed = spin + bend;
+        (
+            speed * r + v,
+            (speed * speed + 2. * bend * self.inv_dt) * r + 2. * speed * v + a,
+        )
     }
 }
 
@@ -104,7 +123,22 @@ impl<'a> Pair<'a> {
                 return false;
             }
             if let Some(step) = encounter::chord_span(start, last, accel, until - t) {
-                t += step;
+                // A distant endpoint can make the curvature allowance
+                // dwarf a nanometre gap. Try a shorter certified chord
+                // while crossing the neighbourhood of a turning point.
+                let mut advance = step;
+                if step < (until - t) * 0.125 && accel > 0. {
+                    let span = (4. * start / accel).sqrt().min((until - t) * 0.25);
+                    if span > step * 2. {
+                        let probe = gap(t + span);
+                        if probe <= 0. {
+                            return false;
+                        }
+                        advance = advance
+                            .max(encounter::chord_span(start, probe, accel, span).unwrap_or(span));
+                    }
+                }
+                t += advance;
             } else if until >= end {
                 return true;
             } else {
@@ -132,11 +166,13 @@ impl<'a> Pair<'a> {
         // A motor held back at last contact tries to regain its free
         // rate at the end of this step. Flex can open a small gap in
         // the meantime. Recheck both witnesses before renewing load.
-        if let Some((first, _)) =
-            encounter::support(a.proxy.path, b.proxy.path, encounter::SUPPORT_BAND)
-            && ((a.proxy.swinging && a.view.gear.under_load())
-                || (b.proxy.swinging && b.view.gear.under_load())
-                || prior().is_some_and(|n| n.dot(first.normal) > 0.995))
+        let under_load = (a.proxy.swinging && a.view.gear.under_load())
+            || (b.proxy.swinging && b.view.gear.under_load());
+        let normal = prior();
+        if (under_load || normal.is_some())
+            && let Some((first, _)) =
+                encounter::support(a.proxy.path, b.proxy.path, encounter::SUPPORT_BAND)
+            && (under_load || normal.is_some_and(|n| n.dot(first.normal) > 0.995))
             && initial(first).dot(first.normal) >= -CLOSING
         {
             let [x, y] = self.at(dt);
@@ -250,6 +286,62 @@ mod tests {
             links += 1;
         }
         assert_eq!(links, 8);
+    }
+
+    #[test]
+    fn t02_reversing_spin_reaches_a_second_tank_between_equal_poses() {
+        let tank = Craft::decode("KSP6 0 Ba").unwrap();
+        // Equal and opposite initial and final rates under constant
+        // pitch torque. The two cylinders return to parallel at dt.
+        let mut f = Flight::try_new(&tank).unwrap();
+        f.rendezvous_test(&tank, Approach::Formation).unwrap();
+        f.set_sas(false);
+        let dt = CONTROL_DT;
+        let torque = 35_000.;
+        let inertia = f.collider(0).props.inertia.body.diag.x;
+        let a = torque / inertia;
+        let spec = Part::Tank.spec();
+        let r = f64::from(spec.width) * 0.5;
+        let h = f64::from(spec.height) * 0.5;
+        let tip = |t: f64| {
+            let (s, c) = (0.5 * a * t * (dt - t)).sin_cos();
+            h * s + r * (c - 1.)
+        };
+        let peak = tip(0.5 * dt);
+        f.steer(-1., 0., 0.);
+        f.attitude.momentum = f.attitude.basis.right * (0.5 * dt * torque);
+        f.debris[0].vel = f.vel;
+        for depth in [0.0001, 0., -0.0001] {
+            let gap = peak - depth;
+            f.debris[0].pos = f.pos + Vec3::Z * (2. * r + gap);
+            let mut w = Workspace::default();
+            let trial = w.trial(&f, dt, None);
+            w.candidates(&f, dt);
+            assert!((trial.direction() - f.direction()).len() < 1e-12);
+            let at = w.first(&f, &trial, dt, false).unwrap();
+            if depth > 0. {
+                assert!(!w.contacts.is_empty() && at < 0.5 * dt);
+                assert!((tip(at) - gap).abs() < 1e-7);
+            } else {
+                assert!(w.contacts.is_empty());
+            }
+            let mut coarse = None::<f64>;
+            for count in [1, 2, 8, 32] {
+                let mut g = f.clone();
+                for i in 1..=count {
+                    let target = dt * f64::from(i) / f64::from(count);
+                    g.step_to(target);
+                    assert!(g.time == target && !g.encounters.limited);
+                }
+                let push = (g.debris[0].vel - g.vel).z;
+                assert!(if depth > 0. {
+                    push > 0.018
+                } else {
+                    push.abs() < 1e-6
+                });
+                assert!((push - *coarse.get_or_insert(push)).abs() < 1e-6);
+            }
+        }
     }
 
     #[test]
@@ -375,6 +467,30 @@ mod tests {
                         assert!(push.abs() < 1e-6);
                     }
                 }
+            }
+        }
+
+        // Two identical craft swing opposing feet simultaneously.
+        // The reachable gap now closes at twice the single-leg rate.
+        let start = when(apex) - 0.5 * CONTROL_DT;
+        origin.gear = Gear::Stowed.reverse().after(start);
+        origin.set_sas(false);
+        let mut second = Flight::try_new(&ship).unwrap();
+        second.gear = origin.gear;
+        origin.debris[0] = Debris::unfired(&second, origin.attitude.basis);
+        origin.debris[0].vel = origin.vel;
+        for depth in [0.00010_f64, 0.00001, 0., -0.00001] {
+            let expected = when(apex - (1. - depth.max(0.) / (2. * reach)).acos()) - start;
+            origin.debris[0].pos =
+                origin.pos + radial * (2. * (gear::HINGE_RADIUS + reach + 0.23) - depth);
+            let mut w = Workspace::default();
+            let trial = w.trial(&origin, CONTROL_DT, None);
+            w.candidates(&origin, CONTROL_DT);
+            let at = w.first(&origin, &trial, CONTROL_DT, false).unwrap();
+            if depth > 0. {
+                assert!(!w.contacts.is_empty() && (at - expected).abs() < 1e-6);
+            } else {
+                assert!(w.contacts.is_empty());
             }
         }
     }
