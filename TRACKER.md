@@ -6,8 +6,6 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Active · 30, 51** · Preserve the new grain on bright lunar ground.
-
 **Active · 30, 51** · Correct the blue cast on terrain while zooming out and verify foreground haze against the horizon.
 
 1. **12, 20, 23** · Profile the slowest simultaneous booster and wreck contacts. Reduce repeated work without losing collision events.
@@ -51,6 +49,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **30, 51 · Lune highlights.** Limited the approach fill to shadow and grazing sunlight. A 60 m top-down camera over the sunlit site 52 km west of the +Y axis went from 51.83% clipped pixels to zero in the upper ground sample. The raised rim stays bright. `cargo run --release -- --capture target/descent.png flight 21474 --camera orbital 0.3` also shows grain and bowls in dim light on final descent. Full T08 remains.
 
 - **30, 51 · Fine grain.** [Metal ground checks](benchmarks/sky/README.md) sample eight bearings at four footprints from 8 mm to 2.65 m. Peak twofold alignment dropped from 8.06% to 1.62%, fourfold from 0.58% to 0.22%. RMS contrast remained above 0.010. `KLONE_CLOUDS=high KLONE_PROFILE=180 cargo run --release -- --capture target/fields.png flight 12 --camera orbital 0.3` measured 6.84 ms median offscreen on M3 Max at 3456 × 2234. The 0.55 m camera check stayed within one RGB level per frame. Bright lunar highlights and T08 remain.
 

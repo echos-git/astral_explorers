@@ -283,7 +283,7 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
     }
     if(lunar){
         // Soft fill keeps relief legible on the dark side during approach.
-        float fill=1.f-smoothstep(1000.f,45000.f,distance);
+        float fill=(1.f-smoothstep(1000.f,45000.f,distance))*(1.f-smoothstep(0.f,.6f,lit));
         float slope=dot(normal,normalize(float3(-.7f,.54f,.45f)));
         soil*=.32f+.93f*saturate(lit)+fill*(.27f+.27f*slope);
     }else{
