@@ -14,16 +14,9 @@ const N: usize = 8;
 const ROW: usize = N + 1;
 const SPLIT: f64 = 2.65;
 pub const COUNT: usize = ROW * ROW;
+const _: () = assert!(COUNT == klone::render::PATCH_VERTICES);
 
-#[repr(C)]
-#[derive(Clone, Copy, PartialEq)]
-pub struct Vertex {
-    view: [f32; 3],
-    normal: [f32; 3],
-    material: f32,
-    biome: i16, // negative on Lune
-    cover: u16,
-}
+pub use klone::render::GroundVertex as Vertex;
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 struct Tile {

@@ -1,0 +1,316 @@
+//! API-independent draw data and single-frame capture (KFR v1).
+//! Coordinates and shader bindings are described in benchmarks/frame/FORMAT.md.
+//! No native handles, persistent buffer addresses, clocks or simulation state.
+use std::{
+    fs::File,
+    io::{self, Read},
+    path::Path,
+};
+
+const TAG: &[u8; 4] = b"KFR\x01";
+const LIMIT: usize = 128 << 20;
+pub const PATCH_VERTICES: usize = 81;
+pub type Scene = [f32; 92];
+pub type MemberPose = [f32; 8];
+
+fn invalid(why: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, why)
+}
+
+// The public repr(C) records also feed the GPU. Encode individual fields
+// in little endian, never native padding. Read only after checking the full
+// byte count of the containing record or batch.
+trait Field: Sized {
+    fn write(&self, out: &mut Vec<u8>);
+    fn read(src: &mut &[u8]) -> Self;
+    fn finite(&self) -> bool;
+}
+
+macro_rules! scalar {
+    ($ty:ty, $valid:expr) => {
+        impl Field for $ty {
+            fn write(&self, out: &mut Vec<u8>) {
+                out.extend_from_slice(&self.to_le_bytes());
+            }
+            fn read(src: &mut &[u8]) -> Self {
+                let (head, rest) = src.split_first_chunk().unwrap();
+                *src = rest;
+                Self::from_le_bytes(*head)
+            }
+            fn finite(&self) -> bool {
+                ($valid)(*self)
+            }
+        }
+    };
+}
+scalar!(i16, |_| true);
+scalar!(u16, |_| true);
+scalar!(u32, |_| true);
+scalar!(u64, |_| true);
+scalar!(f32, f32::is_finite);
+
+impl<T: Field, const N: usize> Field for [T; N] {
+    fn write(&self, out: &mut Vec<u8>) {
+        for v in self {
+            v.write(out);
+        }
+    }
+    fn read(src: &mut &[u8]) -> Self {
+        std::array::from_fn(|_| T::read(src))
+    }
+    fn finite(&self) -> bool {
+        self.iter().all(Field::finite)
+    }
+}
+
+macro_rules! record {
+    ($name:ident { $($field:ident: $ty:ty),+ $(,)? }) => {
+        #[repr(C)]
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        pub struct $name { $(pub $field: $ty),+ }
+        const _: () = assert!(size_of::<$name>() == 0 $(+ size_of::<$ty>())+);
+        impl Field for $name {
+            fn write(&self, out: &mut Vec<u8>) {
+                $(self.$field.write(out);)+
+            }
+            fn read(src: &mut &[u8]) -> Self {
+                Self { $($field: <$ty>::read(src)),+ }
+            }
+            fn finite(&self) -> bool {
+                $(self.$field.finite())&&+
+            }
+        }
+    }
+}
+
+record!(Header {
+    pixels: [u32; 2],
+    viewport: [f32; 2],
+    revision: u64,
+    active_count: u32,
+    active_flex: u32,
+    scene: Scene,
+});
+record!(Shape {
+    x: f32,
+    y: f32,
+    color: u32
+});
+record!(Glyph {
+    x: f32,
+    y: f32,
+    u: f32,
+    v: f32,
+    color: u32
+});
+record!(HullVertex {
+    pos: [f32; 3],
+    normal: [f32; 3],
+    color: u32,
+    part: u32
+});
+record!(GroundVertex {
+    view: [f32; 3],
+    normal: [f32; 3],
+    material: f32,
+    biome: i16,
+    cover: u16,
+});
+record!(Tree {
+    view: [f32; 3],
+    up: [f32; 3],
+    height: f32,
+    style: u32
+});
+// A subrange of the shared mesh, its local origin and three axes, and
+// a subrange of the pose array. The two ranges can differ across draws.
+record!(Draw {
+    first: u32,
+    count: u32,
+    pose: [f32; 12],
+    flex_start: u32,
+    flex_count: u32,
+});
+
+fn batch<T: Field>(src: &mut &[u8]) -> io::Result<Vec<T>> {
+    if src.len() < 4 {
+        return Err(invalid("missing frame batch"));
+    }
+    let count = u32::read(src) as usize;
+    if count > src.len() / size_of::<T>() {
+        return Err(invalid("truncated frame batch"));
+    }
+    let mut data = Vec::new();
+    data.try_reserve_exact(count).map_err(io::Error::other)?;
+    for _ in 0..count {
+        data.push(T::read(src));
+    }
+    Ok(data)
+}
+
+macro_rules! batches {
+    ($($name:ident: $ty:ty),+ $(,)?) => {
+        #[derive(Debug, PartialEq)]
+        pub struct RecordedFrame {
+            pub header: Header,
+            $(pub $name: Vec<$ty>),+
+        }
+        impl RecordedFrame {
+            fn checked_len(&self) -> io::Result<usize> {
+                let mut size = TAG.len() + size_of::<Header>() + 4;
+                if !self.header.finite() {
+                    return Err(invalid("non-finite frame header"));
+                }
+                $(
+                    size = size.saturating_add(4).saturating_add(size_of_val(&self.$name[..]));
+                    if size > LIMIT { return Err(invalid("frame too large")); }
+                    if !self.$name.iter().all(Field::finite) {
+                        return Err(invalid(concat!("non-finite ", stringify!($name))));
+                    }
+                )+
+                self.validate()?;
+                Ok(size)
+            }
+
+            pub fn encode(&self) -> io::Result<Vec<u8>> {
+                let len = self.checked_len()?;
+                let mut out = Vec::new();
+                out.try_reserve_exact(len).map_err(io::Error::other)?;
+                out.extend_from_slice(TAG);
+                self.header.write(&mut out);
+                $(
+                    (self.$name.len() as u32).write(&mut out);
+                    for item in &self.$name { item.write(&mut out); }
+                )+
+                crate::checkpoint::checksum(&out).write(&mut out);
+                debug_assert_eq!(len, out.len());
+                Ok(out)
+            }
+
+            pub fn decode(bytes: &[u8]) -> io::Result<Self> {
+                if bytes.len() > LIMIT || bytes.len() < TAG.len() + size_of::<Header>() + 4 {
+                    return Err(invalid("invalid frame size"));
+                }
+                let (body, crc) = bytes.split_at(bytes.len()-4);
+                let mut src = body.strip_prefix(TAG).ok_or_else(|| invalid("unknown frame version"))?;
+                if crate::checkpoint::checksum(body).to_le_bytes() != crc {
+                    return Err(invalid("frame checksum mismatch"));
+                }
+                let frame = Self {
+                    header: Header::read(&mut src),
+                    $($name: batch::<$ty>(&mut src)?),+
+                };
+                if !src.is_empty() { return Err(invalid("trailing frame data")); }
+                frame.checked_len()?;
+                Ok(frame)
+            }
+        }
+    };
+}
+batches! {
+    shapes: Shape,
+    glyphs: Glyph,
+    vertices: HullVertex,
+    indices: u32,
+    draws: Draw,
+    poses: MemberPose,
+    terrain: GroundVertex,
+    trees: Tree,
+    sprites: Tree,
+}
+
+impl RecordedFrame {
+    pub fn load(path: impl AsRef<Path>) -> io::Result<Self> {
+        let file = File::open(path)?;
+        if file.metadata()?.len() > LIMIT as u64 {
+            return Err(invalid("frame too large"));
+        }
+        let mut bytes = Vec::new();
+        file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
+        Self::decode(&bytes)
+    }
+
+    fn validate(&self) -> io::Result<()> {
+        let h = &self.header;
+        if h.pixels.iter().any(|&d| !(1..=8192).contains(&d))
+            || h.pixels[0] * h.pixels[1] > 16_777_216
+            || h.viewport.iter().any(|&d| !(1.0..=8192.).contains(&d))
+            || h.scene[0] <= 0.
+            || h.scene[1] <= 0.
+        {
+            return Err(invalid("invalid frame viewport"));
+        }
+        if !self.shapes.len().is_multiple_of(3)
+            || !self.glyphs.len().is_multiple_of(6)
+            || !self.terrain.len().is_multiple_of(PATCH_VERTICES)
+            || !self.indices.len().is_multiple_of(3)
+            || self
+                .indices
+                .iter()
+                .any(|&i| i as usize >= self.vertices.len())
+            || (h.active_count > 0 && h.revision == 0)
+            || self.draws.len() > 65_536
+        {
+            return Err(invalid("invalid frame geometry"));
+        }
+        // Shared meshes may repeat a range. Bound expanded draw work
+        // before visiting the indices so a tiny record cannot fan out
+        // into unbounded validation or GPU work.
+        let total =
+            u64::from(h.active_count) + self.draws.iter().map(|d| u64::from(d.count)).sum::<u64>();
+        if total > 24_000_000 {
+            return Err(invalid("too many drawn indices"));
+        }
+        self.validate_draw(0, h.active_count, 0, h.active_flex)?;
+        for draw in &self.draws {
+            self.validate_draw(draw.first, draw.count, draw.flex_start, draw.flex_count)?;
+        }
+        Ok(())
+    }
+
+    fn validate_draw(&self, first: u32, count: u32, start: u32, len: u32) -> io::Result<()> {
+        let range = |i: u32, n: u32| (i as usize)..(i as usize).saturating_add(n as usize);
+        let indices = self
+            .indices
+            .get(range(first, count))
+            .ok_or_else(|| invalid("draw outside mesh"))?;
+        let poses = self
+            .poses
+            .get(range(start, len))
+            .ok_or_else(|| invalid("draw outside pose table"))?;
+        if !count.is_multiple_of(3)
+            || len > 65
+            || poses.iter().any(|p| !(0.0..32834.).contains(&p[7]))
+        {
+            return Err(invalid("invalid draw size or pose tag"));
+        }
+        let members = poses.first().map_or(0, |p| p[7] as usize & 127);
+        if members > 64 || !(members..=members + 1).contains(&poses.len()) {
+            return Err(invalid("invalid member count"));
+        }
+        // The hull shader can also read unindexed fin pivots, the
+        // bearing vertex pair and a final gear stroke after all members.
+        for &index in indices {
+            let i = index as usize;
+            let part = self.vertices[i].part;
+            if part & (1 << 27) != 0
+                && part & (1 << 28) == 0
+                && ((part >> 25) & 3) as usize >= self.vertices.len()
+            {
+                return Err(invalid("fin pivot outside mesh"));
+            }
+            let slot = (part as usize >> 16) & 63;
+            if part & (1 << 22) != 0 && slot < members && poses[slot][7] >= 128. {
+                let offset = (part as usize >> 8) & 255;
+                if offset > i || i - offset + 1 >= self.vertices.len() || poses.len() <= members {
+                    return Err(invalid("missing gear pivot or stroke"));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+#[path = "render_tests.rs"]
+mod tests;

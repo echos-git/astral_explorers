@@ -17,16 +17,7 @@ pub(crate) use flight_camera::{FlightCamera, Follow};
 mod track_view;
 pub(crate) use track_view::TrackCamera;
 
-/// Index range in the shared mesh, followed by the camera-relative model
-/// origin and its three axes. Copied by the Metal encoder during the frame.
-#[repr(C)]
-pub struct DebrisDraw {
-    first: u32,
-    count: u32,
-    pose: [f32; 12],
-    flex_start: u32,
-    flex_count: u32,
-}
+pub use klone::render::Draw as DebrisDraw;
 
 #[derive(Default)]
 struct DebrisMesh {

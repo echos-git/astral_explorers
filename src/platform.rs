@@ -1,5 +1,7 @@
 //! All platform pointers stay inside this module. AppKit drives the event loop on
 //! the main thread. Metal copies our slices synchronously before returning.
+use klone::render::Glyph;
+pub use klone::render::{Scene, Shape as Vertex};
 use std::{
     ffi::{CString, c_char, c_void},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -49,13 +51,6 @@ impl Input {
         )))
     }
 }
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct Vertex {
-    pub x: f32,
-    pub y: f32,
-    pub color: u32,
-}
 pub struct Text {
     pub x: f32,
     pub y: f32,
@@ -64,7 +59,6 @@ pub struct Text {
     pub font: u32,
     pub text: String,
 }
-pub type Scene = [f32; 92];
 
 pub struct Frame {
     pub vertices: Vec<Vertex>,
@@ -87,15 +81,6 @@ impl Default for Frame {
             terrain_quality: Default::default(),
         }
     }
-}
-#[derive(Clone, Copy)]
-#[repr(C)]
-struct Glyph {
-    x: f32,
-    y: f32,
-    u: f32,
-    v: f32,
-    color: u32,
 }
 #[repr(C)]
 struct Packet {

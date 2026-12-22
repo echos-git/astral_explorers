@@ -3,14 +3,7 @@
 use super::*;
 use klone::terrain::{biome, grove};
 
-#[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Tree {
-    pub view: [f32; 3],
-    pub up: [f32; 3],
-    pub height: f32,
-    pub style: u32,
-}
+pub use klone::render::Tree;
 
 #[derive(Debug, PartialEq)]
 struct Root {

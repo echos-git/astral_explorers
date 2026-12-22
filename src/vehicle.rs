@@ -11,14 +11,7 @@ pub struct Mesh {
     pub indices: Vec<u32>,
 }
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-pub struct Vertex {
-    pub pos: [f32; 3],
-    pub normal: [f32; 3],
-    pub color: u32,
-    pub part: u32,
-}
+pub use klone::render::HullVertex as Vertex;
 
 const HULL: u32 = 0xebece6ff;
 // Bits 0..7 hold the logical pick ID, including parked assemblies.

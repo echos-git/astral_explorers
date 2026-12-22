@@ -20,7 +20,7 @@ const TAG: &[u8; 4] = b"KMS\x01";
 const HEADER: usize = TAG.len() + 8;
 const TRAILER: usize = 4;
 
-fn checksum(bytes: &[u8]) -> u32 {
+pub(crate) fn checksum(bytes: &[u8]) -> u32 {
     let mut crc = u32::MAX;
     #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
     let bytes = {
