@@ -2,6 +2,7 @@
 //! +Y goes through the launch site at t=0, +X is east there, -Z is north.
 #[path = "atmosphere.rs"]
 mod atmosphere;
+pub use crate::thermal::PartHeat;
 pub use atmosphere::AirData;
 use atmosphere::air_density;
 #[path = "contact.rs"]
@@ -1022,6 +1023,11 @@ impl Flight {
         self.airframe
             .has_fins(self.airframe.properties(&self.stages))
     }
+    /// Live stores use the same slots as impact damage and rendering.
+    pub fn part_heat(&self, slot: usize) -> Option<PartHeat> {
+        let row = (self.status != Status::Pad).then_some(self.stages.len() - 1);
+        self.thermal.part(row, slot)
+    }
     pub fn hottest_kelvin(&self) -> f64 {
         self.thermal.hottest(&self.stages)
     }
@@ -1790,6 +1796,34 @@ mod tests {
             + f.angular_momentum()
             + d.angular_momentum();
         assert!((a + b).len() < 1e-7 && (total - l).len() < 1e-5);
+    }
+
+    #[test]
+    fn hot_stage_keeps_its_own_damage_and_cools_separately() {
+        let c = Craft::decode("KSP5 0 BaDaEaFaHa").unwrap();
+        let mut f = Flight::try_new(&c).unwrap();
+        f.launch();
+        f.ground.release();
+        f.pos = Vec3::Y * (VALE_RADIUS + 120_000.);
+        f.vel = Vec3::X * 1800.;
+        f.set_throttle(0.);
+        f.thermal
+            .advance(&f.stages, 0., &[0., 1e9, 0., 2e9, 13e9], 1.);
+        let old: [PartHeat; 5] = std::array::from_fn(|i| f.part_heat(i).unwrap());
+        assert_eq!(old[4].damage, 1.);
+        assert!(f.stage());
+        let d = &mut f.debris[0];
+        for (i, &v) in old[2..].iter().enumerate() {
+            assert_eq!(d.part_heat(i), Some(v));
+        }
+        assert!(d.part_heat(3).is_none());
+        d.step_to(d.time + 0.5);
+        assert!(d.part_heat(0).unwrap().kelvin > old[2].kelvin);
+        assert!(d.part_heat(2).unwrap().kelvin < old[4].kelvin);
+        assert_eq!(d.part_heat(2).unwrap().damage, 1.);
+        assert_eq!(f.part_heat(1), Some(old[1]));
+        assert!(f.part_heat(2).is_none());
+        assert_eq!(f.heat_damage(), 0.);
     }
 
     #[test]

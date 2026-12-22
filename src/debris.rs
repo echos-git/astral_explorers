@@ -77,6 +77,7 @@ pub struct Debris {
     gear: Gear,
     frame: Option<Box<Frame>>,
     loss: Vec<f64>,
+    thermal: crate::thermal::Thermal,
     quiet: f64,
 }
 
@@ -95,6 +96,7 @@ reuse_clone!(Debris {
     gear,
     frame,
     loss,
+    thermal,
     quiet,
 });
 
@@ -108,6 +110,7 @@ struct Parent<'a> {
     pending: &'a [Impact],
     transmitting: bool,
     loss: &'a [f64],
+    thermal: &'a crate::thermal::Thermal,
     attitude: &'a Attitude,
     props: Properties,
     gear: Gear,
@@ -140,6 +143,7 @@ impl Debris {
             pending: &f.ground.pending,
             transmitting: f.ground.transmitting,
             loss: &f.ground.loss,
+            thermal: &f.thermal,
             attitude: &f.attitude,
             props: before,
             gear: f.gear(),
@@ -215,7 +219,14 @@ impl Debris {
             let spin = p.attitude.omega(p.props.inertia);
             p.vel + attitude.basis.world(spin.cross(offset))
         };
+        let thermal = p.thermal.fragment(
+            &instances,
+            frame.as_ref().map(|f| &f.structure),
+            mask,
+            |i| p.hull.id(i),
+        );
         let mut piece = Self {
+            thermal,
             pos,
             vel,
             time: p.time,
@@ -268,6 +279,7 @@ impl Debris {
             pending: &frame.pending,
             transmitting: frame.transmitting,
             loss: &self.loss,
+            thermal: &self.thermal,
             attitude: &self.attitude,
             props: self.props,
             gear: self.gear,
@@ -308,6 +320,9 @@ impl Debris {
     }
     pub fn impact_damage(&self) -> &[u8] {
         &self.hull.damage
+    }
+    pub fn part_heat(&self, slot: usize) -> Option<PartHeat> {
+        self.thermal.part(Some(0), slot)
     }
     pub fn pending_work(&self) -> f64 {
         self.frame
@@ -525,6 +540,17 @@ impl Debris {
                     dt = arc.time - start;
                 }
             }
+            if old.in_air() {
+                self.thermal.evolve(
+                    0,
+                    self.feed.masses(),
+                    air_density(old.local.r.len() - VALE_RADIUS),
+                    &self.attitude.drag_power,
+                    dt,
+                );
+            } else if self.thermal.active() {
+                self.thermal.evolve(0, self.feed.masses(), 0., &[], dt);
+            }
             self.attitude.integrate(torque, self.props.inertia, dt);
             let mut replan = false;
             if force > 0. {
@@ -642,6 +668,15 @@ impl Debris {
             unreachable!()
         };
         let (world, basis) = parked.at(self.body, target);
+        if self.thermal.active() {
+            let density = if self.body == Body::Vale {
+                air_density(self.pos.len() - VALE_RADIUS)
+            } else {
+                0.
+            };
+            self.thermal
+                .evolve(0, self.feed.masses(), density, &[], target - self.time);
+        }
         self.time = target;
         self.pos = world.r;
         self.vel = world.v;
