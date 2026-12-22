@@ -157,14 +157,35 @@ fn coastline(p: Vec3) -> f64 {
     noise(p, 215000., 42) + 0.48 * noise(p, 87000., 38) + 0.24 * noise(p, 35000., 91) - 0.14
 }
 
+/// A zero crossing of the noise field is a corner of its absolute
+/// value. Most candidates near a contact are smooth. Refine only
+/// inconclusive bands, keeping the common query on the value path.
+fn corner(p: Vec3, scale: f64, seed: u32, reach: f64, n: f64) -> f64 {
+    // Smoothstep over [-1,1] has partials <=3 per cell. The Hessian
+    // has diagonal <=12 and off-diagonal <=9, so its norm is <=30.
+    const D: f64 = 5.2;
+    let r = reach / scale;
+    if n.abs() > D * r {
+        return 0.;
+    }
+    const EPS: f64 = 1e-5;
+    let grad = [Vec3::X, Vec3::Y, Vec3::Z]
+        .map(|axis| (noise(p + axis * (scale * EPS), scale, seed) - n) / EPS);
+    // Each forward difference errs by <= 15 epsilon per coordinate.
+    // Include rounding in the upper bound on the gradient norm.
+    let slope = (grad.iter().map(|x| x * x).sum::<f64>()).sqrt() + 0.0003;
+    if n.abs() > r * (slope + 15. * r) {
+        0.
+    } else {
+        (slope + 30. * r).min(D) / scale
+    }
+}
+
 /// Split the terrain error into smooth curvature and a slope only
 /// for corners reachable by the footprint's one-metre stencil. Using
 /// the planet-wide slope on a horizontal slide forces nanosecond
 /// steps as clearance goes to zero. Neither height nor normals change.
 pub(crate) fn vale_bounds(fixed: Vec3, reach: f64) -> (f64, f64) {
-    // Smoothstep interpolation of [-1,1] corners gives partials at
-    // most 3 / scale and a gradient norm below 5.2 / scale.
-    const D: f64 = 5.2;
     let p = fixed * Body::Vale.radius();
     let site = (p - Vec3::Y * Body::Vale.radius()).len();
     let coast = coastline(p);
@@ -181,14 +202,11 @@ pub(crate) fn vale_bounds(fixed: Vec3, reach: f64) -> (f64, f64) {
         let n = noise(p, scale, seed);
         coast += n * (scale / 120000.);
         hills += amplitude * (0.44 - n.abs());
-        if n.abs() <= D * reach / scale {
-            rate += 2.1 * amplitude * D / scale;
-        }
+        rate += 2.1 * amplitude * corner(p, scale, seed, reach, n);
     }
-    let ridge = noise(p, 39000., 16).abs();
-    if ridge <= D * reach / 39000. {
-        rate += 1470. * 4. * D / 39000.;
-    }
+    let ridge = noise(p, 39000., 16);
+    rate += 1470. * 4. * corner(p, 39000., 16, reach, ridge);
+    let ridge = ridge.abs();
     let relief = 440. + hills * 2.1 + 1470. * (1. - ridge).powi(4);
     // Sum of all relief gradients < 3.2. The 55 m floor and
     // transition to the seabed can introduce additional corners.

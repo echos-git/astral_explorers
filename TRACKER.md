@@ -10,9 +10,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Active · 30, 51** · Break up the repeating ground pattern visible during ascent.
 
-1. **04, 12, 20, 21, 23** · Reproduce the pad reset stall after a crash and physics stalls on booster contact. Measure worst-case work and fix both paths.
-   Then give landing gear a finite deployment stroke with moving ground contact and push-off.
-   Resume **22, 42** after these fixes. Finish the wind tunnel panel, exposure refresh checks and aerodynamic calibration.
+1. **15, 20, 21, 30, 32** · Give landing gear a finite deployment stroke, moving contact and push-off on the ground.
+   Then revisit dense pile-up cost in **12, 20, 23** and resume **22, 42** for the wind tunnel panel, exposure refresh and aerodynamic calibration.
 2. **10, 22** · Exercise cutoff, patch transitions and independent trajectory references.
 3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
@@ -412,3 +411,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **14, 20, 23 · Recheck ground after flex.** The rigid sweep predicted contact, then a changing part pose withdrew by a few micrometres at commit. Repeating that search at sub-microsecond intervals dominated two crash ticks. After a predicted touch, a still-clear flexing hull on a closing arc may integrate up to one structural substep or one contact skin of estimated travel before rechecking. Only the updated hull can apply an impulse. `wreck_perf --all` completed every tick. Tilted release 135 with cutoff went from 45.07 ms worst to 5.12 ms and powered tilted release 125 from 57.64 to 22.58 ms in sequential release runs. The different trajectory can change fracture order. Fast crossings, ascending near misses and momentum checks pass. Further terrain work remains for distant ridges.
 
 - **30, 31, 32 · Instrument styling.** `cargo test --locked --bin klone` passed 84 tests with one ignored. The shared casing and key edges are one logical point wide. The new dial keeps the 126-point throttle radius, and assembly retains the stage hit areas. UI scale and flight layout checks are in progress.
+
+- **15, 20, 23 · Terrain corners.** For noise bands that could cross a ridge, a local derivative and bounded second-order remainder now narrow the range before falling back to a nonsmooth slope. The field, normal stencil and contact tolerances are unchanged. A release `wreck_perf --all` passed all 144 replays. Peak times for the powered tilted cases at ticks 40 and 72 changed from 44.14 and 50.00 ms to 17.33 and 7.08 ms. The upright unpowered case at 60 measured 0.95 ms p99, 2.18 ms max. Dense crashes can still exceed the 5 ms physics budget. The reproducible tick 125 powered pile-up peaked at 22.43 ms. An isolated 76.54 ms at release 170 fell to 9.31 ms on rerun. Timings are local wall times including scheduling.
