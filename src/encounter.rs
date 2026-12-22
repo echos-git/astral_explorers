@@ -95,6 +95,12 @@ impl Piece {
         (self.offset, self.size())
     }
 
+    pub(crate) fn deformed(self, pose: crate::flight::PartPose) -> Self {
+        let mut out = self.transform(|v| pose.direction(v));
+        out.offset = pose.point(self.offset);
+        out
+    }
+
     pub(crate) fn placed(mut self, center: Vec3, turn: impl Fn(Vec3) -> Vec3) -> Self {
         self.offset = self.offset - center;
         self.transform(turn)

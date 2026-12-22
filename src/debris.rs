@@ -64,9 +64,11 @@ impl Debris {
         let count = mask.count_ones() as usize;
         let mut instances = Vec::with_capacity(count);
         let mut loss = Vec::with_capacity(count);
+        let mut flex = [Deflection::default(); MAX_PARTS];
         while mask != 0 {
             let i = mask.trailing_zeros() as usize;
             mask &= mask - 1;
+            flex[loss.len()] = f.structure.poses()[parent.id(i)];
             loss.push(f.ground.loss[parent.id(i)]);
             instances.push(group.instances[i]);
         }
@@ -76,8 +78,14 @@ impl Debris {
             columns |= 1 << v.column;
         }
         let mut airframe = Airframe::fragment(&instances);
-        let props = airframe.moments(0, feed.masses());
         let mut hull = Hull::new(&instances);
+        if hull.deform(&flex) {
+            hull.update_sites(&mut airframe, 0);
+            for (v, &pose) in instances.iter_mut().zip(hull.poses()) {
+                *v = v.bent(pose);
+            }
+        }
+        let props = airframe.moments(0, feed.masses());
         hull.apply_damage(&loss);
         let gear = if airframe.damage_gear(0, &hull.damage) {
             f.gear()
@@ -250,7 +258,7 @@ impl Debris {
             }
             let burn = Burn {
                 air,
-                direction: self.attitude.basis.world(self.feed.axis),
+                direction: self.attitude.basis.world(self.airframe.thrust_axis(0)),
                 force,
                 mass: self.props.mass,
                 flow: self.feed.flow,

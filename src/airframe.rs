@@ -186,6 +186,38 @@ impl Airframe {
         frame
     }
 
+    /// Only the moving site data changes. Keep engine commands, flow
+    /// coefficients and precomputed face overlap on the baked assembly.
+    pub(crate) fn reposition(
+        &mut self,
+        row: usize,
+        i: usize,
+        kind: crate::craft::Part,
+        center: Vec3,
+        axis: Vec3,
+        right: Vec3,
+    ) {
+        let stack = &mut self.stacks[row];
+        let spec = kind.spec();
+        let site = &mut stack.sites[i];
+        let height = f64::from(spec.height);
+        let mut tensor = Tensor::cylinder(axis, f64::from(spec.width) * 0.5, height);
+        tensor.accumulate(Tensor::shift(center), 1.);
+        site.tensor = tensor;
+        site.center = center;
+        site.axis = axis;
+        if let Some(fins) = &mut stack.fins
+            && fins.site == i
+        {
+            let front = right.cross(axis);
+            fins.center = center + axis * (1.05 - 0.5 * height);
+            fins.axis = axis;
+            let u = std::f64::consts::FRAC_1_SQRT_2;
+            let (a, b) = ((right + front) * u, (right - front) * u);
+            fins.radial = [a, b, a * -1., b * -1.];
+        }
+    }
+
     pub fn properties(&self, stages: &[Stage]) -> Properties {
         let stack = stages.len() - 1;
         self.moments(stack, stages[stack].loads.iter().copied())
@@ -247,6 +279,12 @@ impl Airframe {
         }
         stack.thrust_axis = axis * scale;
         stack.thrust_moment = moment * scale;
+    }
+
+    /// Available delta-v is an ideal forecast at design alignment.
+    /// The actual burn uses the live, deflected motor directions.
+    pub fn thrust_axis(&self, row: usize) -> Vec3 {
+        self.stacks[row].thrust_axis
     }
 
     /// Transport the combined engine moment from the model origin to the

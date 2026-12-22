@@ -423,21 +423,37 @@ impl Workspace {
             if s.gear.is_some_and(|g| g != old.gear) {
                 continue;
             }
-            let piece = s.piece.placed(origin, |p| x.world(p));
+            let initial = old.hull.pose(s.slot);
+            let final_pose = new.hull.pose(s.slot);
+            let moved = if initial == PartPose::IDENTITY {
+                s.piece
+            } else {
+                s.piece.deformed(initial)
+            };
+            let piece = moved.placed(origin, |p| x.world(p));
             let (offset, radius) = piece.bounds();
-            let path = Path {
+            let mut path = Path {
                 piece,
                 center,
                 velocity,
                 spin,
             };
+            if initial != final_pose {
+                // Transport the exact end center of this piece, including
+                // internal motion around an off-center fitting. The small
+                // relative turn is superimposed on the bulk attitude arc.
+                let end_arm = y.world(final_pose.point(s.piece.bounds().0) - origin);
+                path.spin = spin + x.world(initial.angle_to(final_pose)) * dt.recip();
+                let rotated = path.at(dt).piece.bounds().0;
+                path.velocity = velocity + (end_arm - rotated) * dt.recip();
+            }
             // Tip arc length bounds the displacement of the piece center
             // from the center's tangent-free, purely translating path.
             self.solids.push(Proxy {
                 path,
                 slot: s.slot,
                 center: offset,
-                radius: radius + spin.cross(offset).len() * dt + 1e-7,
+                radius: radius + path.spin.cross(offset).len() * dt + 1e-7,
             });
         }
         self.ranges[id] = index..self.solids.len();

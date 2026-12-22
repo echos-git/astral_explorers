@@ -388,6 +388,23 @@ impl Flight {
         self.coast = None;
     }
 
+    /// Changes to the active shape never rewrite the shared editor mesh
+    /// or any of the unopened stage layouts. The next burn consumes the
+    /// same nozzle axes as local loads and the swept hull.
+    pub(super) fn update_geometry(&mut self) {
+        let row = self.stages.len() - 1;
+        let hull = &mut self.ground.hulls[row];
+        if hull.deform(self.structure.poses()) {
+            hull.update_sites(&mut self.airframe, row);
+        }
+    }
+
+    /// Render transforms indexed by the active physical slots. A straight
+    /// unloaded frame uses the original mesh without an extra transform.
+    pub fn part_poses(&self) -> &[PartPose] {
+        self.ground.hulls[self.stages.len() - 1].poses()
+    }
+
     pub(super) fn geometry(&self, props: Properties) -> (&Hull, Vec3) {
         if self.status == Status::Pad
             && let Some((ref hull, center)) = self.ground.pad

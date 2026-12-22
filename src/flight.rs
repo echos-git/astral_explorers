@@ -20,7 +20,7 @@ pub use intercraft::Collision;
 mod prediction;
 #[path = "rotation.rs"]
 mod rotation;
-pub use crate::craft::structure::{Deflection, Stress};
+pub use crate::craft::structure::{Deflection, PartPose, Stress};
 use crate::{
     airframe::Airframe,
     craft::{Craft, Group, MAX_PARTS, Part, Report, routing::Pulse, structure::Structure},
@@ -1077,7 +1077,9 @@ impl Flight {
         true
     }
     fn after_cut(&mut self, before: crate::airframe::Properties, seated: bool) {
-        self.stress = self.structure.unloaded(&self.stages);
+        // Recover the pre-cut mass distribution of the retained members
+        // before their internal elastic strain unloads.
+        self.update_geometry();
         if !self.airframe.has_gear(&self.stages) {
             self.gear = Gear::Missing;
         }
@@ -1110,6 +1112,7 @@ impl Flight {
             self.attitude.retain_rate(before.inertia, after.inertia);
         }
         self.attitude.fins = Vec3::ZERO;
+        self.stress = self.structure.retained(&self.stages);
     }
 
     pub fn stage(&mut self) -> bool {
@@ -1307,14 +1310,15 @@ impl Flight {
                 break;
             }
             let mass = self.mass();
+            self.airframe.set_outputs(row, &pulse.outputs);
+            let axis = self.airframe.thrust_axis(row);
             if self.grounded()
-                && force * pulse.axis.y
+                && force * axis.y
                     <= mass * (VALE_G - Body::Vale.angular_speed().powi(2) * VALE_RADIUS)
             {
                 self.rest_on_pad(target, &pulse);
                 continue;
             }
-            self.airframe.set_outputs(row, &pulse.outputs);
             let props = self.airframe.properties(&self.stages);
             if self.ground.on_pad() {
                 if self.grounded() {
@@ -1325,7 +1329,7 @@ impl Flight {
             let assisted = self.sas();
             let control = self.attitude.controls(props.inertia, force, assisted);
             let burn = Burn {
-                direction: self.attitude.basis.world(pulse.axis),
+                direction: self.attitude.basis.world(axis),
                 force,
                 mass,
                 flow: pulse.flow,
@@ -1381,7 +1385,10 @@ impl Flight {
                     &mut self.attitude.parts,
                     elapsed,
                 );
-            } else if self.stress.elastic_energy > 0. || self.stress.cabin_g > 0. {
+            } else if self.stress.elastic_energy > 0.
+                || self.stress.cabin_g > 0.
+                || (self.stress.flex > 0. && self.stress.permanent == 0.)
+            {
                 self.stress = self.structure.unloaded(&self.stages);
             }
             let (direction, flow) = (burn.direction, burn.flow);
@@ -1409,6 +1416,9 @@ impl Flight {
                 let after = self.airframe.properties(&self.stages);
                 self.attitude.recenter(&mut arc.local, props, after);
             }
+            // A material displacement about the center of mass changes
+            // inertia, never the translational state or angular momentum.
+            self.update_geometry();
             self.crew.advance(self.stress.cabin_g, elapsed);
             if self.blacked_out() {
                 self.attitude.axes = Vec3::ZERO;
@@ -1636,6 +1646,61 @@ mod tests {
         assert!(f.altitude() > 0. && !f.grounded());
     }
     #[test]
+    fn bending_moves_the_actual_nozzle_rims_and_the_released_stage_together() {
+        let mut c = Craft::empty();
+        for p in [
+            Part::Tank,
+            Part::Engine,
+            Part::Split,
+            Part::Core,
+            Part::Main,
+        ] {
+            c.insert(p, c.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&c).unwrap();
+        f.launch();
+        f.pos.y += 100_000.;
+        f.ground.release();
+        let clearance = f.altitude();
+        let mut loads = [crate::airframe::Loads::default(); 5];
+        loads[3].torque = Vec3::Z * (-600_000.);
+        loads[4].torque = Vec3::Z * 600_000.;
+        f.stress = f
+            .structure
+            .update(&f.stages, Vec3::ZERO, &mut loads, CONTROL_DT);
+        f.update_geometry();
+        let pose = f.part_poses()[4];
+        let axis = pose.direction(Vec3::Y);
+        assert!(axis.x.abs() > 1e-4 && f.altitude() < clearance - 1e-4);
+        let pulse = f.layout.routing.pulse(1, 1.);
+        f.airframe.set_outputs(1, &pulse.outputs);
+        assert!((f.airframe.thrust_axis(1) - axis).len() < 1e-12);
+        let before = f.airframe.properties(&f.stages);
+        let spin = Vec3::new(0.2, -0.3, 0.1);
+        let l = before.inertia.body.apply(spin);
+        f.attitude.momentum = l;
+        let origin = f.pos;
+        let base = f.vel;
+        let world_point = origin + pose.point(Vec3::new(0., -18., 0.)) - before.center;
+        assert!(f.stage());
+        let d = &f.debris[0];
+        let dv = d.instances().last().unwrap().direction([0., 1., 0.]);
+        assert!((f64::from(dv[0]) - axis.x).abs() < 1e-7);
+        assert!(
+            (world_point - (d.pos + pose.point(Vec3::new(0., -18., 0.)) - d.center_of_mass()))
+                .len()
+                < 1e-8
+        );
+        let a = (f.vel - base) * f.mass();
+        let b = (d.vel - base) * d.mass();
+        let total = (f.pos - origin).cross(a)
+            + (d.pos - origin).cross(b)
+            + f.angular_momentum()
+            + d.angular_momentum();
+        assert!((a + b).len() < 1e-7 && (total - l).len() < 1e-5);
+    }
+
+    #[test]
     fn overloaded_engine_jams_before_fracture_and_survives_the_next_stage() {
         let mut craft = Craft::empty();
         for part in [
@@ -1661,7 +1726,14 @@ mod tests {
         f.apply_seizures();
         assert!(f.jammed(1) && !f.jammed(4));
         let fuel = f.propellants(0);
+        f.ground.release();
+        f.pos = Vec3::Y * 700_000.;
+        f.vel = Vec3::X * 2200.;
+        f.update_geometry();
         assert!(f.stage());
+        assert!(f.stress.elastic_energy > 0.);
+        f.debris[0].pos.z += 100.;
+        f.step(CONTROL_DT);
         assert!(f.jammed(1) && !f.jammed(2));
         assert_eq!(f.stress.permanent, peak.permanent);
         assert_eq!(f.stress.elastic_energy, 0.);

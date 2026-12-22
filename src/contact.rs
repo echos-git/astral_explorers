@@ -1,7 +1,10 @@
 //! Rigid hulls against the rotating terrain. Profile rings and
 //! point features are baked in the same model space as the mass moments.
 //! Only the current contact set needs planetary precision.
-use super::{Attitude, Body, Gear, LAND_HORIZONTAL, LAND_VERTICAL, State, Vec3, rotation::Basis};
+use super::{
+    Attitude, Body, Deflection, Gear, LAND_HORIZONTAL, LAND_VERTICAL, PartPose, State, Vec3,
+    rotation::Basis,
+};
 use crate::{
     airframe::{Loads, Properties},
     craft::{Instance, Part, RAIL_DEPTH},
@@ -120,6 +123,8 @@ pub(super) struct Hull {
     midpoint: Vec3,
     extent: f64,
     points: Vec<Point>,
+    poses: Vec<PartPose>,
+    growth: f64,
 }
 
 reuse_clone!(Hull {
@@ -128,6 +133,8 @@ reuse_clone!(Hull {
     midpoint,
     extent,
     points,
+    poses,
+    growth,
 });
 
 fn percent(loss: f64) -> u8 {
@@ -143,12 +150,24 @@ fn vec3([x, y, z]: [f32; 3]) -> Vec3 {
 }
 
 impl Shape {
+    fn posed(&self, f: &Feature, poses: &[PartPose]) -> (Feature, Frame) {
+        let mut frame = self.frames[f.part];
+        let mut site = *f;
+        if let Some(&motion) = poses.get(f.part) {
+            site.at = motion.point(f.at);
+            frame.axis = motion.direction(frame.axis);
+            frame.right = motion.direction(frame.right);
+        }
+        (site, frame)
+    }
+
     fn visit(
         &self,
         body: Body,
         origin: Vec3,
         center: Vec3,
         gear: Gear,
+        poses: &[PartPose],
         mut accept: impl FnMut(Vec3, Vec3, &Feature),
     ) {
         let limit_sq = (body.radius() + SKIN).powi(2);
@@ -156,8 +175,8 @@ impl Shape {
             if feature.gear.is_some_and(|g| g != gear) {
                 continue;
             }
-            let frame = &self.frames[feature.part];
-            let first = feature.nearest(origin, frame);
+            let (feature, frame) = self.posed(feature, poses);
+            let first = feature.nearest(origin, &frame);
             let p = origin + first;
             if p.dot(p) > limit_sq {
                 continue;
@@ -173,7 +192,7 @@ impl Shape {
                 if surface.dot(surface) > limit_sq {
                     continue;
                 }
-                accept(pos - center, surface.normalized(), feature);
+                accept(pos - center, surface.normalized(), &feature);
             }
         }
     }
@@ -399,6 +418,8 @@ impl Hull {
             // Thickness beyond the tip markers of fins and folded feet.
             extent: (high - low).len() * 0.5 + 0.4,
             points: Vec::with_capacity(capacity),
+            poses: Vec::new(),
+            growth: 0.,
         }
     }
 
@@ -414,9 +435,59 @@ impl Hull {
         &self.shape.solids
     }
 
+    pub fn poses(&self) -> &[PartPose] {
+        &self.poses
+    }
+
+    pub fn pose(&self, slot: usize) -> PartPose {
+        self.poses.get(slot).copied().unwrap_or(PartPose::IDENTITY)
+    }
+
     pub fn member(&self, slot: usize) -> (Part, Vec3) {
         let frame = self.shape.frames[slot];
-        (frame.kind, frame.center)
+        (frame.kind, self.pose(slot).point(frame.center))
+    }
+
+    /// Pose by permanent pad ordinal. Keep baked rings and convex pieces
+    /// immutable across reader snapshots. Unloaded coasts need no poses.
+    pub fn deform(&mut self, values: &[Deflection]) -> bool {
+        let old = !self.poses.is_empty();
+        self.poses.clear();
+        self.growth = 0.;
+        if !self
+            .shape
+            .frames
+            .iter()
+            .any(|p| values[p.id] != Deflection::default())
+        {
+            return old;
+        }
+        self.poses.reserve(self.shape.frames.len());
+        for p in &self.shape.frames {
+            let d = values[p.id];
+            self.poses.push(PartPose::new(p.center, d));
+            let spec = p.kind.spec();
+            let reach = f64::from(spec.height.max(spec.width)).max(6.);
+            self.growth = self
+                .growth
+                .max(d.translation.len() + d.rotation.len() * reach);
+        }
+        true
+    }
+
+    pub fn update_sites(&self, air: &mut crate::airframe::Airframe, row: usize) {
+        for (i, f) in self.shape.frames.iter().enumerate() {
+            let motion = self.pose(i);
+            let axis = motion.direction(f.axis);
+            air.reposition(
+                row,
+                i,
+                f.kind,
+                motion.point(f.center),
+                axis,
+                motion.direction(f.right),
+            );
+        }
     }
 
     /// Damage follows the pad ordinal through later cuts. Change the
@@ -491,7 +562,7 @@ impl Hull {
 
     /// Conservative extent about a moving mass center, for both gear poses.
     pub fn radius(&self, center: Vec3) -> f64 {
-        self.extent + (self.midpoint - center).len()
+        self.extent + self.growth + (self.midpoint - center).len()
     }
 
     pub fn clearance(
@@ -508,7 +579,8 @@ impl Hull {
             if feature.gear.is_some_and(|g| g != gear) {
                 continue;
             }
-            let p = origin + feature.nearest(origin, &self.shape.frames[feature.part]);
+            let (feature, frame) = self.shape.posed(feature, &self.poses);
+            let p = origin + feature.nearest(origin, &frame);
             nearest = nearest.min(p.dot(p));
         }
         nearest.sqrt() - patch.body.radius()
@@ -528,10 +600,14 @@ impl Hull {
             return;
         };
         let origin = basis.local(arc.local.r - patch.offset) - center;
-        self.shape
-            .visit(patch.body, origin, center, gear, |arm, n, feature| {
-                accept(feature.part, basis.world(arm), basis.world(n))
-            });
+        self.shape.visit(
+            patch.body,
+            origin,
+            center,
+            gear,
+            &self.poses,
+            |arm, n, feature| accept(feature.part, basis.world(arm), basis.world(n)),
+        );
     }
 
     /// Both State fields are primary-relative. Work in rotating ground
@@ -572,6 +648,7 @@ impl Hull {
             origin,
             props.center,
             gear,
+            &self.poses,
             |arm, normal, feature| {
                 self.points.push(motion.point(arm, normal, feature));
             },
@@ -613,7 +690,7 @@ impl Hull {
                 }
             }
             let part = &mut attitude.parts[point.part];
-            let offset = props.center + point.arm - frame.center;
+            let offset = props.center + point.arm - self.pose(point.part).point(frame.center);
             part.force = part.force + impulse;
             part.torque = part.torque + offset.cross(impulse);
             total.force = total.force + impulse;

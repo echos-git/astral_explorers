@@ -9,8 +9,8 @@ use crate::{
     flight::{Stage, Vec3},
     inertia::Tensor,
 };
-pub use frame::Deflection;
 use frame::{Compliance, Limits, Section, Set};
+pub use frame::{Deflection, PartPose};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stress {
@@ -321,7 +321,7 @@ impl Stack {
         fuel: &[f64; MAX_PARTS],
         loads: &[Loads],
         pose: &mut [Deflection],
-        history: &[Set],
+        history: &mut [Set],
         stress: &mut Stress,
     ) {
         let mut translation = Vec3::ZERO;
@@ -332,8 +332,9 @@ impl Stack {
             let child = &self.members[j.child];
             let load = loads[j.child];
             let elastic = j.flexibility.displacement(load);
-            stress.elastic_energy += 0.5 * elastic.work(load);
-            let state = history[j.id];
+            let state = &mut history[j.id];
+            state.elastic = 0.5 * elastic.work(load);
+            stress.elastic_energy += state.elastic;
             let relative = elastic + state.rest();
             if state.dissipated > 0. {
                 stress.plastic_energy += state.dissipated;
@@ -383,6 +384,10 @@ reuse_clone!(Structure {
 });
 
 impl Structure {
+    pub(crate) fn poses(&self) -> &[Deflection] {
+        &self.pose
+    }
+
     pub fn deflection(&self, row: usize, slot: usize) -> Option<Deflection> {
         let id = self.stacks[row].members.get(slot)?.id;
         Some(self.pose[id])
@@ -394,6 +399,26 @@ impl Structure {
                 .members
                 .get(slot)
                 .is_some_and(|m| self.jammed & (1 << m.id) != 0)
+    }
+
+    /// Instantaneous cuts leave surviving material points in place.
+    /// Elastic relaxation belongs to the next accepted interval.
+    pub fn retained(&self, stages: &[Stage]) -> Stress {
+        let stack = &self.stacks[stages.len() - 1];
+        let mut s = Stress {
+            damage: self.damage(stages),
+            ..Stress::default()
+        };
+        for p in &stack.members {
+            s.flex = s.flex.max(self.pose[p.id].translation.len());
+        }
+        for j in &stack.joints {
+            let h = &self.history[j.id];
+            s.permanent = s.permanent.max(j.limits.travel(h.rest()));
+            s.plastic_energy += h.dissipated;
+            s.elastic_energy += h.elastic;
+        }
+        s
     }
 
     pub fn unloaded(&mut self, stages: &[Stage]) -> Stress {
@@ -416,11 +441,14 @@ impl Structure {
                 fuel,
                 &loads,
                 &mut self.pose,
-                &self.history,
+                &mut self.history,
                 &mut stress,
             );
         } else {
             self.pose.fill(Deflection::default());
+            for h in &mut self.history {
+                h.elastic = 0.;
+            }
         }
         stress
     }
@@ -572,7 +600,7 @@ impl Structure {
             &stages[row].loads,
             loads,
             &mut self.pose,
-            &self.history,
+            &mut self.history,
             &mut stress,
         );
         stress.utilization = peak.sqrt();

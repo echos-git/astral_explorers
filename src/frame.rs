@@ -57,6 +57,66 @@ impl Mul<f64> for Deflection {
     }
 }
 
+/// A finite, orthogonal part transform relative to the baked mesh.
+/// The rigid body still carries all world-space rotation and translation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PartPose {
+    vector: Vec3,
+    scalar: f64,
+    offset: Vec3,
+}
+
+impl PartPose {
+    pub const IDENTITY: Self = Self {
+        vector: Vec3::ZERO,
+        scalar: 1.,
+        offset: Vec3::ZERO,
+    };
+
+    pub(crate) fn new(center: Vec3, deflection: Deflection) -> Self {
+        // A normalized [angle/2, 1] quaternion matches the small-angle
+        // frame kinematics through second order and cannot shear a rim.
+        let half = deflection.rotation * 0.5;
+        let scalar = (1. + half.dot(half)).sqrt().recip();
+        let mut pose = Self {
+            vector: half * scalar,
+            scalar,
+            offset: Vec3::ZERO,
+        };
+        pose.offset = center - pose.direction(center) + deflection.translation;
+        pose
+    }
+
+    pub fn direction(self, v: Vec3) -> Vec3 {
+        let u = self.vector;
+        v + u.cross(u.cross(v) + v * self.scalar) * 2.
+    }
+
+    pub fn point(self, p: Vec3) -> Vec3 {
+        self.offset + self.direction(p)
+    }
+
+    /// Two aligned float4 values consumed by the vertex shader.
+    pub fn packed(self) -> [f32; 8] {
+        let q = self.vector;
+        let d = self.offset;
+        [
+            q.x as f32,
+            q.y as f32,
+            q.z as f32,
+            self.scalar as f32,
+            d.x as f32,
+            d.y as f32,
+            d.z as f32,
+            0.,
+        ]
+    }
+
+    pub(crate) fn angle_to(self, end: Self) -> Vec3 {
+        (end.vector * self.scalar - self.vector * end.scalar + self.vector.cross(end.vector)) * 2.
+    }
+}
+
 /// Thin shell section rigidities EA, kGA, EI, GJ. These effective values
 /// cover lightweight walls and internal bracing in a gameplay model.
 #[derive(Clone, Copy)]
@@ -149,6 +209,7 @@ pub(super) struct Set {
     pub seam: Deflection,
     pub wall: Deflection,
     pub dissipated: f64,
+    pub elastic: f64,
 }
 
 #[derive(Debug, Clone, Copy)]

@@ -117,7 +117,6 @@ struct Line {
 pub(crate) struct ReleasedFeed {
     lines: Vec<Line>,
     pub thrust: f64,
-    pub axis: Vec3,
     pub flow: f64,
     pub duration: f64,
 }
@@ -125,7 +124,6 @@ pub(crate) struct ReleasedFeed {
 reuse_clone!(ReleasedFeed {
     lines,
     thrust,
-    axis,
     flow,
     duration,
 });
@@ -143,7 +141,6 @@ impl ReleasedFeed {
             .map(|(i, p)| (i, &p.site, &p.tank));
         let burn = Routing::schedule(0, 1., connected);
         self.thrust = burn.thrust;
-        self.axis = burn.axis;
         self.flow = burn.flow;
         self.duration = burn.duration;
         for (i, line) in self.lines.iter_mut().enumerate() {
@@ -309,7 +306,6 @@ impl Routing {
         ReleasedFeed {
             lines,
             thrust: 0.,
-            axis: Vec3::ZERO,
             flow: 0.,
             duration: f64::INFINITY,
         }

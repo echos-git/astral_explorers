@@ -144,6 +144,24 @@ impl Instance {
         }
     }
 
+    /// Preserve the instantaneous profile when an assembly is released.
+    /// Its local mesh is baked once in the new body's model space.
+    pub(crate) fn bent(mut self, change: crate::flight::PartPose) -> Self {
+        use crate::flight::Vec3;
+        let large = |v: V| Vec3::new(v[0].into(), v[1].into(), v[2].into());
+        let small = |v: Vec3| [v.x as f32, v.y as f32, v.z as f32];
+        let old = self.transform();
+        let axes = old.axes.map(|v| small(change.direction(large(v))));
+        let [x, y, z] = small(change.point(large(old.center)));
+        let h = self.part.spec().height;
+        self.pose = Pose::default();
+        self.mount = Some(Mount {
+            axes,
+            shift: [x - self.x, y + self.depth + h * 0.5, z - self.z],
+        });
+        self
+    }
+
     pub fn transform(self) -> PartTransform {
         let mount = self.mount.unwrap_or_else(|| {
             let angle = self.angle.sin_cos();
