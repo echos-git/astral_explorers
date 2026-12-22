@@ -816,7 +816,13 @@ impl Mission {
             "Paused     P or Space to resume"
         } else if matches!(self.warp, Warp::ToNode(_)) {
             "SPACE   Cancel warp"
-        } else if matches!(f.status, Status::Landed | Status::Crashed) {
+        } else if f.status == Status::Landed {
+            if f.stages().len() > 1 {
+                "Space   Stage     G   Gear"
+            } else {
+                "Warp   , / .     G   Gear"
+            }
+        } else if f.status == Status::Crashed {
             "R   Retry        V   Assembly"
         } else if f.status == Status::Pad {
             "SPACE   Ignite"
@@ -946,12 +952,28 @@ impl Mission {
                 ),
             );
         }
-        if key(g, rect(r.x + 20., r.y + 66., 204., 36.), "ASSEMBLY", false) {
+        let relaunch = !self.paused
+            && f.status == Status::Landed
+            && f.stages().last().unwrap().available_thrust() > 0.;
+        let w = if relaunch { 132. } else { 204. };
+        if key(g, rect(r.x + 20., r.y + 66., w, 36.), "ASSEMBLY", false) {
             return Action::Revert;
+        }
+        if relaunch
+            && key(
+                g,
+                rect(r.x + 164., r.y + 66., w, 36.),
+                "FULL THRUST  Z",
+                true,
+            )
+        {
+            self.warp = Warp::Manual(0);
+            self.sim.set_throttle(1.);
+            return Action::Stay;
         }
         if key(
             g,
-            rect(r.x + 236., r.y + 66., 204., 36.),
+            rect(r.right() - 20. - w, r.y + 66., w, 36.),
             if self.paused { "RESUME" } else { "RETRY" },
             true,
         ) {

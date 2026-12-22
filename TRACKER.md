@@ -8,7 +8,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Also active · 31.** Assembly duplication and balance indicators.
 
-1. **15, 20, 41** · Revalidate support and permit relaunch from a settled landing. Keep **23** running as a regression check.
+1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, grazing contact checks and support-aware cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 
 ## Status and next exit check
@@ -35,7 +35,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 32 | Partial | Restyled [flight instruments](src/instruments.rs), attitude, SAS, [maneuver plans](src/planner.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
-| 41 | Active | Stable parking on spherical ground. Support wake, buoyancy, drag and shoreline T07 remain. |
+| 41 | Partial | Rotating support, parked warp, wake on thrust, gear change and staging. Buoyancy, drag, support edits and shoreline T07 remain. |
 | 42 | Partial | Face shielding, drag, fins, heating, conduction and radiation. Mach response, stall and reentry calibration T07 remain. |
 | 43 | Open | Programmable controllers with budgets, leases and faults T06. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
@@ -65,3 +65,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **31 · Detached hardware.** `cargo test floating` passed nine tests including picking after orbit, reattachment, parked stage edits, persistence, rejection of invalid records and exclusion from launch. A Metal frame confirmed the grey material. Side groups display one representative while parked.
 
 - **31, 32 · Shared instrument finish.** Built with `cargo build` and checked a Metal bay frame with two radial pairs and a parked adaptor. The selected tool, symmetry and snap state use the same amber keys as flight. The staging list keeps action icons and copy counts visible. No new flight controls.
+
+- **15, 20, 41 · Surface rest and relaunch.** `cargo test guided_landing` now advances a landed craft through a quarter lunar rotation with less than 1 µm of position error. A 1% throttle command preserves contact while consuming fuel. Full throttle lifts the same vehicle. Releasing a leg or stage wakes contact resolution. The spherical surface has no editable support tiles.

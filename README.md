@@ -76,6 +76,8 @@ Each part samples its own air-relative velocity, including spin. Adjacent axial 
 
 The altimeter measures clearance to the lowest part or foot. The map propagates the center of mass and checks the footprint with the current attitude held fixed. In live flight the hull rotates during approach. Contact impulses act at the hull or foot, including friction and surface rotation. Gear tolerates 6 m/s of closing speed, bare hardware 2 m/s and both tolerate 4 m/s of sliding. A tilted craft can rock or fall. A landing needs stable support and 0.15 seconds of low motion at zero thrust. The pilot cuts power on contact. For a manual landing, press **X**.
 
+**After touchdown**, the craft stays fixed to the rotating ground while time and cooling continue. You can warp up to 1024×. Click **Full Thrust** or press **Z** to start the current engines. **G** changes the landing gear and **Space** advances any remaining stages. These actions resume physics at 1×. A heavy vehicle can burn fuel without lifting off. Retracting its legs can drop it onto the hull.
+
 The MVP uses rigid stack and radial attachments with local damage. The surface is spherical. Terrain relief is visual. Dropped stages leave the simulation and craft do not interact.
 
 Run `cargo run --release -- --mission` to fly without a window. To render a single Metal frame, use `target/release/klone --capture target/transfer.png map 1500` after a release build. The [architecture](ARCHITECTURE.md), [coordinates](design/coordinates.md), [simulation rules](design/simulation.md), [validation plan](design/validation.md) and [work plan](WORK_PLAN.md) describe longer-term targets.

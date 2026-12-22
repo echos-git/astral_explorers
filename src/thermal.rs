@@ -158,6 +158,9 @@ impl Thermal {
                 }
             }
             self.quiet = peak - EQUILIBRIUM < 0.001;
+            if self.quiet && drag_power.is_empty() {
+                break;
+            }
         }
     }
 }

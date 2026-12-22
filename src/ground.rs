@@ -3,11 +3,22 @@
 use super::{contact::Hull, *};
 use crate::{airframe::Properties, craft::Report};
 
+#[derive(Debug, Clone, Copy)]
+enum Support {
+    Pad,
+    Free,
+    Parked {
+        epoch: f64,
+        position: Vec3,
+        basis: rotation::Basis,
+    },
+}
+
 #[derive(Debug)]
 pub(super) struct Ground {
     hulls: Vec<Hull>,
     pad: Option<(Hull, Vec3)>,
-    pub on_pad: bool,
+    support: Support,
     settling: f64,
     touching: bool,
     // Remaining part-local impulse, used only for the structural response.
@@ -16,9 +27,18 @@ pub(super) struct Ground {
 }
 
 impl Ground {
-    pub fn cut(&mut self) {
-        // Stage layouts use compact indices. No force tail may migrate to
-        // a different part. The rigid impulse was already applied in full.
+    pub fn on_pad(&self) -> bool {
+        matches!(self.support, Support::Pad)
+    }
+
+    pub fn release(&mut self) {
+        self.support = Support::Free;
+        self.reset_contacts();
+    }
+
+    pub fn reset_contacts(&mut self) {
+        // Stage layouts use compact indices. A cut or change of support
+        // invalidates the previous contact sites and their force tails.
         self.transmitting = false;
         self.pending.fill(Default::default());
         self.settling = 0.;
@@ -61,7 +81,7 @@ impl Ground {
         Self {
             hulls: report.groups.iter().map(Hull::new).collect(),
             pad,
-            on_pad: true,
+            support: Support::Pad,
             settling: 0.,
             touching: false,
             pending: vec![crate::airframe::Loads::default(); report.instances().len()],
@@ -117,6 +137,49 @@ impl Sweep<'_> {
 }
 
 impl Flight {
+    /// A parked pose belongs to the primary, even when Lune itself moves.
+    /// Evaluate from one fixed epoch so warp and small steps agree.
+    pub(super) fn follow_support(&mut self, target: f64) {
+        let Support::Parked {
+            epoch,
+            position,
+            basis,
+        } = self.ground.support
+        else {
+            unreachable!("landed flight requires stationary support")
+        };
+        let angle = -self.body.angular_speed() * (target - epoch);
+        let r = position.rotated(Vec3::Z, angle);
+        let primary = self.body.center(target);
+        self.pos = primary.r + r;
+        self.vel = primary.v + self.body.surface_velocity(r);
+        self.attitude.basis = basis.turn(Vec3::Z * angle);
+        self.attitude
+            .match_surface_spin(self.body, self.airframe.properties(&self.stages).inertia);
+        let density = if self.body == Body::Vale {
+            air_density(0.)
+        } else {
+            0.
+        };
+        self.thermal
+            .advance(&self.stages, density, &[], target - self.time);
+        self.time = target;
+        if self.heat_damage() >= 1. {
+            self.status = Status::Crashed;
+        }
+    }
+
+    /// Waking restores the solver at the existing position and surface
+    /// velocity. Only real thrust or a contact impulse can start a climb.
+    pub(super) fn wake(&mut self) {
+        if self.status == Status::Landed {
+            self.ground.release();
+            self.status = Status::Flying;
+            self.attitude.axes = Vec3::ZERO;
+            self.hold = Hold::Inertial;
+        }
+    }
+
     fn geometry(&self, props: Properties) -> (&Hull, Vec3) {
         if self.status == Status::Pad
             && let Some((ref hull, center)) = self.ground.pad
@@ -229,6 +292,11 @@ impl Flight {
             self.ground.settling += dt;
             if self.ground.settling >= 0.15 {
                 self.status = Status::Landed;
+                self.ground.support = Support::Parked {
+                    epoch: self.time,
+                    position: arc.local.r,
+                    basis: self.attitude.basis,
+                };
                 self.vel = self.body.center(self.time).v + self.body.surface_velocity(arc.local.r);
                 self.attitude.match_surface_spin(self.body, props.inertia);
                 self.load_g = self.body.mu() / (arc.local.r.dot(arc.local.r) * G0);

@@ -114,7 +114,7 @@ impl Mission {
         }
     }
     pub fn advance(&mut self, dt: f64) {
-        if self.paused() || self.sim.status != Status::Flying {
+        if self.paused() || matches!(self.sim.status, Status::Pad | Status::Crashed) {
             return;
         }
         let f = &mut self.sim;
@@ -124,7 +124,8 @@ impl Mission {
         // Accumulate fractional display time. Presentation requests never split
         // a control interval. A guided coast can evaluate many ticks at once.
         self.pending_ticks += dt * 60.;
-        while self.pending_ticks >= 1. && f.status == Status::Flying {
+        while self.pending_ticks >= 1. {
+            let parked = f.status == Status::Landed;
             let seconds = WARP[self.warp.index()].min(f.max_warp()) / 60.;
             let target = f.time + seconds;
             f.step_to(match self.warp {
@@ -132,9 +133,13 @@ impl Mission {
                 _ => target,
             });
             self.pending_ticks -= 1.;
-            self.chart.record(f);
-            if f.status != Status::Flying {
-                self.warp.cancel();
+            if !parked {
+                self.chart.record(f);
+            }
+            if f.status == Status::Crashed || (!parked && f.status == Status::Landed) {
+                self.warp = Warp::Manual(0);
+                self.pending_ticks = 0.;
+                break;
             } else if let Warp::ToNode(time) = self.warp
                 && f.time >= time
             {
@@ -178,7 +183,20 @@ impl Mission {
                 _ => Warp::Manual(0),
             };
         }
-        if self.paused() || matches!(self.sim.status, Status::Crashed | Status::Landed) {
+        if self.paused() || self.sim.status == Status::Crashed {
+            return Action::Stay;
+        }
+        if self.sim.status == Status::Landed {
+            if g.hit(b'Z') {
+                self.sim.set_throttle(1.);
+            } else if g.hit(b'G') {
+                self.sim.toggle_gear();
+            } else if space {
+                self.space();
+            }
+            if self.sim.status == Status::Flying {
+                self.warp = Warp::Manual(0);
+            }
             return Action::Stay;
         }
         if g.hit(b'G') {

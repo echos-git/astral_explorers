@@ -594,6 +594,9 @@ impl Flight {
         self.gear
     }
     pub fn toggle_gear(&mut self) {
+        if self.gear != Gear::Missing {
+            self.wake();
+        }
         if matches!(self.status, Status::Pad | Status::Flying) {
             let seated = self.grounded();
             self.gear = match self.gear {
@@ -772,6 +775,9 @@ impl Flight {
         self.autopilot = on && matches!(self.status, Status::Pad | Status::Flying);
     }
     pub fn set_throttle(&mut self, t: f64) {
+        if t.is_finite() && t > 0. && self.stages.last().unwrap().available_thrust() > 0. {
+            self.wake();
+        }
         if t.is_finite() && matches!(self.status, Status::Pad | Status::Flying) {
             self.autopilot = false;
             self.throttle = t.clamp(0., 1.);
@@ -800,7 +806,7 @@ impl Flight {
         let seated = self.grounded();
         let before = self.airframe.properties(&self.stages);
         let released = self.stages.pop().unwrap();
-        self.ground.cut();
+        self.ground.reset_contacts();
         self.stress = Stress {
             damage: self.structure.damage(&self.stages),
             ..Stress::default()
@@ -835,6 +841,9 @@ impl Flight {
         true
     }
     pub fn stage(&mut self) -> bool {
+        if self.stages.len() > 1 {
+            self.wake();
+        }
         let dropped = self.separate();
         if dropped {
             self.autopilot = false;
@@ -842,6 +851,9 @@ impl Flight {
         dropped
     }
     pub fn max_warp(&self) -> f64 {
+        if self.status == Status::Landed {
+            return 1024.;
+        }
         if self.status != Status::Flying || self.attitude.axes != Vec3::ZERO {
             return 1.;
         }
@@ -903,7 +915,7 @@ impl Flight {
         match self.status {
             Status::Pad | Status::Landed => true,
             Status::Flying => {
-                self.ground.on_pad
+                self.ground.on_pad()
                     && self.body == Body::Vale
                     && self.vel == Body::Vale.surface_velocity(self.pos)
             }
@@ -930,7 +942,11 @@ impl Flight {
     /// Stop at an exact absolute mission time, including fractional maneuver
     /// epochs. Contact or structural failure can end the flight earlier.
     pub fn step_to(&mut self, target: f64) {
-        if !target.is_finite() || target <= self.time || self.status != Status::Flying {
+        if !target.is_finite() || target <= self.time {
+            return;
+        }
+        if self.status == Status::Landed {
+            self.follow_support(target);
             return;
         }
         while self.time < target && self.status == Status::Flying {
@@ -956,11 +972,11 @@ impl Flight {
                 continue;
             }
             let props = self.airframe.properties(&self.stages);
-            if self.ground.on_pad {
+            if self.ground.on_pad() {
                 if self.grounded() {
                     self.attitude.match_surface_spin(self.body, props.inertia);
                 }
-                self.ground.on_pad = false;
+                self.ground.release();
             }
             let assisted = self.sas();
             let control = self.attitude.controls(props.inertia, force, assisted);
@@ -1339,5 +1355,25 @@ mod tests {
         assert!(f.touchdown_speed < 2. && f.surface_velocity().len() < 1e-9);
         assert_eq!(f.stages.len(), 1);
         assert!(f.fuel_fraction() > 0.);
+
+        // Park for a quarter lunar rotation, then try a weak burn before
+        // departure. The support follows both orbital and surface motion.
+        let local = f.pos - lune_pos(f.time);
+        let mass = f.mass();
+        assert_eq!(f.max_warp(), 1024.);
+        f.step(TAU / (4. * f.body.angular_speed()));
+        let expected = Vec3::new(local.y, -local.x, local.z);
+        assert!((f.pos - lune_pos(f.time) - expected).len() < 1e-6);
+        assert!(f.surface_velocity().len() < 1e-9 && f.altitude() < 0.0001);
+        assert_eq!(f.mass(), mass);
+        let rest = (f.pos, f.vel, f.angular_momentum());
+        f.set_throttle(0.01);
+        assert_eq!(rest, (f.pos, f.vel, f.angular_momentum()));
+        assert_eq!(f.max_warp(), 1.);
+        f.step(0.25);
+        assert!(f.altitude() < 0.001 && f.mass() < mass);
+        f.set_throttle(1.);
+        f.step(1.);
+        assert!(f.status == Status::Flying && f.altitude() > 1. && f.vertical_speed() > 1.);
     }
 }
