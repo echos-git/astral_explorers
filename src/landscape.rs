@@ -5,6 +5,9 @@ use klone::{
     terrain::{MAX_HEIGHT, Terrain},
 };
 use std::collections::HashMap;
+#[path = "trees.rs"]
+mod trees;
+pub use trees::Tree;
 
 // One shared index buffer in host.m covers all 8 x 8 patches.
 const N: usize = 8;
@@ -17,7 +20,8 @@ pub struct Vertex {
     view: [f32; 3],
     normal: [f32; 3],
     material: f32,
-    biome: f32, // negative on Lune
+    biome: i16, // negative on Lune
+    cover: u16,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
@@ -50,6 +54,7 @@ struct Point {
     normal: Vec3,
     material: f64,
     biome: f64,
+    cover: f64,
 }
 
 impl Point {
@@ -61,6 +66,7 @@ impl Point {
             pos: self.pos + (parent.pos - self.pos) * t,
             normal: self.normal + (parent.normal - self.normal) * t,
             material: self.material + (parent.material - self.material) * t,
+            cover: self.cover + (parent.cover - self.cover) * t,
             biome: self.biome + (parent.biome - self.biome) * t,
         }
     }
@@ -69,6 +75,7 @@ impl Point {
 struct Patch {
     used: u64,
     points: Box<[Point; COUNT]>,
+    grove: Option<trees::Grove>,
 }
 
 impl Patch {
@@ -92,15 +99,31 @@ impl Patch {
                 pos,
                 normal: if n.dot(pos) < 0. { n * -1. } else { n },
                 material: s.material,
+                cover: if body == Body::Vale && s.material > 0. {
+                    trees::cover(pos, s.biome, width / N as f64)
+                } else {
+                    0.
+                },
                 biome: if body == Body::Lune { -1. } else { s.biome },
             }
         }));
-        Self { used: 0, points }
+        Self {
+            used: 0,
+            points,
+            grove: None,
+        }
     }
 }
 
 #[derive(Default)]
+pub struct Instances {
+    pub models: Vec<Tree>,
+    pub sprites: Vec<Tree>,
+}
+
+#[derive(Default)]
 pub struct Landscape {
+    pub trees: Instances,
     pub vertices: Vec<Vertex>,
     cache: [HashMap<Tile, Patch>; 2],
     terrain: Terrain,
@@ -113,6 +136,7 @@ pub struct View {
     pub focal: f64,
     /// Angular feature threshold in radians after any lens magnification.
     pub angle: f64,
+    pub map: bool,
     pub time: f64,
 }
 
@@ -126,11 +150,14 @@ struct Observer<'a> {
     altitude: f64,
     horizon: f64,
     tan: [f64; 2],
+    angle: f64,
 }
 
 impl Landscape {
     pub fn begin(&mut self) {
         self.vertices.clear();
+        self.trees.models.clear();
+        self.trees.sprites.clear();
         self.frame += 1;
         for cache in &mut self.cache {
             // Keep a small working set through camera motion and LOD changes.
@@ -146,14 +173,18 @@ impl Landscape {
         }
         let changed = terrain.changes_since(&self.terrain);
         for (body, cache) in [Body::Vale, Body::Lune].into_iter().zip(&mut self.cache) {
-            cache.retain(|&tile, _| {
+            cache.retain(|&tile, patch| {
                 // Normalization of a cube face is nonexpanding. Include
                 // both corner half-widths and the ghost ring used for
                 // normals, including samples across an adjacent face.
                 let width = body.radius() * (2. / (1u32 << tile.level) as f64);
                 let step = width / N as f64;
                 let halo = std::f64::consts::SQRT_2 * (width * 0.5 + step);
-                !changed.affects_grid(body, tile.cube(0.5, 0.5).normalized(), halo, step)
+                let center = tile.cube(0.5, 0.5).normalized();
+                if patch.grove.is_some() && changed.affects(body, center, halo) {
+                    patch.grove = None;
+                }
+                !changed.affects_grid(body, center, halo, step)
             });
         }
         self.terrain = terrain.clone();
@@ -184,6 +215,7 @@ impl Landscape {
             eye,
             lod_eye: up * (1. + altitude / r),
             projection,
+            angle: view.angle,
             altitude: altitude / r,
             horizon: (range * range - inner * inner).max(0.).sqrt() + (4. * r * MAX_HEIGHT).sqrt(),
             tan: view.size.map(|s| s * 0.5 / view.focal),
@@ -201,7 +233,8 @@ impl Landscape {
                 x: 0,
                 y: 0,
             };
-            observer.visit(cache, self.frame, tile, &mut self.vertices);
+            let trees = (body == Body::Vale && !view.map).then_some(&mut self.trees);
+            observer.visit(cache, self.frame, tile, &mut self.vertices, trees);
         }
     }
 }
@@ -242,6 +275,7 @@ impl Observer<'_> {
         frame: u64,
         tile: Tile,
         out: &mut Vec<Vertex>,
+        mut trees: Option<&mut Instances>,
     ) {
         let size = 2. / (1u32 << tile.level) as f64;
         let width = self.body.radius() * size;
@@ -265,6 +299,19 @@ impl Observer<'_> {
             .entry(tile)
             .or_insert_with(|| Patch::generate(self.terrain, self.body, tile, width));
         patch.used = frame;
+        // One permanent scatter grid per 293 m patch, independent of the
+        // visible mesh level. Skip generation outside the tallest tree's range.
+        if tile.level == 12
+            && let Some(output) = trees.as_deref_mut()
+        {
+            let delta = patch.points[COUNT / 2].pos - self.eye;
+            if delta.len() < width + 14. / (0.95 * self.angle) {
+                let grove = patch
+                    .grove
+                    .get_or_insert_with(|| trees::Grove::generate(tile, self.terrain));
+                grove.emit(self, &mut output.models, &mut output.sprites);
+            }
+        }
 
         if self.lod(center) < 2.65 * size && width > N as f64 * 1.5 {
             for y in 0..2 {
@@ -275,7 +322,7 @@ impl Observer<'_> {
                         x: tile.x * 2 + x,
                         y: tile.y * 2 + y,
                     };
-                    self.visit(cache, frame, child, out);
+                    self.visit(cache, frame, child, out, trees.as_deref_mut());
                 }
             }
             return;
@@ -306,7 +353,8 @@ impl Observer<'_> {
                 view: view(p.pos - self.eye),
                 normal: view(p.normal),
                 material: p.material as f32,
-                biome: p.biome as f32,
+                biome: (p.biome * 32767.) as i16,
+                cover: (p.cover * 65535.) as u16,
             });
         }
     }
@@ -322,8 +370,27 @@ mod tests {
             size: [1440., 900.],
             focal: 1200.,
             angle: 0.5_f64.to_radians(),
+            map: false,
             time: 0.,
         }
+    }
+
+    #[test]
+    fn flight_streams_trees_and_map_keeps_only_canopy_color() {
+        let mut mesh = Landscape::default();
+        let terrain = Terrain::default();
+        let mut view = view();
+        view.axes = [Vec3::X, Vec3::Y, Vec3::Z * -1.];
+        let eye = Vec3::new(19., Body::Vale.radius() + 10., -80.);
+        mesh.begin();
+        mesh.draw(&terrain, Body::Vale, eye, &view);
+        assert!(!mesh.trees.models.is_empty());
+        assert!(!mesh.trees.sprites.is_empty());
+        view.map = true;
+        mesh.begin();
+        mesh.draw(&terrain, Body::Vale, eye, &view);
+        assert!(mesh.trees.models.is_empty() && mesh.trees.sprites.is_empty());
+        assert!(mesh.vertices.iter().any(|v| v.cover > 0));
     }
 
     #[test]
@@ -337,11 +404,7 @@ mod tests {
         let cached = mesh.cache[1].len();
         let count = mesh.vertices.len();
         assert!(count > COUNT && count.is_multiple_of(COUNT));
-        assert!(
-            mesh.vertices
-                .iter()
-                .all(|v| v.view[2] > 0. && v.biome < 0.)
-        );
+        assert!(mesh.vertices.iter().all(|v| v.view[2] > 0. && v.biome < 0));
         mesh.begin();
         mesh.draw(&Terrain::default(), body, near, &view);
         assert_eq!(mesh.cache[1].len(), cached);

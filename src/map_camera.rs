@@ -311,6 +311,7 @@ impl Projection {
             axes: [self.right, self.up, self.forward],
             size: [g.w.into(), g.h.into()],
             focal: self.focal,
+            map: true,
             angle: g.f.terrain_quality.radians() / self.lens,
             time,
         };

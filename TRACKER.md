@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Active · 30, 51** · Add tree meshes, eight baked views and distant canopy color on Vale.
+**Active · 30, 51** · Break up the repeating ground pattern visible during ascent.
 
 1. **04, 12, 20, 21, 23** · Reproduce the pad reset stall after a crash and physics stalls on booster contact. Measure worst-case work and fix both paths.
    Then give landing gear a finite deployment stroke with moving ground contact and push-off.
@@ -45,11 +45,13 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Verified | [Bounded pilot language](design/pilot.md) and [interpreter](src/control/program.rs). T06 nested queries, output limits and read-only memory checks pass. The [writer](src/flight_program.rs) runs the built-in demonstration with neutral failure, wake events and topology invalidation. The [loader](src/pilot_file.rs) supports explicit hot reload off the main and physics threads. [Control leases](src/control/authority.rs) validate per-target orders, sequence and deadlines. The [rover driver](src/drive.rs) uses one port per unit with explicit regrant after wheel release. T06 control cases pass locally, including same-build replay under supply starvation and mass shift. Remote ownership and docking are part of 50. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Partial | [Local control leases](src/control/authority.rs) used by the paired track. Shared-clock multiplayer, docking and impaired-link T10 remain. |
-| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, cloud spacing and drift, low camera angles, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Vale has six [biomes](src/terrain.rs) with ice at both poles. Dry ground uses warped grain and filtered markings. Close ocean views use the sky pass and a wrapped planet-fixed ripple field. Eclipse checks and full T08 remain. |
+| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, cloud spacing and drift, low camera angles, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Vale has six [biomes](src/terrain.rs) with ice at both poles. [Trees](src/trees.rs) switch between meshes, [eight views](native/trees.metal) and canopy color. Dry ground uses warped grain and filtered markings. Close ocean views use the sky pass and a wrapped planet-fixed ripple field. Eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **30, 51 · Trees.** `cargo test --bin klone landscape` passed seven checks including stable tree positions, excavation, angular transitions and the map using only canopy color. `cargo run --release -- --capture target/grove.png pad --camera free 0.52` and `--capture target/ascent.png flight 12 --camera orbital 0.3` show clustered trees and open ground around the pad. Trees are visual. Repeating ground patches during ascent and full T08 remain.
 
 - **30, 51 · Vale biomes.** `cargo test --lib terrain` passed five checks. Samples across both hemispheres find all six land biomes and glaciers at both poles. The level launch site stays on the equator in plains. `KLONE_CLOUDS=off cargo run --release -- --capture target/biomes.png map 540 65 65 1.33` shows dry belts, forest, highlands and polar ice. Ice over ocean is visual. T08 and individual trees remain.
 

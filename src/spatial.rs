@@ -610,6 +610,7 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
             2. * f64::from(cam.center.1.max(g.h - cam.center.1)),
         ],
         focal: cam.focal,
+        map: false,
         angle: g.f.terrain_quality.radians(),
         time: f.time,
     };

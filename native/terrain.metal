@@ -135,12 +135,14 @@ inline float3 waterLight(float3 pigment,float3 q,float3 p,float3 view,float3 nor
 // Positions and normals arrive in camera space, +Z forward.
 struct GroundVertex {
     packed_float3 view, normal;
-    float material, biome;
+    float material;
+    short biome;
+    ushort cover;
 };
 struct GroundRaster {
     float4 position [[position]];
     float3 view, normal;
-    float2 land;
+    float3 land;
     float2 uv;
 };
 
@@ -153,7 +155,7 @@ vertex GroundRaster terrainVertex(uint vid [[vertex_id]],uint tile [[instance_id
     float2 size=float2(s[0],s[1]);
     float2 center=lens.xy/size*float2(2,-2)+float2(-1,1);
     float4 clip=float4(center*v.z+v.xy*(2*lens.z)/size,.1f,v.z);
-    return {clip,v,src.normal,float2(src.material,src.biome),clip.xy*float2(.5f,-.5f)+.5f*v.z};
+    return {clip,v,src.normal,float3(src.material,float(src.biome)/32767.f,float(src.cover)/65535.f),clip.xy*float2(.5f,-.5f)+.5f*v.z};
 }
 
 fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [[buffer(0)]],
@@ -186,6 +188,9 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
         land=mix(land,float3(.231f,.419f,.17f),smoothstep(.23f,.38f,biome));
         land=mix(land,float3(.104f,.282f,.151f),smoothstep(.42f,.56f,biome));
         land=mix(land,float3(.474f,.447f,.328f),smoothstep(.665f,.778f,biome));
+        // Filtered crown cover stays in the terrain as the last sprites fade.
+        float3 leaves=mix(float3(.37f,.39f,.133f),float3(.078f,.211f,.113f),smoothstep(.2f,.53f,biome));
+        land=mix(land,leaves,in.land.z*.88f);
         land=mix(land,float3(.422f,.392f,.346f),smoothstep(630.f,1320.f,value));
         float coast=max(1.f,fwidth(value));
         float beach=1.f-smoothstep(0.f,31.f,value);

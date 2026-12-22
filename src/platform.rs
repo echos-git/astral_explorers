@@ -115,12 +115,18 @@ struct Packet {
     patch_count: usize,
     flex: *const [f32; 8],
     flex_count: usize,
+    trees: *const crate::landscape::Tree,
+    sprites: *const crate::landscape::Tree,
+    tree_count: usize,
+    sprite_count: usize,
 }
 // Keep the packet, vertex strides and event layout checked at build time.
 const _: () = {
     assert!(size_of::<Input>() == 1568);
     assert!(std::mem::offset_of!(Input, pilot_path) == 544);
-    assert!(size_of::<Packet>() == 496);
+    assert!(size_of::<Packet>() == 528);
+    assert!(std::mem::offset_of!(Packet, trees) == 496);
+    assert!(size_of::<crate::landscape::Tree>() == 32);
     assert!(std::mem::offset_of!(Packet, flex) == 480);
     assert!(klone::craft::MAX_PARTS <= 64);
     assert!(std::mem::offset_of!(Packet, terrain) == 464);
@@ -203,6 +209,10 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             patch_count: self.frame.terrain.vertices.len() / crate::landscape::COUNT,
             flex: self.frame.model.flex.as_ptr(),
             flex_count: self.frame.model.active_flex,
+            trees: self.frame.terrain.trees.models.as_ptr(),
+            sprites: self.frame.terrain.trees.sprites.as_ptr(),
+            tree_count: self.frame.terrain.trees.models.len(),
+            sprite_count: self.frame.terrain.trees.sprites.len(),
         }
     }
 }
@@ -276,7 +286,9 @@ fn invoke<F: FnMut(&Input, &mut Frame)>(
         "\n",
         include_str!("../native/pipeline.metal"),
         "\n",
-        include_str!("../native/terrain.metal")
+        include_str!("../native/terrain.metal"),
+        "\n",
+        include_str!("../native/trees.metal")
     ))
     .unwrap();
     let mut host = Host {

@@ -32,8 +32,10 @@ typedef struct {
     size_t debrisCount;
     const void *terrain; size_t patchCount;
     const float (*flex)[8]; size_t flexCount;
+    const void *trees, *sprites;
+    size_t treeCount, spriteCount;
 } Packet;
-_Static_assert(sizeof(Input)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && sizeof(Packet)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Input)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && sizeof(Packet)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
 _Static_assert(offsetof(Packet,debris)==448 && sizeof(DebrisDraw)==64 && offsetof(DebrisDraw,pose)==8 && offsetof(DebrisDraw,flexStart)==56, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
@@ -275,8 +277,9 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     float _adv[384];
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _pipelines[6];
+    id<MTLRenderPipelineState> _pipelines[8];
     id<MTLBuffer> _grid;
+    id<MTLTexture> _trees;
     id<MTLComputePipelineState> _sky;
     id<MTLTexture> _air, _noise, _weather, _skyView, _cloudTransmission;
     id<MTLDepthStencilState> _depth, _background;
@@ -322,10 +325,22 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     globe.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
     _weather=[device newTextureWithDescriptor:globe];
     if(!bake||!clouds||!weather||!_sky||!_air||!_noise||!_weather)return NO;
+    // Four tree silhouettes, each rendered from eight azimuths.
+    id<MTLComputePipelineState> trees=computePipeline(device,library,@"bakeTrees");
+    MTLTextureDescriptor *sheet=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                              width:512 height:384 mipmapped:YES];
+    sheet.mipmapLevelCount=4;
+    sheet.storageMode=MTLStorageModePrivate;
+    sheet.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    _trees=[device newTextureWithDescriptor:sheet];
+    if(!trees||!_trees)return NO;
     // Bake once on the same queue as the draws. Metal tracks the dependency.
     id<MTLCommandBuffer> init=[_queue commandBuffer];
     id<MTLComputeCommandEncoder> enc=[init computeCommandEncoder];
     if(!enc)return NO;
+    [enc setComputePipelineState:trees];
+    [enc setTexture:_trees atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(_trees.width,_trees.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     [enc setComputePipelineState:bake];
     [enc setTexture:_air atIndex:0];
     [enc dispatchThreads:MTLSizeMake(_air.width,_air.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
@@ -338,6 +353,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc endEncoding];
     id<MTLBlitCommandEncoder> mips=[init blitCommandEncoder];
     if(!mips)return NO;
+    [mips generateMipmapsForTexture:_trees];
     [mips generateMipmapsForTexture:_noise];
     [mips generateMipmapsForTexture:_weather];
     [mips endEncoding];
@@ -351,7 +367,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     }
     _grid=[device newBufferWithBytes:grid length:sizeof(grid) options:MTLResourceStorageModeShared];
     if(!_grid)return NO;
-    NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav",@"terrain"];
+    NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav",@"terrain",@"tree",@"billboard"];
     for(NSUInteger j=0;j<prefix.count;j++){
         MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
         pd.vertexFunction=[library newFunctionWithName:[prefix[j] stringByAppendingString:@"Vertex"]];
@@ -360,7 +376,8 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
         MTLRenderPipelineColorAttachmentDescriptor *color=pd.colorAttachments[0];
         color.pixelFormat=MTLPixelFormatBGRA8Unorm;
-        color.blendingEnabled=j!=0 && j!=5;
+        color.blendingEnabled=j>0 && j<5;
+        pd.alphaToCoverageEnabled=j==7 && _samples>1;
         color.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;
         color.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
         color.sourceAlphaBlendFactor=MTLBlendFactorOne;
@@ -441,7 +458,8 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     }
     size_t bytes=p.shapeCount*12, split=(bytes+255)&~(size_t)255, total=split+20*p.letterCount;
     size_t terrainOffset=(total+255)&~(size_t)255, terrainBytes=p.patchCount*81*32;
-    total=terrainOffset+terrainBytes;
+    size_t treeOffset=terrainOffset+terrainBytes, spriteOffset=treeOffset+p.treeCount*32;
+    total=spriteOffset+p.spriteCount*32;
     int idx=_next;_next=(idx+1)%3;
     dispatch_semaphore_t available=_slots[idx];
     // The CPU may replace or write only a buffer whose prior reader has retired.
@@ -455,6 +473,8 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(bytes)memcpy(buf.contents,p.shapes,bytes);
     if(p.letterCount)memcpy((char*)buf.contents+split,p.letters,p.letterCount*20);
     if(terrainBytes)memcpy((char*)buf.contents+terrainOffset,p.terrain,terrainBytes);
+    if(p.treeCount)memcpy((char*)buf.contents+treeOffset,p.trees,p.treeCount*32);
+    if(p.spriteCount)memcpy((char*)buf.contents+spriteOffset,p.sprites,p.spriteCount*32);
     BOOL outside=p.scene[2]!=0;
     if(outside&&![self encodeSky:cmd target:pass.colorAttachments[0].texture packet:&p]){
         dispatch_semaphore_signal(available);return NO;
@@ -472,6 +492,17 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         [enc setVertexBytes:p.scene length:sizeof(p.scene) atIndex:2];
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:8*8*6 indexType:MTLIndexTypeUInt16
                        indexBuffer:_grid indexBufferOffset:0 instanceCount:p.patchCount];
+        if(p.treeCount){
+            [enc setRenderPipelineState:_pipelines[6]];
+            [enc setVertexBuffer:buf offset:treeOffset atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:144 instanceCount:p.treeCount];
+        }
+        if(p.spriteCount){
+            [enc setRenderPipelineState:_pipelines[7]];
+            [enc setFragmentTexture:_trees atIndex:3];
+            [enc setVertexBuffer:buf offset:spriteOffset atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:p.spriteCount];
+        }
     }
     // Reversed depth leaves zero only where the sky is still visible.
     [enc setDepthStencilState:_background];
