@@ -1,0 +1,786 @@
+//! Swept contact between two independently moving pieces of a vehicle.
+//! All inputs share an epoch and axes. Work in the first mass center's
+//! translating frame, including for the contact points. No time sampling
+//! based on object size or speed, and no heap allocation during a query.
+use crate::flight::Vec3;
+
+/// Candidate interval for two center paths with combined bounding radius
+/// `radius`. The pair must be close at the *same time*. A radius can include
+/// both bodies' rotational reach or a bound on deviation from a chord.
+pub fn sphere_window(offset: Vec3, velocity: Vec3, radius: f64, duration: f64) -> Option<[f64; 2]> {
+    let speed2 = velocity.dot(velocity);
+    let radius2 = radius * radius;
+    if speed2 == 0. {
+        return (offset.dot(offset) <= radius2).then_some([0., duration]);
+    }
+    let center = -offset.dot(velocity) / speed2;
+    let closest = offset + velocity * center;
+    let chord2 = radius2 - closest.dot(closest);
+    if chord2 < 0. {
+        return None;
+    }
+    let half = (chord2 / speed2).sqrt();
+    let first = (center - half).max(0.);
+    let last = (center + half).min(duration);
+    (first <= last).then_some([first, last])
+}
+
+/// A convex piece in its initial orientation. Axis Y runs from base to
+/// top. Offsets are relative to the mass center, in metres.
+#[derive(Clone, Copy, Debug)]
+pub struct Piece {
+    offset: Vec3,
+    form: Form,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Form {
+    Sphere(f64),
+    Box {
+        axes: [Vec3; 3],
+        half: Vec3,
+    },
+    Taper {
+        axis: Vec3,
+        half: f64,
+        base: f64,
+        top: f64,
+    },
+}
+
+impl Piece {
+    pub fn sphere(offset: Vec3, radius: f64) -> Self {
+        assert!(radius.is_finite() && radius > 0.);
+        Self {
+            offset,
+            form: Form::Sphere(radius),
+        }
+    }
+
+    /// Orthogonal right and up axes and half lengths along X, Y, Z.
+    pub fn cuboid(offset: Vec3, right: Vec3, up: Vec3, half: Vec3) -> Self {
+        assert!(half.x > 0. && half.y > 0. && half.z > 0. && half.dot(half).is_finite());
+        let up = up.normalized();
+        let front = right.cross(up).normalized();
+        assert!(front.dot(front) > 0.99);
+        let axes = [up.cross(front), up, front];
+        Self {
+            offset,
+            form: Form::Box { axes, half },
+        }
+    }
+
+    /// Cylinder, cone or frustum with circular end faces.
+    pub fn tapered(offset: Vec3, axis: Vec3, length: f64, base: f64, top: f64) -> Self {
+        assert!(axis.dot(axis) > 0. && axis.dot(axis).is_finite());
+        assert!(
+            length > 0.
+                && base >= 0.
+                && top >= 0.
+                && base + top > 0.
+                && (length + base + top).is_finite()
+        );
+        Self {
+            offset,
+            form: Form::Taper {
+                axis: axis.normalized(),
+                half: 0.5 * length,
+                base,
+                top,
+            },
+        }
+    }
+
+    fn size(self) -> f64 {
+        match self.form {
+            Form::Sphere(r) => r,
+            Form::Box { half, .. } => half.len(),
+            Form::Taper {
+                half, base, top, ..
+            } => (half * half + base.max(top).powi(2)).sqrt(),
+        }
+    }
+
+    fn rotated(self, spin: Vec3, t: f64) -> Self {
+        let rate2 = spin.dot(spin);
+        if t == 0. || rate2 == 0. {
+            return self;
+        }
+        let speed = rate2.sqrt();
+        let n = spin * speed.recip();
+        let (s, c) = (speed * t).sin_cos();
+        let turn = |p: Vec3| p * c + n.cross(p) * s + n * (n.dot(p) * (1. - c));
+        self.transform(turn)
+    }
+
+    pub(crate) fn transform(self, turn: impl Fn(Vec3) -> Vec3) -> Self {
+        let offset = turn(self.offset);
+        let form = match self.form {
+            Form::Sphere(r) => Form::Sphere(r),
+            Form::Box { axes, half } => Form::Box {
+                axes: axes.map(turn),
+                half,
+            },
+            Form::Taper {
+                axis,
+                half,
+                base,
+                top,
+            } => Form::Taper {
+                axis: turn(axis),
+                half,
+                base,
+                top,
+            },
+        };
+        Self { offset, form }
+    }
+
+    fn reach(self, spin: Vec3) -> f64 {
+        // A centered sphere cannot close a gap by spinning. For a body
+        // of revolution only the angular component tilting its axis counts.
+        spin.cross(self.offset).len()
+            + match self.form {
+                Form::Sphere(_) => 0.,
+                Form::Box { .. } => spin.len() * self.size(),
+                Form::Taper { axis, .. } => spin.cross(axis).len() * self.size(),
+            }
+    }
+
+    /// Signed distance and outward normal at the closest surface feature.
+    /// A sphere cast only needs this point query, even at a corner or rim.
+    fn nearest(self, point: Vec3) -> (f64, Vec3) {
+        let p = point - self.offset;
+        match self.form {
+            Form::Sphere(r) => {
+                let len = p.len();
+                (len - r, if len > 0. { p * len.recip() } else { Vec3::X })
+            }
+            Form::Box { axes, half } => {
+                let mut high = f64::NEG_INFINITY;
+                let mut normal = Vec3::ZERO;
+                let mut outside = Vec3::ZERO;
+                for (axis, r) in axes.into_iter().zip([half.x, half.y, half.z]) {
+                    let d = p.dot(axis);
+                    let gap = d.abs() - r;
+                    if gap > high {
+                        high = gap;
+                        normal = axis * 1_f64.copysign(d);
+                    }
+                    outside = outside + axis * gap.max(0.).copysign(d);
+                }
+                if high <= 0. {
+                    (high, normal)
+                } else {
+                    let len = outside.len();
+                    (len, outside * len.recip())
+                }
+            }
+            Form::Taper {
+                axis,
+                half,
+                base,
+                top,
+            } => {
+                // Work in the meridian plane. The nearest point is on one
+                // of two disks, their rims, or the segment between rims.
+                let y = p.dot(axis);
+                let flat = p - axis * y;
+                let rho = flat.len();
+                let radial = if rho > 1e-14 {
+                    flat * rho.recip()
+                } else {
+                    axis.cross(if axis.x.abs() < 0.9 { Vec3::X } else { Vec3::Z })
+                        .normalized()
+                };
+                let h = 2. * half;
+                let dr = top - base;
+                let len = (h * h + dr * dr).sqrt();
+                let side = (h * (rho - base) - dr * (y + half)) / len;
+                let cap = y.abs() - half;
+                if side <= 0. && cap <= 0. {
+                    return if side > cap {
+                        (side, (radial * h - axis * dr) * len.recip())
+                    } else {
+                        (cap, axis * 1_f64.copysign(y))
+                    };
+                }
+                let t = (((rho - base) * dr + (y + half) * h) / (len * len)).clamp(0., 1.);
+                let mut delta = radial * (rho - base - t * dr) + axis * (y + half - t * h);
+                for (height, radius) in [(-half, base), (half, top)] {
+                    let disk = radial * (rho - radius).max(0.) + axis * (y - height);
+                    if disk.dot(disk) < delta.dot(delta) {
+                        delta = disk;
+                    }
+                }
+                let dist = delta.len();
+                if dist < 1e-15 {
+                    (0., axis * 1_f64.copysign(y))
+                } else {
+                    (dist, delta * dist.recip())
+                }
+            }
+        }
+    }
+
+    /// Extreme point along a unit direction. Return face centers on a
+    /// tie to avoid introducing gratuitous torques at flat interfaces.
+    fn support(self, d: Vec3) -> Vec3 {
+        let edge = |v: f64, half: f64| {
+            if v.abs() < 1e-14 {
+                0.
+            } else {
+                half.copysign(v)
+            }
+        };
+        self.offset
+            + match self.form {
+                Form::Sphere(r) => d * r,
+                Form::Box {
+                    axes: [x, y, z],
+                    half: h,
+                } => x * edge(d.dot(x), h.x) + y * edge(d.dot(y), h.y) + z * edge(d.dot(z), h.z),
+                Form::Taper {
+                    axis,
+                    half,
+                    base,
+                    top,
+                } => {
+                    let a = d.dot(axis);
+                    let radial = d - axis * a;
+                    let len = radial.len();
+                    let flat = if len < 1e-14 {
+                        Vec3::ZERO
+                    } else {
+                        radial * len.recip()
+                    };
+                    let slope = 2. * half * a + (top - base) * len;
+                    if slope.abs() <= 1e-14 {
+                        flat * ((base + top) * 0.5)
+                    } else if slope > 0. {
+                        axis * half + flat * top
+                    } else {
+                        flat * base - axis * half
+                    }
+                }
+            }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Path {
+    pub piece: Piece,
+    pub center: Vec3,
+    pub velocity: Vec3,
+    /// Inertial angular velocity, radians per second.
+    pub spin: Vec3,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Touch {
+    /// Seconds from the start of the query.
+    pub time: f64,
+    /// Points from A to B. A positive impulse along this axis acts on B.
+    pub normal: Vec3,
+    /// Contact arms about each mass center, both in the input frame.
+    pub arm_a: Vec3,
+    pub arm_b: Vec3,
+    pub penetration: f64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum Sweep {
+    Clear,
+    Hit(Touch),
+    /// No claim of a miss beyond this time. Subdivide or stop here.
+    Unresolved(f64),
+}
+
+const TOL: f64 = 5e-8;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Vertex {
+    w: Vec3,
+    a: Vec3,
+}
+
+#[derive(Clone, Copy)]
+struct Pair {
+    a: Piece,
+    b: Piece,
+    delta: Vec3,
+}
+
+impl Pair {
+    // For a straight stack the Minkowski difference of two parallel
+    // cylinders is another cylinder. Intersect the radial and axial time
+    // intervals and use the middle of the overlapping faces as witness.
+    fn cylinders(self, v: Vec3, axis: Vec3, half: [f64; 2], r: [f64; 2], end: f64) -> Sweep {
+        let d = self.delta + (self.b.offset - self.a.offset);
+        let height = half[0] + half[1];
+        let y = axis.dot(d);
+        let dy = axis.dot(v);
+        let radial = d - axis * y;
+        let speed = v - axis * dy;
+        let Some([mut first, mut last]) = sphere_window(radial, speed, r[0] + r[1], end) else {
+            return Sweep::Clear;
+        };
+        if dy != 0. {
+            let a = (-height - y) / dy;
+            let b = (height - y) / dy;
+            first = first.max(a.min(b));
+            last = last.min(a.max(b));
+            if first > last {
+                return Sweep::Clear;
+            }
+        } else if y.abs() > height {
+            return Sweep::Clear;
+        }
+        let y = y + dy * first;
+        let radial = radial + speed * first;
+        let len = radial.len();
+        let side = if len > 0. {
+            radial * len.recip()
+        } else {
+            Vec3::ZERO
+        };
+        let cap = y.abs() - height;
+        let wall = len - (r[0] + r[1]);
+        let normal = if cap >= wall || len == 0. {
+            axis * 1_f64.copysign(y)
+        } else {
+            side
+        };
+        let mid = |k: [f64; 2], x: f64| ((-k[0]).max(x - k[1]) + k[0].min(x + k[1])) * 0.5;
+        let point = self.a.offset + side * mid(r, len) + axis * mid(half, y);
+        let gap = cap.max(wall);
+        Gap {
+            point,
+            normal,
+            upper: gap,
+            lower: gap,
+        }
+        .hit(first, self.delta + v * first)
+    }
+
+    fn vertex(self, n: Vec3) -> Vertex {
+        let a = self.a.support(n);
+        Vertex {
+            w: a - self.delta - self.b.support(n * -1.),
+            a,
+        }
+    }
+
+    fn spheres(self, ra: f64, rb: f64) -> Gap {
+        let d = self.delta + self.b.offset - self.a.offset;
+        let len = d.len();
+        let n = if len > 0. { d * len.recip() } else { Vec3::X };
+        let gap = len - ra - rb;
+        Gap {
+            lower: gap,
+            upper: gap,
+            normal: n,
+            point: self.a.offset + n * (ra + gap * 0.5),
+        }
+    }
+}
+
+struct Gap {
+    lower: f64,
+    upper: f64,
+    normal: Vec3,
+    point: Vec3,
+}
+
+impl Gap {
+    fn hit(self, time: f64, delta: Vec3) -> Sweep {
+        Sweep::Hit(Touch {
+            time,
+            normal: self.normal,
+            arm_a: self.point,
+            arm_b: self.point - delta,
+            penetration: (-self.upper).max(0.),
+        })
+    }
+}
+
+/// Reduce the Minkowski simplex to the feature nearest the origin. The
+/// same barycentric weights recover the witness on the first piece. The
+/// opposite witness is A - w, so no second set of weights is required.
+struct Simplex {
+    v: [Vertex; 4],
+    len: usize,
+}
+
+impl Simplex {
+    fn push(&mut self, p: Vertex) -> Vertex {
+        self.v[self.len] = p;
+        self.len += 1;
+        if self.len == 1 {
+            return p;
+        }
+        let mut score = f64::INFINITY;
+        let mut closest = p;
+        let mut keep = 0;
+        let mut consider = |mask: u8, q: Vertex| {
+            let d = q.w.dot(q.w);
+            if d < score {
+                score = d;
+                closest = q;
+                keep = mask;
+            }
+        };
+        for i in 0..self.len {
+            let u = self.v[i];
+            consider(1 << i, u);
+            for j in i + 1..self.len {
+                let v = self.v[j];
+                let e = v.w - u.w;
+                let denom = e.dot(e);
+                let a = -u.w.dot(e);
+                if a > 0. && a < denom {
+                    let t = a / denom;
+                    consider(
+                        (1 << i) | (1 << j),
+                        Vertex {
+                            w: u.w + e * t,
+                            a: u.a + (v.a - u.a) * t,
+                        },
+                    );
+                }
+                for k in j + 1..self.len {
+                    let z = self.v[k];
+                    let f = z.w - u.w;
+                    let n = e.cross(f);
+                    let area = n.dot(n);
+                    let s = f.cross(u.w).dot(n);
+                    let t = u.w.cross(e).dot(n);
+                    if s > 0. && t > 0. && s + t < area {
+                        let s = s / area;
+                        let t = t / area;
+                        consider(
+                            (1 << i) | (1 << j) | (1 << k),
+                            Vertex {
+                                w: u.w + e * s + f * t,
+                                a: u.a + (v.a - u.a) * s + (z.a - u.a) * t,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        if self.len == 4 {
+            let [u, v, w, x] = self.v;
+            let (e, f, g) = (v.w - u.w, w.w - u.w, x.w - u.w);
+            let det = e.dot(f.cross(g));
+            if det != 0. {
+                let rhs = u.w * -1.;
+                let s = rhs.dot(f.cross(g)) / det;
+                let t = rhs.dot(g.cross(e)) / det;
+                let h = rhs.dot(e.cross(f)) / det;
+                if s >= 0. && t >= 0. && h >= 0. && s + t + h <= 1. {
+                    return Vertex {
+                        w: Vec3::ZERO,
+                        a: u.a + (v.a - u.a) * s + (w.a - u.a) * t + (x.a - u.a) * h,
+                    };
+                }
+            }
+        }
+        let mut to = 0;
+        for i in 0..self.len {
+            if keep & (1 << i) != 0 {
+                self.v[to] = self.v[i];
+                to += 1;
+            }
+        }
+        self.len = to;
+        closest
+    }
+}
+
+impl Pair {
+    // GJK distance with an explicit interval. The best separating plane
+    // supplies a lower bound. The current witnesses give an upper bound.
+    // An iteration cap cannot turn an ambiguous overlap into a miss.
+    fn gap(self, hint: Option<Vec3>) -> Gap {
+        if let Form::Sphere(r) = self.a.form {
+            let (distance, out) = self.b.nearest(self.a.offset - self.delta);
+            let gap = distance - r;
+            return Gap {
+                lower: gap,
+                upper: gap,
+                normal: out * -1.,
+                point: self.a.offset - out * (r + gap * 0.5),
+            };
+        }
+        if let Form::Sphere(r) = self.b.form {
+            let center = self.delta + self.b.offset;
+            let (distance, normal) = self.a.nearest(center);
+            let gap = distance - r;
+            return Gap {
+                lower: gap,
+                upper: gap,
+                normal,
+                point: center - normal * (r + gap * 0.5),
+            };
+        }
+        let d = self.delta + self.b.offset - self.a.offset;
+        let mut axis = hint.unwrap_or_else(|| {
+            if d.dot(d) > 0. {
+                d.normalized()
+            } else {
+                Vec3::Y
+            }
+        });
+        let mut normal = axis;
+        let mut simplex = Simplex {
+            v: [Vertex::default(); 4],
+            len: 0,
+        };
+        let mut lower = f64::NEG_INFINITY;
+        let mut upper = f64::INFINITY;
+        let mut point = Vec3::ZERO;
+        for _ in 0..48 {
+            let p = self.vertex(axis);
+            let projection = -p.w.dot(axis);
+            if projection > lower {
+                lower = projection;
+                normal = axis;
+            }
+            if upper - lower <= TOL * 0.02 {
+                break;
+            }
+            let near = simplex.push(p);
+            upper = near.w.len();
+            point = near.a - near.w * 0.5;
+            if upper <= TOL || upper - lower <= TOL * 0.02 {
+                break;
+            }
+            axis = near.w * (-1. / upper);
+        }
+        if upper <= TOL && lower <= 0. {
+            // Existing overlaps need a stable face normal even if their
+            // nearest simplex contains the origin. Try the fixed faces
+            // before falling back to the best separating direction.
+            for form in [self.a.form, self.b.form] {
+                let mut plane = |n: Vec3| {
+                    let n = if n.dot(d) < 0. { n * -1. } else { n };
+                    let gap = -self.vertex(n).w.dot(n);
+                    if gap > lower {
+                        lower = gap;
+                        normal = n;
+                    }
+                };
+                match form {
+                    Form::Box { axes, .. } => axes.into_iter().for_each(plane),
+                    Form::Taper {
+                        axis,
+                        half,
+                        base,
+                        top,
+                    } => {
+                        plane(axis);
+                        let side = axis.cross(d.cross(axis));
+                        if side.dot(side) > 1e-24 {
+                            let slope = axis * ((base - top) / (2. * half));
+                            plane((side.normalized() + slope).normalized());
+                            plane((side.normalized() - slope).normalized());
+                        }
+                    }
+                    Form::Sphere(_) => {}
+                }
+            }
+            upper = lower;
+        }
+        Gap {
+            lower,
+            upper,
+            normal,
+            point,
+        }
+    }
+}
+
+/// Earliest contact over simultaneous linear center motion and constant
+/// inertial spin. The individual convex pieces may travel on arcs around
+/// their mass centers, including more than a full turn between endpoints.
+pub fn sweep(a: Path, b: Path, duration: f64) -> Sweep {
+    debug_assert!(duration >= 0. && duration.is_finite());
+    let offset = b.center - a.center;
+    let v = b.velocity - a.velocity;
+    let reach = a.piece.reach(a.spin) + b.piece.reach(b.spin);
+    if reach == 0.
+        && let (
+            Form::Taper {
+                axis: x,
+                half: h1,
+                base: r1,
+                top: t1,
+            },
+            Form::Taper {
+                axis: y,
+                half: h2,
+                base: r2,
+                top: t2,
+            },
+        ) = (a.piece.form, b.piece.form)
+        && r1 == t1
+        && r2 == t2
+        && x.cross(y).dot(x.cross(y)) < 1e-26
+    {
+        return Pair {
+            a: a.piece,
+            b: b.piece,
+            delta: offset,
+        }
+        .cylinders(v, x, [h1, h2], [r1, r2], duration);
+    }
+    if let (Form::Sphere(ra), Form::Sphere(rb)) = (a.piece.form, b.piece.form)
+        && reach == 0.
+    {
+        let delta = offset + (b.piece.offset - a.piece.offset);
+        let Some([time, _]) = sphere_window(delta, v, ra + rb, duration) else {
+            return Sweep::Clear;
+        };
+        let pair = Pair {
+            a: a.piece,
+            b: b.piece,
+            delta: offset + v * time,
+        };
+        return pair.spheres(ra, rb).hit(time, pair.delta);
+    }
+    let size = a.piece.size() + b.piece.size() + TOL;
+    let (d, bound) = if reach == 0. {
+        (offset + (b.piece.offset - a.piece.offset), size)
+    } else {
+        (offset, size + a.piece.offset.len() + b.piece.offset.len())
+    };
+    let Some([mut t, end]) = sphere_window(d, v, bound, duration) else {
+        return Sweep::Clear;
+    };
+    let mut hint = None;
+    for _ in 0..80 {
+        let delta = offset + v * t;
+        let pair = Pair {
+            a: a.piece.rotated(a.spin, t),
+            b: b.piece.rotated(b.spin, t),
+            delta,
+        };
+        let gap = pair.gap(hint);
+        hint = Some(gap.normal);
+        if gap.upper <= TOL {
+            return gap.hit(t, delta);
+        }
+        if gap.lower <= 0. {
+            return Sweep::Unresolved(t);
+        }
+        // Keep this separating plane fixed in inertial space. Translation
+        // contributes its signed projected speed. Rotation can contribute
+        // at most |omega cross r| for each possible support point.
+        let closing = reach - gap.normal.dot(v);
+        if closing <= 0. || closing * (end - t) < gap.lower - TOL * 0.01 {
+            return Sweep::Clear;
+        }
+        let step = (gap.lower - TOL * 0.01) / closing;
+        let next = (t + step).min(end);
+        if next <= t {
+            return Sweep::Unresolved(t);
+        }
+        t = next;
+    }
+    Sweep::Unresolved(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f64::consts::{PI, TAU};
+
+    fn path(x: f64, v: f64, r: f64) -> Path {
+        Path {
+            piece: Piece::sphere(Vec3::ZERO, r),
+            center: Vec3::X * x,
+            velocity: Vec3::X * v,
+            spin: Vec3::ZERO,
+        }
+    }
+    fn check(hit: Sweep, time: f64, speed: f64) -> Touch {
+        let Sweep::Hit(c) = hit else {
+            panic!("expected contact, got {hit:?}")
+        };
+        let dt = (c.time - time).abs();
+        assert!(dt <= 1e-6 && dt * speed <= 0.001, "{c:?} at {time}");
+        c
+    }
+
+    #[test]
+    fn synchronized_casts_across_fast_thin_and_tangent_targets() {
+        for offset in [0., 600_000., -7_000_000., 150_000_000_000.] {
+            let common = Vec3::new(7500., 120., -45.);
+            let mut a = path(offset - 10., 10000., 0.5);
+            let mut b = path(offset + 10., -10000., 0.5);
+            a.velocity = a.velocity + common;
+            b.velocity = b.velocity + common;
+            let h = check(sweep(a, b, 0.001), 0.00095, 20_000.);
+            assert!((h.normal - Vec3::X).len() < 1e-9);
+            b.center.y = 1.;
+            let h = check(sweep(a, b, 0.002), 0.001, 20_000.);
+            assert!(h.normal.dot(b.velocity - a.velocity).abs() < 1e-6);
+            b.center.y += 1e-5;
+            assert!(matches!(sweep(a, b, 0.002), Sweep::Clear));
+            a.piece = Piece::sphere(Vec3::ZERO, 0.01);
+            b.center = Vec3::X * offset;
+            b.piece = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.001, 1., 1.));
+            for hit in [sweep(a, b, 0.001), sweep(b, a, 0.001)] {
+                check(hit, 0.00049945, 20_000.);
+            }
+            a.center.y = 1.011;
+            assert!(matches!(sweep(a, b, 0.001), Sweep::Clear));
+        }
+        let a = path(-2.5, 10., 0.05);
+        let mut b = path(0., 0., 0.05);
+        b.velocity = Vec3::Y * 10.;
+        b.center = Vec3::Y * -7.5;
+        assert!(matches!(sweep(a, b, 1.), Sweep::Clear));
+    }
+
+    #[test]
+    fn rotating_tip_and_translating_rocket_profiles() {
+        let mut a = path(0., 0., 0.05);
+        a.piece = Piece::sphere(Vec3::X * 2., 0.05);
+        a.spin = Vec3::Z * (PI / 0.02);
+        let mut b = path(0., 0., 0.05);
+        b.center = Vec3::Y * 2.;
+        let expected = (PI * 0.5 - 2. * 0.025_f64.asin()) / a.spin.z;
+        check(sweep(a, b, 0.04), expected, 2. * a.spin.z);
+        a.spin = Vec3::Z * -TAU;
+        assert!(matches!(sweep(a, b, 0.1), Sweep::Clear));
+        a.piece = Piece::tapered(Vec3::ZERO, Vec3::Y, 4., 0.5, 0.5);
+        a.spin = Vec3::ZERO;
+        b = path(5., -20_000., 1.);
+        b.piece = Piece::tapered(Vec3::ZERO, Vec3::Y, 2., 1., 1.);
+        b.center.y = 1.9;
+        let hit = check(sweep(a, b, 0.001), 3.5 / 20_000., 20_000.);
+        assert!(hit.normal.x > 0.99999, "{hit:?}");
+        b.center.y = 3.002;
+        assert!(matches!(sweep(a, b, 0.001), Sweep::Clear));
+        b = path(0., 0., 0.2);
+        b.center = Vec3::Y * 6.;
+        b.velocity = Vec3::Y * -1.;
+        b.piece = Piece::tapered(Vec3::ZERO, Vec3::Y, 1., 1., 0.2);
+        let hit = check(sweep(a, b, 5.), 3.5, 1.);
+        assert!((hit.arm_a - Vec3::Y * 2.).len() < 1e-6);
+        // Exercise the general support-mapped path. At first contact the
+        // side of the upper cylinder meets a perpendicular cylinder.
+        b.piece = Piece::tapered(Vec3::ZERO, Vec3::X, 3., 0.4, 0.4);
+        let hit = check(sweep(a, b, 5.), 3.6, 1.);
+        assert!(hit.normal.y > 0.99999);
+        // Two tapered side walls. The contact normal is inclined.
+        b.center = Vec3::X * 5.;
+        b.velocity = Vec3::X * -1.;
+        a.piece = Piece::tapered(Vec3::ZERO, Vec3::Y, 2., 0.5, 1.);
+        b.piece = Piece::tapered(Vec3::ZERO, Vec3::Y, 2., 1., 0.5);
+        let hit = check(sweep(a, b, 5.), 3.5, 1.);
+        assert!(hit.normal.dot(Vec3::new(1., -0.25, 0.).normalized()) > 0.99999);
+    }
+}

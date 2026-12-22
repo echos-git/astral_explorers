@@ -18,6 +18,7 @@ macro_rules! reuse_clone {
 
 mod airframe;
 pub mod craft;
+pub mod encounter;
 pub mod flight;
 mod inertia;
 pub mod terrain;
