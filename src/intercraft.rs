@@ -991,6 +991,14 @@ fn center_wedges(pair: &mut [Constraint]) {
     }
 }
 
+/// One span per body. A fresh ground impulse can end the common
+/// sweep before the last pose of an unopposed trial.
+#[derive(Default, Clone)]
+struct BodySweep {
+    solids: Range<usize>,
+    ground: f64,
+}
+
 struct Proxy {
     path: Path,
     bend: Vec3,
@@ -1213,7 +1221,7 @@ pub(super) struct Workspace {
     trial: Option<Box<Flight>>,
     tracks: Vec<Track>,
     pairs: Vec<[usize; 2]>,
-    ranges: Vec<Range<usize>>,
+    sweeps: Vec<BodySweep>,
     solids: Vec<Proxy>,
     contacts: Vec<Constraint>,
     // Sorted body pairs that exerted pressure at this instant.
@@ -1289,12 +1297,13 @@ impl Workspace {
 
     fn reset_proxies(&mut self, world: &Flight) {
         self.solids.clear();
-        self.ranges.clear();
-        self.ranges.resize(world.debris.len() + 1, 0..0);
+        self.sweeps.clear();
+        self.sweeps
+            .resize(world.debris.len() + 1, BodySweep::default());
     }
 
     fn proxy(&mut self, id: usize, start: &Flight, end: &Flight, dt: f64) {
-        if !self.ranges[id].is_empty() {
+        if !self.sweeps[id].solids.is_empty() {
             return;
         }
         let old = start.collider(id);
@@ -1324,7 +1333,13 @@ impl Workspace {
             };
             ((new.pos - center + shift) * inv_dt, spin, inv_dt)
         };
-        let bend = old.spin - spin;
+        // Ground projection changes the endpoint independently of
+        // smooth angular acceleration. Use the observed turn directly.
+        let bend = if new.hull.pushed_since(start.time) {
+            Vec3::ZERO
+        } else {
+            old.spin - spin
+        };
         let deviation = bend.len();
         let index = self.solids.len();
         let stroke = if dt > 0. && old.gear.requested() {
@@ -1403,7 +1418,10 @@ impl Workspace {
                 rotation_speed: speed + radius * path.spin.len() + rate * 0.25,
             });
         }
-        self.ranges[id] = index..self.solids.len();
+        self.sweeps[id] = BodySweep {
+            solids: index..self.solids.len(),
+            ground: new.hull.onset(),
+        };
     }
 
     // If an impact is already happening, separating rows touching the
@@ -1419,8 +1437,8 @@ impl Workspace {
             let [a, b] = ids;
             self.proxy(a, start, end, dt);
             self.proxy(b, start, end, dt);
-            for x in &self.solids[self.ranges[a].clone()] {
-                for y in &self.solids[self.ranges[b].clone()] {
+            for x in &self.solids[self.sweeps[a].solids.clone()] {
+                for y in &self.solids[self.sweeps[b].solids.clone()] {
                     let d = y.path.center - x.path.center + (y.center - x.center);
                     if d.dot(d) > (x.radius + y.radius).powi(2) || !x.overlaps(y, d, Vec3::ZERO, 0.)
                     {
@@ -1469,12 +1487,20 @@ impl Workspace {
             let [a, b] = ids;
             self.proxy(a, start, end, dt);
             self.proxy(b, start, end, dt);
+            // A ground strike changes velocity discontinuously. Resolve
+            // the approach before testing the rebound against a neighbour.
+            for id in ids {
+                let t = self.sweeps[id].ground;
+                if t > start.time && t < end.time {
+                    return Err(t - start.time);
+                }
+            }
             let av = start.collider(a);
             let bv = start.collider(b);
             let d = bv.pos - av.pos;
             let dv = bv.vel - av.vel;
-            for x in &self.solids[self.ranges[a].clone()] {
-                for y in &self.solids[self.ranges[b].clone()] {
+            for x in &self.solids[self.sweeps[a].solids.clone()] {
+                for y in &self.solids[self.sweeps[b].solids.clone()] {
                     let v = y.path.velocity - x.path.velocity;
                     let delta = d + (y.center - x.center);
                     if !x.overlaps(y, delta, v, earliest)
@@ -2423,6 +2449,46 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t05_floor_strike_precedes_a_rebound_into_a_second_tank() {
+        let tank = Craft::decode("KSP6 0 Ba").unwrap();
+        let mut f = Flight::try_new(&tank).unwrap();
+        f.rendezvous_test(&tank, Approach::Formation).unwrap();
+        f.set_sas(false);
+        // Two horizontal tanks above the apron start 2 mm apart
+        // and moving away from each other. The lower tank takes
+        // damage before bouncing back into the upper tank.
+        let d = f64::from(Part::Tank.spec().width);
+        let floor = f.body.radius() + f.terrain.height(f.body, Vec3::Y, f.time);
+        let lower = Vec3::Y * (floor + 0.5 * d + 0.025);
+        f.debris[0].pos = lower;
+        f.pos = lower + Vec3::Y * (d + 0.002);
+        f.vel = f.body.surface_velocity(f.pos) - Vec3::Y * 18.;
+        f.debris[0].vel = f.body.surface_velocity(lower) - Vec3::Y * 20.;
+        let mut reference = None::<(f64, f64)>;
+        for n in [1, 2, 4, 8, 32] {
+            let mut g = f.clone();
+            let mut first = None;
+            for i in 1..=n {
+                let time = CONTROL_DT * f64::from(i) / f64::from(n);
+                g.step_to(time);
+                assert!(g.time == time && !g.encounters.limited);
+                if first.is_none()
+                    && let Some(hit) = g.collision_starts().first()
+                {
+                    assert!(g.debris[0].impact_damage()[0] > 0);
+                    first = Some((hit.time, hit.closing_speed));
+                }
+            }
+            let (at, speed) = first.expect("missing rebound");
+            // The floor is reached at about 1.25 ms. The 4.5 mm gap
+            // then closes at roughly 19.5 m/s.
+            assert!((0.00147..0.00149).contains(&at) && (19.4..19.6).contains(&speed));
+            let (t, v) = *reference.get_or_insert((at, speed));
+            assert!((at - t).abs() < 1e-6 && (speed - v).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn rigid_guide_matches_the_general_projection() {

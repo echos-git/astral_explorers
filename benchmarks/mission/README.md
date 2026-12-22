@@ -24,8 +24,9 @@ The five checked-in inputs use the catalogue with per-part shell flex
 introduced at `9fae6a2`. The catalogue stamp covers the whole file,
 including test parts and comments. Regeneration after that change
 altered only the stamp and trailing checksum of each recording. The
-commands, tick counts, touchdown and seven contact groups still match
-the original run.
+seven contact groups matched that run. [Splitting a rebound at ground
+impact](../encounters/README.md#ground-contact-before-a-rebound) changed the
+debris events. The command recordings and landing tick remain unchanged.
 
 ## Coverage
 
@@ -52,8 +53,8 @@ restore a private playback copy immediately before each change and advance
 it across the boundary. All 80 runs and 88 restores matched.
 
 [Contact groups](contacts.txt) start with the index of the first accepted
-pair. Equal accepted times share one record. There are seven pair starts
-at five distinct instants between pieces of released hardware during
+pair. Equal accepted times share one record. There are ten pair starts
+at seven distinct instants between pieces of released hardware during
 Kestrel's final descent. Two other groups cover the slow and fast hits.
 A finite contact begins with zero impulse. Later compression can update
 its impulse without a new onset. This log observes the solver and never

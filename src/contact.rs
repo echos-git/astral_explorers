@@ -244,6 +244,7 @@ pub(super) struct Hull {
     points: Vec<Point>,
     stamp: Option<Stamp>,
     last_push: f64,
+    onset: f64,
     last_probe: Option<(f64, Recheck)>,
     poses: Vec<PartPose>,
     growth: f64,
@@ -257,6 +258,7 @@ reuse_clone!(Hull {
     points,
     stamp,
     last_push,
+    onset,
     last_probe,
     poses,
     growth,
@@ -576,6 +578,7 @@ impl Hull {
             points: Vec::with_capacity(capacity),
             stamp: None,
             last_push: f64::NEG_INFINITY,
+            onset: f64::NEG_INFINITY,
             last_probe: None,
             poses: Vec::new(),
             growth: 0.,
@@ -801,8 +804,20 @@ impl Hull {
     pub fn invalidate_contact(&mut self) {
         self.stamp = None;
         self.last_push = f64::NEG_INFINITY;
+        // A crushed fitting invalidates its support. The impact that
+        // crushed it still bounds the sweep through this time.
         self.last_probe = None;
         self.points.clear();
+    }
+
+    pub(super) fn onset(&self) -> f64 {
+        self.onset
+    }
+
+    /// A projection or support impulse can change the endpoint
+    /// independently of smooth acceleration along the approach.
+    pub(super) fn pushed_since(&self, start: f64) -> bool {
+        self.last_push > start || self.onset > start
     }
 
     /// Use the manifold margin only to maintain a real, consecutive
@@ -1175,6 +1190,9 @@ impl Hull {
         // A separating graze must retain the original conic. Publish the
         // projection only when the impulse also invalidates the coast.
         if result.touching {
+            if (time - dt - self.last_push).abs() > 1e-9 {
+                self.onset = time;
+            }
             self.last_push = time;
             let predicted = local.r;
             local.r = position;
