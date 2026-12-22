@@ -42,7 +42,9 @@ pub struct Chart {
     pins: Vec<apsis_ui::Pair>,
     tags: Tags,
     focus: Focus,
-    flown: Vec<Sample>,
+    // A common epoch between recorded states allows exact interpolation
+    // even after the history has been thinned or the clock was warped.
+    flown: Vec<(Sample, Option<f64>)>,
     spacing: f64,
     coast: Track,
     dirty: bool,
@@ -73,7 +75,7 @@ impl Chart {
             || f.status != Status::Flying
             || (f.body == Body::Vale && f.pos.dot(f.pos) < (VALE_RADIUS + ATMOSPHERE).powi(2));
         let now = f.sample();
-        if let Some(last) = self.flown.last()
+        if let Some((last, _)) = self.flown.last()
             && last.body == now.body
         {
             let delta = now.pos - last.pos;
@@ -88,7 +90,7 @@ impl Chart {
             self.flown.truncate(512);
             self.spacing *= 2.;
         }
-        self.flown.push(now);
+        self.flown.push((now, f.coast_epoch()));
     }
 
     pub fn coast(&self) -> &klone::flight::Forecast {
@@ -256,24 +258,21 @@ impl Chart {
             (map.view_point(rendered.vale), VALE_RADIUS),
             (map.view_point(rendered.lune), LUNE_RADIUS),
         ];
+        let viewport = rect(0., 0., g.w, g.h);
         if !frame.lunar && map.scale * LUNE_ORBIT < g.w as f64 * 6. {
             let radial = frame.lune - frame.vale;
-            let mut last = map.view_point(frame.lune);
-            for i in 1..=256 {
-                let turn = f64::from(i) / 256.;
-                let (s, c) = (turn * std::f64::consts::TAU).sin_cos();
-                let p = map.view_point(frame.vale + radial * c + radial.clockwise() * s);
-                if let Some((a, b)) = map.segment(g, last, p) {
-                    let behind = map.occluded((last + p) * 0.5, &disks);
+            let axes = [map.view_vector(radial), map.view_vector(radial.clockwise())];
+            map.circle(viewport, disks[0].0, axes, None, |from, to| {
+                if let Some((a, b)) = map.segment(g, from.p, to.p) {
+                    let behind = map.occluded((from.p + to.p) * 0.5, &disks);
                     let fade = if behind {
                         45
                     } else {
-                        (190. - 128. * turn) as u8
+                        (190. - 128. * to.t / std::f64::consts::TAU) as u8
                     };
                     g.line(a, b, 1.15, alpha(0xabc5e8ff, fade));
                 }
-                last = p;
-            }
+            });
         }
         // The future disc and transition outline can differ between plans.
         // Label the crossing itself, keeping the actual body unobscured.
@@ -302,36 +301,44 @@ impl Chart {
             *last = center;
         }
         map.sphere_outline(g, moon, LUNE_SOI, true);
-        let origin = map.view_point(here);
         let view = map_track::View {
             map,
             disks,
             ship: f.sample(),
             closed,
         };
-        let mut last = origin;
-        for &s in self.flown.iter().rev() {
-            let next = map.view_point(if f.body == Body::Lune {
-                s.pos - lune_pos(s.time) + frame.lune
-            } else {
-                s.pos + frame.vale
-            });
-            if let Some((a, b)) = map.segment(g, last, next) {
-                if distance_sq(a, b) < 2. {
-                    continue;
-                }
-                g.line(
-                    a,
-                    b,
-                    0.95,
-                    if map.occluded((last + next) * 0.5, &disks) {
-                        alpha(TRAIL, 95)
-                    } else {
-                        TRAIL
-                    },
-                );
+        let point = |s| map.sample(s, f.body, frame.center(f.body));
+        let mut last = point(view.ship);
+        let mut epoch = f.coast_epoch();
+        for &(s, previous_epoch) in self.flown.iter().rev() {
+            let previous = point(s);
+            if previous.t >= last.t
+                || (previous.p.z >= map.near
+                    && last.p.z >= map.near
+                    && distance_sq(map.screen(previous.p), map.screen(last.p)) < 2.)
+            {
+                continue;
             }
-            last = next;
+            let coasting = epoch.is_some() && epoch == previous_epoch;
+            map.trace(
+                viewport,
+                [previous, last],
+                |t| {
+                    if coasting {
+                        s.coast_at(t).map(point)
+                    } else {
+                        None
+                    }
+                },
+                |a, b| {
+                    if let Some((u, v)) = map.segment(g, a.p, b.p) {
+                        let hidden = map.occluded((a.p + b.p) * 0.5, &disks);
+                        g.line(u, v, 0.95, if hidden { alpha(TRAIL, 95) } else { TRAIL });
+                    }
+                },
+            );
+            last = previous;
+            epoch = previous_epoch;
         }
         self.pins.clear();
         self.coast.plot(g, &view, &mut self.pins, 0);

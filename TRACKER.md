@@ -6,8 +6,6 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Active · 30** · Smooth projected conics at high zoom and keep maneuver picking on the rendered path.
-
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 3. **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -31,7 +29,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware through staging and fracture. Verify simultaneous loaded cuts and fragment accounting T04. |
 | 22 | Partial | Part-specific drag, impact and heat limits, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
-| 30 | Active | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [shaded map](src/map_camera.rs) at solar-system scale. Refining projected curves and maneuver picking. Terrain patches, timing and T08 remain. |
+| 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Terrain patches, timing and T08 remain. |
 | 31 | Partial | Paged catalogue, 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, crew strain and recovery, manual reset menu, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
@@ -116,3 +114,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **22, 32 · Crew acceleration.** The two-mass spin check verifies capsule acceleration away from the mass center. `cargo test crew_tolerates` compares a 25 ms jolt at 40 g with five seconds at 10 g and checks recovery. A test flight with an Aster pod, T-22, adaptor and Atlas in vacuum reached blackout by 9 s. Manual pilot and SAS toggles stayed locked. X cut thrust and Z restored full power after a 7.2 s coast. The signed build completed the guided Lune landing at 1.50 m/s. One crew meter covers all capsules. Equipment-specific limits remain conditional on the structural model.
 
 - **30 · Adaptive map paths.** `cargo test zoomed_orbit` measured under 0.08 logical pixels of midpoint error at 48× at three tilts. Picking ahead of and behind the ship returned the correct revolution within 0.01 s after 20 s of cached motion. `cargo test planned_transfer_and_lunar_capture` reproduced vacuum endpoints within 1 mm across burns and primary changes. Metal captures with `--capture target/curve-after.png map 540 0 0 48` and `map 540 88 55 48 --node 546 72 25 4` show smooth coast and maneuver arcs. History and lunar outlines remain to check.
+
+- **30 · Trail and orbital outlines.** `cargo test --bin klone map_camera::curve` covers an inclined orbit, uninterrupted dash gaps, a parabolic history and culling behind the camera. Metal captures with `--capture target/curve-lunar.png map 1500 21 60 1.9` and `map 1500 0 20 22` show the transfer at system and close range. The full suite passed 109 tests and the signed build landed at 1.50 m/s. Recorded paths without a shared coast epoch use cubic interpolation. Full T08 timing and reference checks remain open.

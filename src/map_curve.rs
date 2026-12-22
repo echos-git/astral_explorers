@@ -10,6 +10,51 @@ pub struct CurvePoint {
 }
 
 impl Projection {
+    /// Express both the point and its tangent relative to the same primary.
+    pub fn sample(&self, s: Sample, primary: Body, center: Vec3) -> CurvePoint {
+        let (p, v) = match primary {
+            Body::Vale => (s.pos, s.vel),
+            Body::Lune => (
+                s.pos - lune_pos(s.time),
+                s.vel - klone::flight::lune_vel(s.time),
+            ),
+        };
+        CurvePoint {
+            p: self.view_point(center + p),
+            v: self.view_vector(v),
+            t: s.time,
+        }
+    }
+
+    /// Circle in camera space. Subdivision stays inside each angular dash,
+    /// so zoom and foreshortening cannot change the dash sequence.
+    pub fn circle(
+        &self,
+        viewport: Rect,
+        center: Vec3,
+        [a, b]: [Vec3; 2],
+        dashes: Option<usize>,
+        mut emit: impl FnMut(CurvePoint, CurvePoint),
+    ) {
+        let at = |t: f64| {
+            let (s, c) = t.sin_cos();
+            CurvePoint {
+                p: center + a * c + b * s,
+                v: b * c - a * s,
+                t,
+            }
+        };
+        let count = dashes.map_or(64, |n| n * 2);
+        let mut previous = at(0.);
+        for i in 1..=count {
+            let next = at(TAU * i as f64 / count as f64);
+            if dashes.is_none() || i % 2 == 1 {
+                self.trace(viewport, [previous, next], |t| Some(at(t)), &mut emit);
+            }
+            previous = next;
+        }
+    }
+
     pub fn trace(
         &self,
         viewport: Rect,
@@ -72,5 +117,81 @@ impl Projection {
         });
         self.subdivide(viewport, [a, mid], at, emit, depth + 1);
         self.subdivide(viewport, [mid, b], at, emit, depth + 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIEWPORT: Rect = rect(0., 0., 1340., 850.);
+
+    fn projection() -> Projection {
+        Projection {
+            right: Vec3::X,
+            up: Vec3::Y,
+            forward: Vec3::Z,
+            eye: Vec3::ZERO,
+            focal: 1000.,
+            near: 1.,
+            center: (VIEWPORT.cx(), VIEWPORT.cy()),
+            scale: 1.,
+            overview: false,
+        }
+    }
+
+    #[test]
+    fn tilted_circle_stays_smooth_without_filling_angular_gaps() {
+        let map = projection();
+        let center = Vec3::Z * 1000.;
+        let [a, b] = [Vec3::X * 400., Vec3::new(0., 240., 320.)];
+        for dashes in [None, Some(24)] {
+            let mut angle = 0.;
+            map.circle(VIEWPORT, center, [a, b], dashes, |u, v| {
+                let mid = (u.t + v.t) * 0.5;
+                let truth = map.screen(center + a * mid.cos() + b * mid.sin());
+                let chord = map.screen((u.p + v.p) * 0.5);
+                assert!(distance_sq(truth, chord).sqrt() < 0.08);
+                if let Some(n) = dashes {
+                    assert_eq!((mid * n as f64 / PI) as usize % 2, 0);
+                }
+                angle += v.t - u.t;
+            });
+            let expected = if dashes.is_some() { PI } else { TAU };
+            assert!((angle - expected).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn measured_arc_uses_both_tangents_and_culls_invisible_refinement() {
+        let map = projection();
+        let at = |t: f64| CurvePoint {
+            p: Vec3::new(300. * t, 200. * (1. - t * t), 1000.),
+            v: Vec3::new(300., -400. * t, 0.),
+            t,
+        };
+        let mut count = 0;
+        map.trace(
+            VIEWPORT,
+            [at(-1.), at(1.)],
+            |_| None,
+            |a, b| {
+                let truth = at((a.t + b.t) * 0.5);
+                assert!((truth.p - (a.p + b.p) * 0.5).len() < 0.08);
+                count += 1;
+            },
+        );
+        assert!(count > 1);
+        let hidden = [-1., 1.].map(|t| {
+            let mut p = at(t);
+            p.p.z = -1000.;
+            p
+        });
+        map.trace(
+            VIEWPORT,
+            hidden,
+            |_| panic!("offscreen solve"),
+            |_, _| panic!("behind eye"),
+        );
     }
 }

@@ -400,22 +400,18 @@ impl Projection {
             .normalized()
             * (radius * (1. - s * s).sqrt());
         let b = n.cross(a);
-        let count = if dashed {
-            ((self.focal * s * 0.54) as i32).clamp(24, 160) * 2
-        } else {
-            64
-        };
-        let mut last = center + a;
-        for j in 1..=count {
-            let (sin, cos) = (TAU * f64::from(j) / f64::from(count)).sin_cos();
-            let next = center + a * cos + b * sin;
-            if (!dashed || j % 2 == 1)
-                && let Some((u, v)) = self.segment(g, last, next)
-            {
-                g.line(u, v, 0.95, if dashed { alpha(PATCH, 105) } else { PATCH });
-            }
-            last = next;
-        }
+        let dashes = dashed.then(|| ((self.focal * s * 0.54) as usize).clamp(24, 160));
+        self.circle(
+            rect(0., 0., g.w, g.h),
+            center,
+            [a, b],
+            dashes,
+            |from, to| {
+                if let Some((u, v)) = self.segment(g, from.p, to.p) {
+                    g.line(u, v, 0.95, if dashed { alpha(PATCH, 105) } else { PATCH });
+                }
+            },
+        );
     }
 }
 

@@ -124,15 +124,7 @@ impl Track {
         let patch = &self.data.patches[index];
         let samples = &self.data.samples[patch.samples.clone()];
         let center = self.centers[index];
-        let point = |s: Sample| CurvePoint {
-            t: s.time,
-            p: map.view_point(center + s.local()),
-            v: map.view_vector(if s.body == Body::Lune {
-                s.vel - klone::flight::lune_vel(s.time)
-            } else {
-                s.vel
-            }),
-        };
+        let point = |s: Sample| map.sample(s, s.body, center);
         let mut arc = |a: Sample, b: Sample, offset: f64| {
             let shift = |p: CurvePoint| CurvePoint {
                 t: p.t + offset,
