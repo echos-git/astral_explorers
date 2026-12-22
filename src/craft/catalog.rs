@@ -9,6 +9,7 @@ pub struct Part(NonZeroU16);
 /// Reusable socket and geometry templates shared by contact and both renderers.
 #[derive(Clone, Copy, Debug)]
 pub enum Profile {
+    Module { radial: bool },
     Pod,
     Tank { banded: bool },
     Legs,
@@ -44,6 +45,21 @@ pub struct Spec {
     pub heat_limit: f64,
     pub face_cd: f64,
     pub side_cd: f64,
+    /// Seats, electric charge (EC), EC/s rates, wheel authority (N m) and wall depth (m).
+    pub crew: u16,
+    pub probe: bool,
+    pub cabin: bool,
+    pub mount_depth: f32,
+    pub charge: f64,
+    pub capacity: f64,
+    pub drain: f64,
+    pub solar: f64,
+    pub generator: f64,
+    pub alternator: f64,
+    pub torque: f64,
+    pub roll_torque: f64,
+    pub wheel_drain: f64,
+    pub model: &'static str,
     pub label: &'static str,
     pub title: &'static str,
     pub kind: &'static str,
@@ -53,6 +69,20 @@ pub struct Spec {
 
 impl Spec {
     const DEFAULT: Self = Self {
+        crew: 0,
+        probe: false,
+        cabin: false,
+        mount_depth: 0.,
+        charge: 0.,
+        capacity: 0.,
+        drain: 0.,
+        solar: 0.,
+        generator: 0.,
+        alternator: 0.,
+        torque: 0.,
+        roll_torque: 0.,
+        wheel_drain: 0.,
+        model: "",
         code: 0,
         stageable: false,
         solid: false,
@@ -109,7 +139,25 @@ impl Spec {
         assert!(self.wall_offset_cm == 0 || matches!(self.profile, Tank { .. }));
         assert!(!self.fins || matches!(self.profile, Engine { cluster: true }));
         assert!(!(self.solid || self.booster_titles.is_some()) || matches!(self.profile, Booster));
+        assert!(self.charge >= 0. && self.charge <= self.capacity);
+        assert!(self.alternator == 0. || self.thrust > 0.);
+        assert!(
+            self.drain >= 0. && self.solar >= 0. && self.generator >= 0. && self.alternator >= 0.
+        );
+        assert!(self.wheel_drain >= 0. && self.torque >= 0. && self.roll_torque >= 0.);
+        assert!((self.torque > 0.) == (self.wheel_drain > 0.));
+        if self.roll_torque == 0. {
+            self.roll_torque = self.torque;
+        }
+        assert!(self.mount_depth >= 0.);
+        assert!(self.mount_depth == 0. || matches!(self.profile, Module { radial: true }));
+        if self.mount_depth == 0. {
+            self.mount_depth = self.width;
+        }
+        assert!(!self.probe || self.crew == 0);
+        assert!(!self.cabin || self.crew > 0);
         match self.profile {
+            Module { .. } => assert!(self.height <= 650.),
             Pod => assert!(self.height == 3.25 && self.width == 2.65),
             Legs => assert!(self.height == 0.65 && self.width == 2.65),
             Booster => {
@@ -224,20 +272,31 @@ impl Part {
     pub fn gear(self) -> bool {
         matches!(self.spec().profile, Legs)
     }
+    pub fn command(self) -> bool {
+        let s = self.spec();
+        s.probe || (s.crew > 0 && !s.cabin)
+    }
+    pub fn radial_module(self) -> bool {
+        matches!(self.spec().profile, Module { radial: true })
+    }
     pub fn radial_host(self) -> bool {
-        self.tank() || self.booster()
+        self.spec().height >= 0.1
+            && (self.tank()
+                || self.booster()
+                || self.pod()
+                || matches!(self.spec().profile, Module { radial: false }))
     }
     pub fn surface(self) -> bool {
-        matches!(self.spec().profile, Tank { .. } | Booster | Jet | Rail)
+        self.radial_module() || matches!(self.spec().profile, Tank { .. } | Booster | Jet | Rail)
     }
     pub fn inline(self) -> bool {
         matches!(
             self.spec().profile,
-            Tank { .. } | Legs | Separator | Adapter { .. }
+            Tank { .. } | Legs | Separator | Adapter { .. } | Module { radial: false }
         )
     }
     pub fn axial(self) -> bool {
-        !matches!(self.spec().profile, Booster | Jet | Rail)
+        !self.radial_module() && !matches!(self.spec().profile, Booster | Jet | Rail)
     }
     pub fn stageable(self) -> bool {
         self.spec().stageable

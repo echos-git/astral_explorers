@@ -57,7 +57,7 @@ impl Instance {
                 fault: Fault::Changed,
             });
         }
-        if f.blacked_out() || f.status != Status::Flying {
+        if !f.has_control() || f.blacked_out() || f.status != Status::Flying {
             return Err(Error {
                 line: 0,
                 fault: Fault::Unavailable,
@@ -134,7 +134,7 @@ impl Computer {
             }
             return;
         }
-        if f.status != Status::Flying || f.blacked_out() {
+        if f.status != Status::Flying || !f.has_control() || f.blacked_out() {
             self.abort(f, Fault::Unavailable);
             return;
         }
@@ -222,7 +222,7 @@ impl Computer {
         } else if f.status == Status::Landed {
             self.clear(f, true);
             *self = Self::Finished;
-        } else if f.status != Status::Flying || f.blacked_out() {
+        } else if f.status != Status::Flying || !f.has_control() || f.blacked_out() {
             self.abort(f, Fault::Unavailable);
         } else {
             return p.sleeping && f.time >= p.boundary();

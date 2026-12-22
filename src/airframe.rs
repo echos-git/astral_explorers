@@ -503,17 +503,9 @@ impl Airframe {
     }
 
     /// Keep the aggregate drive and the structural inputs consistent.
-    /// The command part carries the wheel couple. Share the remaining
+    /// The electrical system adds wheel loads separately. Share the remaining
     /// steering torque among the same nozzles that supply thrust.
-    pub fn drive(
-        &self,
-        props: Properties,
-        parts: &mut [Loads],
-        force: f64,
-        wheel: Vec3,
-        steering: Vec3,
-    ) {
-        parts[0].torque = parts[0].torque + wheel;
+    pub fn drive(&self, props: Properties, parts: &mut [Loads], force: f64, steering: Vec3) {
         if force != 0. {
             let stack = &self.stacks[props.stack];
             let steering = if stack.steering_share > 0. {
@@ -709,7 +701,7 @@ mod tests {
         let torque = (booster - p.center).cross(thrust);
         assert!((frame.thrust_torque(p, pulse.thrust) - torque).len() < 1e-8);
         let mut members = [Loads::default(); 4];
-        frame.drive(p, &mut members, pulse.thrust, Vec3::ZERO, Vec3::X);
+        frame.drive(p, &mut members, pulse.thrust, Vec3::X);
         for (i, member) in members.iter().enumerate() {
             assert!((member.force - Vec3::Y * pulse.outputs[i]).len() < 1e-8);
             assert_eq!(member.torque, if i == 2 { Vec3::X } else { Vec3::ZERO });
@@ -721,7 +713,7 @@ mod tests {
         let mixed = report.routing.pulse(0, throttle);
         frame.set_outputs(0, &mixed.outputs);
         members.fill(Loads::default());
-        frame.drive(p, &mut members, mixed.thrust, Vec3::ZERO, Vec3::Z * 5.);
+        frame.drive(p, &mut members, mixed.thrust, Vec3::Z * 5.);
         let main = vector(report.groups[0].instances[1].center());
         let combined = torque + (main - p.center).cross(thrust * 0.25);
         assert!((frame.thrust_torque(p, mixed.thrust) - combined).len() < 1e-8);

@@ -504,13 +504,18 @@ impl Hull {
                         }
                     }
                 }
-                Profile::Rail => {
+                Profile::Rail | Profile::Module { radial: true } => {
+                    let depth = if v.part.rail() {
+                        RAIL_DEPTH
+                    } else {
+                        spec.mount_depth
+                    };
                     solid(
                         Piece::cuboid(
                             frame.center,
                             frame.right,
                             axis,
-                            Vec3::new(r.into(), (h * 0.5).into(), (RAIL_DEPTH * 0.5).into()),
+                            Vec3::new(r.into(), (h * 0.5).into(), (depth * 0.5).into()),
                         ),
                         None,
                         false,
@@ -518,7 +523,7 @@ impl Hull {
                     for x in [-r, r] {
                         for y in [0., -h] {
                             for z in [-0.5, 0.5] {
-                                add([x, y, z * RAIL_DEPTH], 0., None);
+                                add([x, y, z * depth], 0., None);
                             }
                         }
                     }
@@ -548,7 +553,10 @@ impl Hull {
                     ring(0., top_width * 0.5);
                     ring(h, r);
                 }
-                Profile::Engine { .. } | Profile::Tank { .. } | Profile::Separator => {
+                Profile::Engine { .. }
+                | Profile::Tank { .. }
+                | Profile::Separator
+                | Profile::Module { radial: false } => {
                     ring(0., r);
                     ring(h, r);
                 }
@@ -793,7 +801,7 @@ impl Hull {
         let mut surviving = false;
         for (frame, &damage) in self.shape.frames.iter().zip(&self.damage) {
             let working = damage < 100 && failed & (1 << frame.id) == 0;
-            if frame.kind.pod() {
+            if frame.kind.command() {
                 if working {
                     return false;
                 }

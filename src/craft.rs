@@ -334,7 +334,7 @@ impl Craft {
                 } else {
                     0.01
                 };
-                let radius = skin + gap + root.width * 0.5;
+                let radius = skin + gap + root.mount_depth * 0.5;
                 let mut top = center
                     - root.height * 0.5
                     - ring.stack[..ring.anchor]

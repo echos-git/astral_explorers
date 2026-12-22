@@ -38,7 +38,17 @@ impl Category {
         self == Self::All
             || self
                 == match part.spec().profile {
-                    Profile::Pod => Self::Command,
+                    Profile::Module { .. }
+                        if part.spec().crew == 0
+                            && !part.spec().probe
+                            && part.spec().torque == 0.
+                            && part.spec().capacity == 0.
+                            && part.spec().solar == 0.
+                            && part.spec().generator == 0. =>
+                    {
+                        Self::Coupling
+                    }
+                    Profile::Pod | Profile::Module { .. } => Self::Command,
                     Profile::Tank { .. } => Self::Tanks,
                     Profile::Engine { .. } | Profile::Booster | Profile::Jet => Self::Engines,
                     Profile::Separator | Profile::Rail | Profile::Adapter { .. } => Self::Coupling,

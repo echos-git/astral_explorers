@@ -187,7 +187,9 @@ impl Compression {
             drift,
             lateral,
             slip,
-            wheel: world.attitude.free_wheel(a.props.inertia, world.sas()),
+            wheel: world
+                .attitude
+                .free_wheel(a.props.inertia, world.sas(), world.electricity()),
         })
     }
 

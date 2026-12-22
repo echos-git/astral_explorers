@@ -27,6 +27,19 @@ struct Definition {
     flex: Option<f32>,
     face_cd: Option<f64>,
     side_cd: Option<f64>,
+    crew: Option<u16>,
+    probe: Option<bool>,
+    cabin: Option<bool>,
+    mount_depth: Option<f32>,
+    charge: Option<f64>,
+    capacity: Option<f64>,
+    drain: Option<f64>,
+    solar: Option<f64>,
+    generator: Option<f64>,
+    alternator: Option<f64>,
+    torque: Option<f64>,
+    roll_torque: Option<f64>,
+    wheel_drain: Option<f64>,
     fuel: Option<f64>,
     thrust: Option<f64>,
     isp: Option<f64>,
@@ -60,6 +73,10 @@ impl Code {
 #[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
 enum Profile {
     // Empty struct variants reject unexpected keys in the profile table.
+    Module {
+        #[serde(default)]
+        radial: bool,
+    },
     Pod {},
     Tank {
         #[serde(default)]
@@ -82,6 +99,7 @@ enum Profile {
 impl Profile {
     fn rust(&self) -> String {
         match *self {
+            Self::Module { radial } => format!("Module {{ radial: {radial} }}"),
             Self::Pod {} => "Pod".into(),
             Self::Tank { banded } => format!("Tank {{ banded: {banded} }}"),
             Self::Legs {} => "Legs".into(),
@@ -131,11 +149,30 @@ impl Definition {
             flex = self.flex,
             face_cd = self.face_cd,
             side_cd = self.side_cd,
+            mount_depth = self.mount_depth,
+            charge = self.charge,
+            capacity = self.capacity,
+            drain = self.drain,
+            solar = self.solar,
+            generator = self.generator,
+            alternator = self.alternator,
+            torque = self.torque,
+            roll_torque = self.roll_torque,
+            wheel_drain = self.wheel_drain,
             fuel = self.fuel,
             thrust = self.thrust,
             isp = self.isp,
             crush_depth = self.crush_depth,
         );
+        if let Some(v) = self.crew {
+            field!(crew, v);
+        }
+        if let Some(v) = self.probe {
+            field!(probe, v);
+        }
+        if let Some(v) = self.cabin {
+            field!(cabin, v);
+        }
         field!(label, self.label);
         field!(title, self.title);
         field!(kind, self.kind);

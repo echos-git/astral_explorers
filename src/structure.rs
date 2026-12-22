@@ -195,7 +195,7 @@ impl Member {
             id,
             center: vector(pose.center()),
             dry: spec.dry,
-            pod: v.part.pod(),
+            pod: v.part.spec().crew > 0,
             own: Tensor::cylinder(axis, radius, spec.height.into()),
         }
     }

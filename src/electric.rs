@@ -1,0 +1,270 @@
+//! A connected vehicle shares one electric bus independent of fuel crossfeed.
+//! Each battery keeps its original physical ID through cuts and fractures.
+use super::*;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Electricity {
+    pub charge: f64,
+    pub capacity: f64,
+    pub generation: f64,
+    pub demand: f64,
+    pub seats: u32,
+    pub probes: usize,
+    pub sunlight: bool,
+    pub control: bool,
+    pub wheels: Vec3,
+    idle: f64,
+    wheel_cost: f64,
+    batteries: u64,
+    panels: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Bus {
+    charge: Vec<f64>,
+    command_required: bool,
+    last_draw: f64,
+}
+
+impl Bus {
+    pub fn new(report: &Report) -> Self {
+        Self {
+            charge: report
+                .instances()
+                .iter()
+                .map(|v| v.part.spec().charge)
+                .collect(),
+            command_required: report.instances().iter().any(|v| v.part.command()),
+            last_draw: 0.,
+        }
+    }
+}
+
+impl Electricity {
+    // Avionics take precedence. Bound wheel draw for a whole control interval.
+    pub fn wheel_scale(self) -> f64 {
+        if !self.control || self.wheel_cost == 0. {
+            return 0.;
+        }
+        ((self.charge / CONTROL_DT + self.generation - self.idle) / self.wheel_cost).clamp(0., 1.)
+    }
+    pub fn limit(self, dt: f64) -> f64 {
+        if self.panels { dt.min(2.) } else { dt }
+    }
+}
+
+pub(super) fn authority(spec: &crate::craft::Spec) -> Vec3 {
+    Vec3::new(spec.torque, spec.roll_torque, spec.torque)
+}
+
+impl Flight {
+    /// Both reference spheres cast shadows in the same inertial light as the sky.
+    pub fn sunlit(&self) -> bool {
+        let sun = Vec3::new(-0.62, 0.72, 0.39).normalized();
+        [Body::Vale, Body::Lune].into_iter().all(|body| {
+            let r = self.pos - body.center(self.time).r;
+            let along = r.dot(sun);
+            along >= 0. || r.dot(r) - along * along >= body.radius().powi(2)
+        })
+    }
+
+    pub(super) fn circuit(&self, outputs: Option<&[f64]>) -> Electricity {
+        // Bare engine and hull tests retain the existing test controls.
+        let mut e = Electricity {
+            control: !self.bus.command_required,
+            ..Default::default()
+        };
+        let mut solar = 0.;
+        let failed = self.thermal.failed();
+        for (slot, v) in self.display_group().instances.iter().enumerate() {
+            let id = self.hardware_id(slot);
+            if self.ground.loss[id] >= 1. || failed & (1 << id) != 0 {
+                continue;
+            }
+            let s = v.part.spec();
+            e.seats += u32::from(s.crew);
+            e.control |= s.crew > 0 && !s.cabin;
+            e.probes += usize::from(s.probe);
+            e.idle += s.drain;
+            if s.capacity > 0. {
+                e.batteries |= 1 << id;
+                e.capacity += s.capacity;
+                e.charge += self.bus.charge[id];
+            }
+            solar += s.solar;
+            e.generation += s.generator;
+            if s.alternator > 0. && self.status != Status::Pad {
+                let thrust = outputs.map_or_else(|| self.engine_output(slot), |f| f[slot]);
+                e.generation += s.alternator * (thrust / s.thrust).clamp(0., 1.);
+            }
+            e.wheels = e.wheels + authority(s);
+            e.wheel_cost += s.wheel_drain;
+        }
+        e.panels = solar > 0.;
+        e.sunlight = e.panels && self.sunlit();
+        if e.sunlight {
+            e.generation += solar;
+        }
+        e.control |= e.probes > 0 && (e.charge > 0. || e.generation >= e.idle);
+        e.demand = e.idle + self.bus.last_draw;
+        e
+    }
+
+    pub fn electricity(&self) -> Electricity {
+        self.circuit(None)
+    }
+    pub fn has_control(&self) -> bool {
+        self.status != Status::Crashed && self.electricity().control
+    }
+    fn hardware_id(&self, slot: usize) -> usize {
+        if self.status == Status::Pad {
+            slot
+        } else {
+            self.ground.hulls[self.stages.len() - 1].id(slot)
+        }
+    }
+    pub fn part_charge(&self, slot: usize) -> f64 {
+        self.bus.charge[self.hardware_id(slot)]
+    }
+    pub(super) fn neutralize(&mut self) {
+        self.throttle = 0.;
+        self.set_rcs(false);
+        self.autopilot = false;
+        self.hold = Hold::Inertial;
+        self.attitude.sas = false;
+        self.attitude.axes = Vec3::ZERO;
+        self.attitude.aim = None;
+        self.attitude.stability = None;
+    }
+}
+impl Attitude {
+    // Put each couple on the member that actually carries the wheel.
+    pub(super) fn apply_wheels(&mut self, e: Electricity, hull: &contact::Hull, failed: u64) {
+        if self.wheel_limit == Vec3::ZERO || self.wheel_fraction == 0. {
+            return;
+        }
+        let u = self.wheel_axes * e.wheel_scale();
+        for (i, &damage) in hull.damage.iter().enumerate() {
+            let s = hull.member(i).0.spec();
+            if s.torque > 0. && damage < 100 && failed & (1 << hull.id(i)) == 0 {
+                let part = &mut self.parts[i];
+                part.torque =
+                    part.torque + Vec3::new(s.torque * u.x, s.roll_torque * u.y, s.torque * u.z);
+            }
+        }
+    }
+}
+impl Flight {
+    /// Only the accepted interval moves charge. Share discharge by remaining
+    /// charge, and generation by headroom, so a full battery cannot overflow.
+    pub(super) fn spend(&mut self, e: Electricity, wheel_fraction: f64, dt: f64) {
+        if dt <= 0. {
+            return;
+        }
+        self.bus.last_draw = wheel_fraction * e.wheel_cost * e.wheel_scale();
+        let change = (e.generation - e.idle - self.bus.last_draw) * dt;
+        if change == 0. || e.capacity == 0. {
+            return;
+        }
+        let available = if change > 0. {
+            e.capacity - e.charge
+        } else {
+            e.charge
+        };
+        if available <= 0. {
+            return;
+        }
+        let fraction = (change.abs() / available).min(1.);
+        for (slot, v) in self.layout.groups[self.stages.len() - 1]
+            .instances
+            .iter()
+            .enumerate()
+        {
+            let id = self.hardware_id(slot);
+            if e.batteries & (1 << id) == 0 {
+                continue;
+            }
+            let capacity = v.part.spec().capacity;
+            let old = self.bus.charge[id];
+            let next = if change > 0. {
+                old + fraction * (capacity - old)
+            } else {
+                old * (1. - fraction)
+            };
+            self.bus.charge[id] = next.clamp(0., capacity);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn orbit(parts: &str) -> Flight {
+        let mut f = Flight::try_new(&Craft::decode(&format!("KSP7 0 {parts}")).unwrap()).unwrap();
+        f.orbit_test();
+        f.set_sas(false);
+        f
+    }
+
+    #[test]
+    fn manual_wheels_spend_only_delivered_torque_and_stop_at_empty() {
+        let mut tank = orbit("Ba");
+        tank.steer(1., 0., 0.);
+        tank.step(CONTROL_DT);
+        assert_eq!(tank.angular_momentum(), Vec3::ZERO);
+        let mut f = orbit("PaWa");
+        f.steer(1., 0., 0.);
+        f.step(CONTROL_DT);
+        assert!((f.angular_momentum().len() - 15600. * CONTROL_DT).abs() < 1e-9);
+        assert!((f.electricity().charge - (30. - 0.61 * CONTROL_DT)).abs() < 1e-9);
+        f.bus.charge[0] = 0.;
+        let l = f.angular_momentum();
+        f.step(CONTROL_DT);
+        assert!(!f.has_control());
+        assert_eq!(f.angular_momentum(), l);
+        assert_eq!(f.electricity().charge, 0.);
+    }
+
+    #[test]
+    fn probe_in_shadow_reboots_in_sunlight_and_ignores_unpowered_commands() {
+        let mut f = orbit("PaBaDa 1,90,0,1,0,0,Sa");
+        f.pos = Vec3::Y * -(VALE_RADIUS + 100000.);
+        f.vel = f.vel * -1.;
+        f.bus.charge[0] = 0.001;
+        f.step(0.02);
+        assert!(!f.sunlit());
+        assert!(!f.has_control());
+        f.set_throttle(1.);
+        assert_eq!(f.throttle, 0.);
+        f.pos = f.pos * -1.;
+        f.vel = f.vel * -1.;
+        f.coast = None;
+        assert!(f.sunlit());
+        f.step(1.);
+        assert!(f.has_control());
+        assert!((f.electricity().charge - 1.5).abs() < 1e-9);
+        f.set_throttle(1.);
+        assert_eq!(f.throttle, 1.);
+        assert!((f.electricity().generation - 2.2).abs() < 1e-9);
+    }
+
+    #[test]
+    fn coast_and_stage_keep_only_the_retained_batteries_and_cabins() {
+        let mut f = orbit("PaEaLaVa");
+        assert_eq!(f.electricity().seats, 4);
+        f.step(100.);
+        let e = f.electricity();
+        assert!((e.charge - 520.).abs() < 1e-8);
+        let before = f.part_charge(0);
+        assert!(f.stage());
+        assert_eq!(f.electricity().charge, before);
+        assert_eq!(f.electricity().capacity, 30.);
+        assert_eq!(f.electricity().seats, 0);
+        let mut pod = orbit("AaVa");
+        pod.bus.charge[0] = 0.;
+        assert!(pod.has_control());
+        assert_eq!(pod.electricity().seats, 7);
+        assert_eq!(pod.electricity().wheel_scale(), 0.);
+    }
+}

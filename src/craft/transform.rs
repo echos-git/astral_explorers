@@ -218,6 +218,8 @@ impl Instance {
         let [x, y, z] = transform.axes.map(|axis| axis[1].abs());
         let diameter = if self.part.rail() {
             x * spec.width + z * RAIL_DEPTH
+        } else if self.part.radial_module() {
+            x * spec.width + z * spec.mount_depth
         } else {
             x.hypot(z) * spec.width
         };

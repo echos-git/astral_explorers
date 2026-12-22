@@ -769,6 +769,73 @@ fn generate(
             Profile::Separator => b.stack_decoupler(r, h),
             Profile::Adapter { top_width } => b.adapter(top_width * 0.5, r, h),
             Profile::Rail => b.radial_decoupler(spec.width, h),
+            Profile::Module { radial } => {
+                if radial {
+                    let d = spec.mount_depth;
+                    b.block(0., h * 0.5, 0., [2. * r, h, d], STEEL);
+                    for i in 0..4 {
+                        for j in 0..9 {
+                            let start = b.out.vertices.len();
+                            let cell = if (i + j) % 3 == 0 {
+                                0x214fa1ff
+                            } else {
+                                0x162f73ff
+                            };
+                            b.block(
+                                0.,
+                                h * (j as f32 + 0.5) / 9.,
+                                d * 0.5,
+                                [r * 0.44, h * 0.098, 0.012],
+                                cell,
+                            );
+                            for v in &mut b.out.vertices[start..] {
+                                v.pos[0] += (i as f32 - 1.5) * 0.49 * r;
+                            }
+                        }
+                    }
+                } else {
+                    let accent = if spec.probe {
+                        GOLD
+                    } else if spec.torque > 0. {
+                        COPPER
+                    } else if spec.generator > 0. {
+                        IRON
+                    } else if spec.crew > 0 {
+                        HULL
+                    } else {
+                        0x73bc99ff
+                    };
+                    b.lathe(&[
+                        (0., 0., IRON),
+                        (0., 0.92 * r, STEEL),
+                        (h * 0.12, r, INK),
+                        (h * 0.23, r, accent),
+                        (h * 0.77, r, IRON),
+                        (h * 0.88, r, STEEL),
+                        (h, 0.92 * r, IRON),
+                        (h, 0., 0),
+                    ]);
+                    for i in 0..12 {
+                        let angle = i as f32 * TAU / 12.;
+                        if spec.crew > 0 && i % 2 == 0 {
+                            b.block(angle, 0.46 * h, r, [0.42, 0.58, 0.035], INK);
+                            b.block(angle, 0.46 * h, r + 0.02, [0.33, 0.48, 0.025], 0x377fa4ff);
+                        } else {
+                            b.block(
+                                angle,
+                                0.5 * h,
+                                r,
+                                [0.085, 0.72 * h, 0.024],
+                                if i % 3 == 0 { HULL } else { IRON },
+                            );
+                        }
+                    }
+                    if spec.probe {
+                        b.block(0., h * 0.5, r, [0.34, 0.23, 0.07], INK);
+                        b.block(0., h * 0.5, r + 0.04, [0.2, 0.07, 0.015], 0x6fffcaff);
+                    }
+                }
+            }
         }
         let transform = instance.transform();
         let severity = f32::from(wear) * 0.01;

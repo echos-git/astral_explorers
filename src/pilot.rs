@@ -346,7 +346,7 @@ impl Run {
                     self.sim.translate(Vec3::ZERO);
                 }
             }
-            _ if self.paused() || self.sim.status == Status::Crashed => return,
+            _ if self.paused() || !self.sim.has_control() => return,
             Throttle(0.) => {
                 self.cancel_node(WarpStop::Pilot);
                 self.sim.set_throttle(0.);
@@ -434,7 +434,7 @@ impl Run {
             if !self.computer.active() {
                 self.end_warp(WarpStop::Program);
             }
-        } else if !self.sim.blacked_out() && self.sim.status != Status::Crashed {
+        } else if !self.sim.blacked_out() && self.sim.has_control() {
             let input = self.sticks;
             if input != Sticks::default() {
                 self.cancel_node(WarpStop::Pilot);

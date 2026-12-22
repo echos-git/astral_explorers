@@ -49,6 +49,15 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 
 **Flight sound** follows actual engine and jet output, airspeed, density and contact. Zooming out fades the sound. You hear your own engines, scrapes and impacts through the hull even in vacuum. Released stages and other vehicles need air at both the source and camera. The thinner end limits the volume. Pause, menus and the orbital map mute flight audio.
 
+## Power a spacecraft
+
+Open **Command** in the assembly bay. Build a **Relay** probe with a **Cell 500** battery, a **Gyro** wheel and a T-22. Attach **Helio** panels to the tank wall. Click **Orbit**, switch off SAS with **T** and hold **S** for a brief pulse. The lower right shows stored electric charge (EC), capacity and net EC/s. Hover over a tile in the bay for part ratings.
+
+- **Relay** uses 0.1 EC/s continuously. If the bus goes dead, probe command, steering and liquid throttle shut off. Sunlight can bring control back. A crewed pod keeps command without power. Aster has three nominal seats and the Vista cabin adds four. There is no crew roster. Bare test rigs without any command part retain direct controls.
+- Wheels provide torque on all three axes without propellant or momentum saturation. Power use follows the largest commanded axis fraction. Aster includes a wheel. A tank alone cannot turn in a vacuum.
+- Helio provides 1.6 EC/s in sunlight. Panels assume perfect tracking and check both Vale and Lune for eclipses at intervals of at most two simulated seconds. Ember supplies 0.75 EC/s continuously. Pico and Atlas alternators follow delivered thrust.
+- Attached hardware shares charge even across a closed fuel valve. Released or destroyed hardware stops supplying the retained vehicle. Stored energy follows each battery through stage changes.
+
 ## Try a design in orbit
 
 Click **Jets** in the bay to load an editable maneuvering vehicle. **Z** restores your previous design. Choose **Orbit** or press **I** on any assembled craft to start prograde in a circular orbit 100 km above Vale. The first staging row fires, including solid boosters and separators. Liquid throttle starts closed, SAS damps rotation and fitted reaction jets are armed.

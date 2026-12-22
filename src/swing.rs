@@ -701,7 +701,8 @@ mod tests {
 
     #[test]
     fn t02_reversing_spin_reaches_a_second_tank_between_equal_poses() {
-        let tank = Craft::decode("KSP7 0 Ba").unwrap();
+        // The test cylinder has an integrated wheel with a known torque.
+        let tank = Craft::decode("KSP7 0 ~FF01a").unwrap();
         // Equal and opposite initial and final rates under constant
         // pitch torque. The two cylinders return to parallel at dt.
         let mut f = Flight::try_new(&tank).unwrap();

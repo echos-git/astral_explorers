@@ -1283,6 +1283,65 @@ impl Mission {
             g.center(r.cx() - 4., r.y + 9., 15., MINT, MONO, f.guidance());
             bottom - 40.
         };
+        let f = &self.run.sim;
+        let e = f.electricity();
+        let top =
+            if e.capacity > 0. || e.seats > 0 || e.probes > 0 || e.generation > 0. || !e.control {
+                let r = rect(g.w - 244., top - 46., 252., 46.);
+                g.rounded(r, 4., 0x10161def);
+                let color = if !e.control {
+                    RED
+                } else if e.charge < 0.1 * e.capacity {
+                    AMBER
+                } else {
+                    MINT
+                };
+                g.txt(
+                    r.x + 12.,
+                    r.y + 5.,
+                    12.,
+                    color,
+                    MONO,
+                    format_args!("EC {:.1}/{:.0}", e.charge, e.capacity),
+                );
+                g.right(
+                    g.w - 10.,
+                    r.y + 5.,
+                    12.,
+                    WHITE,
+                    MONO,
+                    format_args!("{:+.2}/s", e.generation - e.demand),
+                );
+                if e.control {
+                    g.txt(
+                        r.x + 12.,
+                        r.y + 23.,
+                        11.,
+                        MUTED,
+                        MONO,
+                        format_args!("{} seats   {} probes", e.seats, e.probes),
+                    );
+                    if e.sunlight {
+                        g.right(g.w - 10., r.y + 23., 11., AMBER, BOLD, "SOLAR");
+                    }
+                } else {
+                    g.txt(
+                        r.x + 12.,
+                        r.y + 23.,
+                        11.,
+                        RED,
+                        BOLD,
+                        if e.probes > 0 {
+                            "PROBE OFFLINE"
+                        } else {
+                            "NO COMMAND MODULE"
+                        },
+                    );
+                }
+                top - 48.
+            } else {
+                top
+            };
         if pilot {
             let top = self.telemetry(g, top);
             self.impact_panel(g, top);
@@ -1588,7 +1647,7 @@ impl Mission {
         Action::Stay
     }
     pub(super) fn draw_instruments(&mut self, g: &mut Canvas) -> Action {
-        let manual = !self.paused() && !self.run.sim.blacked_out();
+        let manual = !self.paused() && !self.run.sim.blacked_out() && self.run.sim.has_control();
         let enabled = manual && matches!(self.run.sim.status, Status::Pad | Status::Flying);
         if self.view == View::Pilot {
             let f = &self.run.sim;

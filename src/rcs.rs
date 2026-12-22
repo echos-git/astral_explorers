@@ -130,7 +130,7 @@ impl Flight {
         self.reaction.axes
     }
     pub fn set_rcs(&mut self, on: bool) {
-        self.reaction.enabled = on && self.status != Status::Crashed;
+        self.reaction.enabled = on && self.has_control();
         if !self.reaction.enabled {
             self.reaction.release();
         }
@@ -152,7 +152,7 @@ impl Flight {
     /// Manual translation, up to 1 m/s² per axis. X points right, Y
     /// through the nose and Z follows the vehicle's right-handed frame.
     pub fn translate(&mut self, axes: Vec3) {
-        if !axes.dot(axes).is_finite() || self.status == Status::Crashed || self.blacked_out() {
+        if !axes.dot(axes).is_finite() || !self.has_control() || self.blacked_out() {
             return;
         }
         self.reaction.axes = if self.reaction.enabled {
@@ -181,8 +181,7 @@ impl Flight {
         }) {
             return Err("Expected finite reaction force and moment");
         }
-        if demand.is_some() && (!self.rcs() || self.status == Status::Crashed || self.blacked_out())
-        {
+        if demand.is_some() && (!self.rcs() || !self.has_control() || self.blacked_out()) {
             return Err("Reaction control unavailable");
         }
         self.reaction.request = demand;

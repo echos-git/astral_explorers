@@ -1,5 +1,8 @@
 //! Flight in a right-handed Vale inertial frame (SI units).
 //! +Y goes through the launch site at t=0, +X is east there, -Z is north.
+#[path = "electric.rs"]
+mod electric;
+pub use electric::Electricity;
 #[path = "atmosphere.rs"]
 mod atmosphere;
 pub use crate::thermal::PartHeat;
@@ -914,6 +917,7 @@ pub struct Flight {
     /// Differences between samples exclude gravity, drag and separation.
     pub thrust_delta_v: Vec3,
     crew: Crew,
+    bus: electric::Bus,
     ground: Ground,
     terrain: Terrain,
     thermal: crate::thermal::Thermal,
@@ -965,6 +969,7 @@ reuse_clone!(Flight {
     load_g,
     thrust_delta_v,
     crew,
+    bus,
     ground,
     terrain,
     thermal,
@@ -1022,6 +1027,7 @@ impl Flight {
             attitude: Attitude::new(craft.count()),
             thermal: crate::thermal::Thermal::new(&report, &structure),
             structure,
+            bus: electric::Bus::new(&report),
             layout: report,
             last_break: None,
             parts_lost: 0,
@@ -1189,7 +1195,7 @@ impl Flight {
     }
 
     pub fn toggle_gear(&mut self) {
-        if self.status == Status::Crashed || self.gear == Gear::Missing || self.gear_jammed() {
+        if !self.has_control() || self.gear == Gear::Missing || self.gear_jammed() {
             return;
         }
         self.wake();
@@ -1337,7 +1343,7 @@ impl Flight {
         }
     }
     pub fn set_hold(&mut self, hold: Hold) {
-        if self.status == Status::Crashed
+        if !self.has_control()
             || matches!(hold, Hold::Target | Hold::AntiTarget) && self.target().is_none()
             || hold == Hold::Maneuver && self.maneuver_direction.is_none()
         {
@@ -1440,10 +1446,10 @@ impl Flight {
     }
     pub fn set_sas(&mut self, on: bool) {
         self.set_hold(Hold::Inertial);
-        self.attitude.sas = on && self.status != Status::Crashed;
+        self.attitude.sas = on && self.has_control();
     }
     pub fn launch(&mut self) {
-        if self.status != Status::Pad {
+        if self.status != Status::Pad || !self.has_control() {
             return;
         }
         if self.throttle == 0. || self.autopilot {
@@ -1514,10 +1520,11 @@ impl Flight {
     }
     pub fn set_autopilot(&mut self, on: bool) {
         self.hold = Hold::Inertial;
-        self.autopilot = on && matches!(self.status, Status::Pad | Status::Flying);
+        self.autopilot =
+            on && self.has_control() && matches!(self.status, Status::Pad | Status::Flying);
     }
     pub fn set_throttle(&mut self, t: f64) {
-        if !t.is_finite() || self.status == Status::Crashed {
+        if !t.is_finite() || !self.has_control() {
             return;
         }
         if t > 0. && self.stages.last().unwrap().available_thrust() > 0. {
@@ -1531,7 +1538,7 @@ impl Flight {
     /// Signed pitch, yaw, and roll control inputs. Zero releases the controls.
     /// With SAS disengaged, releasing a key does not remove angular momentum.
     pub fn steer(&mut self, pitch: f64, yaw: f64, roll: f64) {
-        if self.status == Status::Crashed || ![pitch, yaw, roll].into_iter().all(f64::is_finite) {
+        if !self.has_control() || ![pitch, yaw, roll].into_iter().all(f64::is_finite) {
             return;
         }
         let axes = Vec3::new(
@@ -1585,7 +1592,7 @@ impl Flight {
                 .group(self.stages.len() - 1)
                 .instances
                 .iter()
-                .any(|p| p.part.pod())
+                .any(|p| p.part.spec().crew > 0)
         {
             self.crew = Crew::default();
         }
@@ -1622,6 +1629,9 @@ impl Flight {
     }
 
     pub fn stage(&mut self) -> bool {
+        if !self.has_control() {
+            return false;
+        }
         if self.status == Status::Landed && self.stages.len() > 1 {
             self.wake();
         }
@@ -1784,6 +1794,9 @@ impl Flight {
         } else {
             target
         };
+        let e = self.circuit(Some(&pulse.outputs));
+        let until = until.min(self.time + e.limit(until - self.time));
+        self.spend(e, 0., until - self.time);
         self.crew.advance(VALE_G / G0, until - self.time);
         self.consume(pulse, until - self.time);
         self.time = until;
@@ -1911,12 +1924,22 @@ impl Flight {
         let bodies = self.debris.len();
         let burning = self.layout.routing.ruptures(self.stages.len() - 1).count();
         if self.ground.stationary().is_some() {
-            self.crew.advance(self.load_g, target - self.time);
-            self.follow_support(target);
+            while self.time < target {
+                let e = self.electricity();
+                let end = target.min(self.time + e.limit(target - self.time));
+                self.spend(e, 0., end - self.time);
+                self.crew.advance(self.load_g, end - self.time);
+                self.follow_support(end);
+            }
             return;
         }
         while self.time < target && matches!(self.status, Status::Flying | Status::Crashed) {
             let lost = self.status == Status::Crashed;
+            let initial = self.electricity();
+            if !initial.control && !lost {
+                self.neutralize();
+            }
+            self.attitude.wheel_limit = initial.wheels * initial.wheel_scale();
             self.attitude.aim = None;
             if self.hold != Hold::Stability || self.attitude.axes != Vec3::ZERO {
                 self.attitude.stability = None;
@@ -1936,6 +1959,8 @@ impl Flight {
             let row = self.stages.len() - 1;
             let assisted = !lost && self.sas();
             let pulse = self.motor_pulse(row, assisted);
+            let e = self.circuit(Some(&pulse.outputs));
+            self.attitude.wheel_limit = e.wheels * e.wheel_scale();
             let force = pulse.thrust;
             if warp_band.is_some() && force > 0. {
                 break;
@@ -1975,6 +2000,8 @@ impl Flight {
                 force,
                 assisted,
             );
+            self.attitude
+                .apply_wheels(e, &self.ground.hulls[row], self.thermal.failed());
             // Contact loads may modify the integrator's combined force.
             let direction = self.attitude.basis.world(axis);
             let mut burn = Burn {
@@ -2014,7 +2041,8 @@ impl Flight {
             } else {
                 2.
             };
-            let until = target.min(self.time + self.attitude.limit_water(until_empty.min(cap)));
+            let until =
+                target.min(self.time + self.attitude.limit_water(until_empty.min(e.limit(cap))));
             let exposure = crate::thermal::Exposure {
                 density: self.attitude.density,
                 watts: if self.attitude.density > 0. {
@@ -2095,6 +2123,7 @@ impl Flight {
                 self.crew.advance(self.stress.cabin_g, elapsed);
             }
             let (applied, flow) = (burn.direction * burn.force, burn.flow);
+            self.spend(e, self.attitude.wheel_fraction, elapsed);
             let used = self.consume(&pulse, elapsed);
             if used > 0. {
                 // Integrate F / m(t) over this constant-flow engine pulse.

@@ -883,7 +883,33 @@ impl Editor {
             ("RMB  Inspect / orbit", "Opt+Click  Copy")
         });
         let center = (left + right) * 0.5;
-        if right - left > 280. {
+        if self.grip.is_none() && self.tools.hint(g).is_none() && right - left > 118. {
+            let mut seats = 0u32;
+            let mut charge = 0.;
+            let mut probes = 0;
+            for v in self.report.instances() {
+                let s = v.part.spec();
+                seats += u32::from(s.crew);
+                charge += s.charge;
+                probes += usize::from(s.probe);
+            }
+            g.center(
+                center,
+                y + 7.,
+                12.,
+                MINT,
+                MONO,
+                format_args!("{charge:.0} EC"),
+            );
+            g.center(
+                center,
+                y + 22.,
+                11.,
+                WHITE,
+                NORMAL,
+                format_args!("{seats} seats    {probes} probes"),
+            );
+        } else if right - left > 280. {
             g.center(
                 center,
                 y + 14.,
@@ -1035,7 +1061,18 @@ impl Editor {
 }
 fn info(g: &mut Canvas, p: Part, y: f32) {
     let spec = p.spec();
-    let h = if spec.thrust > 0. { 211. } else { 156. };
+    let equipment = [
+        ("Seats", spec.crew as f64, ""),
+        ("Storage", spec.capacity, "EC"),
+        ("Probe draw", spec.drain, "EC/s"),
+        ("Solar", spec.solar, "EC/s"),
+        ("Generator", spec.generator, "EC/s"),
+        ("Alternator", spec.alternator, "EC/s"),
+        ("Wheel", spec.torque / 1000., "kN m"),
+        ("Full draw", spec.wheel_drain, "EC/s"),
+    ];
+    let extra = equipment.iter().filter(|v| v.1 > 0.).count();
+    let h = if spec.thrust > 0. { 211. } else { 156. } + extra as f32 * 27.;
     let height = h + if config::editable(p) { 28. } else { 0. };
     let y = y.min(g.h - FOOT - height - 6.);
     let r = rect(LEFT + 8., y, 244., height);
@@ -1066,6 +1103,14 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
     if spec.thrust > 0. {
         line(3, "Thrust", format_args!("{:.0} kN", spec.thrust / 1000.));
         line(4, "Isp", format_args!("{:.0} s", spec.isp));
+    }
+    for (i, (name, amount, unit)) in equipment.into_iter().filter(|v| v.1 > 0.).enumerate() {
+        let decimals = if amount.fract() == 0. { 0 } else { 3 };
+        line(
+            i + if spec.thrust > 0. { 5 } else { 3 },
+            name,
+            format_args!("{amount:.decimals$} {unit}"),
+        );
     }
     if config::editable(p) {
         g.center(

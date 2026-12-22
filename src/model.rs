@@ -146,6 +146,49 @@ fn part(g: &mut Canvas, spec: &Spec, y: f32) {
     let w = spec.width;
     let h = spec.height;
     match spec.profile {
+        Profile::Module { .. } => {
+            if spec.solar > 0. {
+                g.fill(rect(-w * 0.5, y, w, h), STEEL);
+                for i in 0..4 {
+                    for j in 0..8 {
+                        g.fill(
+                            rect(
+                                w * (i as f32 / 4. - 0.49),
+                                y + h * (j as f32 / 8. + 0.006),
+                                w * 0.228,
+                                h * 0.112,
+                            ),
+                            0x284ba4ff,
+                        );
+                    }
+                }
+            } else {
+                let accent = if spec.probe {
+                    PAINT
+                } else if spec.torque > 0. {
+                    0xc66f38ff
+                } else if spec.capacity > 0. {
+                    0x73bc99ff
+                } else if spec.generator > 0. {
+                    DARK
+                } else {
+                    SHELL
+                };
+                band(g, 0., y, w, h, STEEL);
+                band(g, 0., y + h * 0.18, w, h * 0.64, accent);
+                for i in -2..=2 {
+                    g.fill(
+                        rect(
+                            w * (i as f32 * 0.19 - 0.035),
+                            y + h * 0.35,
+                            w * 0.07,
+                            h * 0.30,
+                        ),
+                        JOINT,
+                    );
+                }
+            }
+        }
         Profile::Pod => {
             band(g, 0., y, 0.62, 0.13, DARK);
             band(g, 0., y + 0.13, 0.78, 0.18, STEEL);

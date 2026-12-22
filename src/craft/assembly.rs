@@ -230,7 +230,10 @@ impl Craft {
                 continue;
             }
             let root = r.stack.get(r.anchor).ok_or("Missing radial root")?;
-            if (root.part.booster() || root.part.jet()) && r.stack.len() == 1 && root.turn == 0 {
+            if (root.part.booster() || root.part.jet() || root.part.radial_module())
+                && r.stack.len() == 1
+                && root.turn == 0
+            {
                 continue;
             }
             if !root.part.tank()
@@ -257,6 +260,10 @@ impl Craft {
                 let radius = |v: &Instance| {
                     if v.part.rail() && (!a.part.rail() || !b.part.rail()) {
                         RAIL_DEPTH * 0.5
+                    } else if v.part.radial_module()
+                        && (!a.part.radial_module() || !b.part.radial_module())
+                    {
+                        v.part.spec().mount_depth * 0.5
                     } else {
                         v.part.spec().width * 0.5
                     }

@@ -6,6 +6,12 @@
 
 [[parts]]
 name = "Capsule"
+crew = 3
+capacity = 250
+charge = 250
+torque = 35000
+roll_torque = 11000
+wheel_drain = 0.35
 code = "A"
 profile = { shape = "pod" }
 height = 3.25
@@ -47,6 +53,7 @@ kind = "Deployable / stack"
 
 [[parts]]
 name = "Engine"
+alternator = 0.6
 code = "D"
 profile = { shape = "engine" }
 height = 1.65
@@ -112,6 +119,7 @@ side_cd = 0.48
 
 [[parts]]
 name = "Main"
+alternator = 2.0
 code = "H"
 profile = { shape = "engine", cluster = true }
 fins = true
@@ -171,7 +179,113 @@ heat_limit = 1250.0
 face_cd = 0.58
 side_cd = 0.54
 
+[[parts]]
+name = "Probe"
+code = "P"
+profile = { shape = "module" }
+height = 0.55
+width = 1.25
+dry = 75
+impact = 45000
+label = "Relay"
+title = "Relay probe core"
+kind = "Probe / 0.10 EC/s"
+probe = true
+capacity = 30
+charge = 30
+drain = 0.1
+torque = 600
+wheel_drain = 0.06
+
+[[parts]]
+name = "Battery"
+code = "L"
+profile = { shape = "module" }
+height = 0.33
+width = 1.25
+dry = 35
+impact = 54000
+label = "Cell 500"
+title = "Cell 500 battery"
+kind = "500 EC / stack"
+charge = 500
+capacity = 500
+
+[[parts]]
+name = "Solar"
+code = "S"
+profile = { shape = "module", radial = true }
+height = 1.85
+width = 0.82
+mount_depth = 0.12
+dry = 15
+impact = 11000
+label = "Helio"
+title = "Helio solar panel"
+kind = "Sunlight / 1.6 EC/s"
+solar = 1.6
+
+[[parts]]
+name = "Wheel"
+code = "W"
+profile = { shape = "module" }
+height = 0.42
+width = 1.25
+dry = 85
+impact = 100000
+label = "Gyro"
+title = "Gyro reaction wheel"
+kind = "15 kN m / 0.45 EC/s"
+torque = 15000
+wheel_drain = 0.45
+
+[[parts]]
+name = "Cabin"
+code = "V"
+profile = { shape = "module" }
+height = 2.30
+width = 2.65
+dry = 1120
+impact = 340000
+label = "Vista"
+title = "Vista cabin"
+kind = "4 seats / stack"
+crew = 4
+cabin = true
+
+[[parts]]
+name = "Generator"
+code = "N"
+profile = { shape = "module" }
+height = 0.74
+width = 1.25
+dry = 110
+impact = 96000
+label = "Ember"
+title = "Ember generator"
+kind = "Continuous / 0.75 EC/s"
+generator = 0.75
+
 # Test-only fixtures exercise additional shapes and non-ASCII save codes.
+
+# Match the T-22 envelope and mass for the reversing-spin contact oracle.
+[[test_parts]]
+name = "SpinTank"
+code = 0xFF01
+profile = { shape = "tank" }
+height = 3.45
+width = 2.65
+dry = 440
+fuel = 2200
+torque = 35000
+wheel_drain = 1
+charge = 5
+capacity = 5
+impact = 300000
+label = "Spin"
+title = "Spin fixture"
+kind = "Contact"
+
 
 [[test_parts]]
 name = "TestTank"

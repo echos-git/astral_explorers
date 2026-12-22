@@ -70,10 +70,16 @@ impl FreeSpin {
 fn diag(a: Vec3, b: Vec3) -> Vec3 {
     Vec3::new(a.x * b.x, a.y * b.y, a.z * b.z)
 }
-fn authority(force: f64) -> Vec3 {
-    // Wheel torque in N m plus effective steering lever arms in metres.
-    let t = 35_000. + 0.78 * force;
-    Vec3::new(t, 11_000. + 0.025 * force, t)
+fn authority(wheels: Vec3, force: f64) -> Vec3 {
+    wheels + Vec3::new(0.78 * force, 0.025 * force, 0.78 * force)
+}
+fn fractions(demand: Vec3, cap: Vec3) -> Vec3 {
+    let ratio = |d: f64, c: f64| if c > 0. { d / c } else { 0. };
+    Vec3::new(
+        ratio(demand.x, cap.x),
+        ratio(demand.y, cap.y),
+        ratio(demand.z, cap.z),
+    )
 }
 fn clamp(v: Vec3) -> Vec3 {
     Vec3::new(v.x.clamp(-1., 1.), v.y.clamp(-1., 1.), v.z.clamp(-1., 1.))
@@ -89,6 +95,9 @@ fn limited(v: Vec3, cap: Vec3) -> Vec3 {
 #[derive(Debug)]
 pub(super) struct Attitude {
     pub basis: Basis,
+    pub wheel_limit: Vec3,
+    pub wheel_fraction: f64,
+    pub wheel_axes: Vec3,
     pub momentum: Vec3, // inertial kg m²/s
     pub aim: Option<Vec3>,
     pub stability: Option<Basis>,
@@ -108,6 +117,9 @@ pub(super) struct Attitude {
 
 reuse_clone!(Attitude {
     basis,
+    wheel_limit,
+    wheel_fraction,
+    wheel_axes,
     momentum,
     aim,
     stability,
@@ -129,6 +141,9 @@ impl Attitude {
                 right: Vec3::X,
                 nose: Vec3::Y,
             },
+            wheel_limit: Vec3::ZERO,
+            wheel_fraction: 0.,
+            wheel_axes: Vec3::ZERO,
             momentum: Vec3::ZERO,
             aim: None,
             stability: None,
@@ -239,7 +254,7 @@ impl Attitude {
     /// Wheel capacity is fixed. Differential engine steering adds authority
     /// proportional to thrust. The fin actuators also command body torques.
     pub fn controls(&mut self, i: Inertia, force: f64, assisted: bool) -> Vec3 {
-        let capacity = authority(force);
+        let capacity = authority(self.wheel_limit, force);
         if !assisted {
             self.fins = self.axes;
             return diag(self.axes, capacity);
@@ -253,15 +268,11 @@ impl Attitude {
             return Vec3::ZERO;
         }
         let demand = self.servo(i, force);
-        self.fins = clamp(Vec3::new(
-            demand.x / capacity.x,
-            demand.y / capacity.y,
-            demand.z / capacity.z,
-        ));
+        self.fins = clamp(fractions(demand, capacity));
         demand
     }
     pub fn servo(&self, i: Inertia, force: f64) -> Vec3 {
-        let capacity = authority(force);
+        let capacity = authority(self.wheel_limit, force);
         let omega = self.omega(i);
         let desired = if let Some(goal) = self.aim {
             let local = self.basis.local(goal);
@@ -295,8 +306,8 @@ impl Attitude {
     /// Preview the command part's torque during an unpowered inertial
     /// hold in vacuum. The contact solve must include this as a free
     /// load, without advancing controls or applying a second impulse.
-    pub fn free_wheel(&self, i: Inertia, assisted: bool) -> Vec3 {
-        let cap = authority(0.);
+    pub fn free_wheel(&self, i: Inertia, assisted: bool, e: Electricity) -> Vec3 {
+        let cap = e.wheels * e.wheel_scale();
         if !assisted {
             return diag(self.axes, cap);
         }
@@ -355,7 +366,10 @@ impl Attitude {
             )
         };
         let external = loads.torque + air.frame.thrust_torque(air.props, force);
-        let cap = authority(air.frame.steering_thrust(air.props, force));
+        let cap = authority(
+            self.wheel_limit,
+            air.frame.steering_thrust(air.props, force),
+        );
         let motors = if assisted {
             // Counter aerodynamic and off-axis thrust moments within the
             // same actuator budget as manual steering.
@@ -363,12 +377,12 @@ impl Attitude {
         } else {
             control
         };
-        let wheel = diag(
-            authority(0.),
-            Vec3::new(motors.x / cap.x, motors.y / cap.y, motors.z / cap.z),
-        );
+        let fraction = fractions(motors, cap);
+        self.wheel_axes = fraction;
+        let wheel = diag(self.wheel_limit, fraction);
+        self.wheel_fraction = fraction.x.abs().max(fraction.y.abs()).max(fraction.z.abs());
         air.frame
-            .drive(air.props, &mut self.parts, force, wheel, motors - wheel);
+            .drive(air.props, &mut self.parts, force, motors - wheel);
         self.basis.world(motors + external)
     }
     /// Trial and committed poses use the same rotation law, including
@@ -472,6 +486,7 @@ mod tests {
         let frame = Airframe::new(&report);
         let props = frame.properties(&report.stages().unwrap());
         let mut attitude = Attitude::new(craft.count());
+        attitude.wheel_limit = electric::authority(Part::Capsule.spec());
         let air = attitude.air(&frame, props, Gear::Missing);
         let thermal = crate::thermal::Thermal::new(&report, &Structure::new(&craft, &report));
         let arc = Arc::new(Body::Lune, 0., Vec3::ZERO, Vec3::ZERO, None);
@@ -492,6 +507,9 @@ mod tests {
         let force = Part::Booster.spec().thrust;
         let remaining = torque(force, true);
         assert!(remaining.z > 0.);
-        assert_eq!(remaining.z, torque(force, false).z - authority(force).z);
+        assert_eq!(
+            remaining.z,
+            torque(force, false).z - authority(electric::authority(Part::Capsule.spec()), force).z
+        );
     }
 }
