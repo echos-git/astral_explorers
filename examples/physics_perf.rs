@@ -2,7 +2,10 @@
 //! Median CPU costs for fixed live ticks and reusable presentation buffers.
 use klone::{
     craft::{Craft, Part},
-    encounter::{self, Path, Piece, Sweep},
+    encounter::{
+        self, Path, Piece, Sweep,
+        displacement::{Cell, Plane},
+    },
     flight::{
         Flight, Vec3,
         mechanism::{Drive, JointKind, Mechanism, Rigid, RunningGear},
@@ -36,6 +39,18 @@ fn scenario(label: &str, source: &Flight) {
 }
 
 fn main() {
+    let cell = Cell::new(Piece::tapered(Vec3::ZERO, Vec3::Y, 3.45, 1.325, 1.325)).unwrap();
+    let sea = Plane::new(Vec3::new(0.2, 1., 0.4).normalized(), 0.1);
+    let bed = Plane::new(Vec3::new(0.36, 1., 0.4).normalized(), 0.);
+    for (name, top, bottom) in [
+        ("Tank above sea", Plane::new(Vec3::Y, -3.), None),
+        ("Tank crossing sea", sea, None),
+        ("Tank crossing shore", sea, Some(bed)),
+    ] {
+        measure(name, 10_000, || {
+            black_box(cell.submerged(black_box(top), black_box(bottom)));
+        });
+    }
     let mut slider = Path {
         piece: Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.05, 0.03, 0.10)),
         center: Vec3::Z * -0.5,

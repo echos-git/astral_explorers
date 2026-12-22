@@ -5,6 +5,8 @@
 use crate::flight::Vec3;
 #[path = "box_cast.rs"]
 mod box_cast;
+#[path = "displacement.rs"]
+pub mod displacement;
 
 /// Candidate interval for two center paths with combined bounding radius
 /// `radius`. The pair must be close at the *same time*. A radius can include
