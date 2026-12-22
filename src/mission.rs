@@ -222,6 +222,7 @@ impl Mission {
         }
         self.camera.cancel_drag();
         self.chart.camera.cancel_drag();
+        self.chart.dismiss_node_controls();
     }
 
     fn set_menu(&mut self, open: bool) {
@@ -234,6 +235,7 @@ impl Mission {
         self.command(Command::Suspend(open));
         self.camera.cancel_drag();
         self.chart.camera.cancel_drag();
+        self.chart.dismiss_node_controls();
     }
     fn paused(&self) -> bool {
         self.menu || self.run.paused()

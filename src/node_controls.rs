@@ -26,14 +26,13 @@ pub(super) enum Action {
 #[derive(Clone, Copy)]
 enum Grip {
     Handle { direction: Point, sign: f32 },
-    Value,
+    Value { initial: f64 },
 }
 
 #[derive(Clone, Copy)]
 struct Drag {
     origin: Point,
     axis: usize,
-    initial: f64,
     grip: Grip,
 }
 
@@ -46,9 +45,16 @@ impl Drag {
             Grip::Handle { direction, .. } => {
                 dx * direction.0 + (g.my - self.origin.1) * direction.1
             }
-            Grip::Value => dx,
+            Grip::Value { .. } => dx,
         }
     }
+}
+
+// Signed velocity change per real second. Leave a small neutral region
+// so a click or a little pointer jitter never changes the plan.
+fn pull_rate(pixels: f32) -> f64 {
+    let d = f64::from((pixels.abs() - 2.).max(0.));
+    f64::from(pixels.signum()) * (0.1 * d + 0.001 * d.powi(3)).min(1200.)
 }
 
 #[derive(Default)]
@@ -267,7 +273,6 @@ impl Controls {
                 self.drag = Some(Drag {
                     origin: cursor,
                     axis,
-                    initial: *value(&mut node, axis),
                     grip: Grip::Handle { direction, sign },
                 });
             } else if g.i.scroll != 0. {
@@ -291,26 +296,38 @@ impl Controls {
         let step = self.step.unwrap_or(1);
         let mut action = Action::None;
         let mut node = nodes[selected];
+        let mut rate = None;
         if let Some(drag) = self.drag {
-            let pixels = f64::from(drag.pixels(g));
-            // Large handle pulls can plan a transfer in one motion. Scrub
-            // numeric fields at a constant eight pixels per selected step.
-            let delta = match drag.grip {
-                Grip::Handle { .. } => pixels * (0.1 + (pixels / 48.).powi(2)),
-                Grip::Value => (pixels / 8.).round() * STEPS[step],
-            };
             let amount = value(&mut node, drag.axis);
-            let next = if drag.axis == TIME && drag.initial < now && delta > 0. {
-                now + delta
-            } else {
-                drag.initial + delta
+            let down = g.i.down && !g.i.released;
+            let next = match drag.grip {
+                // Integrate from the current component, even on frames with
+                // no mouse motion or while the simulation clock is paused.
+                Grip::Handle { .. } if down && reachable && self.handle_hot.is_some() => {
+                    let speed = pull_rate(drag.pixels(g));
+                    rate = Some(speed);
+                    let dt = f64::from(g.i.dt.clamp(0., 0.1));
+                    (*amount + speed * dt).clamp(-10_000., 10_000.)
+                }
+                Grip::Handle { .. } => {
+                    self.drag = None;
+                    *amount
+                }
+                Grip::Value { initial } => {
+                    let delta = (f64::from(drag.pixels(g)) / 8.).round() * STEPS[step];
+                    if !down {
+                        self.drag = None;
+                    }
+                    if drag.axis == TIME && initial < now && delta > 0. {
+                        now + delta
+                    } else {
+                        initial + delta
+                    }
+                }
             };
             if next != *amount {
                 *amount = next;
                 action = Action::Edit(node);
-            }
-            if !g.i.down || g.i.released {
-                self.drag = None;
             }
         }
 
@@ -355,26 +372,37 @@ impl Controls {
                 handle.is_some() || g.over(value_rect) || self.drag.is_some_and(|d| d.axis == axis);
             symbol(g, (x + 15., top + 9.), axis, 1., color);
             g.txt(x + 34., top + 2., 11., color, BOLD, LABELS[axis]);
-            g.right(
-                x + 201.,
-                top + 2.,
-                11.,
-                if hot { WHITE } else { MUTED },
-                NORMAL,
-                if let Some((_, sign)) = handle {
-                    if sign < 0. {
-                        ["Retrograde", "Anti-normal", "Radial in"][axis]
+            if let (Some(speed), Some(_)) = (rate, handle) {
+                g.right(
+                    x + 201.,
+                    top + 2.,
+                    11.,
+                    WHITE,
+                    MONO,
+                    format_args!("{speed:+.1} m/s/s"),
+                );
+            } else {
+                g.right(
+                    x + 201.,
+                    top + 2.,
+                    11.,
+                    if hot { WHITE } else { MUTED },
+                    NORMAL,
+                    if let Some((_, sign)) = handle {
+                        if sign < 0. {
+                            ["Retrograde", "Anti-normal", "Radial in"][axis]
+                        } else {
+                            "Pull and hold"
+                        }
+                    } else if hot {
+                        "Drag / scroll"
+                    } else if axis == TIME {
+                        "h m s"
                     } else {
-                        "Pull to add"
-                    }
-                } else if hot {
-                    "Drag / scroll"
-                } else if axis == TIME {
-                    "h m s"
-                } else {
-                    "m/s"
-                },
-            );
+                        "m/s"
+                    },
+                );
+            }
             let amount = value(&mut node, axis);
             well(g, value_rect);
             let ink = if hot { WHITE } else { color };
@@ -413,8 +441,7 @@ impl Controls {
                     self.drag = Some(Drag {
                         origin: (g.mx, g.my),
                         axis,
-                        initial: *amount,
-                        grip: Grip::Value,
+                        grip: Grip::Value { initial: *amount },
                     });
                 } else if sub || add || g.over(value_rect) && g.i.scroll != 0. {
                     let ticks = if sub {

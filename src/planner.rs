@@ -429,3 +429,106 @@ pub(super) struct Interaction<'a> {
     pub warping: bool,
     pub apsis_hover: Option<(Sample, Color)>,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{Frame, Input, test_input};
+    use astral_explorers::craft::Craft;
+
+    fn draw(chart: &mut Chart, f: &Flight, input: Input) -> Maneuver {
+        let mut output = Frame::default();
+        chart.draw(&mut Canvas::new(&mut output, &input), f, false);
+        assert!(!chart.camera.dragging());
+        assert_eq!(chart.planner.nodes.len(), 1);
+        chart.planner.nodes[0]
+    }
+
+    fn held_change(sign: f32, distance: f32, fps: usize) -> f64 {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.orbit_test();
+        let mut chart = Chart::default();
+        chart.focus_body(Body::Vale);
+        chart.camera.set_view(21., 37., 1.);
+        chart.add_node(Maneuver {
+            time: 370.,
+            prograde: 30.,
+            ..Default::default()
+        });
+        let initial = draw(&mut chart, &f, test_input());
+        let frame = Reference::new(&f, chart.focus);
+        let area = rect(210., 105., 925., 500.);
+        let map = chart.camera.view(area, chart.focus, frame, &f, &[], true);
+        let marker = chart.planner.marker(0, &map).unwrap();
+        let start = marker.cap(0, sign, 0.).p;
+        let (dx, dy) = (start.0 - marker.hub.p.0, start.1 - marker.hub.p.1);
+        let input = |pull: f32| Input {
+            mx: start.0 + dx * pull / dx.hypot(dy),
+            my: start.1 + dy * pull / dx.hypot(dy),
+            dt: 1. / fps as f32,
+            down: true,
+            ..test_input()
+        };
+        let press = Input {
+            pressed: true,
+            ..input(0.)
+        };
+        assert_eq!(draw(&mut chart, &f, press), initial);
+        let mut last = initial;
+        for _ in 0..fps {
+            let next = draw(&mut chart, &f, input(distance));
+            assert!((next.prograde - last.prograde) * f64::from(sign) > 0.);
+            assert_eq!(
+                Maneuver {
+                    prograde: initial.prograde,
+                    ..next
+                },
+                initial
+            );
+            last = next;
+        }
+        assert_eq!(draw(&mut chart, &f, input(0.)), last);
+        let reversed = draw(&mut chart, &f, input(-distance));
+        assert!((reversed.prograde - last.prograde) * f64::from(sign) < 0.);
+        let release = Input {
+            down: false,
+            released: true,
+            ..input(160.)
+        };
+        assert_eq!(draw(&mut chart, &f, release), reversed);
+        assert_eq!(draw(&mut chart, &f, test_input()), reversed);
+        last.prograde - initial.prograde
+    }
+
+    #[test]
+    fn holding_a_handle_integrates_its_signed_pull_in_real_time() {
+        let change = held_change(1., 40., 30);
+        assert!((held_change(1., 40., 120) - change).abs() < 1e-6);
+        assert!((held_change(-1., 40., 30) + change).abs() < 0.002);
+        assert!(held_change(1., 12., 30) < change / 4.);
+    }
+
+    #[test]
+    fn numeric_scrubbing_remains_stepped_and_absolute() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.orbit_test();
+        let mut chart = Chart::default();
+        chart.add_node(Maneuver {
+            time: 370.,
+            ..Default::default()
+        });
+        let mut input = Input {
+            mx: 110.,
+            my: 272.,
+            down: true,
+            pressed: true,
+            ..test_input()
+        };
+        draw(&mut chart, &f, input.clone());
+        input.pressed = false;
+        input.mx += 16.;
+        for _ in 0..3 {
+            assert_eq!(draw(&mut chart, &f, input.clone()).prograde, 2.);
+        }
+    }
+}
