@@ -8,9 +8,13 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Active · 30, 51** · Profile native-resolution flight frames and stabilize cloud detail through ascent.
 
-1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
-2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
-3. **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
+1. **01, 04, 30** · Decouple physics and rendering, then remove the render rate cap. Keep the 60 Hz simulation clock and measure overhead.
+2. **11, 12, 20, 21** · Implement basic intercraft contact, starting with released components, fast crossings, momentum exchange and damage. Reject clear spans cheaply before refining.
+3. **13, 14, 20, 21** · Continue through full intracraft physics, including elastic response, permanent set, welds, loaded cuts and transient response.
+4. **22, 42** · Improve aerodynamic loads and heating, including Mach effects, stall, shielding, reentry and detached hardware.
+5. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
+
+**Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
 
 ## Status and next exit check
 

@@ -4,7 +4,7 @@ See the [live tracker](TRACKER.md) for current work, completed slices, verificat
 
 [Project brief](README.md) · [Architecture](ARCHITECTURE.md) · [Positions](design/coordinates.md) · [Simulation rules](design/simulation.md) · [Test definitions and budgets](design/validation.md)
 
-**Current priority.** Implement [the single-craft mission](README.md) from vehicle assembly through launch, staging, transfer, approach and soft landing on Lune. Use simplified stress and aerodynamic models. Keep intercraft physics, docking, online play and fleet benchmarks off the MVP path. The [origin microbenchmark](benchmarks/origins/README.md) measures one CPU operation.
+**Current priority.** Preserve [the single-craft mission](README.md) as an end-to-end regression. Decouple physics from rendering and uncap interactive rendering. Next implement basic intercraft interaction, then full intracraft physics, then improved aerodynamics and heating. Continue down the remaining feature list in dependency order. Keep the [tracker](TRACKER.md) current. Measure representative workloads throughout, keep hot data contiguous and leave room for SIMD.
 
 **Platform scope.** Use Rust and Cargo throughout. Metal on macOS is the only renderer for M0–M6. Keep the simulation headless and replayable frame descriptions independent of the graphics API. Vulkan work is deferred.
 

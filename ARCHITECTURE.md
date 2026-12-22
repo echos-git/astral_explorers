@@ -3,11 +3,11 @@
 **Decision record 3 · 21 December 2026**  
 [Requirements](README.md) · [Positions](design/coordinates.md) · [Simulation rules](design/simulation.md) · [Acceptance tests](design/validation.md) · [Implementation plan](WORK_PLAN.md)
 
-The current **Rust** MVP targets one launch vehicle and a landing on Lune. The assembly bay feeds a headless simulation with simplified drag and stress. The macOS client uses Metal. The MVP omits other craft, intercraft interaction, multiplayer and Vulkan. See [the playable route](README.md) for current scope.
+The current **Rust** MVP targets one launch vehicle and a landing on Lune. The assembly bay feeds a headless simulation with simplified drag and stress. The macOS client uses Metal. The next expansion starts with contact between the vehicle and released hardware, followed by full intracraft physics, aerodynamic loads and heating. Multiplayer and Vulkan remain outside the initial mission. See [the playable route](README.md) for current scope.
 
 The remaining sections describe the expanded prototype design. Its intercept index, coupled structural solver, full graphics architecture, hot reload and networking are future work.
 
-The first complete prototype targets **60 fps at the MacBook Pro panel's full 3456 × 2234 resolution** while a large craft is active. The reference Mac reports an M3 Max. There are no game timings yet.
+The first complete prototype targets **60 fps at the MacBook Pro panel's full 3456 × 2234 resolution** while a large craft is active. The reference Mac reports an M3 Max. The [frame benchmark](benchmarks/frame/README.md) measures a subset of the target workload.
 
 ## What was decided
 
