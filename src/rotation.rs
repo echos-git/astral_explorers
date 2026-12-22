@@ -62,6 +62,7 @@ pub(super) struct Attitude {
     pub stalled: u8,
     pub drag: f64,
     pub aero_force: Vec3,
+    pub water: Option<Immersion>,
     // Live control tick only. Forecasts and intermediate RK stages cannot
     // overwrite these part-local loads or advance structural damage.
     pub parts: Vec<Loads>,
@@ -79,6 +80,7 @@ reuse_clone!(Attitude {
     stalled,
     drag,
     aero_force,
+    water,
     parts,
     absorbed,
     density,
@@ -98,6 +100,7 @@ impl Attitude {
             stalled: 0,
             drag: 0.,
             aero_force: Vec3::ZERO,
+            water: None,
             parts: vec![Loads::default(); count],
             absorbed: vec![0.; count],
             density: 0.,
@@ -211,7 +214,7 @@ impl Attitude {
     pub fn torque(
         &mut self,
         air: Air<'_>,
-        arc: &Arc,
+        (arc, hull): (&Arc, &contact::Hull),
         heat: &crate::thermal::Thermal,
         control: Vec3,
         force: f64,
@@ -221,7 +224,7 @@ impl Attitude {
         self.stalled = 0;
         let state = arc.local;
         let body = arc.body;
-        let loads = if body == Body::Vale
+        let mut loads = if body == Body::Vale
             && let Some(layer) = atmosphere::Layer::at(state.r.len() - VALE_RADIUS)
         {
             self.density = layer.density;
@@ -245,13 +248,16 @@ impl Attitude {
             self.density = 0.;
             Loads::default()
         };
+        self.water = self.immerse(*arc, hull, air.props, air.omega, &mut loads);
         self.aero_force = self.basis.world(loads.force);
-        self.drag = if loads.force == Vec3::ZERO {
+        let air_force = loads.force - self.water.map_or(Vec3::ZERO, |w| w.force);
+        self.drag = if air_force == Vec3::ZERO {
             0.
         } else {
-            -self
-                .aero_force
-                .dot((state.v - body.surface_velocity(state.r)).normalized())
+            -air_force.dot(
+                self.basis
+                    .local((state.v - body.surface_velocity(state.r)).normalized()),
+            )
         };
         let external = loads.torque + air.frame.thrust_torque(air.props, force);
         let motors = if assisted {
@@ -332,8 +338,10 @@ mod tests {
         let air = attitude.air(&frame, props, Gear::Missing);
         let thermal = crate::thermal::Thermal::new(&report, &Structure::new(&craft, &report));
         let arc = Arc::new(Body::Lune, 0., Vec3::ZERO, Vec3::ZERO, None);
-        let mut torque =
-            |force, assisted| attitude.torque(air, &arc, &thermal, Vec3::ZERO, force, assisted);
+        let hull = contact::Hull::new(report.instances());
+        let mut torque = |force, assisted| {
+            attitude.torque(air, (&arc, &hull), &thermal, Vec3::ZERO, force, assisted)
+        };
         assert!(torque(1000., false).z > 0.);
         assert_eq!(torque(1000., true), Vec3::ZERO);
         // At full thrust the engine moment exceeds the steering budget.

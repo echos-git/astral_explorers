@@ -9,7 +9,7 @@ use super::{
 use crate::{
     airframe::{Loads, Properties},
     craft::{Instance, Part, RAIL_DEPTH},
-    encounter::Piece,
+    encounter::{Piece, displacement::Cell},
 };
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
@@ -44,13 +44,18 @@ impl GroundPatch {
         }
         .normalized();
         let north = up.cross(east);
-        let sample = |p: Vec3| crate::terrain::height(body, p.normalized(), arc.time);
+        let sample = |p: Vec3| crate::terrain::surface(body, p.normalized(), arc.time).floor(body);
         let slope = |dir| (sample(ground + dir) - sample(ground - dir)) * 0.5;
         let normal = (up - east * slope(east) - north * slope(north)).normalized();
         Self {
             body,
             offset: ground - normal * body.radius(),
         }
+    }
+
+    pub fn tangent(self, center: Vec3) -> (Vec3, f64) {
+        let r = center - self.offset;
+        (r.normalized(), r.len() - self.body.radius())
     }
 }
 
@@ -126,6 +131,7 @@ struct Shape {
     frames: Vec<Frame>,
     features: Vec<Feature>,
     solids: Vec<Solid>,
+    cells: Vec<(usize, Cell)>,
 }
 
 /// Keep the previous impulse only on the same moving support and for
@@ -253,6 +259,7 @@ impl Hull {
         let mut frames = Vec::with_capacity(instances.len());
         let mut features = Vec::with_capacity(instances.len() * 4);
         let mut solids = Vec::with_capacity(instances.len() * 2);
+        let mut cells = Vec::with_capacity(instances.len() + 1);
         // A detached bell can be many metres away from the old tip.
         // Include only the component in its sweep bound.
         let mut low = vec3(instances[0].center());
@@ -309,17 +316,20 @@ impl Hull {
             let mut ring = |depth: f32, radius: f32| {
                 add([0., -depth, 0.], radius, None);
                 if let Some((d, top)) = prev {
-                    solid(
-                        Piece::tapered(
-                            at(0., (d + depth) * 0.5, 0.),
-                            axis,
-                            f64::from(depth - d),
-                            radius.into(),
-                            top,
-                        ),
-                        None,
-                        exposed_bell && depth == h,
+                    let piece = Piece::tapered(
+                        at(0., (d + depth) * 0.5, 0.),
+                        axis,
+                        f64::from(depth - d),
+                        radius.into(),
+                        top,
                     );
+                    let bell = exposed_bell && depth == h;
+                    solid(piece, None, bell);
+                    // Only the sealed core displaces water. Open bells,
+                    // fins, guide rails and individual feet stay permeable.
+                    if !bell {
+                        cells.push((part, Cell::new(piece).unwrap()));
+                    }
                 }
                 prev = Some((depth, f64::from(radius)));
             };
@@ -462,6 +472,7 @@ impl Hull {
                 frames,
                 features,
                 solids,
+                cells,
             }),
             midpoint: (low + high) * 0.5,
             // Thickness beyond the tip markers of fins and folded feet.
@@ -483,6 +494,10 @@ impl Hull {
 
     pub fn solids(&self) -> &[Solid] {
         &self.shape.solids
+    }
+
+    pub fn cells(&self) -> &[(usize, Cell)] {
+        &self.shape.cells
     }
 
     pub fn poses(&self) -> &[PartPose] {
@@ -833,9 +848,28 @@ impl Hull {
         // A separating graze must retain the original conic. Publish the
         // projection only when the impulse also invalidates the coast.
         if result.touching {
+            let predicted = local.r;
             local.r = position;
             if slow && dt >= 1e-6 && !result.damaged {
                 self.stamp = Some(stamp);
+                // Sustained support acts throughout this step. The free
+                // trajectory already drifted under half the new gravity
+                // and fluid impulse. Cancel the matching half of the
+                // support impulse in position and pose. Otherwise even a
+                // perfectly balanced rim creeps downhill each tick.
+                if gap < 0.
+                    && previous.is_some_and(|p| {
+                        p.body == body && p.gear == gear && (time - p.time - dt).abs() < 1e-7
+                    })
+                {
+                    let drift = basis.world(total.force) * (motion.inv_mass * 0.5 * dt);
+                    let tilt = basis.world(motion.inv_i.apply(total.torque)) * (0.5 * dt);
+                    let next = basis.turn(tilt);
+                    let at = predicted + drift;
+                    let clearance = self.clearance(patch, at, next, props.center, gear);
+                    local.r = at - (at - patch.offset).normalized() * (clearance - 1e-9).min(0.);
+                    attitude.basis = next;
+                }
             }
         }
         local.v = local.v + basis.world(total.force) * motion.inv_mass;

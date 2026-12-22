@@ -51,7 +51,7 @@ impl Parked {
 
 #[derive(Debug)]
 pub(super) struct Ground {
-    hulls: Vec<Hull>,
+    pub(super) hulls: Vec<Hull>,
     // Fractions remain unquantized, including through a stage cut.
     pub(super) loss: [f64; MAX_PARTS],
     last_touch: f64,
@@ -204,9 +204,28 @@ impl Arc {
     }
 
     pub(super) fn contact_patch(self, radius: f64) -> Option<GroundPatch> {
-        let range = contact_range(radius);
-        let height = self.ground_bound(range);
-        (height <= range).then(|| GroundPatch::at(self, height))
+        self.patch(contact_range(radius), true).ok()
+    }
+
+    // An out-of-range query returns a lower bound without sampling slopes.
+    // Use the ocean for initial entry and for the map. During water
+    // integration a second crossing can occur at the underlying rock.
+    fn patch(self, range: f64, solid: bool) -> Result<GroundPatch, f64> {
+        let altitude = self.local.r.len() - self.body.radius();
+        let bound = altitude - crate::terrain::MAX_HEIGHT;
+        if bound > range {
+            return Err(bound);
+        }
+        let surface = crate::terrain::surface(self.body, self.local.r.normalized(), self.time);
+        let floor = surface.floor(self.body);
+        let h = altitude - if solid { floor } else { surface.height };
+        if h > range {
+            Err(h)
+        } else if !solid && floor < surface.height {
+            Ok(GroundPatch::level(self.body))
+        } else {
+            Ok(GroundPatch::at(self, h))
+        }
     }
 }
 
@@ -295,11 +314,11 @@ impl<'a> Sweep<'a> {
 
     pub fn gap(&self, arc: Arc, dt: f64) -> f64 {
         let range = contact_range(self.radius);
-        let h = arc.ground_bound(range);
-        if h > range {
-            return h - self.radius;
-        }
-        let patch = GroundPatch::at(arc, h);
+        let solid = self.torque.is_some() && self.attitude.water.is_some();
+        let patch = match arc.patch(range, solid) {
+            Ok(patch) => patch,
+            Err(h) => return h - self.radius,
+        };
         let basis = match self.torque {
             Some(torque) => self.attitude.pose_at(torque, self.inertia, dt),
             None => self.attitude.basis, // the map holds the current pose
@@ -465,10 +484,11 @@ impl Flight {
         let arc = self.arc();
         let clearance =
             |patch| hull.clearance(patch, arc.local.r, self.attitude.basis, center, self.gear);
-        let elevation = crate::terrain::height(self.body, arc.local.r.normalized(), self.time);
+        let surface = crate::terrain::surface(self.body, arc.local.r.normalized(), self.time);
+        let elevation = surface.height;
         let h = arc.local.r.len() - self.body.radius() - elevation;
-        if h > contact_range(hull.radius(center)) {
-            clearance(GroundPatch::level(self.body)) - elevation
+        if h > contact_range(hull.radius(center)) || surface.floor(self.body) < elevation {
+            (clearance(GroundPatch::level(self.body)) - elevation).max(0.)
         } else {
             clearance(GroundPatch::at(arc, h)).max(0.)
         }
@@ -690,6 +710,7 @@ impl Flight {
             + Vec3::Z * self.body.angular_speed();
         if self.stress.damage < 1.
             && hit.supported
+            && !self.attitude.floats(props.mass)
             && self.surface_velocity().len() < 0.025
             && spin.len() < 0.01
             && self.thrust() == 0.

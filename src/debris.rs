@@ -310,6 +310,9 @@ impl Debris {
         cuts.energy
     }
 
+    pub fn immersion(&self) -> Option<Immersion> {
+        self.attitude.immersion()
+    }
     /// Immutable rest geometry plus live engine flags. Apply part_poses
     /// before the whole fragment's transform, exactly as for the pilot.
     pub fn instances(&self) -> &[Instance] {
@@ -480,11 +483,17 @@ impl Debris {
             let start = arc.time;
             let air = self.attitude.air(&self.airframe, self.props, self.gear);
             let force = self.feed.thrust;
-            let torque = self
-                .attitude
-                .torque(air, &arc, &self.thermal, Vec3::ZERO, force, false);
+            let torque = self.attitude.torque(
+                air,
+                (&arc, &self.hull),
+                &self.thermal,
+                Vec3::ZERO,
+                force,
+                false,
+            );
             let burn = Burn {
                 air,
+                immersed: self.attitude.immersed_force(),
                 direction: self.attitude.basis.world(self.airframe.thrust_axis(0)),
                 force,
                 mass: self.props.mass,
@@ -505,7 +514,7 @@ impl Debris {
             } else {
                 2.
             };
-            let until = target.min(start + self.feed.duration.min(cap));
+            let until = target.min(start + self.attitude.limit_water(self.feed.duration.min(cap)));
             let exposure = crate::thermal::Exposure {
                 density: self.attitude.density,
                 watts: if self.attitude.density > 0. {
@@ -669,7 +678,11 @@ impl Debris {
         let speed = (arc.local.v - arc.body.surface_velocity(arc.local.r)).len();
         let spin = self.attitude.damp_rolling(arc.body, self.props.inertia, dt);
         // A supported rocket can still burn down to its liftoff mass.
-        if self.feed.thrust > 0. || speed >= 0.025 || spin >= 0.01 {
+        if self.feed.thrust > 0.
+            || speed >= 0.025
+            || spin >= 0.01
+            || self.attitude.floats(self.props.mass)
+        {
             self.quiet = 0.;
             return false;
         }

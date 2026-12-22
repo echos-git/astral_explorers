@@ -13,8 +13,24 @@ pub struct Surface {
 }
 
 pub fn height(body: Body, up: Vec3, time: f64) -> f64 {
+    surface(body, up, time).height
+}
+
+pub(crate) fn surface(body: Body, up: Vec3, time: f64) -> Surface {
     let fixed = up.rotated(Vec3::Z, body.angular_speed() * time);
-    sample(body, fixed, 0.).height
+    sample(body, fixed, 0.)
+}
+
+impl Surface {
+    /// The visible ocean surface limits the radar and the flight map.
+    /// Only the rock beneath it can support a solid contact.
+    pub(crate) fn floor(self, body: Body) -> f64 {
+        if body == Body::Vale && self.material < 0. {
+            self.material
+        } else {
+            self.height
+        }
+    }
 }
 
 pub fn sample(body: Body, unit: Vec3, spacing: f64) -> Surface {

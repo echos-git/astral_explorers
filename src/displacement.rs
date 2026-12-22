@@ -133,6 +133,25 @@ impl Cell {
     pub fn volume(&self) -> f64 {
         self.volume
     }
+    pub(crate) fn deformed(self, pose: crate::flight::PartPose) -> Self {
+        let turn = |v| pose.direction(v);
+        Self {
+            center: pose.point(self.center),
+            axial: turn(self.axial),
+            section: match self.section {
+                Section::Round { u, base, top } => Section::Round {
+                    u: turn(u),
+                    base,
+                    top,
+                },
+                Section::Rect { u, v } => Section::Rect {
+                    u: turn(u),
+                    v: turn(v),
+                },
+            },
+            ..self
+        }
+    }
     fn whole(&self) -> Displaced {
         Displaced {
             volume: self.volume,

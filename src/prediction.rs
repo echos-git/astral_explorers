@@ -312,6 +312,7 @@ impl Flight {
         let mut arc = self.arc();
         let sweep = self.sweep(self.airframe.properties(&self.stages), None);
         let idle = Burn {
+            immersed: None,
             air: self.attitude.air(
                 &self.airframe,
                 self.airframe.properties(&self.stages),
@@ -323,11 +324,12 @@ impl Flight {
             flow: 0.,
         };
         // Hard work limits for grazing, atmospheric and multi-encounter paths.
-        let mut steps = if self.status == Status::Flying && !self.grounded() {
-            16_384
-        } else {
-            0
-        };
+        let mut steps =
+            if self.status == Status::Flying && !self.grounded() && self.immersion().is_none() {
+                16_384
+            } else {
+                0
+            };
         let mut crossings = 0;
         loop {
             let first = out.samples.len();

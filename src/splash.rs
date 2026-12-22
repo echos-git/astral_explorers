@@ -1,0 +1,286 @@
+//! The planet carries a calm ocean in its rotating frame. Work in
+//! vehicle coordinates near sea level. Space and dry terrain need no
+//! displacement queries, world-space meshes or per-tick allocations.
+use super::{
+    Arc, Attitude, Body, Flight, Vec3,
+    contact::{GroundPatch, Hull},
+};
+use crate::{
+    airframe::{Loads, Properties},
+    encounter::displacement::{Flow, Plane, Water},
+};
+
+/// Last physics sample, in cubic metres, newtons and vehicle axes.
+#[derive(Debug, Clone, Copy)]
+pub struct Immersion {
+    pub volume: f64,
+    /// Fraction of the sealed volume in water.
+    pub fraction: f64,
+    pub buoyancy: f64,
+    pub force: Vec3,
+    max_step: f64,
+}
+
+impl Flight {
+    pub fn immersion(&self) -> Option<Immersion> {
+        self.attitude.immersion()
+    }
+}
+
+impl Attitude {
+    /// With the entire weight supported by water there is no static
+    /// ground reaction to anchor a parked state to the sea floor.
+    pub fn floats(&self, mass: f64) -> bool {
+        self.water.is_some_and(|w| w.volume * 1000. >= mass)
+    }
+
+    pub fn immersion(&self) -> Option<Immersion> {
+        self.water.filter(|w| w.volume > 0.)
+    }
+
+    pub fn immersed_force(&self) -> Option<Vec3> {
+        self.immersion().map(|_| self.aero_force)
+    }
+
+    pub fn limit_water(&self, cap: f64) -> f64 {
+        self.water.map_or(cap, |w| cap.min(w.max_step))
+    }
+
+    pub fn immerse(
+        &mut self,
+        arc: Arc,
+        hull: &Hull,
+        props: Properties,
+        omega: Vec3,
+        total: &mut Loads,
+    ) -> Option<Immersion> {
+        if arc.body != Body::Vale {
+            return None;
+        }
+        let r = arc.local.r;
+        let radius = hull.radius(props.center);
+        let distance = r.len();
+        let h = distance - arc.body.radius();
+        if h > radius + 0.1 {
+            return None;
+        }
+        let up = r * distance.recip();
+        let bed = crate::terrain::surface(arc.body, up, arc.time).floor(arc.body);
+        if bed > 0. {
+            return None;
+        }
+        let local = |p| self.basis.local(p);
+        let plane = |n, gap| {
+            let normal = local(n);
+            Plane::new(normal, normal.dot(props.center) - gap)
+        };
+        let bottom = if h - bed > 2. * radius + 1. {
+            None
+        } else {
+            let (normal, gap) = GroundPatch::at(arc, h - bed).tangent(r);
+            // A dry, level launch apron is also at the reference radius.
+            if bed == 0. && (normal - up).dot(normal - up) < 1e-18 {
+                return None;
+            }
+            Some(plane(normal, gap))
+        };
+        let liquid = Water::new(plane(up, h), bottom, 1000.);
+        let current = arc.body.surface_velocity(r);
+        let flow = Flow {
+            center: props.center,
+            velocity: local(arc.local.v - current),
+            spin: omega - local(Vec3::Z * -arc.body.angular_speed()),
+        };
+        let gravity = (arc.body.mu() / distance - current.dot(current)) / distance;
+        let inv_mass = props.mass.recip();
+        let inv_i = props.inertia.inverse.norm_bound();
+        let mut force = Vec3::ZERO;
+        let mut volume = 0.;
+        let mut capacity = 0.;
+        let mut rate = 0.;
+        // The rings are baked contiguously per part, including after
+        // separation. Convert moments to the member center once per part.
+        for group in hull.cells().chunk_by(|a, b| a.0 == b.0) {
+            let slot = group[0].0;
+            let mut member = Loads::default();
+            let mut wet = 0.;
+            let mut size = 0.;
+            let pose = hull.poses().get(slot);
+            for (_, cell) in group {
+                size += cell.volume();
+                let posed;
+                let element = if let Some(&p) = pose {
+                    posed = cell.deformed(p);
+                    &posed
+                } else {
+                    cell
+                };
+                let load = liquid.load(element, flow, gravity);
+                rate += load.rate(inv_mass, inv_i);
+                wet += load.volume;
+                member.force = member.force + load.force;
+                member.torque = member.torque + load.torque;
+            }
+            capacity += size;
+            if wet <= 0. {
+                continue;
+            }
+            volume += wet;
+            force = force + member.force;
+            let arm = hull.member(slot).1 - props.center;
+            let covered = (wet / size).min(1.);
+            // Replace only the covered share of the air load and heating.
+            // The remaining air and water both stress the local attachment.
+            let site = &mut self.parts[slot];
+            let df = member.force - site.force * covered;
+            let dm = member.torque - arm.cross(member.force) - site.torque * covered;
+            self.absorbed[slot] *= 1. - covered;
+            site.force = site.force + df;
+            site.torque = site.torque + dm;
+            total.force = total.force + df;
+            total.torque = total.torque + dm + arm.cross(df);
+        }
+
+        // Limit penetration before the very first load, then damp the
+        // fastest translational or rotational mode by at most 25% per step.
+        let crossing = flow.velocity.dot(local(up)).abs() + radius * flow.spin.len();
+        let frequency = (crossing * 25.).max(240.).max(rate * 4.);
+        Some(Immersion {
+            volume,
+            fraction: if capacity > 0. {
+                (volume / capacity).min(1.)
+            } else {
+                0.
+            },
+            buoyancy: gravity * 1000. * volume,
+            force,
+            max_step: frequency.recip(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        craft::{Craft, Part},
+        flight::{Forecast, Status, VALE_RADIUS},
+    };
+
+    fn offshore(parts: &[Part], height: f64, descent: f64) -> Flight {
+        let mut craft = Craft::empty();
+        for &p in parts {
+            craft.insert(p, craft.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.ground.release();
+        f.set_throttle(0.);
+        f.set_sas(false);
+        let up = (0..72)
+            .map(|i| Vec3::Y.rotated(Vec3::Z, std::f64::consts::TAU * i as f64 / 72.))
+            .find(|&up| crate::terrain::sample(Body::Vale, up, 0.).material < -100.)
+            .unwrap();
+        f.pos = up * (VALE_RADIUS + height);
+        f.vel = f.body.surface_velocity(f.pos) - up * descent;
+        f.attitude.basis.nose = up;
+        f.attitude.basis.right = up.clockwise();
+        f.attitude
+            .match_surface_spin(f.body, f.airframe.properties(&f.stages).inertia);
+        f
+    }
+
+    #[test]
+    fn t07_splash_stage_and_shallow_support() {
+        let mut f = offshore(
+            &[Part::Capsule, Part::Split, Part::Tank, Part::Engine],
+            7.,
+            1.,
+        );
+        let up = f.up();
+        assert!(f.stage());
+        let stage = &mut f.debris[0];
+        // Move the released stage clear of the capsule to isolate its
+        // response to the water. Both use the same live advancing clock.
+        stage.pos = stage.pos + up.clockwise() * 40.;
+        stage.vel = stage.body.surface_velocity(stage.pos) - up;
+        f.step(3.);
+        let stage = &f.debris()[0];
+        let wet = stage.immersion().unwrap();
+        eprintln!(
+            "at {:.6} s  detached {:.2} kg, {:.5} m³  y={:.5} m  v={:.7} m/s",
+            f.time,
+            stage.mass(),
+            wet.volume,
+            stage.pos.len() - VALE_RADIUS,
+            (stage.vel - stage.body.surface_velocity(stage.pos)).len()
+        );
+        assert_eq!(f.time, stage.time);
+        assert!(!stage.parked() && wet.fraction > 0. && wet.fraction < 1.);
+        assert!(f.immersion().is_some());
+
+        let mut f = offshore(&[Part::Capsule], 3., 0.);
+        let mut dry = Vec3::Y;
+        let mut deep = f.up();
+        for _ in 0..44 {
+            let mid = (dry + deep).normalized();
+            if crate::terrain::sample(Body::Vale, mid, 0.).material < -0.05 {
+                deep = mid;
+            } else {
+                dry = mid;
+            }
+        }
+        f.pos = deep * (VALE_RADIUS + 1.8);
+        f.vel = Body::Vale.surface_velocity(f.pos);
+        f.attitude.basis.nose = deep;
+        f.attitude.basis.right = deep.clockwise();
+        f.step(3.);
+        let wet = f.immersion().unwrap();
+        eprintln!(
+            "shore at {:.6} s {:.5} m³  y={:.5} m  v={:.7} m/s  {:.4} m/s  {:?}",
+            f.time,
+            wet.volume,
+            f.center_altitude(),
+            f.surface_velocity().len(),
+            f.touchdown_speed,
+            f.status
+        );
+        assert!(wet.volume > 0. && wet.volume < 0.5 && f.touchdown_speed > 0.);
+        assert_eq!(f.status, Status::Landed);
+        let fixed = |f: &Flight| f.pos.rotated(Vec3::Z, f.body.angular_speed() * f.time);
+        let parked = fixed(&f);
+        f.step(43_200.);
+        assert!((fixed(&f) - parked).len() < 1e-7 && f.immersion().is_some());
+        assert!(f.surface_velocity().len() < 1e-8);
+    }
+
+    #[test]
+    fn t07_splash_capsule() {
+        let mut f = offshore(&[Part::Capsule], 3., 3.);
+        let mut map = Forecast::default();
+        f.forecast_into(&mut map, &[]);
+        assert!(map.impact.is_some());
+        let mut min = 1e6_f64;
+        let mut peak = 0_f64;
+        for _ in 0..20 * 60 {
+            f.step(1. / 60.);
+            min = min.min(f.center_altitude());
+            peak = peak.max(f.load_g);
+        }
+        let wet = f.immersion().unwrap();
+        eprintln!(
+            "offshore pod  y={:.5} m  min={min:.5} m  v={:.7} m/s  {wet:?}  {peak:.3} g  {:?}",
+            f.center_altitude(),
+            f.surface_velocity().len(),
+            f.status
+        );
+        assert_eq!(f.status, Status::Flying);
+        assert!(min < 1.3 && peak > 1. && peak < 10.);
+        assert!(f.impact_damage().iter().all(|&d| d == 0));
+        assert!(f.altitude() == 0. && f.touchdown_speed == 0.);
+        assert!(f.surface_velocity().len() < 0.005);
+        assert!((wet.volume * 1000. / f.mass() - 1.).abs() < 0.005);
+        f.forecast_into(&mut map, &[]);
+        assert!(map.impact.is_none());
+    }
+}

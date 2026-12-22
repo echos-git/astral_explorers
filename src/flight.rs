@@ -31,6 +31,8 @@ pub use intercraft::Collision;
 mod prediction;
 #[path = "rotation.rs"]
 mod rotation;
+#[path = "splash.rs"]
+mod splash;
 pub use crate::craft::structure::{AttachmentLoad, Deflection, PartPose, Stress};
 use crate::{
     airframe::Airframe,
@@ -42,6 +44,7 @@ use crate::{
 };
 pub use prediction::{Apsides, Forecast, Maneuver, NodeState, Patch, Sample};
 use rotation::{Air, Attitude};
+pub use splash::Immersion;
 use std::{
     f64::consts::TAU,
     ops::{Add, Mul, Sub},
@@ -377,6 +380,9 @@ impl Coast {
 #[derive(Clone, Copy, Debug)]
 struct Burn<'a> {
     air: Air<'a>,
+    // Water and the remaining exposed air load are held over a
+    // rate-limited step, like thrust and attitude torque.
+    immersed: Option<Vec3>,
     direction: Vec3,
     force: f64,
     mass: f64,
@@ -384,7 +390,9 @@ struct Burn<'a> {
 }
 impl Burn<'_> {
     fn proper(self, body: Body, s: State, dt: f64) -> Vec3 {
-        let drag = if body == Body::Vale {
+        let drag = if let Some(force) = self.immersed {
+            force
+        } else if body == Body::Vale {
             self.air.force(s)
         } else {
             Vec3::ZERO
@@ -1138,6 +1146,7 @@ impl Flight {
         true
     }
     fn after_cut(&mut self, before: crate::airframe::Properties, seated: bool, carry: Momentum) {
+        self.attitude.water = None;
         // Recover the pre-cut mass distribution of the retained members
         // before their internal elastic strain unloads.
         self.update_geometry();
@@ -1406,19 +1415,26 @@ impl Flight {
             }
             let assisted = !lost && self.sas();
             let control = self.attitude.controls(props.inertia, force, assisted);
+            let air = self.attitude.air(&self.airframe, props, self.gear);
+            let mut arc = self.arc();
+            let old = arc;
+            let torque = self.attitude.torque(
+                air,
+                (&old, &self.ground.hulls[row]),
+                &self.thermal,
+                control,
+                force,
+                assisted,
+            );
             let burn = Burn {
                 direction: self.attitude.basis.world(axis),
                 force,
                 mass,
                 flow: pulse.flow,
-                air: self.attitude.air(&self.airframe, props, self.gear),
+                air,
+                immersed: self.attitude.immersed_force(),
             };
             let until_empty = pulse.duration;
-            let mut arc = self.arc();
-            let old = arc;
-            let torque =
-                self.attitude
-                    .torque(burn.air, &old, &self.thermal, control, force, assisted);
             let transient = self.ground.transmitting || self.structure.vibrating();
             let coast_step = if transient
                 || torque != Vec3::ZERO
@@ -1436,7 +1452,7 @@ impl Flight {
             } else {
                 coast_step
             };
-            let until = target.min(self.time + until_empty.min(cap));
+            let until = target.min(self.time + self.attitude.limit_water(until_empty.min(cap)));
             let exposure = crate::thermal::Exposure {
                 density: self.attitude.density,
                 watts: if self.attitude.density > 0. {
