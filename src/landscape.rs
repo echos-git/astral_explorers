@@ -12,6 +12,7 @@ pub use trees::Tree;
 // One shared index buffer in host.m covers all 8 x 8 patches.
 const N: usize = 8;
 const ROW: usize = N + 1;
+const SPLIT: f64 = 2.65;
 pub const COUNT: usize = ROW * ROW;
 
 #[repr(C)]
@@ -246,8 +247,15 @@ impl Landscape {
         }
         // Split when one cell spans more than the requested angle.
         // Normalize lengths by the radius of the body being viewed.
-        let projection = 2.65 * N as f64 * view.angle.tan();
-        let inner = r - MAX_HEIGHT;
+        let projection = SPLIT * N as f64 * view.angle.tan();
+        // Beyond the two tangent lengths even the highest peak is hidden.
+        // Vale's ocean fills depressions, including excavations, to sea level.
+        let inner = if body == Body::Vale {
+            r
+        } else {
+            r - MAX_HEIGHT
+        };
+        let tangent = |radius: f64| (radius * radius - inner * inner).max(0.).sqrt();
         let observer = Observer {
             terrain,
             body,
@@ -263,7 +271,7 @@ impl Landscape {
                 1.
             },
             altitude: altitude / r,
-            horizon: (range * range - inner * inner).max(0.).sqrt() + (4. * r * MAX_HEIGHT).sqrt(),
+            horizon: tangent(range) + tangent(r + MAX_HEIGHT),
             tan: view.size.map(|s| s * 0.5 / view.focal),
         };
         // A root covers an entire cube face. Cull the body as a whole
@@ -306,15 +314,22 @@ impl Observer<'_> {
         // The apparent area of a patch contracts at a shallow angle.
         // Use the square root for a linear span, keeping a lower bound
         // for silhouettes. Limit its gradient to preserve edge morphs.
-        let mut area = (distance / self.altitude).clamp(1., 6.25);
-        if self.min_facing < 1. {
-            // Altitude / distance overestimates the projected area at the
-            // curved limb. Use the cosine against the local surface normal.
-            let facing = (n.dot(self.lod_eye) - 1.) / distance;
-            area = area.max(1. / facing.max(self.min_facing));
+        let area = (distance / self.altitude).clamp(1., 6.25);
+        let mut lod = distance * (self.projection * area.sqrt()).min(0.65);
+        if self.body == Body::Vale {
+            // A ridge seen edge-on still spans its full width across the
+            // skyline. Limit the grazing penalty to 25% plus 32 m per
+            // cell, retaining the cheaper area estimate for fine detail.
+            let ridge =
+                1.25 * distance * self.projection + SPLIT * N as f64 * 32. / Body::Vale.radius();
+            lod = lod.min(ridge);
         }
-        let grazing = area.sqrt();
-        let lod = distance * (self.projection * grazing).min(0.65);
+        if self.min_facing < 1. {
+            // Keep the map lens's projected-area bound at the curved limb.
+            let facing = (n.dot(self.lod_eye) - 1.) / distance;
+            let projected = self.projection / facing.max(self.min_facing).sqrt();
+            lod = lod.max(distance * projected.min(0.65));
+        }
         // Keep Lune's largest impact basins even at system scale. Level
         // three has a 6.25 km grid, four samples across the largest bowls.
         if self.body == Body::Lune {
@@ -347,7 +362,7 @@ impl Observer<'_> {
 
     fn splits(&self, tile: Tile) -> bool {
         let size = tile.size();
-        self.body.radius() * size > N as f64 * 1.5 && self.lod(tile.cube(0.5, 0.5)) < 2.65 * size
+        self.body.radius() * size > N as f64 * 1.5 && self.lod(tile.cube(0.5, 0.5)) < SPLIT * size
     }
 
     // Only expose complete levels. Falling back on a per-tile basis would
@@ -613,6 +628,69 @@ mod tests {
         mesh.draw(&Terrain::default(), body, Vec3::X * 15_000_000., &view);
         mesh.draw(&Terrain::default(), body, Vec3::Y * 1e12, &view);
         assert!(mesh.vertices.is_empty());
+    }
+
+    // Across the launch valley, compare the actual skyline of the morphed
+    // triangles with the full height field as the camera backs away.
+    #[test]
+    fn vale_skyline_during_pullback() {
+        let terrain = Terrain::default();
+        let mut mesh = Landscape::default();
+        let mut view = view();
+        view.axes = [Vec3::X, Vec3::Y, Vec3::Z * -1.];
+        let r = Body::Vale.radius();
+        for back in [1000., 6000., 12000., 24000., 40000., 80000.] {
+            let eye = Vec3::new(0., r + back * 0.16, back);
+            mesh.begin();
+            mesh.draw(&terrain, Body::Vale, eye, &view);
+            let mut error = 0.;
+            for i in -8..=8 {
+                let slope = i as f64 / 16.;
+                let mut top = f64::NEG_INFINITY;
+                for tile in mesh.vertices.chunks_exact(COUNT) {
+                    // The maximum of a triangle cut by a vertical plane is on an edge.
+                    let mut edge = |a: usize, b: usize| {
+                        let [x, y, z] = tile[a].view.map(f64::from);
+                        let [u, v, w] = tile[b].view.map(f64::from);
+                        let (left, right) = (x - slope * z, u - slope * w);
+                        if left * right <= 0. && left != right && z.min(w) > 0. {
+                            let t = left / (left - right);
+                            top = top.max((y + t * (v - y)) / (z + t * (w - z)));
+                        }
+                    };
+                    for cell in 0..N * N {
+                        let k = cell + cell / N;
+                        edge(k, k + 1);
+                        edge(k, k + ROW);
+                        edge(k, k + ROW + 1);
+                        edge(k + 1, k + ROW + 1);
+                        edge(k + ROW, k + ROW + 1);
+                    }
+                }
+                // Solve for radial height at fixed horizontal coordinates
+                // every 50 m along this bearing, independently of the mesh.
+                let reference = (1..=4000)
+                    .map(|j| {
+                        let d = j as f64 * 50.;
+                        let (x, z) = (slope * d, back - d);
+                        let mut radius = r;
+                        for _ in 0..2 {
+                            let y = (radius * radius - x * x - z * z).sqrt();
+                            let up = Vec3::new(x, y, z) * radius.recip();
+                            radius = r + terrain.height(Body::Vale, up, 0.);
+                        }
+                        ((radius * radius - x * x - z * z).sqrt() - eye.y) / d
+                    })
+                    .fold(f64::NEG_INFINITY, f64::max);
+                error += ((top - reference) * view.focal).powi(2);
+            }
+            let rms = (error / 17.).sqrt();
+            eprintln!(
+                "{back} m, {} patches, {rms:.3} px",
+                mesh.vertices.len() / COUNT
+            );
+            assert!(rms < 1.25, "skyline error at {back} m was {rms} pixels");
+        }
     }
 
     #[test]
