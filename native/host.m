@@ -11,6 +11,7 @@ typedef struct {
     float w,h,dt,x,y,scroll;
     bool down,pressed,released,rightDown,rightPressed,releaseControl;
     uint8_t keys[256],hits[256];
+    bool focusLost;
 } Input;
 typedef struct {
     uint32_t first,count;
@@ -28,7 +29,7 @@ typedef struct {
     size_t debrisCount;
     const void *terrain; size_t patchCount;
 } Packet;
-_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && sizeof(Packet)==448 && offsetof(Packet,terrain)==432 && offsetof(Packet,model)==368, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && sizeof(Packet)==448 && offsetof(Packet,terrain)==432 && offsetof(Packet,model)==368, "Rust bridge layout mismatch");
 _Static_assert(offsetof(Packet,debris)==416 && sizeof(DebrisDraw)==56 && offsetof(DebrisDraw,pose)==8, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
@@ -45,7 +46,7 @@ typedef struct {
     FrameSample *rows;
     NSUInteger count,next;
     dispatch_group_t pending;
-    BOOL present;
+    BOOL present, uncapped;
 }
 -(BOOL)report;
 @end
@@ -66,7 +67,9 @@ typedef struct {
     rows=calloc(count,sizeof(*rows));
     if(!rows)return nil;
     pending=dispatch_group_create();
-    present=getenv("KLONE_PRESENT") && !strcmp(getenv("KLONE_PRESENT"),"1");
+    const char *mode=getenv("KLONE_PRESENT");
+    uncapped=mode && !strcmp(mode,"uncapped");
+    present=uncapped || (mode && !strcmp(mode,"1"));
     return self;
 }
 -(void)dealloc {free(rows);}
@@ -101,8 +104,14 @@ typedef struct {
 }
 @end
 
-@interface GameView: MTKView
+@interface GameView: MTKView {
+    BOOL _scheduled;
+    unsigned _inFlight;
+}
 @property(nonatomic,assign) Input *controls;
+@property(nonatomic,assign) BOOL continuous;
+-(void)requestFrame;
+-(void)trackSubmission:(id<MTLCommandBuffer>)command;
 @end
 enum { OptionPeriod = 134 }; // Input.hits index shared with platform.rs.
 static unsigned keyIndex(NSEvent *e){
@@ -117,6 +126,45 @@ static unsigned keyIndex(NSEvent *e){
     return ch<128?ch:0;
 }
 @implementation GameView
+// Run MTKView manually. Maintain at most two submissions, so the CPU can
+// prepare the next frame while the GPU is busy without building up latency.
+// All counters, drawing and input stay on AppKit's main thread.
+-(BOOL)canDraw {
+    return _continuous && _inFlight<2 && self.delegate &&
+        (!self.controls || (self.window.occlusionState & NSWindowOcclusionStateVisible)) &&
+        self.bounds.size.width>0 && self.bounds.size.height>0;
+}
+-(void)requestFrame {
+    if(_scheduled || ![self canDraw])return;
+    _scheduled=YES;
+    dispatch_async(dispatch_get_main_queue(),^{
+        self->_scheduled=NO;
+        if(![self canDraw])return;
+        unsigned before=self->_inFlight;
+        [self draw];
+        if(before!=self->_inFlight){
+            [self requestFrame];
+        }else if(self.continuous && !self->_scheduled){
+            // No drawable during display or window changes. Back off until
+            // one is available, without a busy loop on the UI thread.
+            self->_scheduled=YES;
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50*NSEC_PER_MSEC),
+                           dispatch_get_main_queue(),^{
+                self->_scheduled=NO;
+                [self requestFrame];
+            });
+        }
+    });
+}
+-(void)trackSubmission:(id<MTLCommandBuffer>)command {
+    _inFlight++;
+    [command addCompletedHandler:^(id<MTLCommandBuffer> done){
+        dispatch_async(dispatch_get_main_queue(),^{
+            self->_inFlight--;
+            [self requestFrame];
+        });
+    }];
+}
 -(BOOL)acceptsFirstResponder{return YES;}
 -(void)keyDown:(NSEvent*)e{unsigned k=keyIndex(e); if(!k||!_controls)return;
     if(!_controls->keys[k]){
@@ -215,6 +263,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     int _next;
     NSUInteger _samples;
     CFTimeInterval _last, _presentAt;
+    __weak GameView *_continuousView;
     Callback _callback;
     void *_context;
     BOOL _drawing;
@@ -335,7 +384,8 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
             NSLog(@"Expected 3456 x 2234 output, color and depth");
             return NO;
         }
-        input=(Input){.w=PanelWidth/2.,.h=PanelHeight/2.,.dt=1.f/60.f,.x=-1,.y=-1};
+        float dt=profile->uncapped?input.dt:1.f/60.f;
+        input=(Input){.w=PanelWidth/2.,.h=PanelHeight/2.,.dt=dt,.x=-1,.y=-1};
         sample=&profile->rows[profile->next++];
         sample->callback=CACurrentMediaTime();
         if(!drawable)sample->begin=sample->callback;
@@ -449,10 +499,11 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         }
     }
     if(drawable){
+        [_continuousView trackSubmission:cmd];
         if(_presentAt)[cmd presentDrawable:drawable atTime:_presentAt];
         else [cmd presentDrawable:drawable];
     }
-    // Only the semaphore is captured. No context, input or Rust memory escapes.
+    // No context, input or Rust memory escapes this callback.
     [cmd addCompletedHandler:^(id<MTLCommandBuffer> done){
         dispatch_semaphore_signal(available);
         if(done.error)NSLog(@"Metal submission error: %@",done.error);
@@ -482,7 +533,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         // Advance from the prior target to keep callback jitter out of the
         // schedule. Re-anchor after a stall or a change of display.
         NSInteger rate=view.preferredFramesPerSecond;
-        if(rate>0 && view.window.screen.maximumFramesPerSecond==2*rate){
+        if(!_continuousView && rate>0 && view.window.screen.maximumFramesPerSecond==2*rate){
             double period=1./rate;
             double target=CACurrentMediaTime()+1.5*period;
             _presentAt+=period;
@@ -505,9 +556,21 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         }
     }
     _drawing=NO;
+    if(_failed || (_profile && _profile->next==_profile->count))_continuousView.continuous=NO;
 }
+-(void)windowDidChangeOcclusionState:(NSNotification*)n {[_continuousView requestFrame];}
+-(void)windowDidResize:(NSNotification*)n {[_continuousView requestFrame];}
 -(void)windowDidResignKey:(NSNotification*)n {
     memset(input.keys,0,sizeof(input.keys));input.down=false;input.rightDown=false;input.released=true;input.releaseControl=false;
+    // A minimized window may not draw again for minutes. Release held
+    // controls on the independent writer even without another drawable.
+    if(!_profile && !_drawing && !_failed && _continuousView){
+        _drawing=YES;
+        Input release={.focusLost=true};
+        Packet unused={0};
+        if(!_callback(_context,&release,&unused,_adv)){_failed=YES;[NSApp stop:nil];}
+        _drawing=NO;
+    }
 }
 -(void)windowWillClose:(NSNotification*)n{[NSApp stop:nil];}
 -(NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender{[sender stop:nil];return NSTerminateCancel;}
@@ -588,7 +651,11 @@ bool kl_run(void *ctx,Callback callback,const char *title,uint32_t width,uint32_
             if(!screen)return false;
             rect=screen.frame;
             style=NSWindowStyleMaskBorderless;
-            NSLog(@"%@ %.0f x %.0f points @ %.2fx, up to %ld fps",screen.localizedName,rect.size.width,rect.size.height,screen.backingScaleFactor,(long)screen.maximumFramesPerSecond);
+            CGDirectDisplayID display=[screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue];
+            NSLog(@"%@ %.0f x %.0f points @ %.2fx, up to %ld fps, display %@, %@",
+                  screen.localizedName,rect.size.width,rect.size.height,screen.backingScaleFactor,
+                  (long)screen.maximumFramesPerSecond,CGDisplayIsAsleep(display)?@"asleep":@"awake",
+                  profile->uncapped?@"uncapped":@"paced");
         }
         NSWindow *window=[[NSWindow alloc]initWithContentRect:rect styleMask:style backing:NSBackingStoreBuffered defer:NO];
         window.releasedWhenClosed=NO;
@@ -599,7 +666,15 @@ bool kl_run(void *ctx,Callback callback,const char *title,uint32_t width,uint32_
         view.clearDepth=0.;
         view.depthStencilPixelFormat=MTLPixelFormatDepth32Float;
         view.colorPixelFormat=MTLPixelFormatBGRA8Unorm;view.sampleCount=samples;
-        view.preferredFramesPerSecond=60;
+        if(!profile || profile->uncapped){
+            view.paused=YES;
+            view.enableSetNeedsDisplay=NO;
+            ((CAMetalLayer *)view.layer).displaySyncEnabled=NO;
+            renderer->_continuousView=view;
+        }else{
+            // Preserve the reproducible, half-refresh benchmark.
+            view.preferredFramesPerSecond=60;
+        }
         view.delegate=renderer; window.delegate=renderer;
         window.contentView=view;
         NSTimer *watchdog=nil;
@@ -625,8 +700,14 @@ bool kl_run(void *ctx,Callback callback,const char *title,uint32_t width,uint32_
         }else [window center];
         [window makeKeyAndOrderFront:nil];[window makeFirstResponder:view];
         [app activateIgnoringOtherApps:YES];
+        if(renderer->_continuousView){
+            view.continuous=YES;
+            [view requestFrame];
+        }
         [app run];
         [watchdog invalidate];
+        view.continuous=NO;
+        renderer->_continuousView=nil;
         view.paused=YES;view.delegate=nil;view.controls=NULL;window.delegate=nil;app.delegate=nil;
         [window orderOut:nil];
         return !renderer.failed && (!profile || [profile report]);

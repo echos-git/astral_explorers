@@ -46,6 +46,13 @@ impl Game {
         }
     }
     fn render(&mut self, input: &Input, frame: &mut Frame) {
+        if input.focus_lost {
+            if let Some(mission) = &mut self.flight {
+                mission.release_controls();
+            }
+            frame.active_labels = 0;
+            return;
+        }
         self.elapsed += input.dt.clamp(0., 0.1);
         let mut c = Canvas::new(frame, input);
         if let Some(mission) = &mut self.flight {
@@ -225,7 +232,19 @@ fn main() -> Result<(), &'static str> {
                     flight.chart.add_node(node);
                 }
             }
+            // A live presentation profile starts the worker on the first
+            // drawable, after shader compilation and scene setup.
+            let profile_live = std::env::var_os("KLONE_PROFILE").is_some()
+                && std::env::var("KLONE_PRESENT").is_ok_and(|s| s == "uncapped");
+            let mut timing = None;
             if !platform::screenshot(&path, 1440, 900, |i, f| {
+                if profile_live
+                    && timing.is_none()
+                    && let Some(flight) = &mut game.flight
+                {
+                    timing = Some((std::time::Instant::now(), flight.run.sim.time));
+                    flight.start_live();
+                }
                 let mut input = i.clone();
                 if let Some((x, y)) = cursor {
                     input.mx = x;
@@ -235,6 +254,17 @@ fn main() -> Result<(), &'static str> {
                 game.render(&input, f)
             }) {
                 return Err("Failed to render or write image");
+            }
+            if let Some((start, initial)) = timing
+                && let Some(flight) = &mut game.flight
+            {
+                let (steps, elapsed) = flight.profile_ticks();
+                eprintln!(
+                    "Live clock   {:.3} s wall   {steps} physics ticks   {:.3} s mission   {:.3} ms total step time",
+                    start.elapsed().as_secs_f64(),
+                    flight.run.sim.time - initial,
+                    elapsed.as_secs_f64() * 1e3
+                );
             }
         }
         _ => {

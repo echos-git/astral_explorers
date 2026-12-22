@@ -73,7 +73,7 @@ Drag to change the angle in any mode. The camera stays above the surface and eas
 
 To set the starting quality, use `KLONE_CLOUDS=fast cargo run --release`. The values `off`, `fast`, `balanced` and `high` also work with [captures and frame profiling](benchmarks/frame/README.md).
 
-Interactive physics runs on a dedicated 60 Hz clock, including when drawing slows or the window is hidden. Use **P** or the flight menu to pause. Keyboard and instrument commands are applied in order. Each frame uses the most recent completed state for the vehicle, debris, map and gauges. Headless missions and single-frame captures use the same tick logic with explicit durations.
+Interactive rendering runs without a software FPS cap or display synchronization. Actual throughput depends on the GPU and available drawables. Hidden windows stop requesting frames. Physics runs on a dedicated 60 Hz clock, including when drawing slows or the window is hidden. Use **P** or the flight menu to pause. Losing keyboard focus releases the stick and throttle keys. Keyboard and instrument commands are applied in order. Each frame uses the most recent completed state for the vehicle, debris, map and gauges. Headless missions and single-frame captures use the same tick logic with explicit durations.
 
 The **Debug frame stats** panel appears beside the warp clock in flight and on the map. FPS and the average, p95, p99 and maximum frame times use the last 120 intervals between render callbacks. **PHYS STEP** shows the average real time spent advancing physics per simulation tick since the last update, including any substeps. The display refreshes about four times a second. Dashes mean no samples were available.
 

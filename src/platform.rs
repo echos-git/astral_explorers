@@ -31,6 +31,8 @@ pub struct Input {
     pub release_control: bool,
     pub keys: [u8; 256],
     pub hits: [u8; 256],
+    /// Input-only callback on loss of keyboard focus. No drawable needed.
+    pub focus_lost: bool,
 }
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -108,6 +110,7 @@ const _: () = {
     assert!(size_of::<Vertex>() == 12);
     assert!(size_of::<Glyph>() == 20);
     assert!(std::mem::offset_of!(Input, keys) == 30);
+    assert!(std::mem::offset_of!(Input, focus_lost) == 542);
     assert!(std::mem::offset_of!(Packet, scene) == 32);
 };
 static ADVANCE: OnceLock<[f32; 384]> = OnceLock::new();
@@ -305,5 +308,6 @@ pub(crate) fn test_input() -> Input {
         release_control: false,
         keys: [0; 256],
         hits: [0; 256],
+        focus_lost: false,
     }
 }

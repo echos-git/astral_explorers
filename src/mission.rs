@@ -69,12 +69,26 @@ impl Mission {
         self.worker = Some(Worker::start(&self.run));
     }
 
+    pub fn profile_ticks(&mut self) -> (u64, std::time::Duration) {
+        self.refresh(None);
+        (self.run.timing.steps, self.run.timing.elapsed)
+    }
+
     fn command(&mut self, command: Command) {
         if let Some(worker) = &self.worker {
             worker.send(command);
         } else {
             self.run.command(command);
         }
+    }
+
+    pub fn release_controls(&mut self) {
+        if self.sticks != Sticks::default() {
+            self.sticks = Sticks::default();
+            self.command(Command::Sticks(self.sticks));
+        }
+        self.camera.cancel_drag();
+        self.chart.camera.cancel_drag();
     }
 
     fn set_menu(&mut self, open: bool) {
