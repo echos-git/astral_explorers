@@ -315,7 +315,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
 }
 @property(nonatomic,assign) BOOL failed;
 -(BOOL)setup:(id<MTLDevice>)device shader:(NSString*)code cb:(Callback)cb host:(void*)host samples:(NSUInteger)samples;
--(BOOL)capture:(NSString*)path surface:(Surface)surface;
+-(BOOL)capture:(NSString*)path surface:(Surface)surface repetitions:(NSUInteger)repetitions;
 @end
 @implementation Renderer
 -(BOOL)setup:(id<MTLDevice>)device shader:(NSString*)code cb:(Callback)cb host:(void*)host samples:(NSUInteger)samples{
@@ -693,7 +693,34 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
 }
 -(void)windowWillClose:(NSNotification*)n{[NSApp stop:nil];}
 -(NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender{[sender stop:nil];return NSTerminateCancel;}
--(BOOL)capture:(NSString*)path surface:(Surface)surface{
+// Offscreen replay only. Check each resolved image against the first
+// before PNG encoding. Reuse the pass and cycle the normal upload slots.
+-(BOOL)verify:(MTLRenderPassDescriptor*)pass output:(id<MTLTexture>)out
+      against:(const uint8_t*)reference repetitions:(NSUInteger)count {
+    NSUInteger w=out.width,h=out.height,bytes=w*h*4;
+    __attribute__((objc_precise_lifetime)) NSMutableData *readback=[NSMutableData dataWithLength:bytes];
+    if(!readback)return NO;
+    uint8_t *pixels=readback.mutableBytes;
+    for(NSUInteger frame=1;frame<count;frame++) @autoreleasepool {
+        if(![self render:pass drawable:nil])return NO;
+        [out getBytes:pixels bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+        if(!memcmp(reference,pixels,bytes))continue;
+        NSUInteger first=0,changed=0;
+        int worst=0;
+        for(NSUInteger i=0;i<bytes;i++){
+            if(reference[i]==pixels[i])continue;
+            if(!changed)first=i;
+            changed++;
+            worst=MAX(worst,abs((int)reference[i]-pixels[i]));
+        }
+        NSLog(@"Replay frame %lu differs from frame 0 in %lu channels, max %d, first at (%lu,%lu) BGRA[%lu]",
+              frame,changed,worst,first/4%w,first/4/w,first%4);
+        return NO;
+    }
+    NSLog(@"%lu identical %lux%lu replay frames at %lux MSAA",count,w,h,_samples);
+    return YES;
+}
+-(BOOL)capture:(NSString*)path surface:(Surface)surface repetitions:(NSUInteger)repetitions{
     NSUInteger w=surface.width,h=surface.height;
     input.w=surface.pointsWide;input.h=surface.pointsHigh;input.x=-1;input.y=-1;
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
@@ -731,6 +758,10 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     CGColorSpaceRelease(colors);
     if(!ctx)return NO;
     [dest getBytes:CGBitmapContextGetData(ctx) bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+    if(repetitions>1 && ![self verify:pass output:dest against:CGBitmapContextGetData(ctx) repetitions:repetitions]){
+        CGContextRelease(ctx);
+        return NO;
+    }
     if(report && !strcmp(report,"bgra")){
         // Optional raw readback for the restart supervisor. Only the
         // supervisor requests this binary stream on standard output.
@@ -752,6 +783,17 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
 bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint32_t mode,const char *shader){
     @autoreleasepool {
         if(![NSThread isMainThread])return false;
+        NSUInteger repetitions=1;
+        const char *repeat=getenv("KLONE_VERIFY_REPLAY");
+        if(repeat){
+            char *tail;
+            long n=strtol(repeat,&tail,10);
+            if(mode!=ReplayOutput || getenv("KLONE_PROFILE") || *tail || n<2 || n>36000){
+                NSLog(@"KLONE_VERIFY_REPLAY needs --replay-frame, 2 to 36000 frames and no KLONE_PROFILE");
+                return false;
+            }
+            repetitions=(NSUInteger)n;
+        }
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
         if(!device){NSLog(@"No Metal device available");return false;}
         NSUInteger samples=[device supportsTextureSampleCount:4]?4:1;
@@ -774,7 +816,7 @@ bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint3
                 }
                 *surface=(Surface){PanelWidth,PanelHeight,PanelWidth/2.f,PanelHeight/2.f};
             }
-            if(!profile || !profile->present)return [renderer capture:name surface:*surface];
+            if(!profile || !profile->present)return [renderer capture:name surface:*surface repetitions:repetitions];
         }
         NSApplication *app=[NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];

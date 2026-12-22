@@ -85,3 +85,23 @@ We used both output sizes for `bay`, `flight 45`, `flight 117`, `map 540`,
 `flight 1096`, `flight 16572`, `map --rendezvous 90` and
 `track 2.78 ramp --menu`. For occasional hardware rounding variation,
 see [first-frame controls](../restart/README.md#first-correct-metal-frame).
+
+## Repeated readback
+
+Use the offscreen replay path to check repeatability on one GPU. For a
+moving capture, record the last frame at the end of the profiling run.
+
+```sh
+KLONE_PROFILE=360 KLONE_RECORD_FRAME=target/ascent.kfr "$bin" --capture target/ascent.png flight 45 >target/ascent.csv
+MTL_DEBUG_LAYER=1 KLONE_VERIFY_REPLAY=1000 "$bin" --replay-frame target/ascent.kfr target/repeat.png
+```
+
+`KLONE_VERIFY_REPLAY` accepts 2 to 36,000 frames. It requires a replay
+without profiling. Each draw uses the same scene data, cycles the normal
+upload slots and waits for GPU completion. A single reusable readback is
+compared against the first resolved BGRA8 image, including alpha. The first
+difference stops the process with a nonzero status before PNG encoding.
+The diagnostic gives the zero-based frame index, number of changed channels,
+largest byte difference and first location in top-left pixel coordinates.
+Even a change of one level fails. Readback and comparison are excluded from
+the normal frame loop and timing measurements.
