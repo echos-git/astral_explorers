@@ -384,7 +384,22 @@ impl Path {
             delta: other.center - self.center,
         };
         let n = pair.gap(Some(hint)).normal;
-        (n, -self.overlap(other, n))
+        let gap = -self.overlap(other, n);
+        if gap <= 0. && gap > -GRAZE_GAP {
+            // The closest simplex can stop inside the numerical skin.
+            // Pull the faces apart to recover a sharper normal, then
+            // check the plane on the original, unshifted shapes.
+            let probe = Pair {
+                delta: pair.delta + n * GRAZE_GAP,
+                ..pair
+            };
+            let m = probe.gap(Some(n)).normal;
+            let exact = -self.overlap(other, m);
+            if exact > gap {
+                return (m, exact);
+            }
+        }
+        (n, gap)
     }
 
     /// Signed overlap along a known unit normal. A positive projection

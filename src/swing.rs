@@ -167,23 +167,26 @@ impl<'a> Pair<'a> {
     // A long part peeling away can sweep far across its original
     // tangent plane. Try a turning plane before making every body
     // retry the step. Hard stops invalidate a smooth curvature bound.
-    fn rolling_clear(&self, h: Touch, dt: f64, speed: f64, accel: f64) -> bool {
+    fn rolling_clear(&self, h: Touch, dt: f64, speed: f64, accel: f64, margin: f64) -> bool {
         if self.section_end(0., dt) < dt {
             return false;
         }
         let [a, b] = self.at(0.);
         let mut left = (h.normal, -a.overlap(b, h.normal));
+        if left.1 <= -margin {
+            return false;
+        }
         let [x, y] = self.at(dt);
         let end = x.support_plane(y, h.normal);
         if end.1 <= encounter::TOL || h.normal.dot(end.0) < 0.995 {
             return false;
         }
-        let margin = h.penetration + SLOP;
         // For each pair of material points d, linear interpolation
         // of the normals gives (n·d)'' = n·d'' + 2 n'·d'. The shortest
         // interpolated normal occurs halfway through the interval.
         let clear = |(n, p): (Vec3, f64), (m, q): (Vec3, f64), span: f64| {
-            let depth = margin * (0.5 * (1. + n.dot(m))).sqrt();
+            // Keep the same roundoff allowance as the convex cast.
+            let depth = margin * (0.5 * (1. + n.dot(m))).sqrt() - encounter::TOL * 0.01;
             let curvature = accel + 2. * (m - n).len() * speed / span;
             p + depth > 0.
                 && q + depth > 0.
@@ -194,7 +197,10 @@ impl<'a> Pair<'a> {
         // Try shorter spans near the start, where there is often
         // little clearance. A sample only supplies a new plane. Each
         // accepted interval needs a bound over the entire span.
-        for _ in 0..7 {
+        // Proving strict separation from a nanometre gap can need
+        // more chords than following an existing load within its slop.
+        let probes = if margin == 0. { 24 } else { 7 };
+        for _ in 0..probes {
             if clear(left, end, dt - t) {
                 return true;
             }
@@ -229,9 +235,12 @@ impl<'a> Pair<'a> {
         let under_load = (a.proxy.swinging && a.view.gear.under_load())
             || (b.proxy.swinging && b.view.gear.under_load());
         let normal = prior();
-        if (under_load || normal.is_some())
-            && let Some((first, _)) =
-                encounter::support(a.proxy.path, b.proxy.path, encounter::SUPPORT_BAND)
+        let previous = if under_load || normal.is_some() {
+            encounter::support(a.proxy.path, b.proxy.path, encounter::SUPPORT_BAND)
+        } else {
+            None
+        };
+        if let Some((first, _)) = previous
             && (under_load || normal.is_some_and(|n| n.dot(first.normal) > 0.995))
             && initial(first).dot(first.normal) >= -CLOSING
         {
@@ -275,6 +284,25 @@ impl<'a> Pair<'a> {
         };
         let cast = Cast::Hit(h);
         if h.time > 0. {
+            // A just-unloaded face can start a few nanometres
+            // outside the articulated skin. Its rotating normal can
+            // put a second touch inside the wider witness tolerance
+            // even as the face opens. Keep fresh impacts on the cast
+            // path, including late returns to the same neighbour.
+            // Even a recent pair needs a strictly positive gap over
+            // the full interval. No resting slop applies here.
+            if h.time < dt / 16.
+                && h.penetration <= encounter::GRAZE_GAP
+                && normal.is_some_and(|n| n.dot(h.normal) > 0.995)
+                && initial(h).dot(h.normal) > 0.
+                && let Some((first, gap)) = previous
+                && (0. ..=encounter::TOL).contains(&gap)
+                && first.normal.dot(h.normal) > 0.995
+                && initial(first).dot(first.normal) > 0.
+                && self.rolling_clear(first, dt, v.len() + av + bv + speed, accel, 0.)
+            {
+                return Cast::Clear;
+            }
             return if h.penetration == 0. && self.shallow(h, dt, accel, 1e-8) {
                 Cast::Clear
             } else {
@@ -296,7 +324,13 @@ impl<'a> Pair<'a> {
         // Follow a separating contact only when the penetration
         // remains bounded throughout, even as the normal rotates.
         if self.shallow(h, dt, accel, h.penetration + SLOP)
-            || self.rolling_clear(h, dt, v.len() + av + bv + speed, accel)
+            || self.rolling_clear(
+                h,
+                dt,
+                v.len() + av + bv + speed,
+                accel,
+                h.penetration + SLOP,
+            )
         {
             Cast::Clear
         } else {
@@ -355,6 +389,21 @@ mod tests {
                 assert!(gap(0.5) < -SLOP);
                 assert!(matches!(result, Cast::Unresolved(_)), "{result:?}");
             }
+        }
+
+        // A face just outside the articulated skin must prove a
+        // positive gap, even when its approach fits inside SLOP.
+        b.path.center.x += 6e-9;
+        let (first, _) = encounter::support(a.path, b.path, encounter::TOL).unwrap();
+        for speed in [0., -0.003] {
+            let pair = Pair::new([a, b], [&av, &bv], &f, [0, 1], dt, Vec3::X * speed);
+            let [(v1, a1), (v2, a2)] = pair.shapes.each_ref().map(|s| s.bounds(dt));
+            let velocity = v1 + v2 + b.path.velocity.len() + speed.abs();
+            let accel = a1 + a2 + 2. * speed.abs() / dt;
+            assert_eq!(
+                pair.rolling_clear(first, dt, velocity, accel, 0.),
+                speed == 0.
+            );
         }
     }
 
