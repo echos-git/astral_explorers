@@ -108,3 +108,18 @@ Read the two peak columns from accepted substeps, including the largest mean nor
 For each scene run one warm-up, then 15 contacts from the same state. Report the median of each run’s slowest 60 Hz tick, and the worst tick across repeats. Restoring the starting state and seeking to first touch are outside the timers.
 
 With the fixed 1/3,840 s step at `deb46b1`, local M3 Max release results showed maximum absolute errors of 9.744% for force, 0.058% for utilization, 0.014% for impulse and 0.080% for loss across the 18 cases. Median slowest ticks reached 5.512 ms for two 64-part stacks. The 1.8 m/s approach between 64 and three parts produced the largest force error. A separate offset case uses that same pair at 0.5 m/s without reducing the initial separation. Its centres drift about 0.24 m sideways. The general solver can take over before separation there.
+
+### Step schedule
+
+Use two local damping times of fine sampling, followed by an intermediate interval through twelve damping times. Then use 20 substeps per 60 Hz tick while the geometry and both responses remain compatible. On the same host, the largest absolute errors across the 18 approaches were 0.437% for mean peak force, 0.296% for peak section ratio, 0.159% for impulse and 0.230% for loss. The first force peak benefits from finer steps. The larger intervals after it slightly increase impulse and energy errors.
+
+| Parts at nominal 1 m/s | Fixed substeps | Revised substeps | Fixed median slowest tick (ms) | Revised median slowest tick (ms) |
+|---|---:|---:|---:|---:|
+| 3 + 3 | 73 | 41 | 0.407 | 0.256 |
+| 19 + 3 | 73 | 41 | 1.394 | 0.869 |
+| 19 + 19 | 73 | 41 | 2.358 | 1.500 |
+| 16 + 16 | 284 | 107 | 1.497 | 0.895 |
+| 64 + 3 | 139 | 62 | 2.782 | 1.686 |
+| 64 + 64 | 1,110 | 365 | 5.117 | 3.167 |
+
+The maximum single tick in this run was 3.246 ms. These are local CPU measurements of an isolated head-on encounter. Keep the separate crash sweep for oblique, ground and multiple contacts.

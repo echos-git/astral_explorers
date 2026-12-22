@@ -277,12 +277,25 @@ impl Workspace {
         let Some(face) = pulse.face(world) else {
             return false;
         };
-        // Absorb the few ulps left by repeated additions to a large
-        // epoch. A vanishing extra solve would lose the load sample.
-        let mut end = if target - world.time <= STEP + 128. * f64::EPSILON * target.abs().max(1.) {
+        // Resolve the force rise on the surface masses first. After
+        // two and twelve local damping times the bonded members dominate.
+        // The final interval still fits one 960 Hz material step. Every
+        // trial below checks the actual deformed gap before committing.
+        let age = world.time - world.last_collision.expect("coupled impact").time;
+        let step = if age < 2. / MAX_LOCAL_RATE {
+            CONTROL_DT / 384.
+        } else if age < 12. / MAX_LOCAL_RATE {
+            CONTROL_DT / 56.
+        } else {
+            CONTROL_DT / 20.
+        };
+        // Absorb round-off at a command boundary without adding a
+        // vanishing step or exceeding the structural integration limit.
+        let slop = (128. * f64::EPSILON * target.abs().max(1.)).min(step * 0.01);
+        let mut end = if target - world.time <= step + slop {
             target
         } else {
-            world.time + STEP
+            world.time + step
         };
         for _ in 0..8 {
             let h = end - world.time;
