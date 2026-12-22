@@ -47,11 +47,13 @@ impl Default for PartHeat {
 pub(crate) struct Thermal {
     stacks: std::sync::Arc<Vec<Network>>,
     cells: Vec<PartHeat>,
+    failed: u64,
     quiet: bool,
 }
 reuse_clone!(Thermal {
     stacks,
     cells,
+    failed,
     quiet
 });
 
@@ -108,6 +110,7 @@ impl Thermal {
         Self {
             stacks: Self::networks(report, structure),
             cells: vec![PartHeat::default(); report.instances().len()],
+            failed: 0,
             quiet: true,
         }
     }
@@ -126,16 +129,22 @@ impl Thermal {
         ordinal: impl Fn(usize) -> usize,
     ) -> Self {
         let mut cells = Vec::with_capacity(parts.len());
+        let mut failed = 0;
         while mask != 0 {
             let slot = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            cells.push(self.cells[ordinal(slot)]);
+            let cell = self.cells[ordinal(slot)];
+            if cell.damage == 1. {
+                failed |= 1 << cells.len();
+            }
+            cells.push(cell);
         }
         debug_assert_eq!(cells.len(), parts.len());
         let quiet = cells.iter().all(|p| (p.kelvin - EQUILIBRIUM).abs() < 0.001);
         Self {
             stacks: std::sync::Arc::new(vec![Network::bake(parts, structure, 0)]),
             cells,
+            failed,
             quiet,
         }
     }
@@ -147,6 +156,10 @@ impl Thermal {
         };
         self.cells.get(id).copied()
     }
+    pub fn failed(&self) -> u64 {
+        self.failed
+    }
+
     pub fn active(&self) -> bool {
         !self.quiet
     }
@@ -169,7 +182,7 @@ impl Thermal {
 
     /// Positive drag losses in watts in Group.instances order. Pass an
     /// empty slice for no source. Propellant leaves at its tank temperature.
-    pub fn advance(&mut self, stages: &[Stage], density: f64, drag_power: &[f64], dt: f64) {
+    pub fn advance(&mut self, stages: &[Stage], density: f64, drag_power: &[f64], dt: f64) -> u64 {
         let row = stages.len() - 1;
         self.evolve(
             row,
@@ -177,9 +190,10 @@ impl Thermal {
             density,
             drag_power,
             dt,
-        );
+        )
     }
 
+    /// Returns a mask of the members newly failed during this interval.
     pub fn evolve(
         &mut self,
         row: usize,
@@ -187,10 +201,11 @@ impl Thermal {
         density: f64,
         drag_power: &[f64],
         dt: f64,
-    ) {
+    ) -> u64 {
         if dt <= 0. || (self.quiet && drag_power.is_empty()) {
-            return;
+            return 0;
         }
+        let previous = self.failed;
         let stack = &self.stacks[row];
         let mut capacity = [0.; MAX_PARTS];
         for ((c, p), mass) in capacity.iter_mut().zip(&stack.stores).zip(fuel) {
@@ -235,12 +250,16 @@ impl Thermal {
                     self.cells[p.id].damage =
                         (self.cells[p.id].damage + h * excess * excess / 8.).min(1.);
                 }
+                if self.cells[p.id].damage >= 1. {
+                    self.failed |= 1 << p.id;
+                }
             }
             self.quiet = peak - EQUILIBRIUM < 0.001;
             if self.quiet && drag_power.is_empty() {
                 break;
             }
         }
+        self.failed & !previous
     }
 }
 

@@ -99,6 +99,7 @@ struct Site {
 
 #[derive(Debug, Clone, Copy)]
 struct Fins {
+    locked: bool,
     site: usize,
     center: Vec3,
     axis: Vec3,
@@ -195,6 +196,7 @@ impl Airframe {
                 });
                 if spec.fins && instance.column == 0 && instance.exposed {
                     fins = Some(Fins {
+                        locked: false,
                         site: i,
                         center: vector(pose.point([0., 1.05 - spec.height, 0.])),
                         axis,
@@ -349,11 +351,22 @@ impl Airframe {
         self.stacks[stages.len() - 1].has_gear
     }
 
+    /// A failed servo springs to neutral. The passive stabilizer still
+    /// carries pressure and heat, including on a disabled vehicle.
+    pub fn lock_fins(&mut self, row: usize, disabled: impl FnOnce(usize) -> bool) {
+        if let Some(f) = &mut self.stacks[row].fins {
+            f.locked = disabled(f.site);
+        }
+    }
+
     pub fn has_fins(&self, props: Properties) -> bool {
-        self.stacks[props.stack].fins.is_some()
+        self.stacks[props.stack].fins.is_some_and(|f| !f.locked)
     }
     pub fn fin_angles(&self, props: Properties, command: Vec3) -> [f32; 4] {
         self.stacks[props.stack].fins.as_ref().map_or([0.; 4], |f| {
+            if f.locked {
+                return [0.; 4];
+            }
             f.radial.map(|r| Fins::angle(r, command) as f32)
         })
     }
@@ -467,8 +480,16 @@ impl Airframe {
             );
         }
         if let Some(tail) = &stack.fins {
+            let applied = if tail.locked {
+                Flow {
+                    fins: Vec3::ZERO,
+                    ..flow
+                }
+            } else {
+                flow
+            };
             tail.resolve(
-                flow,
+                applied,
                 props.center,
                 stack.sites[tail.site].center - props.center,
                 &mut result,

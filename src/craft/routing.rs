@@ -20,6 +20,7 @@ struct Site {
     axis: Vec3,
     loss: u8,
     loaded: bool,
+    isolated: bool,
 }
 
 #[derive(Debug)]
@@ -185,6 +186,13 @@ impl ReleasedFeed {
         }
     }
 
+    pub fn isolate(&mut self, mut ids: u64) {
+        while ids != 0 {
+            self.lines[ids.trailing_zeros() as usize].site.isolated = true;
+            ids &= ids - 1;
+        }
+    }
+
     pub fn plan(&mut self, damage: &[u8]) -> [f64; MAX_PARTS] {
         debug_assert_eq!(damage.len(), self.lines.len());
         for (line, &loss) in self.lines.iter_mut().zip(damage) {
@@ -297,6 +305,7 @@ impl Routing {
                 isp: s.isp,
                 axis: Vec3::new(x.into(), y.into(), z.into()),
                 loss: 0,
+                isolated: false,
                 loaded: amounts.iter().any(|a| *a > 0.),
             });
         }
@@ -331,6 +340,15 @@ impl Routing {
             if !site.solid {
                 site.thrust = 0.;
             }
+            ids &= ids - 1;
+        }
+    }
+
+    /// Disable a burned motor or close a tank's outlet. Keep the contents
+    /// in place as ballast. Intake and draw must exclude the same slots.
+    pub(crate) fn isolate(&mut self, mut ids: u64) {
+        while ids != 0 {
+            self.sites[ids.trailing_zeros() as usize].isolated = true;
             ids &= ids - 1;
         }
     }
@@ -389,6 +407,9 @@ impl Routing {
     ) -> Pulse {
         let mut circuits = [Circuit::default(); MAX_PARTS];
         for (_, p, tank) in connected.clone() {
+            if p.isolated {
+                continue;
+            }
             for (k, pool) in circuits[p.network].pools.iter_mut().enumerate() {
                 pool.add(p.rank, tank[k]);
             }
@@ -403,7 +424,7 @@ impl Routing {
             usable: 0.,
         };
         for (i, (id, p, tank)) in connected.clone().enumerate() {
-            if p.ignition.is_none_or(|at| at < row) {
+            if p.isolated || p.ignition.is_none_or(|at| at < row) {
                 continue;
             }
             let circuit = &mut circuits[p.network];
@@ -437,7 +458,7 @@ impl Routing {
         }
         for (id, p, tank) in connected {
             let circuit = &circuits[p.network];
-            if circuit.demand == 0. {
+            if p.isolated || circuit.demand == 0. {
                 continue;
             }
             for (k, pool) in circuit.pools.iter().enumerate() {
@@ -498,7 +519,7 @@ impl Routing {
         for (i, p) in self.sites.iter().enumerate() {
             if p.cut == row && p.loaded {
                 had_tank = true;
-                if tanks[i].iter().any(|a| *a > EMPTY) {
+                if !p.isolated && tanks[i].iter().any(|a| *a > EMPTY) {
                     return false;
                 }
             }

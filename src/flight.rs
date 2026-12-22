@@ -815,16 +815,29 @@ impl Flight {
     pub fn gear(&self) -> Gear {
         self.gear
     }
-    fn apply_seizures(&mut self) {
-        if self.stress.seized != 0 {
+    fn apply_failures(&mut self, burned: u64) {
+        if burned != 0 {
+            self.layout.routing.isolate(burned);
+            self.check_control();
+        }
+        if self.stress.seized != 0 || burned != 0 {
             self.layout
                 .routing
                 .seize(std::mem::take(&mut self.stress.seized));
             for (i, stage) in self.stages.iter_mut().enumerate() {
                 self.layout.routing.update(i, stage);
                 self.airframe.set_outputs(i, &stage.outputs);
+                if burned != 0 {
+                    self.airframe.lock_fins(i, |slot| {
+                        self.thermal.part(Some(i), slot).unwrap().damage == 1.
+                    });
+                }
             }
         }
+    }
+
+    pub fn overheated(&self, slot: usize) -> bool {
+        self.thermal.failed() != 0 && self.part_heat(slot).is_some_and(|cell| cell.damage == 1.)
     }
 
     pub fn jammed(&self, slot: usize) -> bool {
@@ -839,7 +852,7 @@ impl Flight {
                 .instances
                 .iter()
                 .enumerate()
-                .any(|(i, v)| v.part.gear() && self.jammed(i))
+                .any(|(i, v)| v.part.gear() && (self.jammed(i) || self.overheated(i)))
     }
 
     pub fn toggle_gear(&mut self) {
@@ -1114,6 +1127,7 @@ impl Flight {
         let released = self.stages.pop().unwrap();
         self.ground.cut(&self.structure, self.stages.len());
         self.after_cut(before, seated, retained);
+        self.check_control();
         if released.cut_throttle {
             self.throttle = 0.;
         }
@@ -1260,7 +1274,6 @@ impl Flight {
         match self.status {
             Status::Pad => "On the pad",
             Status::Landed => "Touchdown",
-            Status::Crashed if self.heat_damage() >= 1. => "Overheated",
             Status::Crashed => "Vehicle lost",
             Status::Flying if !self.autopilot => "Manual flight",
             Status::Flying if self.stages.last().unwrap().fuel <= 0. => "Fuel exhausted",
@@ -1454,16 +1467,16 @@ impl Flight {
             }
             // Only an accepted physical interval changes temperature.
             // Site power includes the local velocity of a rotating fin.
-            if old.in_air() {
+            let burned = if old.in_air() {
                 self.thermal.advance(
                     &self.stages,
                     air_density(old.local.r.len() - VALE_RADIUS),
                     &self.attitude.drag_power,
                     elapsed,
-                );
+                )
             } else {
-                self.thermal.advance(&self.stages, 0., &[], elapsed);
-            }
+                self.thermal.advance(&self.stages, 0., &[], elapsed)
+            };
             let reaction = self.ground.transmit(&mut self.attitude.parts, elapsed);
             if !dynamic {
                 if reaction != Vec3::ZERO
@@ -1488,7 +1501,7 @@ impl Flight {
             }
             let (direction, flow) = (burn.direction, burn.flow);
             self.consume(&pulse, elapsed);
-            self.apply_seizures();
+            self.apply_failures(burned);
             let empty = self.stages.last().unwrap().fuel <= 0.;
             // Depleted tanks stop delivering thrust immediately. Keep the
             // pilot's setting for a continuing core or a custom sequence.
@@ -1524,9 +1537,6 @@ impl Flight {
             self.vel = world.v;
             self.body = arc.body;
             self.coast = arc.coast;
-            if !lost && self.heat_damage() >= 1. {
-                self.lose_control();
-            }
             // Solve simultaneous arrivals against the intact shape,
             // then release the failed load path without firing a stage.
             self.contact_step(elapsed);
@@ -1799,6 +1809,33 @@ mod tests {
     }
 
     #[test]
+    fn isolated_hot_tank_keeps_its_contents_until_control_loss() {
+        let craft = Craft::decode("KSP5 0 AaBaBaDa").unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.ground.release();
+        f.pos = Vec3::Y * (VALE_RADIUS + 120_000.);
+        let mass = f.mass();
+        let fuel = f.propellants(1).unwrap();
+        let burned = f.thermal.advance(&f.stages, 0., &[0., 120e9, 0., 0.], 1.);
+        f.apply_failures(burned);
+        assert!(f.overheated(1) && !f.overheated(2));
+        assert_eq!(mass, f.mass());
+        f.set_throttle(0.5);
+        f.step(0.1);
+        assert!(f.under_thrust() && f.status == Status::Flying);
+        assert_eq!(f.propellants(1).unwrap(), fuel);
+        assert!(f.propellants(2).unwrap()[0] < fuel[0]);
+        assert_eq!(f.impact_damage(), [0; 4]);
+        let burned = f.thermal.advance(&f.stages, 0., &[20e9, 0., 0., 0.], 1.);
+        f.apply_failures(burned);
+        assert!(f.overheated(0) && f.status == Status::Crashed);
+        let start = f.time;
+        f.step(0.2);
+        assert!(f.time > start && f.under_thrust());
+    }
+
+    #[test]
     fn hot_stage_keeps_its_own_damage_and_cools_separately() {
         let c = Craft::decode("KSP5 0 BaDaEaFaHa").unwrap();
         let mut f = Flight::try_new(&c).unwrap();
@@ -1806,9 +1843,13 @@ mod tests {
         f.ground.release();
         f.pos = Vec3::Y * (VALE_RADIUS + 120_000.);
         f.vel = Vec3::X * 1800.;
-        f.set_throttle(0.);
-        f.thermal
+        assert!(f.under_thrust() && f.has_fins());
+        let burned = f
+            .thermal
             .advance(&f.stages, 0., &[0., 1e9, 0., 2e9, 13e9], 1.);
+        f.apply_failures(burned);
+        assert!(!f.has_fins() && f.overheated(4));
+        assert!(!f.under_thrust() && f.status == Status::Flying);
         let old: [PartHeat; 5] = std::array::from_fn(|i| f.part_heat(i).unwrap());
         assert_eq!(old[4].damage, 1.);
         assert!(f.stage());
@@ -1817,6 +1858,7 @@ mod tests {
             assert_eq!(d.part_heat(i), Some(v));
         }
         assert!(d.part_heat(3).is_none());
+        assert_eq!(d.engine_output(2), 0.);
         d.step_to(d.time + 0.5);
         assert!(d.part_heat(0).unwrap().kelvin > old[2].kelvin);
         assert!(d.part_heat(2).unwrap().kelvin < old[4].kelvin);
@@ -1890,7 +1932,7 @@ mod tests {
             peak.permanent > 0.005 && peak.damage < 1. && peak.plastic_energy > 0.,
             "{peak:?}"
         );
-        f.apply_seizures();
+        f.apply_failures(0);
         assert!(f.jammed(1) && !f.jammed(4));
         let fuel = f.propellants(0);
         f.ground.release();

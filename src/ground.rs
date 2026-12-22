@@ -364,12 +364,11 @@ impl Flight {
         } else {
             0.
         };
-        self.thermal
+        let burned = self
+            .thermal
             .advance(&self.stages, density, &[], target - self.time);
         self.time = target;
-        if self.heat_damage() >= 1. {
-            self.lose_control();
-        }
+        self.apply_failures(burned);
     }
 
     /// Waking restores the solver at the existing position and surface
@@ -545,11 +544,12 @@ impl Flight {
             let hull = &mut ground.hulls[r];
             hull.apply_damage(&ground.loss);
             self.airframe.apply_damage(r, stage, &hull.damage);
+            self.airframe
+                .lock_fins(r, |i| self.thermal.failed() & (1 << hull.id(i)) != 0);
         }
         self.ground = ground;
-        if self.ground.hulls[row].destroyed() {
-            self.lose_control();
-        } else if self.status != Status::Crashed {
+        self.check_control();
+        if self.status != Status::Crashed {
             self.status = Status::Flying;
         }
         self.autopilot = false;
@@ -570,10 +570,15 @@ impl Flight {
         if !self.airframe.has_gear(&self.stages) {
             self.gear = Gear::Missing;
         }
-        if self.ground.hulls[self.stages.len() - 1].destroyed() {
+        self.check_control();
+        self.ground.settling = 0.;
+    }
+
+    pub(super) fn check_control(&mut self) {
+        let hull = &self.ground.hulls[self.stages.len() - 1];
+        if hull.destroyed(self.thermal.failed()) {
             self.lose_control();
         }
-        self.ground.settling = 0.;
     }
 
     pub(super) fn strike(&mut self, hit: super::intercraft::Strike) {

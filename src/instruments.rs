@@ -827,7 +827,7 @@ impl Mission {
         let count = damage
             .iter()
             .enumerate()
-            .filter(|&(i, &d)| d > 0 || f.jammed(i))
+            .filter(|&(i, &d)| d > 0 || f.jammed(i) || f.overheated(i))
             .count();
         let lost = f.parts_lost;
         if count == 0 && f.last_break.is_none() {
@@ -875,7 +875,7 @@ impl Mission {
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| shown & (1 << i) == 0)
-                .max_by_key(|&(i, &loss)| (f.jammed(i), loss))
+                .max_by_key(|&(i, &loss)| (f.overheated(i), f.jammed(i), loss))
                 .unwrap();
             shown |= 1 << slot;
             let part = parts[slot].part;
@@ -883,7 +883,9 @@ impl Mission {
             let top = y + 26. + offset + 24. * row as f32;
             well(g, rect(x + 11., top, 222., 23.));
             g.txt(x + 19., top + 4., 12., WHITE, NORMAL, spec.title);
-            if loss == 100 {
+            if f.overheated(slot) {
+                g.right(x + 224., top + 4., 12., RED, MONO, "BURNED OUT");
+            } else if loss == 100 {
                 let result = if spec.thrust > 0. {
                     "OFFLINE"
                 } else if part.gear() {

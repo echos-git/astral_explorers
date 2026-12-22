@@ -587,17 +587,18 @@ impl Hull {
         changed
     }
 
-    pub fn destroyed(&self) -> bool {
+    pub fn destroyed(&self, failed: u64) -> bool {
         let mut pod_lost = false;
         let mut surviving = false;
         for (frame, &damage) in self.shape.frames.iter().zip(&self.damage) {
+            let working = damage < 100 && failed & (1 << frame.id) == 0;
             if frame.kind.pod() {
-                if damage < 100 {
+                if working {
                     return false;
                 }
                 pod_lost = true;
             }
-            surviving |= damage < 100;
+            surviving |= working;
         }
         pod_lost || !surviving
     }

@@ -540,17 +540,19 @@ impl Debris {
                     dt = arc.time - start;
                 }
             }
-            if old.in_air() {
+            let burned = if old.in_air() {
                 self.thermal.evolve(
                     0,
                     self.feed.masses(),
                     air_density(old.local.r.len() - VALE_RADIUS),
                     &self.attitude.drag_power,
                     dt,
-                );
+                )
             } else if self.thermal.active() {
-                self.thermal.evolve(0, self.feed.masses(), 0., &[], dt);
-            }
+                self.thermal.evolve(0, self.feed.masses(), 0., &[], dt)
+            } else {
+                0
+            };
             self.attitude.integrate(torque, self.props.inertia, dt);
             let mut replan = false;
             if force > 0. {
@@ -558,6 +560,10 @@ impl Debris {
                 let after = self.airframe.moments(0, self.feed.masses());
                 self.attitude.recenter(&mut arc.local, self.props, after);
                 self.props = after;
+            }
+            if burned != 0 {
+                self.feed.isolate(burned);
+                replan = true;
             }
             if changed
                 && self
@@ -674,8 +680,13 @@ impl Debris {
             } else {
                 0.
             };
-            self.thermal
-                .evolve(0, self.feed.masses(), density, &[], target - self.time);
+            let burned =
+                self.thermal
+                    .evolve(0, self.feed.masses(), density, &[], target - self.time);
+            if burned != 0 {
+                self.feed.isolate(burned);
+                self.refresh_engines();
+            }
         }
         self.time = target;
         self.pos = world.r;
