@@ -155,13 +155,29 @@ fn main() -> Result<(), &'static str> {
             if mode == "bay"
                 && let Some(option) = args.next()
             {
-                if option != "--welds" {
-                    return Err("Expected --welds");
+                match option.as_str() {
+                    "--welds" | "--loads" => {
+                        let mut craft = klone::craft::Craft::decode(include_str!(
+                            "../examples/weld-yard.craft"
+                        ))?;
+                        if option == "--loads" {
+                            let seams = craft
+                                .weld_sites()
+                                .into_iter()
+                                .filter(|s| !s.blocked)
+                                .map(|s| s.slots)
+                                .collect();
+                            craft = craft.with_welds(seams)?;
+                            game.editor.show_loads();
+                        }
+                        game.editor.report = craft.check();
+                        game.editor.craft = craft;
+                        if option == "--welds" {
+                            game.editor.open_welds();
+                        }
+                    }
+                    _ => return Err("Expected --welds or --loads"),
                 }
-                game.editor.craft =
-                    klone::craft::Craft::decode(include_str!("../examples/weld-yard.craft"))?;
-                game.editor.report = game.editor.craft.check();
-                game.editor.open_welds();
             }
             if !mode.is_empty() && mode != "bay" {
                 game.launch();
@@ -280,7 +296,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay [--welds]|pad|flight|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads]|pad|flight|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

@@ -1,0 +1,231 @@
+//! Optional wet-mass, full-throttle load case. Recompute only after an
+//! accepted edit. Camera motion and socket inspection only project it.
+use super::*;
+use klone::flight::{AttachmentLoad, Vec3};
+
+pub(super) struct Preview {
+    loads: Vec<AttachmentLoad>,
+    focus: usize,
+}
+
+pub(super) fn bounds(h: f32) -> Rect {
+    let strip = balance::Balance::bounds(h);
+    rect(strip.x, strip.y - 212., strip.w, 204.)
+}
+
+fn color(ratio: f64) -> Color {
+    if ratio >= 1. {
+        RED
+    } else if ratio >= 0.75 {
+        AMBER
+    } else {
+        MINT
+    }
+}
+
+fn point(c: &spatial::Camera, p: Vec3) -> (f32, f32) {
+    c.project(p.x as f32, -p.y as f32, p.z as f32)
+}
+
+impl Preview {
+    pub(super) fn new(craft: &Craft) -> Self {
+        let loads = craft.ignition_loads();
+        let focus = loads
+            .iter()
+            .enumerate()
+            .max_by(|a, b| a.1.utilization().total_cmp(&b.1.utilization()))
+            .map_or(0, |p| p.0);
+        Self { loads, focus }
+    }
+    pub(super) fn draw(
+        &mut self,
+        g: &mut Canvas,
+        c: &spatial::Camera,
+        report: &Report,
+        work: Rect,
+    ) {
+        let r = bounds(g.h);
+        let view = rect(work.x, TOP + 75., work.w, work.h - 75.).inset(13.);
+        let switches = balance::Balance::bounds(g.h);
+        let visible = |p| {
+            let (x, y) = point(c, p);
+            view.has(x, y) && !r.has(x, y) && !switches.has(x, y) && c.view_point(p).z > 0.1
+        };
+        let n = self.loads.len();
+        let mut nearest = 14_f32.powi(2);
+        for (i, load) in self.loads.iter().enumerate() {
+            if !visible(load.socket) {
+                continue;
+            }
+            let (x, y) = point(c, load.socket);
+            let d2 = (x - g.mx).powi(2) + (y - g.my).powi(2);
+            if d2 < nearest {
+                nearest = d2;
+                self.focus = i;
+            }
+        }
+        for load in &self.loads {
+            if !visible(load.socket) {
+                continue;
+            }
+            let (x, y) = point(c, load.socket);
+            let hue = color(load.utilization());
+            let a = point(c, load.socket - load.normal * 0.45);
+            let b = point(c, load.socket + load.normal * 0.45);
+            g.line(a, b, 6., BLACK);
+            g.line(a, b, 2., hue);
+            g.circle(x, y, 8., BLACK);
+            if load.weld {
+                g.quad(
+                    [(x, y - 6.), (x + 6., y), (x, y + 6.), (x - 6., y)],
+                    [hue; 4],
+                );
+            } else {
+                g.ring(x, y, 5., 2.5, hue);
+            }
+        }
+        panel(g, r);
+        screw(g, r.x + 13., r.y + 18.);
+        g.txt(r.x + 27., r.y + 10., 14., WHITE, BOLD, "IGNITION LOADS");
+        g.right(
+            r.right() - 13.,
+            r.y + 11.,
+            12.,
+            STEEL,
+            MONO,
+            "WET   /   100%",
+        );
+        let glass = rect(r.x + 8., r.y + 36., r.w - 16., r.h - 44.);
+        well(g, glass);
+        if n == 0 {
+            g.center(
+                glass.cx(),
+                glass.cy() - 8.,
+                14.,
+                STEEL,
+                NORMAL,
+                "No connections at ignition",
+            );
+            return;
+        }
+        let x = glass.x + 10.;
+        let y = glass.y + 11.;
+        let right = glass.right() - 10.;
+        if key(g, rect(x, y, 27., 25.), "<", false) {
+            self.focus = (self.focus + n - 1) % n;
+        }
+        if key(g, rect(right - 27., y, 27., 25.), ">", false) {
+            self.focus = (self.focus + 1) % n;
+        }
+        let load = &self.loads[self.focus];
+        if visible(load.socket) {
+            let (x, y) = point(c, load.socket);
+            g.ring(x, y, 11., 4., BLACK);
+            g.ring(x, y, 11., 2., GOLD);
+        }
+        let kind = if load.weld { "WELD" } else { "MOUNT" };
+        let group = report.groups.last().unwrap();
+        let [a, b] = load.slots.map(|i| group.instances[i].part.spec().label);
+        g.center(
+            glass.cx(),
+            y + 4.,
+            13.,
+            GOLD,
+            MONO,
+            format_args!("{kind}  {:02} / {n:02}", self.focus + 1),
+        );
+        g.center(
+            glass.cx(),
+            y + 32.,
+            15.,
+            WHITE,
+            BOLD,
+            format_args!("{a}  /  {b}"),
+        );
+        for (i, (name, ratio)) in [("Fitting", load.fitting_ratio), ("Wall", load.wall_ratio)]
+            .into_iter()
+            .enumerate()
+        {
+            let row = y + 60. + i as f32 * 23.;
+            let width = glass.w - 162.;
+            g.txt(x, row, 13., WHITE, NORMAL, name);
+            g.fill(rect(x + 61., row + 4., width, 9.), 0x32434cff);
+            g.fill(
+                rect(x + 61., row + 4., width * ratio.min(1.) as f32, 9.),
+                color(ratio),
+            );
+            g.right(
+                right,
+                row,
+                13.,
+                color(ratio),
+                MONO,
+                format_args!("{:.1}% yield", 100. * ratio),
+            );
+        }
+        g.fill(rect(x, y + 109., right - x, 1.), 0x394852ff);
+        g.txt(
+            x,
+            y + 121.,
+            14.,
+            STEEL,
+            MONO,
+            format_args!("{:.2} kN", load.force.len() * 0.001),
+        );
+        g.right(
+            right,
+            y + 121.,
+            14.,
+            STEEL,
+            MONO,
+            format_args!("{:.2} kN m", load.torque.len() * 0.001),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{Frame, test_input};
+    use klone::flight::{Flight, VALE_RADIUS};
+
+    #[test]
+    fn welded_ignition_readout_matches_powered_flight_and_invalidates_on_edit() {
+        let craft = Craft::decode(include_str!("../../examples/weld-yard.craft")).unwrap();
+        let seams = craft
+            .weld_sites()
+            .into_iter()
+            .filter(|s| !s.blocked)
+            .map(|s| s.slots)
+            .collect();
+        let welded = craft.with_welds(seams).unwrap();
+        let mut e = Editor::default();
+        e.replace(welded);
+        e.show_loads();
+        let mut frame = Frame::default();
+        let mut input = test_input();
+        input.mx = 0.;
+        e.draw(&mut Canvas::new(&mut frame, &input), 0.);
+        let panel = e.loads.as_ref().unwrap();
+        assert_eq!(panel.loads.iter().filter(|l| l.weld).count(), 4);
+
+        let mut f = Flight::try_new(&e.craft).unwrap();
+        f.launch();
+        f.set_sas(false);
+        f.pos = Vec3::Y * (VALE_RADIUS + 120_000.);
+        f.vel = Vec3::X * 1800.;
+        f.step(0.001);
+        assert_eq!(panel.loads.len(), f.attachment_loads().len());
+        for (a, b) in panel.loads.iter().zip(f.attachment_loads()) {
+            assert_eq!(a.slots, b.slots);
+            assert!(
+                (a.force - b.force).len() < 1e-5 && (a.torque - b.torque).len() < 1e-5,
+                "{a:?} {b:?}"
+            );
+        }
+        e.replace(craft);
+        assert!(e.loads.is_none());
+        e.draw(&mut Canvas::new(&mut frame, &input), 0.);
+        assert!(e.loads.as_ref().unwrap().loads.iter().all(|l| !l.weld));
+    }
+}

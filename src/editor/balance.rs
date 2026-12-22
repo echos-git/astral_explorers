@@ -8,6 +8,7 @@ use std::f32::consts::PI;
 pub(super) struct Balance {
     mass: bool,
     thrust: bool,
+    pub(super) loads: bool,
 }
 
 fn vector([x, y, z]: [f32; 3]) -> Vec3 {
@@ -79,7 +80,7 @@ fn arrow(g: &mut Canvas, (x, y): (f32, f32), (u, v): (f32, f32), r: f32) {
 }
 impl Balance {
     pub(super) fn bounds(h: f32) -> Rect {
-        rect(LEFT + 10., h - FOOT - 60., 221., 46.)
+        rect(LEFT + 10., h - FOOT - 60., 320., 46.)
     }
     pub(super) fn switches(&mut self, g: &mut Canvas, report: &Report) {
         let r = Self::bounds(g.h);
@@ -88,17 +89,32 @@ impl Balance {
         arrow(g, (r.x + 119., r.cy() + 6.), (r.x + 119., r.cy() - 10.), 5.);
         let a = rect(r.x + 32., r.y + 7., 71., 32.);
         let b = rect(r.x + 132., r.y + 7., 81., 32.);
+        let c = rect(r.x + 234., r.y + 7., 78., 32.);
+        g.line(
+            (c.x - 11., c.cy() - 9.),
+            (c.x - 11., c.cy() + 9.),
+            3.,
+            BLACK,
+        );
+        g.circle(c.x - 11., c.cy(), 7., BLACK);
+        g.ring(c.x - 11., c.cy(), 5., 2., MINT);
         if g.hit(b'M') || g.clicked(a) {
             self.mass = !self.mass;
         }
         if g.hit(b'J') || g.clicked(b) {
             self.thrust = !self.thrust;
         }
+        if g.hit(b'U') || g.clicked(c) {
+            self.loads = !self.loads;
+        }
         key(g, a, "M  Mass", self.mass);
         key(g, b, "J  Thrust", self.thrust);
-        if g.over(a) || g.over(b) {
+        key(g, c, "U  Loads", self.loads);
+        if !self.loads && (g.over(a) || g.over(b) || g.over(c)) {
             let hint = if g.over(a) {
                 "Wet center of mass"
+            } else if g.over(c) {
+                "Fitting and wall loads at ignition"
             } else if thrust_line(report).is_none() {
                 "No thrust at ignition"
             } else {

@@ -3,6 +3,7 @@ mod balance;
 mod config;
 mod floating;
 mod gizmo;
+mod loads;
 use gizmo::Tool;
 mod placement;
 mod stages;
@@ -146,6 +147,7 @@ pub struct Editor {
     orbit: spatial::Orbit,
     tools: Tools,
     balance: balance::Balance,
+    loads: Option<loads::Preview>,
     handle: Option<gizmo::Drag>,
     copy: usize,
     catalogue_page: usize,
@@ -171,6 +173,7 @@ impl Default for Editor {
             orbit: spatial::Orbit::default(),
             tools: Tools::default(),
             balance: balance::Balance::default(),
+            loads: None,
             handle: None,
             copy: 0,
             catalogue_page: 0,
@@ -218,6 +221,7 @@ impl Editor {
             .checked_add(1)
             .expect("editor revision exhausted");
         self.welding = None;
+        self.loads = None;
     }
     fn changed(&mut self, report: Report, selected: Option<usize>) {
         self.invalidate_preview();
@@ -481,7 +485,9 @@ impl Editor {
     }
     fn in_bay(&mut self, g: &mut Canvas, bay: Rect, show_ruler: bool) -> Option<Candidate> {
         let work = rect(LEFT, bay.y, bay.w - LEFT - RIGHT, bay.h);
-        let over_tools = g.over(Tools::bounds(g.w)) || g.over(balance::Balance::bounds(g.h));
+        let over_tools = g.over(Tools::bounds(g.w))
+            || g.over(balance::Balance::bounds(g.h))
+            || (self.balance.loads && self.part_window.is_none() && g.over(loads::bounds(g.h)));
         // Keep the camera used to establish the drag until the release.
         if self.handle.is_none() {
             self.orbit.update_bay(
@@ -616,6 +622,14 @@ impl Editor {
                 NORMAL,
                 "Click or drag a stack part to begin",
             );
+        } else if self.balance.loads
+            && show_ruler
+            && self.part_window.is_none()
+            && self.grip.is_none()
+        {
+            self.loads
+                .get_or_insert_with(|| loads::Preview::new(&self.craft))
+                .draw(g, &camera, &self.report, work);
         } else if height > 0. && show_ruler && self.part_window.is_none() {
             // Project each metre separately: the two ends are at different depths
             // while looking down on the vehicle.
@@ -892,6 +906,10 @@ impl Editor {
             self.orbit = spatial::Orbit::default();
         }
     }
+    pub(crate) fn show_loads(&mut self) {
+        self.balance.loads = true;
+    }
+
     pub fn draw(&mut self, g: &mut Canvas, time: f32) -> bool {
         let ready = self.grip.is_none() && self.handle.is_none() && self.stage_drag.is_none();
         if self.welding.is_some() {

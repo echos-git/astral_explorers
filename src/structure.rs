@@ -37,8 +37,35 @@ pub struct AttachmentLoad {
 }
 
 impl AttachmentLoad {
-    pub fn utilization(self) -> f64 {
+    pub fn utilization(&self) -> f64 {
         self.fitting_ratio.max(self.wall_ratio)
+    }
+}
+
+impl Craft {
+    /// Static first-ignition readout for the builder. Use the actual
+    /// after-release row, at wet mass and full command. Free acceleration
+    /// includes any thrust offset. No pad support, air or stabilization.
+    pub fn ignition_loads(&self) -> Vec<AttachmentLoad> {
+        let report = self.check();
+        let Some(group) = report.groups.last() else {
+            return Vec::new();
+        };
+        let mut frame = Structure::from_groups(self, &report, std::iter::once(group));
+        let mut loads = [Loads::default(); MAX_PARTS];
+        for (i, v) in group.instances.iter().enumerate() {
+            let output = group.stage.engine_output(i, 1.);
+            if output > 0. {
+                loads[i].force = vector(v.direction([0., 1., 0.])) * output;
+            }
+        }
+        frame.update(
+            std::slice::from_ref(&group.stage),
+            Vec3::ZERO,
+            &mut loads,
+            0.,
+        );
+        frame.reactions(0).collect()
     }
 }
 
@@ -631,14 +658,18 @@ impl Structure {
     }
 
     pub fn new(craft: &Craft, report: &Report) -> Self {
+        // Custom ignition can release hardware before the first flight row.
+        Self::from_groups(craft, report, report.groups.iter().chain(report.pad.iter()))
+    }
+
+    fn from_groups<'a>(
+        craft: &Craft,
+        report: &Report,
+        groups: impl Iterator<Item = &'a super::Group>,
+    ) -> Self {
         let pad = report.instances();
         let order = joints(craft, report);
-        let stacks = report
-            .groups
-            .iter()
-            // A custom first activation may release parts before the
-            // first flight row. Only such designs need a pre-launch tree.
-            .chain(report.pad.iter())
+        let stacks = groups
             .map(|group| {
                 let mut slots = [None; MAX_PARTS];
                 let mut members = Vec::with_capacity(group.instances.len());
