@@ -53,7 +53,8 @@ int main(void){ @autoreleasepool {
     const double suns[]={-45.,-6.,0.,45.};
     enum { H=sizeof(heights)/sizeof(double), E=sizeof(elevations)/sizeof(double),
            S=sizeof(suns)/sizeof(double), count=H*E*S, total=count+3 };
-    Ray rays[total];
+    enum { frames=8, tracks=24*12, ascent=frames*tracks };
+    Ray rays[total+ascent];
     int used=0;
     for(int i=0;i<H;i++){
         double radius=600.+heights[i];
@@ -70,6 +71,13 @@ int main(void){ @autoreleasepool {
         double a=-acos(600./601.)+.002*j;
         rays[used++]=(Ray){{0,601,0},{cos(a),sin(a),0},{0,1,0},.001f};
     }
+    // Fixed grazing directions every 10 m of ascent. Impact radii stay
+    // clear of the ground and both shell tangencies throughout each track.
+    for(int i=0;i<tracks;i++){
+        double az=2.*M_PI*(i/12)/24., x=(600.9+.4*(i%12))/612.6;
+        for(int j=0;j<frames;j++)
+            rays[used++]=(Ray){{0,612.6+.01*j,0},{x*cos(az),-sqrt(1.-x*x),x*sin(az)},{0,1,0},.001f};
+    }
     id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
     assert(gpu);
     NSError *err=nil;
@@ -81,13 +89,23 @@ int main(void){ @autoreleasepool {
         @"\nstruct Ray {float3 eye,ray,sun; float pixel;};"
          "kernel void probe(device const Ray* rays [[buffer(0)]],device float4* out [[buffer(1)]],"
          "texture2d<float> table [[texture(0)]],texture3d<float> noise [[texture(1)]],uint i [[thread_position_in_grid]]){"
-         "Ray r=rays[i]; AirPath p=airPath(r.eye,r.ray,r.pixel); out[2*i]=clearAir(p,r.ray,r.sun,table);"
-         "CloudLight c=marchClouds(p,r.ray,r.sun,0.f,.5f,noise);"
-         "out[2*i+1]=float4(c.direct,c.ambient,c.distance,c.transmission);}"];
+         "Ray r=rays[i]; AirPath p=airPath(r.eye,r.ray,r.pixel);"
+         "CloudLight c=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise);"
+         "out[2*i+1]=float4(c.direct,c.ambient,c.distance,c.transmission);"
+         "if(noise.get_width()==1){out[2*i]=clearAir(p,r.ray,r.sun,table);return;}"
+         // Uniform 50 m midpoints from the eye through both layers. Share
+         // the filtered density field, but no interval, step or opacity code.
+         "float mass=0.f;"
+         "for(int j=0;j<4400;++j){"
+         "    float d=(float(j)+.5f)*.05f; float3 q=r.eye+d*r.ray; float h=cloudHeight(q);"
+         "    if(h<=0.f||h>=1.f) continue;"
+         "    float lod=log2(max(.035f,.6f*d*r.pixel)*float(noise.get_width())/37.f);"
+         "    mass+=cloudDensity(q,h,lod,noise,cloudCoverage(q,lod,noise),true);"
+         "} out[2*i]=float4(exp(-3.4f*.05f*mass));}"];
     id<MTLLibrary> lib=[gpu newLibraryWithSource:source options:nil error:&err];
     if(!lib){NSLog(@"%@",err);return 1;}
     id<MTLBuffer> input=[gpu newBufferWithBytes:rays length:sizeof(rays) options:MTLResourceStorageModeShared];
-    id<MTLBuffer> output=[gpu newBufferWithLength:2*total*sizeof(simd_float4) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output=[gpu newBufferWithLength:2*(total+ascent)*sizeof(simd_float4) options:MTLResourceStorageModeShared];
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:256 height:128 mipmapped:NO];
     desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
     id<MTLTexture> table=[gpu newTextureWithDescriptor:desc];
@@ -100,7 +118,7 @@ int main(void){ @autoreleasepool {
     uint16_t white=0xffff;
     [noise replaceRegion:MTLRegionMake3D(0,0,0,1,1,1) mipmapLevel:0 slice:0 withBytes:&white bytesPerRow:2 bytesPerImage:2];
     id<MTLCommandBuffer> cmd=[[gpu newCommandQueue] commandBuffer];
-    for(NSString *name in @[@"bakeAir",@"probe"]){
+    for(NSString *name in @[@"bakeAir",@"probe",@"bakeClouds",@"probe"]){
         id<MTLComputePipelineState> pipeline=[gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&err];
         if(!pipeline){NSLog(@"%@",err);return 1;}
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
@@ -108,9 +126,23 @@ int main(void){ @autoreleasepool {
         [enc setTexture:table atIndex:0];
         if([name isEqual:@"probe"]){
             [enc setTexture:noise atIndex:1];
-            [enc setBuffer:input offset:0 atIndex:0];
-            [enc setBuffer:output offset:0 atIndex:1];
-            [enc dispatchThreads:MTLSizeMake(total,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+            int first=noise.width==1?0:total;
+            [enc setBuffer:input offset:first*sizeof(Ray) atIndex:0];
+            [enc setBuffer:output offset:2*first*sizeof(simd_float4) atIndex:1];
+            [enc dispatchThreads:MTLSizeMake(first?ascent:total,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+        }else if([name isEqual:@"bakeClouds"]){
+            volume.width=volume.height=volume.depth=96;
+            volume.mipmapLevelCount=7;
+            volume.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+            volume.storageMode=MTLStorageModePrivate;
+            noise=[gpu newTextureWithDescriptor:volume];
+            [enc setTexture:noise atIndex:0];
+            [enc dispatchThreads:MTLSizeMake(96,96,96) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
+            [enc endEncoding];
+            id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
+            [blit generateMipmapsForTexture:noise];
+            [blit endEncoding];
+            continue;
         }else{
             [enc dispatchThreads:MTLSizeMake(256,128,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
         }
@@ -123,6 +155,22 @@ int main(void){ @autoreleasepool {
     float below=result[2*count+1].w, limb=result[2*count+3].w, above=result[2*count+5].w;
     printf("Cloud transmission below / at / above the horizon %.3f / %.3f / %.3f\n",below,limb,above);
     assert(below==1.f&&fabsf(limb-.5f)<.03f&&above<.02f);
+    double spatial=0.,temporal=0.,previous=0.;
+    int partial=0;
+    for(int j=0;j<ascent;j++){
+        int i=2*(total+j);
+        double expected=result[i].w, actual=result[i+1].w, error=actual-expected;
+        assert(expected>=0.&&expected<=1.&&actual>=0.&&actual<=1.);
+        if(expected>.01&&expected<.99)partial++;
+        spatial+=error*error;
+        if(j%frames)temporal+=(error-previous)*(error-previous);
+        previous=error;
+    }
+    spatial=sqrt(spatial/ascent);
+    temporal=sqrt(temporal/(ascent-tracks));
+    printf("%d ascent rays (%d partial), RMS transmission error %.5f, RMS change error %.5f\n",
+           ascent,partial,spatial,temporal);
+    assert(partial>ascent/20&&spatial<.02&&temporal<.01);
     double errors[count],refinement[count],worstT=0.;
     for(int i=0;i<count;i++){
         simd_double4 pixel=__builtin_convertvector(result[2*i],simd_double4);

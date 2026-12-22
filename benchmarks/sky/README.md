@@ -14,6 +14,8 @@ A white 3D texture forces a solid cloud layer for the same rays. Check that rays
 
 Three additional rays at 1 km check horizon filtering. Below the horizon the ground hides the far cloud layer. The tangent ray should transmit about half the light, and the ray above the horizon should transmit under 2%.
 
+The ascent regression uses the baked 96³ volume. It follows 288 grazing directions through eight 10 m climbs starting at 12.6 km. A second integrator samples the same density with 50 m steps from the eye. RMS errors must be below 0.02 for transmission and 0.01 for its change between adjacent frames. The comparison separates real changes in cloud coverage from sampling artifacts.
+
 ## Visual checks
 
 ```sh
@@ -26,7 +28,7 @@ target/release/klone --capture target/dusk.png flight 370
 target/release/klone --capture target/globe.png map 540
 ```
 
-Follow cloud bases through the ascent, check the blue limb against the stars and inspect the terminator. The 3.1–5.8 km cloud shell rotates with Vale. A 96³ periodic two-channel texture stores broad features and cellular detail with mipmaps. Each ray samples only the intervals inside the shell and stops below 1% transmission. Three sunward probes estimate self-shadow. Foreground haze is evaluated at the opacity-weighted mean cloud distance. Ground shadows use the reference sphere. Thin clouds at grazing angles are the hardest case for the bounded step count.
+Follow cloud bases through the ascent, check the blue limb against the stars and inspect the terminator. The 3.1–5.8 km cloud shell rotates with Vale. A 96³ periodic two-channel texture stores broad features and cellular detail with mipmaps. The march clips each step to its own shell interval, uses deterministic midpoints and filters the noise by distance from the eye. Spacing grows from 125 to 350 m with the width of a sky texel. The march stops below 1% transmission. Three sunward probes estimate self-shadow. Foreground haze is evaluated at the opacity-weighted mean cloud distance. Ground shadows use the reference sphere. Thin clouds at grazing angles are the hardest case for the bounded step count.
 
 The sky pass reruns without history or camera-cut dependencies. At 3456 × 2234 its two outputs are 1152 × 745, about 7.4 MiB together. The static 256 × 128 optical table and noise volume with mipmaps take about 2 MiB total. The main scene stays at drawable resolution.
 

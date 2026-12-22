@@ -49,16 +49,18 @@ constexpr sampler cloudSampler(coord::normalized,filter::linear,mip_filter::line
 inline float cloudHeight(float3 p){
     return (length(p)-cloudBase)/(cloudTop-cloudBase);
 }
-inline float cloudDensity(float3 p,float h,float lod,texture3d<float> noise,bool detail){
+inline float cloudCoverage(float3 p,float lod,texture3d<float> noise){
+    return noise.sample(cloudSampler,p/371.f+float3(.17f,.32f,.84f),level(max(0.f,lod-3.f))).r;
+}
+inline float cloudDensity(float3 p,float h,float lod,texture3d<float> noise,float coverage,bool detail){
     if(h<=0.f||h>=1.f)return 0.f;
-    float coverage=noise.sample(cloudSampler,p/371.f+float3(.17f,.32f,.84f),level(max(0.f,lod-3.f))).r;
     float2 shape=noise.sample(cloudSampler,p/37.f,level(lod)).rg;
     float envelope=smoothstep(0.f,.16f,h)*(1.f-smoothstep(.42f,1.f,h));
     float density=1.45f*(coverage-.5f)+.92f*(shape.r-.5f)+.54f*(shape.g-.5f)+.32f*envelope-.31f;
     if(density<=0.f)return 0.f;
     if(detail){
         float2 erosion=noise.sample(cloudSampler,p/4.7f,level(lod+3.f)).rg;
-        density-=.31f-.27f*erosion.g-.18f*erosion.r;
+        density-=max(0.f,.31f-.27f*erosion.g-.18f*erosion.r);
     }else{
         density-=.08f;
     }
@@ -71,48 +73,54 @@ inline float cloudDensity(float3 p,float h,float lod,texture3d<float> noise,bool
 struct CloudLight {
     float direct, ambient, distance, transmission;
 };
-inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float footprint,
-                              float jitter,texture3d<float> noise){
+inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
+                              float origin,texture3d<float> noise){
     CloudLight cloud={0.f,0.f,0.f,1.f};
     float side2=dot(path.closest,path.closest);
     float outer=sqrt(max(0.f,cloudTop*cloudTop-side2));
     float inner=sqrt(max(0.f,cloudBase*cloudBase-side2));
     float start=max(path.start,-outer),end=min(path.end,outer);
-    float nearSpan=max(0.f,min(end,-inner)-start);
-    float farStart=max(start,inner);
-    float span=nearSpan+max(0.f,end-farStart);
-    if(span<=0.f)return cloud;
-    // Space samples progressively farther apart from entry, independent of
-    // the exit distance. A changing exit near tangency must not slide all
-    // the samples at the front. 104 steps cover the longest chord (115 km).
-    float offset=0.f,through=1.f;
-    for(int i=0;i<104;++i){
-        if(offset>=span)break;
-        float ds=min(.13f+.035f*offset,span-offset);
-        float lod=log2(max(.25f*ds,footprint)*float(noise.get_width())/37.f);
-        float x=offset+jitter*ds;
-        offset+=ds;
-        float t=x<nearSpan ? start+x : farStart+(x-nearSpan);
-        float3 p=path.closest+t*ray;
+    // Stop at the inner sphere and resume on the far side. A step across
+    // the gap would change which side is sampled as the camera climbs.
+    float through=1.f;
+    float t=start;
+    // The longest chord in the layer is 114.27 km. At 125 m minimum
+    // spacing even the two clipped end steps fit within this bound.
+    for(int i=0;i<920;++i){
+        if(t>=-inner&&t<inner)t=inner;
+        if(t>=end)break;
+        // Grow with the projected width of one sky texel, not the length
+        // already marched. Resolve thin edges even on long grazing rays.
+        float radius=max(0.f,pixel*(t-origin));
+        float step=min(.35f,.125f+.65f*radius);
+        float ds=min(step,(t<-inner?-inner:end)-t);
+        float mid=t+.5f*ds;
+        t+=ds;
+        // Filter from the ray cone. A short final step must not switch
+        // back to a sharper mip as the shell moves past a sample.
+        float lod=log2(max(.035f,radius*.6f)*float(noise.get_width())/37.f);
+        float3 p=path.closest+mid*ray;
         float h=cloudHeight(p);
-        float density=cloudDensity(p,h,lod,noise,true);
+        float coverage=cloudCoverage(p,lod,noise);
+        float density=cloudDensity(p,h,lod,noise,coverage,true);
         if(density<=0.f)continue;
-        // Estimate self-shadow with cheaper, progressively wider sun probes.
+        // The weather field varies on a ~90 km scale. Reuse its value
+        // for all three sun probes within 1.8 km, retaining local detail.
         float shadow=0.f;
         for(int j=0;j<3;++j){
             float width=.36f*float(1<<j);
             float3 q=p+sun*(1.5f*width-.36f);
-            shadow+=width*cloudDensity(q,cloudHeight(q),max(lod,float(j)),noise,false);
+            shadow+=width*cloudDensity(q,cloudHeight(q),max(lod,float(j)),noise,coverage,false);
         }
         float weight=through*(1.f-exp(-3.4f*density*ds));
         through-=weight;
         // Ground hides the far interval over part of a horizon texel.
         // Apply that coverage to the result, keeping extinction along
         // the unobstructed ray independent of the covered area.
-        if(x>=nearSpan)weight*=path.skyFraction;
+        if(mid>=inner)weight*=path.skyFraction;
         cloud.direct+=weight*exp(-2.7f*shadow);
         cloud.ambient+=weight*(.15f+.25f*h);
-        cloud.distance+=weight*t;
+        cloud.distance+=weight*mid;
         cloud.transmission-=weight;
         if(through<.01f)break;
     }
@@ -130,7 +138,9 @@ inline float cloudShadow(float3 ground,float3 sun,float footprint,texture3d<floa
         float h=(float(j)+.5f)/3.f;
         float r=mix(cloudBase,cloudTop,h);
         float t=sqrt(b*b+(r-valeRadius)*(r+valeRadius))-b;
-        depth+=cloudDensity(ground+t*sun,h,lod,noise,false);
+        float3 q=ground+t*sun;
+        float coverage=cloudCoverage(q,lod,noise);
+        depth+=cloudDensity(q,h,lod,noise,coverage,false);
     }
     return 1.f-.53f*smoothstep(0.f,.3f*valeRadius,b)*(1.f-exp(-2.f*depth));
 }

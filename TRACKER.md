@@ -41,7 +41,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Open | Programmable controllers with budgets, leases and faults T06. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Open | Shared-clock multiplayer, docking and impaired-link T10. |
-| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass. [Reference rays and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Eclipse checks and full T08 remain. |
+| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass. [Reference rays, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
@@ -158,3 +158,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **30 · Native frame timings.** Run the [serial and presented profiles](benchmarks/frame/README.md) with `flight 28`. On the M3 Max at 3456 × 2234 with 4× MSAA the original render path at 34edd92 averaged 60.0 fps over 300 presentations but alternated 37 short (8.33 ms) and 37 long (25 ms) intervals among 226 regular frames. GPU p95 was 9.68 ms. Test presentation pacing separately from GPU throughput. Large workloads and sustained validation remain open.
 
 - **02, 04 · Reusable flight states.** `cargo test pad_bounce` holds an earlier view through fracture, refreshes the same buffer and advances both copies to the same parked positions. `cargo run --release --example physics_perf` measured about 0.19 µs per Kestrel ascent refresh and 5.0 µs for 64 parts with 33 baked rows on this machine. Copying every baked array cost 0.38 µs and 21 µs respectively. These are local CPU timings before inter-thread publication.
+
+- **51 · Cloud stability.** The [Metal reference test](benchmarks/sky/README.md) passed 2,304 ascent rays against uniform 50 m samples. RMS transmission error fell from 0.09888 to 0.00739 and RMS error in the change between frames fell from 0.05005 to 0.00558 (previous shader at midpoint jitter). The 196 air rays still passed at 0.0065 stops p95. Native `flight 22`, `flight 29` and `flight 45` captures show continuous edges through the climb. Profile the cost of the longer grazing march and check lower settings separately.

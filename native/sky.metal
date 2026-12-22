@@ -60,12 +60,13 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
     fixedPath.closest=bodyAxes(basis*path.closest,spin);
     float3 fixedRay=bodyAxes(basis*ray,spin);
     float3 fixedSun=bodyAxes(basis*sun,spin);
-    float footprint=pixel*max(0.f,path.start-dot(eye,ray));
-    float jitter=.43f+.14f*fract(52.982f*fract(dot(float2(gid),float2(.06711056f,.00583715f))));
-    CloudLight cloud=marchClouds(fixedPath,fixedRay,fixedSun,footprint,jitter,noise);
+    float origin=dot(eye,ray);
+    CloudLight cloud=marchClouds(fixedPath,fixedRay,fixedSun,pixel,origin,noise);
     float groundLight=cloud.transmission;
-    if(path.end<0.f&&groundLight>.01f)
+    if(path.end<0.f&&groundLight>.01f){
+        float footprint=pixel*max(0.f,path.end-origin);
         groundLight*=cloudShadow(fixedPath.closest+path.end*fixedRay,fixedSun,footprint,noise);
+    }
     if(cloud.transmission<1.f){
         // Integrate the air in front of the opacity-weighted cloud depth
         // once, so a thick cloud hides the far sky but keeps foreground haze.
