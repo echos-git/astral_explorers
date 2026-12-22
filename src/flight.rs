@@ -1532,21 +1532,27 @@ impl Flight {
             };
             let until_empty = pulse.duration;
             let transient = self.ground.transmitting || self.structure.vibrating();
-            let coast_step = if transient
-                || torque != Vec3::ZERO
-                || self.autopilot && burn.force == 0. && self.near_burn()
-            {
-                CONTROL_DT
-            } else {
-                2.
-            };
+            let sweep = self.sweep(props, Some(torque));
             let warp_floor = warp_band
                 .map(|index| old.body.time_warp_altitudes()[index])
                 .filter(|&altitude| altitude > 0.);
-            let cap = if force > 0. || old.in_air() {
+            let cap = if transient
+                || torque != Vec3::ZERO
+                || force > 0.
+                || old.in_air()
+                || self.autopilot && self.near_burn()
+            {
                 CONTROL_DT
+            } else if target - self.time > 2.
+                && !self.autopilot
+                && !assisted
+                && !self.thermal.active()
+                && self.stress.utilization < 1.
+                && !self.reaction.busy()
+            {
+                sweep.coast_step(old, warp_floor)
             } else {
-                coast_step
+                2.
             };
             let until = target.min(self.time + self.attitude.limit_water(until_empty.min(cap)));
             let exposure = crate::thermal::Exposure {
@@ -1567,13 +1573,7 @@ impl Flight {
             };
             let trial = predict(until);
             let mut boundary = arc
-                .advance_to(
-                    trial.end,
-                    burn,
-                    CONTROL_DT,
-                    &self.sweep(props, Some(torque)),
-                    warp_floor,
-                )
+                .advance_to(trial.end, burn, CONTROL_DT, &sweep, warp_floor)
                 .expect("valid live flight trajectory");
             let mut elapsed = arc.time - self.time;
             let dynamic = transient && elapsed > 0.;
@@ -2307,6 +2307,57 @@ mod tests {
                 f.pos = center.r + Vec3::Z * (body.radius() + altitude);
                 assert_eq!(f.time_warp_limit().0, at);
             }
+        }
+    }
+
+    #[test]
+    fn t01_quiet_warp_matches_short_steps_for_a_spinning_pair() {
+        let mut c = Craft::empty();
+        for part in [Part::Tank, Part::Split, Part::Tank] {
+            c.insert(part, c.stack_len()).unwrap();
+        }
+        for speed in [1671., 1550.] {
+            let mut f = Flight::try_new(&c).unwrap();
+            f.launch();
+            f.set_throttle(0.);
+            f.pos = Vec3::Y * 1_265_000.;
+            f.vel = Vec3::X * speed;
+            assert!(f.stage());
+            f.pos.z = 2000.;
+            let mut short = f.clone();
+            let momenta = |v: &Flight| (v.angular_momentum(), v.debris[0].angular_momentum());
+            let initial = momenta(&f);
+            f.time_warp_to(1000., 100_000.);
+            for i in 1..=1000 {
+                short.time_warp_to(f64::from(i), 100_000.);
+                if short.time < f64::from(i) {
+                    break;
+                }
+            }
+            assert_eq!(f.time == 1000., speed == 1671.);
+            if speed != 1671. {
+                assert!((f.center_altitude() - 600_000.).abs() < 0.0001);
+            }
+            let axis = f.body.rotation().carry(Vec3::Y, f.time);
+            let a = &f.debris[0];
+            let b = &short.debris[0];
+            let position = (f.pos - short.pos).len().max((a.pos - b.pos).len());
+            let velocity = (f.vel - short.vel).len().max((a.vel - b.vel).len());
+            let error = (f.direction() - axis)
+                .len()
+                .max((a.basis()[1] - axis).len());
+            eprintln!(
+                "v={speed} t={:.9} dt={:.2e} dr={position:.2e} dv={velocity:.2e} axis={error:.2e}",
+                f.time,
+                f.time - short.time
+            );
+            assert_eq!(momenta(&f), initial);
+            assert_eq!(f.time, a.time);
+            assert!((f.time - short.time).abs() < 1e-8);
+            assert!(!f.encounters.limited && f.coast_epoch() == Some(0.));
+            assert!(position < 1e-5 && velocity < 1e-7 && error < 1e-10);
+            assert!((a.basis()[1] - b.basis()[1]).len() < 1e-10);
+            assert!((f.direction() - short.direction()).len() < 1e-10);
         }
     }
 

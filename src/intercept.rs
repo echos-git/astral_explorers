@@ -3,6 +3,8 @@
 use super::{ground::Parked, *};
 use crate::encounter::sphere_window;
 
+pub(super) const HORIZON: f64 = 64.;
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EncounterStats {
     pub batches: usize,
@@ -30,6 +32,38 @@ struct Key {
     path: Path,
     // This envelope contains every rotation and both gear configurations.
     radius: f64,
+}
+
+impl Arc {
+    /// Until first entry, gravity is bounded by surface gravity. The
+    /// moving Lune boundary travels at constant speed in the parent
+    /// frame. The same horizon also protects longer quiet steps against
+    /// any of the thresholds which would force a warp rate change.
+    pub(super) fn horizon(self, hull: f64, warp_floor: f64) -> f64 {
+        let speed = self.local.v.len();
+        let radius = self.body.radius();
+        let floor = match self.body {
+            Body::Vale => ATMOSPHERE.max(hull + crate::terrain::MAX_HEIGHT),
+            Body::Lune => hull + crate::terrain::MAX_HEIGHT,
+        };
+        let reach = |gap: f64, v: f64| {
+            let distance = (gap - 0.001).max(0.);
+            if distance == 0. {
+                0.
+            } else {
+                // v t + (12 m/s²) t²/2 = distance, rationalized.
+                2. * distance / (v + (v * v + 24. * distance).sqrt())
+            }
+        };
+        let air_or_ground = reach(self.local.r.len() - radius - floor.max(warp_floor), speed);
+        let moon = if self.body == Body::Vale {
+            mean_motion() * LUNE_ORBIT
+        } else {
+            0.
+        };
+        let patch = reach(self.gap(Boundary::Sphere), speed + moon);
+        HORIZON.min(air_or_ground).min(patch)
+    }
 }
 
 impl Key {
@@ -64,39 +98,6 @@ impl Key {
             Path::Conic(c) => Some(c.at(time)?.r + self.body.center(time).r),
             Path::Surface(p) => Some(p.at(self.body, time).0.r),
         }
-    }
-
-    /// The accepted interval cannot reach a discontinuity. Until first
-    /// entry gravity is bounded by surface gravity. The moving Lune
-    /// boundary travels at constant speed in the parent frame.
-    fn horizon(self, view: &intercraft::View<'_>, start: f64, duration: f64) -> f64 {
-        if matches!(self.path, Path::Surface(_)) {
-            return duration;
-        }
-        let arc = Arc::new(self.body, start, view.pos, view.vel, view.coast);
-        let speed = arc.local.v.len();
-        let radius = self.body.radius();
-        let floor = match self.body {
-            Body::Vale => ATMOSPHERE.max(self.radius + crate::terrain::MAX_HEIGHT),
-            Body::Lune => self.radius + crate::terrain::MAX_HEIGHT,
-        };
-        let reach = |gap: f64, v: f64| {
-            let distance = (gap - 0.001).max(0.);
-            if distance == 0. {
-                0.
-            } else {
-                // v t + (12 m/s²) t²/2 = distance, rationalized.
-                2. * distance / (v + (v * v + 24. * distance).sqrt())
-            }
-        };
-        let air_or_ground = reach(arc.local.r.len() - radius - floor, speed);
-        let moon = if self.body == Body::Vale {
-            mean_motion() * LUNE_ORBIT
-        } else {
-            0.
-        };
-        let patch = reach(arc.gap(Boundary::Sphere), speed + moon);
-        duration.min(air_or_ground).min(patch)
     }
 
     fn accel(self) -> f64 {
@@ -223,14 +224,17 @@ impl Index {
         if f.autopilot || f.under_thrust() {
             return Screen::Local;
         }
-        let mut dt = 64_f64;
+        let mut dt = HORIZON;
         self.keys.clear();
         for id in 0..=f.debris.len() {
             let view = f.collider(id);
             let Some(key) = Key::new(&view, start) else {
                 return Screen::Local;
             };
-            dt = key.horizon(&view, start, dt);
+            if let Path::Conic(_) = key.path {
+                let arc = Arc::new(view.body, start, view.pos, view.vel, view.coast);
+                dt = dt.min(arc.horizon(key.radius, 0.));
+            }
             self.keys.push(key);
         }
         if start >= self.from && start < self.through {

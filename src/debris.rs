@@ -512,6 +512,14 @@ impl Debris {
             let transient = self.frame.as_deref().is_some_and(Frame::transient);
             let cap = if transient || force > 0. || old.in_air() {
                 CONTROL_DT
+            } else if target - start > 2.
+                && !self.thermal.active()
+                && self
+                    .frame
+                    .as_ref()
+                    .is_none_or(|f| f.stress.utilization < 1.)
+            {
+                sweep.coast_step(old, None)
             } else {
                 2.
             };

@@ -379,6 +379,28 @@ impl<'a> Sweep<'a> {
             .clearance(patch, arc.local.r, basis, self.center, self.gear)
     }
 
+    /// The ordinary two-second coast still resolves every threshold.
+    /// Extend it only within an established, unobstructed vacuum arc.
+    /// No numerical integration of a tumbling body is skipped.
+    pub fn coast_step(&self, start: Arc, floor: Option<f64>) -> f64 {
+        if start.coast.is_none() || self.torque != Some(Vec3::ZERO) {
+            return 2.;
+        }
+        let mut cap = start.horizon(self.radius, floor.unwrap_or(0.));
+        if self.attitude.momentum != Vec3::ZERO {
+            let l = self.attitude.basis.local(self.attitude.momentum);
+            let w = self.inertia.inverse.apply(l);
+            let moment = w.cross(l);
+            if moment.dot(moment) > 1e-24 * w.dot(w) * l.dot(l) {
+                return 2.;
+            }
+            // Constant rotation about a principal axis. Stay inside the
+            // attitude integrator's single-turn limit even at high warp.
+            cap = cap.min(0.08 / w.len());
+        }
+        cap.max(2.)
+    }
+
     pub fn limit(&self, start: Arc, end: f64) -> f64 {
         // Only resolve individual sites near the surface. Away from the
         // shell, use a conservative approach time at the current speed.

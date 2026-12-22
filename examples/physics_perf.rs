@@ -178,25 +178,35 @@ fn main() {
     assert_eq!(f.debris().len(), 1);
     assert!(!f.encounters.limited && f.time >= 0.09999);
     println!("stacked {:?}", f.encounters);
-    orbit.pos = Vec3::Y * 1_265_000.;
-    orbit.vel = Vec3::X * 1671.;
-    assert!(orbit.stage());
-    // Separate laterally before establishing the two reference conics.
-    orbit.pos.z = 2_000.;
-    measure("Two coasters (1 s, rolling warp windows)", 200, || {
-        let end = orbit.time + 1.;
-        orbit.time_warp_to(end, 1000.);
-        assert_eq!(orbit.time, end);
-        black_box(&orbit);
-    });
-    println!("rolling window {:?}", orbit.encounters);
-    measure("Two coasters (1,000 s)", 4, || {
-        let end = orbit.time + 1000.;
-        orbit.time_warp_to(end, 100_000.);
-        assert_eq!(orbit.time, end);
-        black_box(&orbit);
-    });
-    println!("long window {:?}", orbit.encounters);
+    let mut fixed = Flight::try_new(&pair).unwrap();
+    fixed.orbit_test();
+    fixed.set_sas(false);
+    for (name, mut orbit) in [("No spin", fixed), ("Pad spin", orbit)] {
+        println!("{name} at {:.8} rad/s", orbit.angular_velocity().len());
+        orbit.pos = Vec3::Y * 1_265_000.;
+        orbit.vel = Vec3::X * 1671.;
+        assert!(orbit.stage());
+        // Separate laterally before establishing the two reference conics.
+        orbit.pos.z = 2_000.;
+        measure(
+            &format!("{name}, two coasters (1 s, rolling warp windows)"),
+            200,
+            || {
+                let end = orbit.time + 1.;
+                orbit.time_warp_to(end, 1000.);
+                assert_eq!(orbit.time, end);
+                black_box(&orbit);
+            },
+        );
+        println!("rolling window {:?}", orbit.encounters);
+        measure(&format!("{name}, two coasters (1,000 s)"), 4, || {
+            let end = orbit.time + 1000.;
+            orbit.time_warp_to(end, 100_000.);
+            assert_eq!(orbit.time, end);
+            black_box(&orbit);
+        });
+        println!("long window {:?}", orbit.encounters);
+    }
 
     let mut column = Craft::empty();
     for i in 0..64 {
