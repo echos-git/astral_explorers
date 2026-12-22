@@ -10,6 +10,7 @@ mod mission;
 mod mission_profile;
 mod model;
 mod platform;
+mod sound;
 mod spatial;
 mod terrain_quality;
 mod ui_scale;
@@ -40,6 +41,7 @@ struct Game {
     ui_scale: ui_scale::UiScale,
     elapsed: f32,
     realtime: bool,
+    audio: sound::Audio,
 }
 impl Game {
     fn mission(&mut self) -> &mut Mission {
@@ -72,6 +74,7 @@ impl Game {
     }
     fn render(&mut self, input: &Input, frame: &mut Frame) {
         if input.focus_lost {
+            self.audio.stop();
             match &mut self.screen {
                 Screen::Flight(mission) => mission.release_controls(),
                 Screen::Track(track) => track.release(),
@@ -127,6 +130,15 @@ impl Game {
             if c.f.scene[2] == 1. {
                 // Rendezvous setup shares the flight scene and sky.
                 c.f.scene[18] = self.clouds as u8 as f32;
+            }
+        }
+        if self.realtime {
+            if let Screen::Flight(mission) = &self.screen
+                && let Some(mix) = mission.effects.mix
+            {
+                self.audio.update(mix);
+            } else {
+                self.audio.stop();
             }
         }
         if self.ui_scale != c.ui_scale {

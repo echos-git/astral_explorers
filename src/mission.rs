@@ -88,6 +88,7 @@ pub struct Mission {
     menu: bool,
     tools: ground_tools::Tools,
     pub(crate) camera: FlightCamera,
+    pub(crate) effects: spatial::Effects,
     pub(crate) chart: Chart,
     burn_vector: Option<Vec3>,
     pending_ticks: f64,
@@ -158,6 +159,7 @@ impl Mission {
             menu: false,
             tools: Default::default(),
             camera: FlightCamera::default(),
+            effects: Default::default(),
             chart: Chart::default(),
             burn_vector: None,
             pending_ticks: 0.,
@@ -457,6 +459,8 @@ impl Mission {
         }
         let viewport = rect(0., 0., g.w, g.h);
         let group = self.run.sim.display_group();
+        self.effects
+            .begin(&self.run, self.menu || self.view == View::Map, g.i.dt);
         // While the menu owns input the camera and map cannot receive
         // clicks through it. Keep the previous view and pause state.
         if self.menu {
@@ -472,12 +476,13 @@ impl Mission {
                 let cycle = g.hit(b'V') || g.clicked(instruments::camera_key(g.w));
                 self.camera.update(g, cycle, self.flight_control_pressed(g));
                 let sim = &self.run.sim;
-                let mut prepare = || spatial::pilot(g, area, &mut self.camera, group, sim);
-                let projection = if sim.status == Status::Flying && !sim.grounded() {
+                let mut prepare = || spatial::pilot_scene(g, area, &mut self.camera, group, sim);
+                let (projection, observer) = if sim.status == Status::Flying && !sim.grounded() {
                     self.chart.refresh_during(sim, true, prepare)
                 } else {
                     prepare()
                 };
+                self.effects.listen(&observer, sim);
                 self.hud.draw_forces(g, &projection, group, &self.run.sim);
             }
             View::Map => {

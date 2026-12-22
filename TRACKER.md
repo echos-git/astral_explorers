@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Active · 30, 44** · Connect flight sound and Metal effects to accepted contact, damage and tank events. Verify atmosphere, vacuum and replay.
+**Active · 30, 44** · Verify Metal bursts and flight capture replay.
 
 1. **15, 20, 23** · Tighten local terrain bounds around a crease and replay the original tick 858. Then check nonuniform acceleration and asymmetric turns.
 2. **23, 33** · [Recorded flight frames](benchmarks/mission/FRAMES.md) show missed presentations and intermittent landing stalls. Establish their cause before claiming sustained 60 Hz.
@@ -48,6 +48,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **30, 44 · Flight audio.** `RUSTC_WRAPPER= cargo test --frozen --bin astral-explorers -- sound:: spatial::effects` passed six checks. `cargo test --frozen --bin astral-explorers macos_output_pulls_stereo_buffers -- --ignored` passed with a silent stream on the default device. A dropped motor was silent in orbit, a gentle cockpit impact sounded once and the continuous channels faded on a stall. Pan and volume are sampled at onset for one-shots. No listening panel or acoustic propagation delay.
 
 - **30, 44 · Tank failure.** `RUSTC_WRAPPER= cargo test --frozen --no-default-features --lib` passed 308 checks with three ignored. A 42 m/s slam spent 2,200 kg once and pushed and damaged a nearby tank. A 98% leak followed by a small hit burned progressively. The orbital pair, screened vacuum and air, parked and spinning leaks, spent tanks, chain reactions and guided landing passed. A center-ray test approximates shielding. Releases are resolved at accepted step boundaries. Full T06 remains open.
 

@@ -47,6 +47,8 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 | UI scale | Use **UI − / +** in the assembly footer or **UI Scale** in the flight menu. Choose 70% to 120% in steps of 10%. **Default** resets it to 100%. The game remembers the setting across launches. Captures start at 100% unless you set `ASTRAL_EXPLORERS_UI_SCALE`, for example `ASTRAL_EXPLORERS_UI_SCALE=80`. |
 | Frame stats | Open the flight menu and click **Debug frame stats** or press **F** there. The setting starts off and lasts until you quit. |
 
+**Flight sound** follows actual engine and jet output, airspeed, density and contact. Zooming out fades the sound. You hear your own engines, scrapes and impacts through the hull even in vacuum. Released stages and other vehicles need air at both the source and camera. The thinner end limits the volume. Pause, menus and the orbital map mute flight audio.
+
 ## Try a design in orbit
 
 Click **Jets** in the bay to load an editable maneuvering vehicle. **Z** restores your previous design. Choose **Orbit** or press **I** on any assembled craft to start prograde in a circular orbit 100 km above Vale. The first staging row fires, including solid boosters and separators. Liquid throttle starts closed, SAS damps rotation and fitted reaction jets are armed.

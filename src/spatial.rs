@@ -10,6 +10,9 @@ use astral_explorers::{
     flight::{self, Body, Debris, Flight, Gear, Status, Vec3},
 };
 use std::f32::consts::TAU;
+#[path = "effects.rs"]
+mod effects;
+pub(crate) use effects::Effects;
 #[path = "flight_camera.rs"]
 mod flight_camera;
 pub(crate) use flight_camera::{FlightCamera, Follow};
@@ -646,6 +649,18 @@ pub fn pilot(
     group: &Group,
     f: &Flight,
 ) -> Camera {
+    pilot_scene(g, area, camera, group, f).0
+}
+
+/// Return the instrument projection and the actual local observer. The
+/// latter stays in metres about the current mass centre even after a cut.
+pub fn pilot_scene(
+    g: &mut Canvas,
+    area: Rect,
+    camera: &mut FlightCamera,
+    group: &Group,
+    f: &Flight,
+) -> (Camera, Camera) {
     let height = group.size.axial;
     let cam = camera.compose(g, area, group.size, f);
     let up = f.up();
@@ -758,14 +773,15 @@ pub fn pilot(
     // Rotate the camera into the craft's frame after submitting the world view.
     // This preserves the exact off-center pivot, including during staging.
     let body = |v: Vec3| Vec3::new(v.dot(right), v.dot(nose), v.dot(right.cross(nose)));
-    Camera {
+    let model = Camera {
         eye: body(cam.eye - cam.tip),
         tip: Vec3::ZERO,
         right: body(cam.right),
         up: body(cam.up),
         forward: body(cam.forward),
         ..cam
-    }
+    };
+    (model, cam)
 }
 
 #[cfg(test)]
