@@ -141,26 +141,42 @@ impl Preview {
             BOLD,
             format_args!("{a}  /  {b}"),
         );
+        // Both gauges have the same 100% endpoint. Reserve a separate
+        // monospaced column even when a fitting is far beyond yield.
+        let bar_x = x + 61.;
+        let label_width = crate::platform::measure("999999.9% yield", 13., MONO);
+        let width = right - label_width - 10. - bar_x;
         for (i, (name, ratio)) in [("Fitting", load.fitting_ratio), ("Wall", load.wall_ratio)]
             .into_iter()
             .enumerate()
         {
             let row = y + 60. + i as f32 * 23.;
-            let width = glass.w - 162.;
             g.txt(x, row, 13., WHITE, NORMAL, name);
-            g.fill(rect(x + 61., row + 4., width, 9.), 0x32434cff);
+            g.fill(rect(bar_x, row + 4., width, 9.), 0x32434cff);
             g.fill(
-                rect(x + 61., row + 4., width * ratio.min(1.) as f32, 9.),
+                rect(bar_x, row + 4., width * ratio.min(1.) as f32, 9.),
                 color(ratio),
             );
-            g.right(
-                right,
-                row,
-                13.,
-                color(ratio),
-                MONO,
-                format_args!("{:.1}% yield", 100. * ratio),
-            );
+            let percent = 100. * ratio;
+            if percent >= 999_999.95 {
+                g.right(
+                    right,
+                    row,
+                    13.,
+                    color(ratio),
+                    MONO,
+                    format_args!("{percent:.1e}% yield"),
+                );
+            } else {
+                g.right(
+                    right,
+                    row,
+                    13.,
+                    color(ratio),
+                    MONO,
+                    format_args!("{percent:.1}% yield"),
+                );
+            }
         }
         g.fill(rect(x, y + 109., right - x, 1.), 0x394852ff);
         g.txt(
@@ -187,6 +203,31 @@ mod tests {
     use super::*;
     use crate::platform::{Frame, test_input};
     use klone::flight::Flight;
+
+    #[test]
+    fn overload_bars_stop_before_the_uncapped_percentages() {
+        let mut e = Editor::default();
+        e.show_loads();
+        let panel = e.loads.insert(Preview::new(&e.craft));
+        let load = &mut panel.loads[panel.focus];
+        load.fitting_ratio = 1.185;
+        load.wall_ratio = 123.456;
+        let mut frame = Frame::default();
+        let input = test_input();
+        let mut g = Canvas::new(&mut frame, &input);
+        e.draw(&mut g, 0.);
+        for label in ["118.5% yield", "12345.6% yield"] {
+            let text = g.f.texts.iter().find(|t| t.text == label).unwrap();
+            let end =
+                g.f.vertices
+                    .iter()
+                    .filter(|v| v.color == RED && (v.y - text.y - 4. * g.scale).abs() < 0.01)
+                    .map(|v| v.x)
+                    .max_by(f32::total_cmp)
+                    .unwrap();
+            assert!(end + 9. * g.scale <= text.x);
+        }
+    }
 
     #[test]
     fn welded_ignition_readout_matches_powered_flight_and_invalidates_on_edit() {
