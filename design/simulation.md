@@ -128,6 +128,12 @@ For heat thresholds, credit the preceding interval before the new shadow or load
 
 These choices draw on [P4](../research/reports/P4.md), [P4's check](../research/checks/P4-by-W5.md) and [P5c–d](../research/reports/P5.md).
 
+### Local terrain history
+
+[Terrain](../src/terrain/edits.rs) indexes excavations in 64 m Cartesian cells in the rotating primary frame. Each cut lowers the existing rock surface by a smooth offset with a level inner half. A Vale excavation below sea level exposes water. Lune remains dry. A near physical query uses all frequency bands. Coarse views attenuate edits smaller than a grid interval. The current edit envelope is a radius of 2–64 m and depth up to a quarter of that radius.
+
+The binary terrain log starts with `TER`, a single version byte (1) and a little-endian `u32` record count, limited to 16,384. Each record stores a body byte (0 Vale or 1 Lune) and five little-endian `f64` values in metres for the body-fixed center on the reference sphere, radius and depth. The generator and index are reconstructed. Invalidate both histories after their shared prefix, since reverting or branching can change support even at equal record counts.
+
 ## 8. Energy events and later gameplay extensions
 
 For a closed contact group, record signed available dissipation as kinetic energy before plus external work minus kinetic energy after minus the change in stored mechanical energy. Include rotational motion and moving-support work. For open systems track exported mass and energy separately. Include retained fragments in final kinetic energy. Partition the remaining group amount once across heating, permanent change and explicit sinks. A negative unexplained remainder is a diagnostic. Do not clamp it away or let each feature spend the whole amount. P1's transient response and P5's heat history must close against the same group.

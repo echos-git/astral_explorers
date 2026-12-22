@@ -1,6 +1,8 @@
-//! Static topography in rotating body coordinates. The contact query always
+//! Topography in rotating body coordinates. The contact query always
 //! uses the full field. A renderer can omit bands smaller than its sample grid.
 use crate::flight::{Body, Vec3};
+mod edits;
+pub use edits::{Changes, EditError, Terrain};
 
 pub const MAX_HEIGHT: f64 = 3000.;
 
@@ -24,7 +26,7 @@ pub(crate) fn surface(body: Body, up: Vec3, time: f64) -> Surface {
 impl Surface {
     /// The visible ocean surface limits the radar and the flight map.
     /// Only the rock beneath it can support a solid contact.
-    pub(crate) fn floor(self, body: Body) -> f64 {
+    pub fn floor(self, body: Body) -> f64 {
         if body == Body::Vale && self.material < 0. {
             self.material
         } else {

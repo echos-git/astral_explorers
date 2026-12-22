@@ -1,0 +1,335 @@
+//! Ordered local excavations on the reference sphere. One 3D grid in
+//! planet-fixed metres spans all render faces, including edges and poles.
+//! The sparse index is derived and never written to the save.
+use super::{Body, MAX_HEIGHT, Surface, Vec3, smooth};
+use std::{collections::HashMap, fmt, sync::Arc};
+
+const CELL: f64 = 64.;
+const MAX_CUTS: usize = 16384;
+const HEADER: &[u8; 4] = b"TER\x01";
+const RECORD: usize = 1 + 5 * size_of::<f64>();
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditError {
+    Position,
+    Size,
+    Capacity,
+    Format,
+}
+
+impl fmt::Display for EditError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Position => "Expected a finite position on the reference sphere",
+            Self::Size => "Use a 2–64 m radius and positive depth up to one quarter of the radius",
+            Self::Capacity => "Terrain edit log is full",
+            Self::Format => "Unknown or incomplete terrain file",
+        })
+    }
+}
+impl std::error::Error for EditError {}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cut {
+    body: Body,
+    center: Vec3,
+    radius: f64,
+    depth: f64,
+}
+
+impl Cut {
+    fn validate(self) -> Result<(), EditError> {
+        let distance = self.center.len();
+        if !distance.is_finite() || (distance - self.body.radius()).abs() > 1e-6 {
+            return Err(EditError::Position);
+        }
+        let valid = (2.0..=CELL).contains(&self.radius)
+            && self.depth > 0.
+            && self.depth <= 0.25 * self.radius;
+        if !valid {
+            return Err(EditError::Size);
+        }
+        Ok(())
+    }
+
+    fn delta(self, p: Vec3, spacing: f64) -> f64 {
+        let d = p - self.center;
+        let q = d.dot(d) / self.radius.powi(2);
+        if q >= 1. {
+            return 0.;
+        }
+        // Flat inner half for stable footings. Fade undersampled relief
+        // only in the display mesh. Authoritative spacing is always zero.
+        let fade = smooth(0.5 * self.radius, 2. * self.radius, spacing);
+        self.depth * (1. - smooth(0.25, 1., q)) * (1. - fade)
+    }
+}
+
+fn cell(body: Body, p: Vec3) -> [i32; 4] {
+    let axis = |x: f64| (x / CELL).floor() as i32;
+    [
+        i32::from(body == Body::Lune),
+        axis(p.x),
+        axis(p.y),
+        axis(p.z),
+    ]
+}
+
+#[derive(Default, Debug, Clone)]
+struct Journal {
+    cuts: Vec<Cut>,
+    cells: HashMap<[i32; 4], Vec<u16>>,
+}
+
+impl Journal {
+    fn push(&mut self, cut: Cut) {
+        debug_assert!(self.cuts.len() < MAX_CUTS && MAX_CUTS <= u16::MAX as usize);
+        let r = Vec3::new(cut.radius, cut.radius, cut.radius);
+        let [body, x, y, z] = cell(cut.body, cut.center - r);
+        let [_, u, v, w] = cell(cut.body, cut.center + r);
+        // Radius <= cell width, hence at most 27 references per cut.
+        // The list is always in application order, independent of hashing.
+        for i in x..=u {
+            for j in y..=v {
+                for k in z..=w {
+                    self.cells
+                        .entry([body, i, j, k])
+                        .or_default()
+                        .push(self.cuts.len() as u16);
+                }
+            }
+        }
+        self.cuts.push(cut);
+    }
+}
+
+/// A snapshot is cheap to retain across the physics / display handoff.
+/// The common unmodified world has neither an allocation nor a grid lookup.
+#[derive(Default, Clone, Debug)]
+pub struct Terrain(Option<Arc<Journal>>);
+
+/// Both tails matter when reverting, branching or loading a different save
+/// with the same number of edits. The shared prefix needs no invalidation.
+pub struct Changes<'a> {
+    removed: &'a [Cut],
+    added: &'a [Cut],
+}
+
+impl Changes<'_> {
+    /// Test a sphere on the reference shell. Include the normal stencil
+    /// or the render tile's ghost border in the caller's extent.
+    pub fn affects(&self, body: Body, fixed_unit: Vec3, extent: f64) -> bool {
+        let p = fixed_unit * body.radius();
+        self.removed.iter().chain(self.added).any(|cut| {
+            let d = p - cut.center;
+            cut.body == body && d.dot(d) <= (cut.radius + extent).powi(2)
+        })
+    }
+}
+
+impl Terrain {
+    fn cuts(&self) -> &[Cut] {
+        self.0.as_ref().map_or(&[], |journal| &journal.cuts)
+    }
+
+    /// Revision within this history. Compare snapshots when switching
+    /// histories, since a different edit can have the same ordinal.
+    pub fn revision(&self) -> usize {
+        self.cuts().len()
+    }
+
+    pub fn same_snapshot(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+
+    pub fn changes_since<'a>(&'a self, old: &'a Self) -> Changes<'a> {
+        let (before, after) = (old.cuts(), self.cuts());
+        let common = if self.same_snapshot(old) {
+            before.len()
+        } else {
+            before.iter().zip(after).take_while(|(a, b)| a == b).count()
+        };
+        Changes {
+            removed: &before[common..],
+            added: &after[common..],
+        }
+    }
+
+    /// Direction is relative to the primary in its rotating frame.
+    pub fn excavate(
+        &mut self,
+        body: Body,
+        fixed: Vec3,
+        radius: f64,
+        depth: f64,
+    ) -> Result<(), EditError> {
+        let cut = Cut {
+            body,
+            center: fixed.normalized() * body.radius(),
+            radius,
+            depth,
+        };
+        cut.validate()?;
+        if self.revision() == MAX_CUTS {
+            return Err(EditError::Capacity);
+        }
+        Arc::make_mut(self.0.get_or_insert_with(Arc::default)).push(cut);
+        Ok(())
+    }
+
+    pub fn sample(&self, body: Body, unit: Vec3, spacing: f64) -> Surface {
+        let base = super::sample(body, unit, spacing);
+        let Some(journal) = &self.0 else {
+            return base;
+        };
+        let p = unit * body.radius();
+        let Some(ids) = journal.cells.get(&cell(body, p)) else {
+            return base;
+        };
+        let depth: f64 = ids
+            .iter()
+            .map(|&i| journal.cuts[i as usize].delta(p, spacing))
+            .sum();
+        if depth == 0. {
+            return base;
+        }
+        let floor = (base.floor(body) - depth).max(-MAX_HEIGHT);
+        match body {
+            Body::Lune => Surface {
+                height: floor,
+                ..base
+            },
+            Body::Vale if floor < 0. => Surface {
+                height: 0.,
+                material: floor,
+                ..base
+            },
+            Body::Vale => Surface {
+                height: floor,
+                material: floor + 32.,
+                ..base
+            },
+        }
+    }
+
+    pub fn surface(&self, body: Body, up: Vec3, time: f64) -> Surface {
+        self.sample(body, body.rotation().carry(up, -time), 0.)
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let mut data = Vec::with_capacity(8 + RECORD * self.revision());
+        data.extend_from_slice(HEADER);
+        data.extend_from_slice(&(self.revision() as u32).to_le_bytes());
+        for cut in self.cuts() {
+            data.push(u8::from(cut.body == Body::Lune));
+            for value in [
+                cut.center.x,
+                cut.center.y,
+                cut.center.z,
+                cut.radius,
+                cut.depth,
+            ] {
+                data.extend_from_slice(&value.to_le_bytes());
+            }
+        }
+        data
+    }
+
+    pub fn decode(data: &[u8]) -> Result<Self, EditError> {
+        let bytes = data.strip_prefix(HEADER).ok_or(EditError::Format)?;
+        let (count, rest) = bytes.split_first_chunk().ok_or(EditError::Format)?;
+        let n = u32::from_le_bytes(*count) as usize;
+        if n > MAX_CUTS {
+            return Err(EditError::Capacity);
+        }
+        if rest.len() != n * RECORD {
+            return Err(EditError::Format);
+        }
+        let mut terrain = Self::default();
+        if n == 0 {
+            return Ok(terrain);
+        }
+        let mut journal = Journal::default();
+        journal.cuts.reserve_exact(n);
+        for record in rest.chunks_exact(RECORD) {
+            let body = match record[0] {
+                0 => Body::Vale,
+                1 => Body::Lune,
+                _ => return Err(EditError::Format),
+            };
+            let fields = record[1..].as_chunks::<8>().0;
+            let [x, y, z, radius, depth] = std::array::from_fn(|i| f64::from_le_bytes(fields[i]));
+            let cut = Cut {
+                body,
+                center: Vec3::new(x, y, z),
+                radius,
+                depth,
+            };
+            cut.validate()?;
+            journal.push(cut);
+        }
+        terrain.0 = Some(Arc::new(journal));
+        Ok(terrain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn t07_reloaded_cuts_share_seams_and_invalidate_both_branches() {
+        let body = Body::Lune;
+        let seam = (Vec3::X + Vec3::Y).normalized();
+        let mut terrain = Terrain::default();
+        terrain.excavate(body, seam, 16., 0.5).unwrap();
+        let old = terrain.clone();
+        terrain.excavate(body, seam, 4., 0.125).unwrap();
+        let mut branch = old.clone();
+        branch.excavate(body, Vec3::Z, 8., 0.5).unwrap();
+        assert_eq!(branch.revision(), terrain.revision());
+        let bytes = terrain.encode();
+        assert_eq!(bytes.len(), 90);
+        let loaded = Terrain::decode(&bytes).unwrap();
+        assert_eq!(bytes, loaded.encode());
+        let changed = loaded.changes_since(&branch);
+        assert!(changed.affects(body, seam, 0.));
+        assert!(changed.affects(body, Vec3::Z, 0.));
+        assert!(!changed.affects(Body::Vale, seam, 0.));
+        assert!(!loaded.changes_since(&terrain).affects(body, seam, 64.));
+        let time = 54321.75;
+        for side in [-1., 1.] {
+            // Cross z=0 in the cell index and x=y in the render mesh.
+            let across = (Vec3::new(1., -1., 1.) * side).normalized();
+            for (run, expected) in [
+                (0., 0.625),
+                (6., 0.5),
+                (16. * 0.625_f64.sqrt(), 0.25),
+                (20., 0.),
+            ] {
+                let fixed = (seam * body.radius() + across * run).normalized();
+                let up = body.rotation().carry(fixed, time);
+                let actual = loaded.surface(body, up, time);
+                let original = super::super::sample(body, fixed, 0.);
+                assert!((original.height - actual.height - expected).abs() < 1e-7);
+            }
+        }
+        let center = |t: &Terrain| t.sample(body, seam, 0.).height;
+        assert!((center(&old) - center(&loaded) - 0.125).abs() < 1e-10);
+        assert_eq!(center(&old), center(&branch));
+        assert!(Terrain::decode(&bytes[..89]).is_err());
+        let mut corrupt = bytes;
+        corrupt[9..17].copy_from_slice(&f64::NAN.to_le_bytes());
+        assert!(matches!(
+            Terrain::decode(&corrupt),
+            Err(EditError::Position)
+        ));
+        assert!(terrain.excavate(body, Vec3::ZERO, 4., 0.1).is_err());
+        assert!(terrain.excavate(body, seam, 4., f64::NAN).is_err());
+        assert_eq!(terrain.revision(), 2);
+    }
+}
