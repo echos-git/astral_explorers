@@ -116,6 +116,28 @@ preserved every guard. All correct records passed and all 65,536 swapped
 records were detected. The 2,342 background, 602 near-only, 526 far-only
 and 626 overlapping pixels had exact depth and zero channel error.
 
+### Window lifecycle
+
+With an awake Mac display, run
+
+```sh
+MTL_DEBUG_LAYER=1 RUSTC_WRAPPER= cargo test --frozen --release --bin klone t08_window -- --ignored --nocapture
+```
+
+[window.m](window.m) opens a small temporary AppKit window and runs
+the regular Metal view and its two-submission loop. A frame counts only
+when the drawable has a positive presentation timestamp at the expected
+size. Each resize checks the depth and color attachments against that
+drawable and the callback's logical size against the window. No new
+submission is allowed for 150 ms after minimization and occlusion,
+including an explicit frame request. Each step times out after 5 s.
+
+The M3 Max on the built-in 2× display presented at 640 × 400, resized
+to 906 × 538, stopped while hidden, presented at 906 × 538 on restore
+and returned to 640 × 400. Metal validation was enabled. The window
+test measures availability and correct sizing. Use the full-panel
+profiles above for timing.
+
 ### Pilot and map agreement
 
 Run `cargo test --frozen --bin klone t30_pilot -- --nocapture` at the

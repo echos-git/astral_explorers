@@ -150,7 +150,7 @@ fn metal_helper(name: &str, extra_shader: &str) -> (Command, PathBuf) {
     let mut compiler = Command::new("clang");
     compiler.args(["-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc"]);
     compiler.args(["-framework", "Foundation", "-framework", "Metal"]);
-    if matches!(name, "turnover" | "lunar") {
+    if matches!(name, "turnover" | "lunar" | "window") {
         // This fixture also compiles the AppKit host and its callbacks.
         compiler.args(["-fblocks", "-Wno-unused-parameter"]);
         for framework in [
@@ -269,6 +269,15 @@ fn t08_metal_centimeter_motion_near_lune() {
     fs::remove_dir_all(dir).unwrap();
     assert!(status.success(), "Metal lunar helper exited with {status}");
     written.unwrap();
+}
+
+#[test]
+#[ignore = "requires an awake display, opens a temporary AppKit window"]
+fn t08_window_presentation_resize_and_minimize() {
+    let (mut helper, dir) = metal_helper("window", "");
+    let status = helper.status().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(status.success(), "Metal window helper exited with {status}");
 }
 
 #[test]
