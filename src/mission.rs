@@ -449,6 +449,88 @@ fn warp_fixture() -> Mission {
 }
 
 #[test]
+fn t30_pilot_and_chart_agree_at_the_same_instant_on_both_bodies() {
+    use klone::flight::{Body, lune_pos};
+    let vector =
+        |s: &platform::Scene, i: usize| Vec3::new(s[i] as f64, s[i + 1] as f64, s[i + 2] as f64);
+    let mut game = crate::Game::default();
+    game.launch();
+    game.mission().run.sim.launch();
+    let mut frame = platform::Frame::default();
+    let mut input = platform::test_input();
+    [input.width, input.height] = [1728., 1117.];
+    input.dt = 0.;
+    for (time, body) in [
+        (45.25, Body::Vale),
+        (540.375, Body::Vale),
+        (20_999.625, Body::Lune),
+        (21_474.75, Body::Lune),
+    ] {
+        let f = &mut game.mission().run.sim;
+        f.step_to(time);
+        assert_eq!((f.time, f.body, f.status), (time, body, Status::Flying));
+        let mut reference = f.clone();
+        let local = match body {
+            Body::Vale => reference.pos,
+            Body::Lune => reference.pos - lune_pos(time),
+        };
+        let mut draw = |game: &mut crate::Game, key: u8| {
+            input.hits.fill(0);
+            input.hits[key as usize] = 1;
+            frame.vertices.clear();
+            game.render(&input, &mut frame);
+            let s = frame.scene;
+            if s[2] == 2. {
+                // The marker's filled disc is a fan at the tracked center.
+                // Check the vertices sent to the host as well as the 3D view.
+                let x = s[16] * input.width / s[0];
+                let y = s[17] * input.height / s[1];
+                let spokes = frame
+                    .vertices
+                    .chunks_exact(3)
+                    .filter(|t| (t[0].x - x).hypot(t[0].y - y) < 0.001);
+                assert!(spokes.count() >= 12, "ship marker missing at T+{time}");
+            }
+            s
+        };
+        let pilot = draw(&mut game, b'V');
+        assert_eq!(pilot[2], 1.);
+        // Recover the craft center from the pilot's local vertical and
+        // radius. Do not reuse the reference transform of either camera.
+        let displayed = vector(&pilot, 46) * (pilot[8] as f64 + pilot[9] as f64);
+        let error = (displayed - local).len();
+        assert!(error < 0.1, "T+{time} pilot error {error} m");
+        game.mission().chart.camera.set_view(71., 38., 12.);
+        let map = draw(&mut game, b'M');
+        assert_eq!(map[2], 2.);
+        // In craft focus the ship marker sits on the optical axis. Project
+        // the pilot position using the map's actual Metal uniforms.
+        let origin = vector(&map, if body == Body::Vale { 8 } else { 12 });
+        let view = |i| vector(&map, i).dot(displayed);
+        let ship = origin + Vec3::new(view(19), view(22), view(25));
+        assert!(ship.z > 0.);
+        let px = ship.x.hypot(ship.y) * map[18] as f64 / ship.z * 3456. / map[0] as f64;
+        assert!(px < 0.01, "T+{time} map error {px} pixels");
+        eprintln!("T+{time} {body:?} center error {error:.5} m, map error {px:.6} px");
+        assert_eq!(draw(&mut game, b'M')[2], 1.);
+        let _ = draw(&mut game, b'C');
+        let sim = &mut game.mission().run.sim;
+        let check = |sim: &Flight, reference: &Flight| {
+            assert_eq!((sim.time, sim.body), (reference.time, reference.body));
+            assert_eq!((sim.pos, sim.vel), (reference.pos, reference.vel));
+            assert_eq!(sim.coast_epoch(), reference.coast_epoch());
+            assert_eq!(sim.mass(), reference.mass());
+            assert_eq!(sim.direction(), reference.direction());
+            assert_eq!(sim.angular_velocity(), reference.angular_velocity());
+        };
+        check(sim, &reference);
+        sim.step(1. / 60.);
+        reference.step(1. / 60.);
+        check(sim, &reference);
+    }
+}
+
+#[test]
 fn flight_pitch_keys_move_the_nose_up_and_down() {
     for (key, sign) in [(b'S', 1.), (b'W', -1.)] {
         let mut m = Mission::new(&Editor::default()).unwrap();

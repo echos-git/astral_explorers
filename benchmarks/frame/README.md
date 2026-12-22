@@ -116,6 +116,22 @@ preserved every guard. All correct records passed and all 65,536 swapped
 records were detected. The 2,342 background, 602 near-only, 526 far-only
 and 626 overlapping pixels had exact depth and zero channel error.
 
+### Pilot and map agreement
+
+Run `cargo test --frozen --bin klone t30_pilot -- --nocapture` at the
+repository root. At T+45.25, 540.375, 20,999.625 and 21,474.75 seconds,
+the test cycles the pilot view, switches to the tilted 12× map, then
+returns to flight and resets the camera. It reconstructs the mass center
+from the pilot view's local vertical, altitude and radius. It projects
+that point using the map's packed eye-relative primary center and view
+axes. The ship marker must remain centered in craft focus.
+
+The largest position error in the packed flight data was
+0.01144 m across both primaries. The largest map discrepancy was
+0.000175 pixels at 3456 × 2234. The original state and the next 60 Hz
+step matched a separate flight with no camera input in epoch, primary,
+position, velocity, coast epoch, mass, attitude direction and spin.
+
 ### Camera motion near Lune
 
 The same `t08_metal` run uses [lunar.m](lunar.m) and the production
