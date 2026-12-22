@@ -468,7 +468,7 @@ impl Mission {
         if self.tools.open {
             return self.ground_menu(g);
         }
-        let r = rect(g.w * 0.5 - 194., g.h * 0.5 - 201., 388., 402.);
+        let r = rect(g.w * 0.5 - 194., g.h * 0.5 - 238., 388., 476.);
         g.fill(rect(0., 0., g.w, g.h), 0x040c1588);
         panel(g, r);
         screw(g, r.x + 15., r.y + 16.);
@@ -476,7 +476,14 @@ impl Mission {
         g.center(r.cx(), r.y + 14., 15., WHITE, BOLD, "FLIGHT MENU");
         let row = |y| rect(r.x + 19., r.y + y, r.w - 38., 44.);
         clouds.selector(g, row(101.));
-        let debug = row(155.);
+        crate::terrain_quality::selector(
+            g,
+            Rect {
+                h: 64.,
+                ..row(155.)
+            },
+        );
+        let debug = row(229.);
         if g.clicked(debug) || g.hit(b'F') {
             *frame_stats = frame_stats.is_none().then(FrameStats::new);
         }
@@ -499,11 +506,11 @@ impl Mission {
         );
         if key(g, row(47.), "CLOSE MENU    ESC", true) {
             self.set_menu(false);
-        } else if key(g, row(209.), "GROUND TEST    G", false) || g.hit(b'G') {
+        } else if key(g, row(283.), "GROUND TEST    G", false) || g.hit(b'G') {
             self.tools.open = true;
-        } else if key(g, row(277.), "RESET TO LAUNCH PAD", false) {
+        } else if key(g, row(351.), "RESET TO LAUNCH PAD", false) {
             return Action::Retry;
-        } else if key(g, row(331.), "RETURN TO ASSEMBLY", false) {
+        } else if key(g, row(405.), "RETURN TO ASSEMBLY", false) {
             return Action::Revert;
         }
         Action::Stay

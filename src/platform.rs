@@ -72,6 +72,7 @@ pub struct Frame {
     pub scene: Scene,
     pub model: crate::spatial::Model,
     pub terrain: crate::landscape::Landscape,
+    pub terrain_quality: crate::terrain_quality::TerrainQuality,
 }
 impl Default for Frame {
     fn default() -> Self {
@@ -82,6 +83,7 @@ impl Default for Frame {
             scene: [0.; 92],
             model: Default::default(),
             terrain: Default::default(),
+            terrain_quality: Default::default(),
         }
     }
 }

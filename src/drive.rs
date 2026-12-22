@@ -320,6 +320,7 @@ pub fn capture(
     time: f64,
     lane: Option<&str>,
     clouds: crate::clouds::CloudQuality,
+    terrain_quality: crate::terrain_quality::TerrainQuality,
 ) -> Result<(), &'static str> {
     if time > 120. {
         return Err("Expected up to two minutes of driving");
@@ -348,6 +349,7 @@ pub fn capture(
     let view = trial.display();
     let mut camera = TrackCamera::default();
     platform::screenshot(path, 1440, 900, move |i, f| {
+        f.terrain_quality = terrain_quality;
         let mut c = Canvas::new(f, i);
         camera.draw(&mut c, &view.data, view.peer.as_ref(), view.target, false);
         panel::hud(&mut c, &view, lane);

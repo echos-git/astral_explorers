@@ -111,6 +111,8 @@ pub struct View {
     pub axes: [Vec3; 3], // inertial right, up and forward
     pub size: [f64; 2],
     pub focal: f64,
+    /// Angular feature threshold in radians after any lens magnification.
+    pub angle: f64,
     pub time: f64,
 }
 
@@ -119,9 +121,9 @@ struct Observer<'a> {
     body: Body,
     axes: [Vec3; 3],
     eye: Vec3,
-    cube: Vec3,
+    lod_eye: Vec3,
+    projection: f64,
     altitude: f64,
-    scale: f64,
     horizon: f64,
     tan: [f64; 2],
 }
@@ -171,26 +173,24 @@ impl Landscape {
         if altitude <= 0. {
             return;
         }
-        let cube = up * up.x.abs().max(up.y.abs()).max(up.z.abs()).recip();
-        // At altitude more of the frame is terrain seen head-on. Raise
-        // angular resolution there while bounding it for long map lenses.
-        let scale =
-            (0.275 + 0.445 / (1. + altitude / (0.07 * r))) * (1200. / view.focal).clamp(0.8, 1.25);
+        // Split when one cell spans more than the requested angle.
+        // Normalize lengths by the radius of the body being viewed.
+        let projection = 2.65 * N as f64 * view.angle.tan();
         let inner = r - MAX_HEIGHT;
         let observer = Observer {
             terrain,
             body,
             axes: view.axes.map(spin),
             eye,
-            cube,
+            lod_eye: up * (1. + altitude / r),
+            projection,
             altitude: altitude / r,
-            scale,
             horizon: (range * range - inner * inner).max(0.).sqrt() + (4. * r * MAX_HEIGHT).sqrt(),
             tan: view.size.map(|s| s * 0.5 / view.focal),
         };
         // A root covers an entire cube face. Cull the body as a whole
         // before allocating even those six grids.
-        if -eye.dot(observer.axes[2]) < -r - MAX_HEIGHT {
+        if !observer.visible(eye * -1., r + MAX_HEIGHT) {
             return;
         }
         let cache = &mut self.cache[usize::from(body == Body::Lune)];
@@ -207,9 +207,22 @@ impl Landscape {
 }
 
 impl Observer<'_> {
-    fn distance(&self, cube: Vec3) -> f64 {
-        let d = cube - self.cube;
-        (d.dot(d) + self.altitude * self.altitude).sqrt() * self.scale
+    fn lod(&self, cube: Vec3) -> f64 {
+        // Angular span is proportional to interval / eye distance. Use
+        // the same reference surface at every level, even at a face seam.
+        let distance = (cube.normalized() - self.lod_eye).len();
+        // The apparent area of a patch contracts at a shallow angle.
+        // Use the square root for a linear span, keeping a lower bound
+        // for silhouettes. Limit its gradient to preserve edge morphs.
+        let grazing = (distance / self.altitude).clamp(1., 6.25).sqrt();
+        let lod = distance * (self.projection * grazing).min(0.65);
+        // Keep Lune's largest impact basins even at system scale. Level
+        // three has a 6.25 km grid, four samples across the largest bowls.
+        if self.body == Body::Lune {
+            lod.min(0.8)
+        } else {
+            lod
+        }
     }
 
     fn visible(&self, delta: Vec3, bound: f64) -> bool {
@@ -253,7 +266,7 @@ impl Observer<'_> {
             .or_insert_with(|| Patch::generate(self.terrain, self.body, tile, width));
         patch.used = frame;
 
-        if self.distance(center) < 2.65 * size && width > N as f64 * 1.5 {
+        if self.lod(center) < 2.65 * size && width > N as f64 * 1.5 {
             for y in 0..2 {
                 for x in 0..2 {
                     let child = Tile {
@@ -284,7 +297,7 @@ impl Observer<'_> {
                 // the centre. At a split the parent is still full resolution
                 // (2.65 + .71), its children fully collapsed (2*(2.65 - .71)).
                 // Odd edge vertices snap onto the same coarse endpoint.
-                let t = (self.distance(cube) / size - 3.36) / 0.52;
+                let t = (self.lod(cube) / size - 3.36) / 0.52;
                 if t > 0. {
                     p = point.blend(parent.points[offset + (y / 2) * ROW + x / 2], t);
                 }
@@ -308,6 +321,7 @@ mod tests {
             axes: [Vec3::X, Vec3::Z, Vec3::Y * -1.],
             size: [1440., 900.],
             focal: 1200.,
+            angle: 0.5_f64.to_radians(),
             time: 0.,
         }
     }
@@ -334,11 +348,53 @@ mod tests {
         assert_eq!(mesh.vertices.len(), count);
         mesh.begin();
         mesh.draw(&Terrain::default(), body, Vec3::Y * 15_000_000., &view);
-        assert!(!mesh.vertices.is_empty() && mesh.vertices.len() < count);
+        let far = mesh.vertices.len();
+        assert!(far > 0);
+        // Only impact basins dip this far below the reference radius.
+        let deepest = mesh
+            .vertices
+            .iter()
+            .map(|v| {
+                let [x, y, z] = v.view.map(f64::from);
+                Vec3::new(x, y, 15_000_000. - z).len() - body.radius()
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(deepest < -700., "missing distant craters ({deepest} m)");
+        mesh.begin();
+        mesh.draw(&Terrain::default(), body, Vec3::Y * 600000., &view);
+        assert!(
+            mesh.vertices.len() > far,
+            "lunar disc gains detail on approach"
+        );
         mesh.begin();
         mesh.draw(&Terrain::default(), body, Vec3::X * 15_000_000., &view);
         mesh.draw(&Terrain::default(), body, Vec3::Y * 1e12, &view);
         assert!(mesh.vertices.is_empty());
+    }
+
+    #[test]
+    fn finer_angles_resolve_both_bodies_earlier() {
+        for body in [Body::Vale, Body::Lune] {
+            let mut mesh = Landscape::default();
+            let mut view = view();
+            let mut previous = 0;
+            for degrees in [1.2_f64, 0.8, 0.5, 0.35] {
+                view.angle = degrees.to_radians();
+                mesh.begin();
+                mesh.draw(
+                    &Terrain::default(),
+                    body,
+                    Vec3::Y * (2.2 * body.radius()),
+                    &view,
+                );
+                let count = mesh.vertices.len();
+                assert!(
+                    count > previous,
+                    "{body:?} at {degrees}° ({count} vs {previous})"
+                );
+                previous = count;
+            }
+        }
     }
 
     #[test]

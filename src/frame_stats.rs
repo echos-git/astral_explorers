@@ -154,7 +154,6 @@ mod tests {
         let mut toggle = test_input();
         toggle.pressed = true;
         toggle.mx = toggle.width * 0.5 + 87.;
-        toggle.my = toggle.height * 0.5 - 13.;
         let mut frame = Frame::default();
         let has = |frame: &Frame, label: &str| {
             frame.texts[..frame.active_labels]
@@ -163,6 +162,11 @@ mod tests {
         };
         game.render(&escape, &mut frame);
         assert!(has(&frame, "OFF") && !has(&frame, "FPS"));
+        let button = frame.texts[..frame.active_labels]
+            .iter()
+            .find(|label| label.text == "DEBUG FRAME STATS   F")
+            .unwrap();
+        toggle.my = button.y + button.size * 0.5;
         game.render(&toggle, &mut frame);
         assert!(has(&frame, "ON") && has(&frame, "FLIGHT MENU"));
         assert!(has(&frame, "FPS") && has(&frame, "P99"));

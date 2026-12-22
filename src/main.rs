@@ -9,6 +9,7 @@ mod mission;
 mod model;
 mod platform;
 mod spatial;
+mod terrain_quality;
 mod vehicle;
 
 use draw::Canvas;
@@ -31,6 +32,7 @@ struct Game {
     screen: Screen,
     frame_stats: Option<frame_stats::FrameStats>,
     clouds: clouds::CloudQuality,
+    terrain_quality: terrain_quality::TerrainQuality,
     elapsed: f32,
     realtime: bool,
 }
@@ -78,6 +80,7 @@ impl Game {
             return;
         }
         self.elapsed += input.dt.clamp(0., 0.1);
+        frame.terrain_quality = self.terrain_quality;
         let mut c = Canvas::new(frame, input);
         if let Screen::Flight(mission) = &mut self.screen {
             if let Some(stats) = &mut self.frame_stats {
@@ -90,6 +93,8 @@ impl Game {
                 &mut self.frame_stats,
                 &mut self.clouds,
             );
+            // The menu applies a new threshold after this frame's mesh is built.
+            self.terrain_quality = c.f.terrain_quality;
             // The menu always draws the pilot view, even when opened from the map.
             // A view change in the toolbar takes effect on the following frame.
             let slot = if c.f.scene[2] == 2. { 30 } else { 18 };
@@ -137,6 +142,7 @@ fn main() -> Result<(), &'static str> {
     let mode = args.next();
     if matches!(mode.as_deref(), None | Some("--capture")) {
         game.clouds = clouds::CloudQuality::startup()?;
+        game.terrain_quality = terrain_quality::TerrainQuality::startup()?;
     }
     match mode.as_deref() {
         None => {
@@ -191,6 +197,7 @@ fn main() -> Result<(), &'static str> {
                     seconds(args.next(), 0.)?,
                     args.next().as_deref(),
                     game.clouds,
+                    game.terrain_quality,
                 );
             }
             if !matches!(

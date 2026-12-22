@@ -101,6 +101,7 @@ impl TrackCamera {
             axes: [cam.right, cam.up, cam.forward].map(inertial),
             size: [g.w as f64, 1.1 * g.h as f64],
             focal: cam.focal,
+            angle: g.f.terrain_quality.radians(),
             time: data.time,
         };
         let lune = flight::lune_pos(data.time);

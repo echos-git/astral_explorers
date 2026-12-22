@@ -133,6 +133,7 @@ mod tests {
             forward: Vec3::Z,
             eye: Vec3::ZERO,
             focal: 1000.,
+            lens: 1.,
             near: 1.,
             center: (VIEWPORT.cx(), VIEWPORT.cy()),
             scale: 1.,

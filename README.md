@@ -125,7 +125,9 @@ Drag to change the angle in any mode. The camera stays above the surface and eas
 
 ## Read the instruments
 
-To set the starting quality, use `KLONE_CLOUDS=fast cargo run --release`. The values `off`, `fast`, `balanced` and `high` also work with [captures and frame profiling](benchmarks/frame/README.md).
+In the flight menu, **Terrain** sets the angular size at which terrain features gain detail. Smaller angles show finer detail farther away. Select 1.2°, 0.8°, **0.5°** (default) or 0.35°. Flight, map and test track use the same setting. For startup or captures use `KLONE_TERRAIN=0.35 cargo run --release`. Cloud quality is independent.
+
+To set the starting cloud quality, use `KLONE_CLOUDS=fast cargo run --release`. The values `off`, `fast`, `balanced` and `high` also work with [captures and frame profiling](benchmarks/frame/README.md).
 
 Interactive rendering runs without a software FPS cap or display synchronization. Actual throughput depends on the GPU and available drawables. Hidden windows stop requesting frames. Physics runs on a dedicated 60 Hz clock, including when drawing slows or the window is hidden. Use **P** or the flight menu to pause. Losing keyboard focus releases the stick and throttle keys. Keyboard and instrument commands are applied in order. Each frame uses the most recent completed state for the vehicle, debris, map and gauges. Headless missions and single-frame captures use the same tick logic with explicit durations.
 

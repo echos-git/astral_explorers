@@ -226,6 +226,7 @@ impl MapCamera {
             eye: target - forward * depth,
             near: depth * 0.0001,
             focal: focal * lens,
+            lens,
             center: (area.cx(), area.cy()),
             scale,
             overview,
@@ -239,6 +240,7 @@ pub(super) struct Projection {
     forward: Vec3,
     eye: Vec3,
     focal: f64,
+    lens: f64,
     pub(super) near: f64,
     center: Point,
     pub(super) scale: f64,
@@ -309,6 +311,7 @@ impl Projection {
             axes: [self.right, self.up, self.forward],
             size: [g.w.into(), g.h.into()],
             focal: self.focal,
+            angle: g.f.terrain_quality.radians() / self.lens,
             time,
         };
         g.f.terrain

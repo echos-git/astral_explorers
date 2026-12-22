@@ -1,0 +1,114 @@
+//! Terrain detail is a visual preference shared by flight, map and track.
+use crate::draw::*;
+
+/// The angular size in degrees at which a feature needs a finer mesh.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct TerrainQuality(f64);
+
+impl Default for TerrainQuality {
+    fn default() -> Self {
+        Self(0.5)
+    }
+}
+
+impl TerrainQuality {
+    const OPTIONS: [Self; 4] = [Self(1.2), Self(0.8), Self(0.5), Self(0.35)];
+
+    pub fn radians(self) -> f64 {
+        self.0.to_radians()
+    }
+
+    fn parse(value: &str) -> Option<Self> {
+        let degrees = value.parse::<f64>().ok()?;
+        Self::OPTIONS.into_iter().find(|q| q.0 == degrees)
+    }
+
+    pub fn startup() -> Result<Self, &'static str> {
+        let Some(value) = std::env::var_os("KLONE_TERRAIN") else {
+            return Ok(Self::default());
+        };
+        value
+            .to_str()
+            .and_then(Self::parse)
+            .ok_or("KLONE_TERRAIN expects 1.2, 0.8, 0.5 or 0.35 degrees")
+    }
+}
+
+pub fn selector(g: &mut Canvas, row: Rect) {
+    well(g, row);
+    g.txt(row.x + 14., row.y + 14., 12., WHITE, BOLD, "TERRAIN");
+    let mut x = row.x + 84.;
+    let options = TerrainQuality::OPTIONS.map(|quality| {
+        let button = rect(x, row.y + 5., 62., 34.);
+        x = button.right() + 4.;
+        if g.clicked(button) {
+            g.f.terrain_quality = quality;
+        }
+        (quality, button)
+    });
+    for (quality, button) in options {
+        key(
+            g,
+            button,
+            format_args!("{} deg", quality.0),
+            g.f.terrain_quality == quality,
+        );
+    }
+    g.center(
+        row.cx(),
+        row.y + 43.,
+        12.,
+        MUTED,
+        NORMAL,
+        "Smaller angles show finer detail farther away.",
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Game,
+        platform::{Frame, measure, test_input},
+    };
+
+    #[test]
+    fn terrain_angles_match_captures_and_persist_independently_of_clouds() {
+        let mut game = Game::default();
+        game.launch();
+        let mut escape = test_input();
+        escape.hits[27] = 1;
+        let mut frame = Frame::default();
+        game.render(&escape, &mut frame);
+        assert_eq!(frame.terrain_quality.radians(), 0.5_f64.to_radians());
+        let clouds = game.clouds;
+        let time = game.mission().run.sim.time;
+        for value in ["1.2", "0.8", "0.5", "0.35"] {
+            let label = format!("{value} deg");
+            let button = frame.texts[..frame.active_labels]
+                .iter()
+                .find(|t| t.text == label)
+                .unwrap();
+            let mut click = test_input();
+            click.mx = button.x + measure(&label, button.size, button.font) * 0.5;
+            click.my = button.y + button.size * 0.5;
+            click.pressed = true;
+            game.render(&click, &mut frame);
+            assert_eq!(TerrainQuality::parse(value), Some(frame.terrain_quality));
+            assert_eq!(game.clouds, clouds);
+            assert_eq!(game.mission().run.sim.time, time);
+        }
+        assert_eq!(TerrainQuality::parse("NaN"), None);
+        assert_eq!(TerrainQuality::parse("0"), None);
+        game.render(&escape, &mut frame);
+        let mut map = test_input();
+        map.hits[b'M' as usize] = 1;
+        game.render(&map, &mut frame);
+        assert_eq!(frame.scene[2], 2.);
+        assert_eq!(frame.terrain_quality.radians(), 0.35_f64.to_radians());
+        game.launch();
+        let mut frame = Frame::default();
+        game.render(&test_input(), &mut frame);
+        assert_eq!(frame.terrain_quality.radians(), 0.35_f64.to_radians());
+    }
+}
