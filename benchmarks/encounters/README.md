@@ -96,3 +96,15 @@ Local M3 Max sample with the simulation at `7bc29f0`. The p95 column is the medi
 | One to eight boosters, release 60 | 24 | 0.678 | 10.847 | 10.851 | 3 |
 
 The largest CPU ticks both occurred under power with steering. Two boosters released at tick 100 needed 30 trials and 840 part casts at tick 389. Eight boosters released at tick 60 needed 45 trials and 1,381 casts at tick 390. These runs cover different contact histories and cannot be extrapolated to a large fleet. Compare the same release, pilot actions and resulting contacts when timing an optimization.
+
+## Head-on contact convergence
+
+Run `cargo run --locked --release --example compression_perf -- --cpu` for calling-thread times on macOS. Omit `--cpu` for elapsed times. The [probe](../../examples/compression_perf.rs) pairs three-part capsule stacks, 19-part Verniers, 16-part stacks and two assemblies at the current 64-part limit. The straight columns have an engine, one capsule and tanks between them.
+
+Each pair starts on the rendezvous approach at 100 km. Reduce separation by 23 m before coasting to first touch. This keeps the slow approach nearly coaxial. Report actual closing speed after orbital drift. Nominal speeds are 0.5, 1 and 1.8 m/s. Warp must stop with zero impulse. Require one encounter, a positive opening speed on release and synchronized clocks.
+
+Read the two peak columns from accepted substeps, including the largest mean normal force in newtons and the highest section load divided by its yield load on either vehicle. Compare those peaks, total impulse and dissipation against the same equations driven by requests every 1/30,720 s. A positive percentage is an overestimate. This checks temporal convergence. The independent loaded-cut reference remains in [T04](../../design/validation.md#t04--shared-loaded-cut-fixture).
+
+For each scene run one warm-up, then 15 contacts from the same state. Report the median of each run’s slowest 60 Hz tick, and the worst tick across repeats. Restoring the starting state and seeking to first touch are outside the timers.
+
+With the fixed 1/3,840 s step at `deb46b1`, local M3 Max release results showed maximum absolute errors of 9.744% for force, 0.058% for utilization, 0.014% for impulse and 0.080% for loss across the 18 cases. Median slowest ticks reached 5.512 ms for two 64-part stacks. The 1.8 m/s approach between 64 and three parts produced the largest force error. A separate offset case uses that same pair at 0.5 m/s without reducing the initial separation. Its centres drift about 0.24 m sideways. The general solver can take over before separation there.

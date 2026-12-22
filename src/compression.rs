@@ -333,6 +333,13 @@ impl Workspace {
             std::mem::swap(world, trial.as_mut());
             self.trial = Some(trial);
             self.stats.coupled_steps += 1;
+            self.stats.coupled_peak_force =
+                self.stats.coupled_peak_force.max(plan.loads[1].newtons);
+            self.stats.coupled_peak_ratio = self
+                .stats
+                .coupled_peak_ratio
+                .max(world.stress.utilization)
+                .max(world.debris[0].stress().unwrap().utilization);
             world.commit_piece_cuts();
             return true;
         }
