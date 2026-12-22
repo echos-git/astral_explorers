@@ -221,6 +221,8 @@ type Callback = extern "C" fn(*mut c_void, *const Input, *mut Packet, *const [f3
 // SAFETY: native/host.m mirrors these repr(C) records and uses the macOS C ABI.
 // kl_run is synchronous and calls the callback serially on the invoking thread.
 unsafe extern "C" {
+    #[cfg(test)]
+    fn kl_resident_bytes() -> u64;
     fn kl_run(
         host: *mut c_void,
         cb: Callback,
@@ -231,6 +233,12 @@ unsafe extern "C" {
         shader: *const c_char,
     ) -> bool;
 }
+#[cfg(test)]
+pub fn resident_bytes() -> u64 {
+    // SAFETY: the host reads its own Mach task without borrowing Rust data.
+    unsafe { kl_resident_bytes() }
+}
+
 extern "C" fn callback<F: FnMut(&Input, &mut Frame)>(
     ptr: *mut c_void,
     i: *const Input,

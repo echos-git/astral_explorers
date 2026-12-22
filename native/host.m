@@ -6,6 +6,15 @@
 #import <ImageIO/ImageIO.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <mach/mach.h>
+
+// Sample this process only. GPU allocations are not a separate addend.
+uint64_t kl_resident_bytes(void){
+    mach_task_basic_info_data_t info;
+    mach_msg_type_number_t count=MACH_TASK_BASIC_INFO_COUNT;
+    kern_return_t status=task_info(mach_task_self(),MACH_TASK_BASIC_INFO,(task_info_t)&info,&count);
+    return status==KERN_SUCCESS ? info.resident_size : 0;
+}
 
 typedef struct {
     float w,h,dt,x,y,scroll;

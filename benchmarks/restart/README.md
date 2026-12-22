@@ -89,3 +89,42 @@ The 15,910-byte KMS slot includes the view and driver state. Both 1440 × 900
 Metal PNGs matched byte for byte. `cargo test --frozen --bin klone drive::`
 also checks different camera angles and zoom, four lanes, stale authority,
 a same-size unit change and 13 more control samples.
+
+## Live track reloads
+
+Run the menu's [worker handoff test](../../src/track_files.rs) by itself to
+keep the other tests out of the resident memory readings.
+
+```sh
+RUSTC_WRAPPER= cargo test --frozen --release --bin klone t09_live_track_reloads -- --ignored --nocapture --test-threads=1
+```
+
+The test alternates the paired course at 2.78 and 8.60 s for 100 loads.
+It writes the next local slot before starting the timer. On each exchange it
+checks both poses, driver links and session, then asks the new worker for a
+fresh checkpoint and compares every byte with the input. This last check
+also covers contact history, detached wheels, impact cursor and camera.
+
+On the M3 Max, one release run gave the following durations in microseconds
+using the nearest rank for each percentile.
+
+| Work | Median | p95 | p99 | Maximum |
+|---|---:|---:|---:|---:|
+| Request on the editor thread | 18.21 | 35.38 | 57.17 | 58.71 |
+| Accept and retire on the editor thread | 2.92 | 6.63 | 12.83 | 29.83 |
+| Whole load including both, file read, validation and worker startup | 184.63 | 275.46 | 302.13 | 319.96 |
+
+The test polls with a yield between attempts. It excludes wait for the
+next draw, Metal, disk writes and the extra verification request. The OS
+could cache these reads. Mach resident size was 8,585,216 bytes before the
+loop, 9,519,104 after 20, 9,551,872 after 100 and at most 9,584,640 in
+post-load samples. These are process samples at the end of each iteration.
+Transient allocations between samples can be higher. A repeat observed a
+whole-load p99 of 936.38 µs with a maximum of 965.04 µs and 9,601,024 bytes
+resident at the end. To extend the loop, set `KLONE_RELOADS=1000`.
+
+In a 1,000-load run, all 1,000 checkpoints matched. Whole load p95, p99
+and maximum rose to 1.815, 7.274 and 15.821 ms. Acceptance took 0.013,
+0.024 and 2.248 ms respectively. The request maximum was 0.721 ms.
+Resident size after 100, 500 and 1,000 loads was 9,486,336, 9,732,096
+and 9,715,712 bytes. The largest sample was 9,797,632 bytes.

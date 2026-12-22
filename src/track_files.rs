@@ -331,6 +331,72 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "release timing and resident memory, run in isolation"]
+    fn t09_live_track_reloads() {
+        use super::super::{Simulation, captured_trial};
+        with_store("timing", |dir| {
+            let scenes = [2.78, 8.6].map(|time| {
+                let mut trial = captured_trial(time, Lane::Paired).unwrap();
+                trial.command(Command::Suspend(true));
+                let record = save::encode(&trial, TrackCamera::default()).unwrap();
+                (trial.display(), record)
+            });
+            assert_ne!(scenes[0].0.revisions, scenes[1].0.revisions);
+            let mut t = Track::start(Lane::Steps, 1);
+            t.files.dir = Some(dir.into());
+            t.open(true);
+            wait(&mut t, |t| t.view.suspended);
+            let count = std::env::var("KLONE_RELOADS")
+                .map(|n| n.parse::<usize>().expect("reload count"))
+                .unwrap_or(100);
+            assert!((1..=10_000).contains(&count));
+            let mut samples = Vec::with_capacity(count);
+            let initial = platform::resident_bytes();
+            assert_ne!(initial, 0);
+            for i in 0..count {
+                let (view, bytes) = &scenes[i % 2];
+                let generation = save::publish(dir, bytes).unwrap();
+                let begin = Instant::now();
+                t.load_run();
+                let request = begin.elapsed();
+                let publish = loop {
+                    let poll = Instant::now();
+                    t.poll_files();
+                    if !t.files.notice.busy() {
+                        break poll.elapsed();
+                    }
+                    assert!(begin.elapsed() < Duration::from_secs(4));
+                    thread::yield_now();
+                };
+                let total = begin.elapsed();
+                assert_eq!(t.files.notice, Notice::Loaded(generation));
+                assert_eq!(t.world, 2 + i as u64);
+                assert_eq!(t.view.data, view.data);
+                assert_eq!(t.view.peer, view.peer);
+                assert_eq!(t.view.links, view.links);
+                // Check hidden state on the replacement worker, independently
+                // of the initial visible snapshot. Include both wheel histories.
+                let (reply, read) = mpsc::sync_channel(1);
+                t.worker.send(Command::Checkpoint(t.camera, reply));
+                let actual = read.recv_timeout(Duration::from_secs(4)).unwrap().unwrap();
+                assert_eq!(&actual, bytes);
+                samples.push((request, publish, total, platform::resident_bytes()));
+            }
+            eprintln!("initial_rss={initial}");
+            println!("\nreload,request_ns,publish_ns,load_ns,rss");
+            for (i, (request, publish, total, rss)) in samples.iter().enumerate() {
+                println!(
+                    "{},{},{},{},{rss}",
+                    i + 1,
+                    request.as_nanos(),
+                    publish.as_nanos(),
+                    total.as_nanos()
+                );
+            }
+        });
+    }
+
+    #[test]
     fn t09_resuming_discards_a_late_result_even_if_paused_again() {
         let mut t = Track::default();
         t.files.dir = None;
