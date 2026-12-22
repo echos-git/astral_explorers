@@ -6,6 +6,7 @@
 #import <ImageIO/ImageIO.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <time.h>
 #include <mach/mach.h>
 
 // Sample this process only. GPU allocations are not a separate addend.
@@ -63,6 +64,7 @@ typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 enum { PanelWidth=3456, PanelHeight=2234, Warmup=30 };
 typedef struct {
     double begin,callback,encoded,commit,submitted,gpuStart,gpuEnd,finished,presented;
+    uint64_t callbackCPU,encodedCPU,submittedCPU;
     size_t patches;
 } FrameSample;
 
@@ -71,7 +73,7 @@ typedef struct {
     FrameSample *rows;
     NSUInteger count,next;
     dispatch_group_t pending;
-    BOOL present, uncapped, mapSweep;
+    BOOL present, uncapped, mapSweep, threadCPU;
 }
 -(BOOL)report;
 @end
@@ -94,6 +96,8 @@ typedef struct {
     pending=dispatch_group_create();
     const char *mode=getenv("KLONE_PRESENT");
     const char *sweep=getenv("KLONE_MAP_SWEEP");
+    const char *cpu=getenv("KLONE_PROFILE_CPU");
+    threadCPU=cpu && !strcmp(cpu,"1");
     mapSweep=sweep && !strcmp(sweep,"1");
     uncapped=mode && !strcmp(mode,"uncapped");
     present=uncapped || (mode && !strcmp(mode,"1"));
@@ -109,10 +113,12 @@ typedef struct {
     // of callback delivery order. The single command queue executes in order.
     NSUInteger retired=0,missed=0;
     double last=0.;
-    puts("frame,callback_ms,submit_ms,gpu_ms,ready_ms,end_to_end_ms,in_flight,gpu_end_ms,presented_ms,interval_ms,hitch,patches");
+    printf("frame,callback_ms,submit_ms,gpu_ms,ready_ms,end_to_end_ms,in_flight,gpu_end_ms,presented_ms,interval_ms,hitch,patches%s\n",
+           threadCPU?",callback_cpu_ms,submit_cpu_ms":"");
     for(NSUInteger i=0;i<count;i++){
         FrameSample f=rows[i];
         if(f.gpuStart<=0.||f.gpuEnd<f.gpuStart)return NO;
+        if(threadCPU && (!f.callbackCPU || f.encodedCPU<f.callbackCPU || f.submittedCPU<f.encodedCPU))return NO;
         double period=f.presented && last ? 1000.*(f.presented-last) : 0.;
         if(f.presented)last=f.presented;
         if(i<Warmup)continue;
@@ -120,11 +126,13 @@ typedef struct {
         if(present && !f.presented)missed++;
         double end=present?f.presented:f.finished;
         double elapsed=end?1000.*(end-f.begin):0.;
-        printf("%lu,%.6f,%.6f,%.6f,%.6f,%.6f,%lu,%.6f,%.6f,%.6f,%d,%zu\n",
+        printf("%lu,%.6f,%.6f,%.6f,%.6f,%.6f,%lu,%.6f,%.6f,%.6f,%d,%zu",
                i-Warmup,1000.*(f.encoded-f.callback),1000.*(f.submitted-f.encoded),
                1000.*(f.gpuEnd-f.gpuStart),1000.*(f.gpuEnd-f.begin),elapsed,i-retired+1,
                1000.*(f.gpuEnd-rows[Warmup].begin),f.presented?1000.*(f.presented-rows[Warmup].begin):0.,
                period,(present?period:elapsed)>33.33,f.patches);
+        if(threadCPU)printf(",%.6f,%.6f",(f.encodedCPU-f.callbackCPU)*1.e-6,(f.submittedCPU-f.encodedCPU)*1.e-6);
+        putchar('\n');
     }
     if(missed)NSLog(@"%lu frames not displayed",missed);
     return YES;
@@ -487,10 +495,15 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         }
         sample=&profile->rows[profile->next++];
         sample->callback=CACurrentMediaTime();
+        if(profile->threadCPU)sample->callbackCPU=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
         if(!drawable)sample->begin=sample->callback;
     }
     if(!_callback(_context,&input,&p,_adv))return NO;
-    if(sample){sample->encoded=CACurrentMediaTime();sample->patches=p.patchCount;}
+    if(sample){
+        if(profile->threadCPU)sample->encodedCPU=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+        sample->encoded=CACurrentMediaTime();
+        sample->patches=p.patchCount;
+    }
     memset(input.hits,0,sizeof(input.hits));
     input.pilotChanged=false;
     input.pressed=false; input.released=false; input.rightPressed=false;input.scroll=0;
@@ -662,7 +675,10 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     }];
     if(sample)sample->commit=CACurrentMediaTime();
     [cmd commit];
-    if(sample)sample->submitted=CACurrentMediaTime();
+    if(sample){
+        if(profile->threadCPU)sample->submittedCPU=clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID);
+        sample->submitted=CACurrentMediaTime();
+    }
     if(queued){
         *queued=cmd;
     }else if(!drawable){

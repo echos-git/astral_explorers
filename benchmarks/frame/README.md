@@ -15,6 +15,29 @@ Offscreen `end_to_end_ms` runs from callback start through the completed GPU wai
 
 Use presentation intervals for cadence. CPU and GPU work overlap, so adding stage percentiles gives misleading frame times. Save stderr for device and attachment details. Record the display mode, OS, driver, power and thermal state alongside the CSV as described in the [validation plan](../../design/validation.md). These single-craft samples cover a subset of that plan.
 
+### Render thread CPU time
+
+Set `KLONE_PROFILE_CPU=1` alongside `KLONE_PROFILE` to append
+`callback_cpu_ms` and `submit_cpu_ms`. For a paired comparison, add
+`--cpu` to `compare.py`. Both executables must support these readings.
+Each sample uses the current thread's CPU clock at callback entry, after
+Rust returns and just after commit. This includes the simulation in
+fixed-clock captures. Live physics, compiler, driver and other worker
+threads are outside this clock. The corresponding elapsed columns include
+time waiting for a buffer or another thread and time off CPU. A gap alone
+cannot identify its cause. Keep elapsed times for the acceptance criteria.
+
+```sh
+KLONE_PROFILE=360 KLONE_PROFILE_CPU=1 target/release/klone --capture target/load.png flight 295 >target/load.csv
+```
+
+For a transport check, pass the same build twice to the
+[paired driver](#paired-release-builds) with `--cpu --pairs 2 --frames 60`
+and the scenes `flight 295` and `track 8.6 pair`. On the M3 Max all 480
+rows carried finite nonnegative samples. In the first flight set the
+callback had p95 4.974 ms on CPU and 4.986 ms elapsed. The original
+columns stay in the same order when profiling without `--cpu`.
+
 ## Uncapped interactive path
 
 `KLONE_PROFILE=360 KLONE_PRESENT=uncapped target/release/klone --capture target/ascent.png flight 45 >target/live.csv` uses the manual Metal draw loop and live 60 Hz worker. The two fixed-rate comparison modes above remain available. The worker starts at the first callback. Standard error reports elapsed time, mission time, ticks and total physics time including warmup and the final drain. Keep at most two GPU submissions in flight. The normal window suspends drawing while occluded. This benchmark also requests drawables while occluded, so check the display state before interpreting the results.

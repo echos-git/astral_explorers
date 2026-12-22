@@ -12,7 +12,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 TIMES = ["callback_ms", "submit_ms", "gpu_ms", "end_to_end_ms"]
-FIELDS = ["frame", *TIMES, "patches"]
+CPU = ["callback_cpu_ms", "submit_cpu_ms"]
 
 
 def collect(args, work):
@@ -26,10 +26,14 @@ def collect(args, work):
     rng.shuffle(schedule)
     env = {k: v for k, v in os.environ.items() if not k.startswith("KLONE_")}
     env["KLONE_PROFILE"] = str(args.frames)
+    fields = ["frame", *TIMES, "patches"]
+    if args.cpu:
+        env["KLONE_PROFILE_CPU"] = "1"
+        fields.extend(CPU)
     mismatches = []
     with gzip.open(args.series, "xt", newline="") as f:
         data = csv.writer(f)
-        data.writerow(["scene", "pair", "first", "build", *FIELDS])
+        data.writerow(["scene", "pair", "first", "build", *fields])
         for number, (scene, pair, first) in enumerate(schedule, 1):
             print(number, scene, pair, first, flush=True)
             patches = []
@@ -40,11 +44,13 @@ def collect(args, work):
                 rows = list(csv.DictReader(result.stdout.splitlines()))
                 if len(rows) != args.frames:
                     raise ValueError("incomplete profile")
+                if args.cpu and not all(k in rows[0] for k in CPU):
+                    raise ValueError("both executables must support KLONE_PROFILE_CPU")
                 patches.append([row["patches"] for row in rows])
                 for i, row in enumerate(rows):
                     if int(row["frame"]) != i or row["in_flight"] != "1":
                         raise ValueError("expected sequential offscreen frames")
-                    data.writerow([scene, pair, first, build, *(row[k] for k in FIELDS)])
+                    data.writerow([scene, pair, first, build, *(row[k] for k in fields)])
             if patches[0] != patches[1]:
                 raise ValueError("patch counts differ")
             if (work / "0.kfr").read_bytes() != (work / "1.kfr").read_bytes():
@@ -69,18 +75,26 @@ def percentile(ordered, p):
 def report(series):
     scenes = {}
     with gzip.open(series, "rt", newline="") as f:
-        for row in csv.DictReader(f):
+        rows = csv.DictReader(f)
+        fields = rows.fieldnames or []
+        if any(k in fields for k in CPU) and not all(k in fields for k in CPU):
+            raise ValueError("incomplete thread CPU columns")
+        times = TIMES + [k for k in CPU if k in fields]
+        for row in rows:
             pairs = scenes.setdefault(row["scene"], {})
             samples = pairs.setdefault(int(row["pair"]), [[], []])[int(row["build"])]
             if int(row["frame"]) != len(samples):
                 raise ValueError("missing or repeated frame")
-            samples.append([float(row[name]) for name in TIMES])
+            values = [float(row[name] or "nan") for name in times]
+            if any(not math.isfinite(t) or t < 0 for t in values):
+                raise ValueError("invalid frame time")
+            samples.append(values)
     for scene, pairs in sorted(scenes.items()):
         sizes = {len(run) for pair in pairs.values() for run in pair}
         if len(sizes) != 1 or 0 in sizes:
             raise ValueError("unpaired or incomplete data")
         print(scene, len(pairs), "pairs of", sizes.pop(), "frames per build")
-        for i, name in enumerate(TIMES):
+        for i, name in enumerate(times):
             blocks = [[sorted(frame[i] for frame in run) for run in pair] for pair in pairs.values()]
             for build in (0, 1):
                 pooled = sorted(t for pair in blocks for t in pair[build])
@@ -104,11 +118,14 @@ if __name__ == "__main__":
     parser.add_argument("--frames", type=int, default=360)
     parser.add_argument("--pairs", type=int, default=30)
     parser.add_argument("--seed", type=int, default=481)
+    parser.add_argument("--cpu", action="store_true", help="also sample render-thread CPU time on both builds")
     args = parser.parse_args()
     mismatches = []
     if args.compare:
         if not args.scene or len(args.scene) != len(set(args.scene)) or args.pairs < 1:
             parser.error("specify distinct scenes and a positive number of pairs")
+        if not 1 <= args.frames <= 36_000:
+            parser.error("specify 1 to 36000 frames")
         with TemporaryDirectory(dir=args.series.parent) as directory:
             mismatches = collect(args, Path(directory))
     report(args.series)
