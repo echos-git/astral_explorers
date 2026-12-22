@@ -113,3 +113,43 @@ identical frame record. Its callback p95 was 1.684 ms, versus 0.002 ms
 for replay. End-to-end p95 was 7.10 ms. Both include command encoding,
 uploads and the GPU wait. These are fixed views without presentation or
 a live physics worker. Compare frame generation and GPU costs separately.
+
+## Paired release builds
+
+Keep two release executables compiled with the same toolchain, optimization
+and features. Both need the frame recorder. From the project root, choose
+a new output path and run on macOS with Python 3 and Metal.
+
+```sh
+python3 benchmarks/frame/compare.py target/frames.csv.gz \
+    --compare target/before/klone target/after/klone \
+    --scene 'track 8.6 pair' --scene 'flight 295' --scene 'flight 45' --scene 'map 540' \
+    2>target/frames.log
+python3 benchmarks/frame/compare.py target/frames.csv.gz
+```
+
+The first command randomizes the order of 30 pairs per scene, with each
+build running first 15 times. The default seed is 481. Each fresh process
+uses default quality and the serial full-panel clock, with 30 warmup
+frames and 360 measured frames. The driver removes inherited `KLONE_*`
+settings. Keep the log for OS, GPU, thermal state, power and attachment
+sizes. A short `--pairs 2 --frames 30` run is useful for setup checks.
+
+Both builds must emit the same patch counts for every frame and an
+identical final KFR. If PNG bytes differ, the driver retains both PNGs
+and their common frame beside the series, finishes the schedule and
+returns a failure for inspection. The directory suffix is the schedule
+number printed with the scene, pair and first build. Inspect the images
+and repeat the immutable frame before interpreting a timing difference.
+The second command reads timings only.
+
+Each gzip CSV row retains the profile's frame number, callback, submission,
+GPU and end-to-end times in milliseconds and patch count. Build 0 is the
+baseline. The report gives pooled nearest-rank percentiles and maxima.
+For each paired process block it computes the percentage change in that
+block's p95 and p99. It reports their median and 95% percentile intervals
+from 10,000 paired bootstrap draws with seed 733. Negative values mean
+faster. This keeps correlated frames together. Use the
+[performance criteria](../../design/validation.md#when-to-adopt-a-faster-path)
+on representative and stress traces. Offscreen measurements exclude
+physical presentation and the live simulation worker.
