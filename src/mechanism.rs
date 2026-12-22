@@ -80,6 +80,16 @@ impl Rigid {
         Self::free(center, kg, tensor)
     }
 
+    /// Uniform solid sphere.
+    pub fn sphere(center: Vec3, radius: f64, kg: f64) -> Self {
+        assert!(radius > 0. && radius.is_finite());
+        Self::free(
+            center,
+            kg,
+            Tensor::symmetric(|v| v * (0.4 * kg * radius * radius)),
+        )
+    }
+
     /// Solid cylindrical inertia, including the two transverse moments.
     pub fn disk(center: Vec3, axle: Vec3, radius: f64, width: f64, kg: f64) -> Self {
         let axis = axle.normalized();
@@ -436,7 +446,10 @@ impl Joint {
             arms[1] + swing * half,
         ];
         let middle = |d| (d + left.spin.cross(d) * half).normalized();
-        let gain = if h > 0. { -0.25 / h } else { 0. };
+        // Correct position drift on the nominal constraint timescale.
+        // An impact can leave a picosecond tail. Dividing a pre-existing
+        // joint error by that interval would turn it into a huge kick.
+        let gain = if h > 0. { -0.25 / SUBSTEP } else { 0. };
         let mut lock = |start: Axis, mid: Axis, error: f64| {
             let turn = mid.speed(left, right) - start.speed(left, right);
             rows.push(Row::new(self.pair, mid, state, gain * error - turn, LOCK));

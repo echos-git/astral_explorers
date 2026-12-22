@@ -6,6 +6,7 @@ use klone::{
     flight::{
         Flight, Vec3,
         mechanism::{Drive, JointKind, Mechanism, Rigid, RunningGear},
+        road,
     },
 };
 use std::{hint::black_box, time::Instant};
@@ -81,6 +82,19 @@ fn main() {
         dual.step(1. / 60., Vec3::Y * -9.81).unwrap();
         black_box(&dual);
     });
+    let mut track = road::Road::default();
+    let crawl = road::Input {
+        pedal: road::Pedal::Crawl,
+        steering: 0,
+    };
+    measure(
+        "Full test course (one 60 Hz tick + instruments)",
+        90,
+        || {
+            track.tick(crawl).unwrap();
+            black_box(track.view());
+        },
+    );
     let mut pilot = Flight::try_new(&Craft::default()).unwrap();
     pilot.set_autopilot(true);
     pilot.launch();
