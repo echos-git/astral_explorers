@@ -163,3 +163,11 @@ At `bcb1a6d` the 60 Hz step rejected this pair before a detailed cast. The [curv
 The cast uses a quadratic in the rotation vector through the starting rate and accepted endpoint. This is exact for the fixed-axis, constant-torque example. It approximates changes of axis during a step. A sustained contact can use the ordinary support solver within half the 50 µm position allowance. A new approach through an open gap still needs an intersection.
 
 The 144 release-time and 24 scale cases above consumed 26.87 s of thread CPU on M3 Max, up from 25.02 s at `bcb1a6d`. The highest scenario p95 and p99 rose from 2.54 / 5.34 ms to 3.02 / 6.12 ms. The worst tick rose from 10.64 ms to 16.78 ms. Peak trial count fell from 132 to 105. These are single-machine stress replays with different post-impact states. They do not measure display deadlines.
+
+## Contact on the launch apron
+
+Run `cargo test --locked --lib t07_rotating_apron` and the 144 release-time and 24 scale cases above.
+
+At `85e488b` one trial-heavy tick advanced 16 fragments 100 times, including repeats at shorter accepted times. Temporary timers attributed 77% of that tick to advancing debris. The first-contact search took 11%. On the rotating Vale apron, the height function already evaluates to zero and the surface is dry. The sampler now checks that bound before evaluating the noise field. It retains a margin for the normal stencil and uses the full field when a cut reaches the apron. The test compares both levels and normals to the full field at two rotation times and checks a cut centered outside the apron.
+
+On M3 Max, thread CPU for the 168 cases fell from 26.87 to 21.50 s. The highest scenario p95 and p99 fell from 3.02 / 6.12 to 2.24 / 3.84 ms. The worst tick fell from 16.78 to 9.94 ms. Ten cases still contained a tick above 5 ms, down from 20. Simulated duration, hit count, debris count and peak trial count matched per case. These counters are a guard against skipping work. They do not establish equality of every body state.

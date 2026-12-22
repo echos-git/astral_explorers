@@ -5,6 +5,7 @@ mod edits;
 pub use edits::{Changes, EditError, Terrain};
 
 pub const MAX_HEIGHT: f64 = 3000.;
+pub(crate) const APRON: f64 = 300.;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Surface {
@@ -47,9 +48,41 @@ pub struct Survey {
     pub revision: usize,
 }
 
+/// Height includes the ocean. Only the underlying floor supports
+/// contact. Physics does not need the climate or visual material.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Levels {
+    pub height: f64,
+    pub floor: f64,
+}
+
 impl Terrain {
     pub fn height(&self, body: Body, up: Vec3, time: f64) -> f64 {
-        self.surface(body, up, time).height
+        self.levels(body, up, time).height
+    }
+
+    pub(crate) fn levels(&self, body: Body, up: Vec3, time: f64) -> Levels {
+        let fixed = body.rotation().carry(up, -time);
+        if body == Body::Vale && self.flat_apron(fixed, 0.) {
+            return Levels {
+                height: 0.,
+                floor: 0.,
+            };
+        }
+        let s = self.sample(body, fixed, 0.);
+        Levels {
+            height: s.height,
+            floor: s.floor(body),
+        }
+    }
+
+    // The plateau multiplier is zero here. The coast signal is at
+    // least 0.42 - 300/68000 - sum(HILLS scales)/120000 > 0.22,
+    // so the full field also rules out water. Check the entire edited
+    // region, including a cut with its center outside the apron.
+    fn flat_apron(&self, fixed: Vec3, guard: f64) -> bool {
+        let d = fixed - Vec3::Y;
+        d.dot(d) < ((APRON - guard) / Body::Vale.radius()).powi(2) && !self.apron_edited()
     }
 
     pub fn survey(&self, body: Body, up: Vec3, time: f64) -> Survey {
@@ -67,6 +100,11 @@ impl Terrain {
     /// Shared one-metre centered stencil. Evaluate the four offsets in
     /// the rotating frame, with a well-conditioned basis near each pole.
     pub(crate) fn normal(&self, body: Body, up: Vec3, ground: Vec3, time: f64) -> Vec3 {
+        // Leave two metres for the projected one-metre stencil.
+        // Keep the final normalization of the zero-slope case.
+        if body == Body::Vale && self.flat_apron(body.rotation().carry(up, -time), 2.) {
+            return up.normalized();
+        }
         let east = if up.z.abs() < 0.9 {
             up.clockwise()
         } else {
@@ -221,7 +259,7 @@ pub(crate) fn vale_bounds(fixed: Vec3, reach: f64) -> (f64, f64) {
     // Even the earliest end of the apron blend lies at 6300 m.
     // Bound the smooth bands by second derivatives (noise Hessian
     // norm <= 30 / scale²), with room for the varying stencil normal.
-    let weight = smooth(300., 6300., site + reach);
+    let weight = smooth(APRON, 6300., site + reach);
     (rate * weight + shore, 0.1 + 5. * weight)
 }
 
@@ -267,7 +305,7 @@ fn vale(p: Vec3, spacing: f64) -> Surface {
     let land = smooth(0., 0.68, coast);
     // Blend out into the surrounding hills gradually. The pad is flat,
     // but a low valley can run all the way to the apron.
-    let plateau = smooth(300., 10200. - 3900. * noise(p, 3400., 257), site);
+    let plateau = smooth(APRON, 10200. - 3900. * noise(p, 3400., 257), site);
     let height = (land * relief * plateau).min(MAX_HEIGHT);
     Surface {
         height,
@@ -374,6 +412,38 @@ mod tests {
         }
         let near = (Vec3::Y * Body::Vale.radius() + Vec3::X * 250.).normalized();
         assert_eq!(height(Body::Vale, near, 0.), 0.);
+    }
+
+    #[test]
+    fn t07_rotating_apron_matches_the_full_field_and_respects_nearby_cuts() {
+        let b = Body::Vale;
+        let at = |metres| (Vec3::Y * b.radius() + Vec3::X * metres).normalized();
+        let clean = Terrain::default();
+        // A cut on the far side disables the shortcut without touching
+        // these samples. A cut centered outside still reaches inside.
+        let mut reference = clean.clone();
+        reference.excavate(b, at(-100.), 8., 0.5).unwrap();
+        let mut cut = clean.clone();
+        cut.excavate(b, at(APRON + 2.), 16., 0.5).unwrap();
+        assert!(clean.flat_apron(at(296.), 2.));
+        assert!(!reference.flat_apron(at(296.), 2.) && !cut.flat_apron(at(296.), 0.));
+        for t in [0., 54321.75] {
+            for d in [0., 250., 296., 298.5, 299.9, 300., 300.1, 305., 550.] {
+                let up = b.rotation().carry(at(d), t);
+                let ground = up * b.radius();
+                assert_eq!(
+                    clean.normal(b, up, ground, t),
+                    reference.normal(b, up, ground, t)
+                );
+                for terrain in [&clean, &cut] {
+                    let s = terrain.surface(b, up, t);
+                    let levels = terrain.levels(b, up, t);
+                    assert_eq!((levels.height, levels.floor), (s.height, s.floor(b)));
+                }
+            }
+            let wet = cut.levels(b, b.rotation().carry(at(296.), t), t);
+            assert!(wet.height == 0. && wet.floor < 0.);
+        }
     }
 
     #[test]

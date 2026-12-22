@@ -1,7 +1,7 @@
 //! Ordered local excavations on the reference sphere. One 3D grid in
 //! planet-fixed metres spans all render faces, including edges and poles.
 //! The sparse index is derived and never written to the save.
-use super::{Body, MAX_HEIGHT, Surface, Vec3, smooth};
+use super::{APRON, Body, MAX_HEIGHT, Surface, Vec3, smooth};
 use std::{collections::HashMap, fmt, sync::Arc};
 
 const CELL: f64 = 64.;
@@ -113,7 +113,7 @@ impl Journal {
         }
         if cut.body == Body::Vale {
             let site = (cut.center - Vec3::Y * cut.body.radius()).len();
-            if site < 300. + cut.radius + SHORE {
+            if site < APRON + cut.radius + SHORE {
                 self.apron.push(self.cuts.len() as u16);
                 self.deck_removed |= site < cut.radius + 5.;
             }
@@ -282,6 +282,10 @@ impl Terrain {
         }
     }
 
+    pub(super) fn apron_edited(&self) -> bool {
+        self.0.as_ref().is_some_and(|j| !j.apron.is_empty())
+    }
+
     pub fn has_launch_deck(&self) -> bool {
         self.0.as_ref().is_none_or(|j| !j.deck_removed)
     }
@@ -295,7 +299,7 @@ impl Terrain {
         if let Some(journal) = &self.0
             && body == Body::Vale
             && !journal.apron.is_empty()
-            && (unit - Vec3::Y).len() * body.radius() < 300.
+            && (unit - Vec3::Y).len() * body.radius() < APRON
         {
             let p = unit * body.radius();
             let mut distance = SHORE;

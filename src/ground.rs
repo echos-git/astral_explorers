@@ -237,8 +237,8 @@ impl Arc {
         if bound > range {
             return Err(bound);
         }
-        let surface = terrain.surface(self.body, self.local.r.normalized(), self.time);
-        let floor = surface.floor(self.body);
+        let surface = terrain.levels(self.body, self.local.r.normalized(), self.time);
+        let floor = surface.floor;
         let h = altitude - if solid { floor } else { surface.height };
         if h > range {
             Err(h)
@@ -410,7 +410,7 @@ impl<'a> Sweep<'a> {
         envelope.rate += extra * scale * across;
         if body == Body::Vale {
             let site = fixed - Vec3::Y;
-            if site.len() * body.radius() + run + 2. < 300. {
+            if site.len() * body.radius() + run + 2. < crate::terrain::APRON {
                 return envelope;
             }
             let solid = self.torque.is_some() && self.attitude.water.is_some();
@@ -735,10 +735,10 @@ impl Flight {
             |patch| hull.clearance(patch, arc.local.r, self.attitude.basis, center, self.gear);
         let surface = self
             .terrain
-            .surface(self.body, arc.local.r.normalized(), self.time);
+            .levels(self.body, arc.local.r.normalized(), self.time);
         let elevation = surface.height;
         let h = arc.local.r.len() - self.body.radius() - elevation;
-        if h > contact_range(hull.radius(center)) || surface.floor(self.body) < elevation {
+        if h > contact_range(hull.radius(center)) || surface.floor < elevation {
             (clearance(GroundPatch::level(self.body)) - elevation).max(0.)
         } else {
             clearance(GroundPatch::at(arc, h, &self.terrain)).max(0.)

@@ -115,7 +115,7 @@ impl Attitude {
             return None;
         }
         let up = r * distance.recip();
-        let bed = terrain.surface(arc.body, up, arc.time).floor(arc.body);
+        let bed = terrain.levels(arc.body, up, arc.time).floor;
         if bed > 0. {
             return None;
         }
