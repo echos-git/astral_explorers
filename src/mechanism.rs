@@ -82,6 +82,14 @@ pub struct Rigid {
 
 impl Rigid {
     pub fn fixed(center: Vec3) -> Self {
+        Self::support(center, Vec3::ZERO, Vec3::ZERO)
+    }
+
+    /// A prescribed platform in the local inertial frame. Gravity,
+    /// joint reactions and impacts never change either rate. Contact
+    /// slip and loss include the velocity of the point on the platform.
+    pub fn support(center: Vec3, velocity: Vec3, spin: Vec3) -> Self {
+        assert!(velocity.dot(velocity).is_finite() && spin.dot(spin).is_finite());
         Self {
             mass: None,
             origin: Origin::default(),
@@ -90,8 +98,8 @@ impl Rigid {
                 right: Vec3::X,
                 nose: Vec3::Y,
             },
-            velocity: Vec3::ZERO,
-            spin: Vec3::ZERO,
+            velocity,
+            spin,
         }
     }
 
@@ -187,14 +195,12 @@ impl Rigid {
     fn motion(&self) -> Motion {
         let mut m = Motion {
             mode: Mode::default(),
-            vel: Vec3::ZERO,
-            spin: Vec3::ZERO,
+            vel: self.velocity,
+            spin: self.spin,
             inv_mass: 0.,
             inv_i: Tensor::default(),
         };
         if let Some(mass) = self.mass {
-            m.vel = self.velocity;
-            m.spin = self.spin;
             m.inv_mass = mass.kg.recip();
             m.inv_i = Tensor::symmetric(|a| {
                 self.direction(mass.inertia.inverse.apply(self.basis.local(a)))
@@ -213,6 +219,10 @@ impl Rigid {
 
     fn integrate(&mut self, v: &Motion, h: f64) {
         let Some(mass) = self.mass else {
+            self.center = self.center + self.velocity * h;
+            if self.spin != Vec3::ZERO {
+                self.basis = self.basis.turn(self.spin * h);
+            }
             return;
         };
         // Center the applied impulse in the interval. For constant
