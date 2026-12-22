@@ -81,9 +81,6 @@ impl Debris {
         let mut hull = Hull::new(&instances);
         if hull.deform(&flex) {
             hull.update_sites(&mut airframe, 0);
-            for (v, &pose) in instances.iter_mut().zip(hull.poses()) {
-                *v = v.bent(pose);
-            }
         }
         let props = airframe.moments(0, feed.masses());
         hull.apply_damage(&loss);
@@ -128,8 +125,13 @@ impl Debris {
         piece
     }
 
+    /// Immutable rest geometry plus live engine flags. Apply part_poses
+    /// before the whole fragment's transform, exactly as for the pilot.
     pub fn instances(&self) -> &[Instance] {
         &self.instances
+    }
+    pub fn part_poses(&self) -> &[PartPose] {
+        self.hull.poses()
     }
     pub fn impact_damage(&self) -> &[u8] {
         &self.hull.damage

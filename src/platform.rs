@@ -108,7 +108,7 @@ const _: () = {
     assert!(size_of::<crate::landscape::Vertex>() == 32);
     assert!(crate::landscape::COUNT == 81);
     assert!(std::mem::offset_of!(Packet, debris) == 416);
-    assert!(size_of::<crate::spatial::DebrisDraw>() == 56);
+    assert!(size_of::<crate::spatial::DebrisDraw>() == 64);
     assert!(size_of::<crate::vehicle::Vertex>() == 32);
     assert!(std::mem::offset_of!(Packet, model) == 368);
     assert!(size_of::<Vertex>() == 12);
@@ -183,7 +183,7 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             terrain: self.frame.terrain.vertices.as_ptr(),
             patch_count: self.frame.terrain.vertices.len() / crate::landscape::COUNT,
             flex: self.frame.model.flex.as_ptr(),
-            flex_count: self.frame.model.flex.len(),
+            flex_count: self.frame.model.active_flex,
         }
     }
 }

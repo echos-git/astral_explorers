@@ -21,6 +21,8 @@ pub struct DebrisDraw {
     first: u32,
     count: u32,
     pose: [f32; 12],
+    flex_start: u32,
+    flex_count: u32,
 }
 
 #[derive(Default)]
@@ -60,9 +62,10 @@ pub struct Model {
     pub active_count: usize,
     debris: Vec<DebrisMesh>,
     pub draws: Vec<DebrisDraw>,
-    // Quaternion and translation per active member. Independent of the
-    // vertex cache, exactly like the independent rigid debris transforms.
+    // Pose blocks for the pilot followed by visible fragments. Keep
+    // offsets rather than raw pointers as this buffer can grow on release.
     pub flex: Vec<[f32; 8]>,
+    pub active_flex: usize,
     pub revision: u64,
     instances: Vec<Instance>,
     damage: Vec<u8>,
@@ -72,6 +75,18 @@ pub struct Model {
     deck: bool,
     last_pick: Option<(Vec3, Vec3, Option<usize>)>,
 }
+fn append_poses(buffer: &mut Vec<[f32; 8]>, poses: &[flight::PartPose]) -> u32 {
+    let first = buffer.len();
+    if !poses.is_empty() {
+        debug_assert!(poses.len() <= MAX_PARTS);
+        buffer.extend(poses.iter().map(|p| p.packed()));
+        // The Metal table stores its local slot count in the first
+        // translation's padding. An empty table uses a shared sentinel.
+        buffer[first][7] = poses.len() as f32;
+    }
+    first as u32
+}
+
 impl Model {
     fn update(
         &mut self,
@@ -84,6 +99,7 @@ impl Model {
     ) {
         self.draws.clear();
         self.flex.clear();
+        self.active_flex = 0;
         if self.revision != 0
             && self.instances == instances
             && self.deployed == deployed
@@ -178,12 +194,8 @@ impl Model {
         );
         let poses = f.part_poses();
         debug_assert!(poses.is_empty() || poses.len() == instances.len());
-        self.flex.extend(poses.iter().map(|p| p.packed()));
-        // Padding in the first shift carries the active count. Zero is
-        // the straight-mesh sentinel used by the bay, platform and debris.
-        if let Some(first) = self.flex.first_mut() {
-            first[7] = poses.len() as f32;
-        }
+        self.active_flex = poses.len();
+        append_poses(&mut self.flex, poses);
         firing
     }
     fn hit(&mut self, o: Vec3, d: Vec3) -> Option<usize> {
@@ -556,9 +568,12 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
         put(&mut pose, 3, x);
         put(&mut pose, 6, y);
         put(&mut pose, 9, z);
+        let poses = d.part_poses();
         g.f.model.draws.push(DebrisDraw {
             first: cached.first,
             count: cached.count,
+            flex_start: append_poses(&mut g.f.model.flex, poses),
+            flex_count: poses.len() as u32,
             pose,
         });
     }
@@ -614,6 +629,8 @@ mod tests {
         f.set_throttle(0.4);
         f.pos = Vec3::Y * 690_000.;
         f.vel = Vec3::X * 2260.;
+        f.step(1. / 60.);
+        assert!(!f.part_poses().is_empty());
         let input = crate::platform::test_input();
         let mut frame = crate::platform::Frame::default();
         let mut camera = FlightCamera::default();
@@ -631,6 +648,14 @@ mod tests {
             panic!("missing stage")
         };
         assert_eq!(piece.first as usize, frame.model.active_count);
+        let first = piece.flex_start as usize;
+        assert_eq!(first, frame.model.active_flex);
+        assert_eq!(piece.flex_count, 6);
+        assert_eq!(frame.model.flex[first][7], 6.);
+        assert_eq!(
+            frame.model.flex[first + 3],
+            f.debris()[0].part_poses()[3].packed()
+        );
         assert_eq!(
             (piece.first + piece.count) as usize,
             frame.model.mesh.indices.len()

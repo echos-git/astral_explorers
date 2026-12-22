@@ -16,6 +16,7 @@ typedef struct {
 typedef struct {
     uint32_t first,count;
     float pose[12];
+    uint32_t flexStart, flexCount;
 } DebrisDraw;
 typedef struct {
     const void *shapes; size_t shapeCount;
@@ -31,7 +32,7 @@ typedef struct {
     const float (*flex)[8]; size_t flexCount;
 } Packet;
 _Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && sizeof(Packet)==464 && offsetof(Packet,flex)==448 && offsetof(Packet,terrain)==432 && offsetof(Packet,model)==368, "Rust bridge layout mismatch");
-_Static_assert(offsetof(Packet,debris)==416 && sizeof(DebrisDraw)==56 && offsetof(DebrisDraw,pose)==8, "Debris layout mismatch");
+_Static_assert(offsetof(Packet,debris)==416 && sizeof(DebrisDraw)==64 && offsetof(DebrisDraw,pose)==8 && offsetof(DebrisDraw,flexStart)==56, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
 // Optional capture benchmark. Each asynchronous writer owns distinct fields
@@ -461,11 +462,17 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         // setVertexBytes copies each pose immediately. Keep the original
         // camera uniforms intact for the navball and subsequent passes.
         if(p.debrisCount){
-            if(p.flexCount) [enc setVertexBytes:straight length:sizeof(straight) atIndex:3];
+            bool bent=p.flexCount!=0;
             float scene[84];
             memcpy(scene,p.scene,sizeof(scene));
             for(size_t j=0;j<p.debrisCount;j++){
                 const DebrisDraw *d=&p.debris[j];
+                if(d->flexCount){
+                    [enc setVertexBytes:p.flex+d->flexStart length:d->flexCount*sizeof(*p.flex) atIndex:3];
+                }else if(bent){
+                    [enc setVertexBytes:straight length:sizeof(straight) atIndex:3];
+                }
+                bent=d->flexCount!=0;
                 memcpy(scene+56,d->pose,sizeof(d->pose));
                 [enc setVertexBytes:scene length:sizeof(scene) atIndex:2];
                 [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:d->count indexType:MTLIndexTypeUInt32

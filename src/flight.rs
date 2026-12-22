@@ -1738,8 +1738,8 @@ mod tests {
         let world_point = origin + pose.point(Vec3::new(0., -18., 0.)) - before.center;
         assert!(f.stage());
         let d = &f.debris[0];
-        let dv = d.instances().last().unwrap().direction([0., 1., 0.]);
-        assert!((f64::from(dv[0]) - axis.x).abs() < 1e-7);
+        let dv = d.part_poses().last().unwrap().direction(Vec3::Y);
+        assert!((dv - axis).len() < 1e-12);
         assert!(
             (world_point - (d.pos + pose.point(Vec3::new(0., -18., 0.)) - d.center_of_mass()))
                 .len()
