@@ -110,17 +110,17 @@ pub(super) struct Air<'a> {
 }
 impl Air<'_> {
     fn loads(self, s: State, parts: Option<(&mut [Loads], &mut [f64])>) -> Loads {
-        let density = air_density(s.r.len() - VALE_RADIUS);
-        if density == 0. {
+        let Some(layer) = atmosphere::Layer::at(s.r.len() - VALE_RADIUS) else {
             return Loads::default();
-        }
+        };
         let v = self.basis.local(s.v - Body::Vale.surface_velocity(s.r));
         let omega = self.omega - self.basis.local(Vec3::Z * -Body::Vale.angular_speed());
         self.frame.loads(
             self.props,
             self.gear,
             Flow {
-                density,
+                density: layer.density,
+                inverse_sound: layer.inverse_sound(),
                 velocity: v,
                 omega,
                 fins: self.fins,

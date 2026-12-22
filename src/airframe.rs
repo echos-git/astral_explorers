@@ -41,6 +41,7 @@ impl Loads {
 
 pub struct Flow {
     pub density: f64,
+    pub inverse_sound: f64,
     pub velocity: Vec3,
     pub omega: Vec3,
     pub fins: Vec3,
@@ -98,6 +99,25 @@ fn vector([x, y, z]: [f32; 3]) -> Vec3 {
     Vec3::new(f64::from(x), f64::from(y), f64::from(z))
 }
 
+/// Smooth, bounded transonic pressure rise. This is an authored game
+/// curve. Hold the high Mach end constant instead of extrapolating.
+fn wave_drag(mach: f64) -> f64 {
+    fn ease(x: f64) -> f64 {
+        x * x * (3. - 2. * x)
+    }
+    if mach <= 0.65 {
+        1.
+    } else if mach < 1.05 {
+        1. + 0.36 * ease((mach - 0.65) * 2.5)
+    } else if mach < 2. {
+        1.36 - 0.22 * ease((mach - 1.05) / 0.95)
+    } else if mach < 5. {
+        1.14 - 0.10 * ease((mach - 2.) / 3.)
+    } else {
+        1.04
+    }
+}
+
 impl Airframe {
     /// Bake the visible columns after each cut. Only two faces on the
     /// same column shield one another, including across a stack decoupler.
@@ -132,8 +152,8 @@ impl Airframe {
                 let height = f64::from(spec.height);
                 let pose = instance.transform();
                 let p = vector(pose.center());
-                let axis = vector(pose.direction([0., 1., 0.]));
-                let mut tensor = Tensor::cylinder(axis.normalized(), radius, height);
+                let axis = vector(pose.direction([0., 1., 0.])).normalized();
+                let mut tensor = Tensor::cylinder(axis, radius, height);
                 tensor.accumulate(Tensor::shift(p), 1.);
 
                 let disk = PI * radius * radius;
@@ -330,7 +350,8 @@ impl Airframe {
     }
 
     /// Air-relative velocity at each part includes the spin of the vehicle.
-    /// Weight axial and cross-flow areas by squared direction cosines.
+    /// Resolve axial pressure and transverse flow independently. Each
+    /// component must remove energy in the local moving-air frame.
     /// No node or geometry lookups are needed in the integration loop.
     pub fn loads(
         &self,
@@ -341,6 +362,7 @@ impl Airframe {
     ) -> Loads {
         let Flow {
             density,
+            inverse_sound,
             velocity,
             omega,
             fins,
@@ -360,12 +382,15 @@ impl Airframe {
             }
             let along = v.dot(site.axis);
             let axial = if along >= 0. { site.fore } else { site.aft };
-            let mut pressure_area =
-                axial * along * along + site.side * (speed_sq - along * along).max(0.);
+            let cross = v - site.axis * along;
+            let speed = speed_sq.sqrt();
+            let wave = wave_drag(speed * inverse_sound);
+            let mut pressure =
+                site.axis * (axial * along * along.abs()) + cross * (site.side * cross.len());
             if site.gear && gear == Gear::Deployed {
-                pressure_area += 1.25 * speed_sq;
+                pressure = pressure + v * (1.25 * speed);
             }
-            let force = v * (-half_rho * pressure_area / speed_sq.sqrt());
+            let force = pressure * (-half_rho * wave);
             result.apply(arm, force);
             if let Some((sites, watts)) = &mut parts {
                 sites[i].force = force;
@@ -501,6 +526,7 @@ mod tests {
                 p,
                 Gear::Stowed,
                 Flow {
+                    inverse_sound: 1. / 340.,
                     density: 2.,
                     velocity: Vec3::Y,
                     omega: Vec3::ZERO,
@@ -568,6 +594,7 @@ mod tests {
                 p,
                 Gear::Stowed,
                 Flow {
+                    inverse_sound: 1. / 340.,
                     density: 2.,
                     velocity: direction,
                     omega: Vec3::ZERO,
@@ -592,6 +619,68 @@ mod tests {
     }
 
     #[test]
+    fn t07_body_pressure_tracks_local_mach_and_opposes_flow() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Tank, 0).unwrap();
+        craft.insert(Part::Tank, 1).unwrap();
+        let report = craft.check();
+        let frame = Airframe::new(&report);
+        let props = frame.properties(&report.stages().unwrap());
+        let mut sites = [Loads::default(); 2];
+        let mut watts = [0.; 2];
+        let sample = |velocity, omega| Flow {
+            velocity,
+            omega,
+            density: 1.,
+            inverse_sound: 1. / 340.,
+            fins: Vec3::ZERO,
+        };
+        let mut base = 0.;
+        for mach in [0.3, 0.8, 1., 1.05, 1.2, 2., 5., 20.] {
+            let speed = 340. * mach;
+            let w = frame.loads(
+                props,
+                Gear::Stowed,
+                sample(Vec3::Y * speed, Vec3::ZERO),
+                Some((&mut sites, &mut watts)),
+            );
+            let area = -2. * w.force.y / (speed * speed);
+            if base == 0. {
+                base = area;
+            }
+            eprintln!("axial Mach {mach:.2} CdA {area:.5} m²");
+            assert!((area / base - wave_drag(mach)).abs() < 1e-12);
+            assert!(w.torque.len() < 1e-8 && watts[1] == 0. && watts[0] > 0.);
+        }
+        assert!(wave_drag(0.3) < wave_drag(0.8) && wave_drag(0.8) < wave_drag(1.));
+        assert!(wave_drag(1.05) > wave_drag(1.));
+        assert!(wave_drag(1.05) > wave_drag(1.2) && wave_drag(1.2) > wave_drag(2.));
+        assert_eq!(wave_drag(20.), wave_drag(5.));
+        let flow = sample(Vec3::new(301., 120., -31.), Vec3::Z * 52.);
+        let w = frame.loads(
+            props,
+            Gear::Stowed,
+            sample(flow.velocity, flow.omega),
+            Some((&mut sites, &mut watts)),
+        );
+        let mut force = Vec3::ZERO;
+        let mut torque = Vec3::ZERO;
+        for (i, site) in frame.stacks[0].sites.iter().enumerate() {
+            let arm = site.center - props.center;
+            let v = flow.velocity + flow.omega.cross(arm);
+            let cross = v - site.axis * v.dot(site.axis);
+            let coefficient = -sites[i].force.dot(cross) / (0.5 * site.side * cross.len().powi(3));
+            assert!((coefficient - wave_drag(v.len() / 340.)).abs() < 1e-10);
+            force = force + sites[i].force;
+            torque = torque + sites[i].torque + arm.cross(sites[i].force);
+            assert!(watts[i] > 0.);
+        }
+        assert_eq!((w.force, w.torque), (force, torque));
+        let power = force.dot(flow.velocity) + torque.dot(flow.omega);
+        assert!((power + watts.iter().sum::<f64>()).abs() < power.abs() * 1e-12);
+    }
+
+    #[test]
     fn atlas_controls_follow_dynamic_pressure_and_stage() {
         let mut c = Craft::default();
         c.rotate(7, false).unwrap();
@@ -603,6 +692,7 @@ mod tests {
                 p,
                 Gear::Stowed,
                 Flow {
+                    inverse_sound: 1. / 340.,
                     density: rho,
                     velocity: Vec3::Y * 100.,
                     omega: Vec3::ZERO,

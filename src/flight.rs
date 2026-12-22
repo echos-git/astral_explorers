@@ -1,5 +1,9 @@
 //! Single craft in a right-handed Vale inertial frame (SI units).
 //! +Y goes through the launch site at t=0, +X is east there, -Z is north.
+#[path = "atmosphere.rs"]
+mod atmosphere;
+pub use atmosphere::AirData;
+use atmosphere::air_density;
 #[path = "contact.rs"]
 mod contact;
 #[path = "debris.rs"]
@@ -372,13 +376,6 @@ struct Burn<'a> {
     force: f64,
     mass: f64,
     flow: f64,
-}
-fn air_density(height: f64) -> f64 {
-    if height >= ATMOSPHERE {
-        return 0.;
-    }
-    let h = height.max(0.);
-    1.225 * (-h / 5500.).exp() * (1. - (h / ATMOSPHERE).powi(2)).powi(2)
 }
 impl Burn<'_> {
     fn proper(self, body: Body, s: State, dt: f64) -> Vec3 {
