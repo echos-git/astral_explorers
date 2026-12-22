@@ -1697,6 +1697,15 @@ impl Flight {
         self.time = until;
         self.seat_on_pad();
     }
+    /// One entry for each body pair that began an impact in the latest
+    /// advance. Read this on the simulation writer before the next step.
+    /// A finite-duration contact starts with zero impulse and loss.
+    /// Subsequent compression updates last_collision without a new start.
+    /// Cloning a flight retains the cursor, never an undelivered batch.
+    pub fn collision_starts(&self) -> &[Collision] {
+        &self.contacts.starts
+    }
+
     /// Until ignition the stack is restrained to the launch deck. Gear
     /// can move the supports without advancing the mission clock.
     pub fn step(&mut self, dt: f64) {
@@ -1718,10 +1727,13 @@ impl Flight {
             && let Some(band) = TIME_WARP_RATES.iter().position(|&entry| entry == rate)
         {
             self.advance_to(target, Some(band));
+        } else {
+            self.contacts.starts.clear();
         }
     }
     fn advance_to(&mut self, target: f64, warp_band: Option<usize>) {
         self.encounters = EncounterStats::default();
+        self.contacts.starts.clear();
         if !target.is_finite() || target <= self.time {
             return;
         }

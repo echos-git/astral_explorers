@@ -306,9 +306,12 @@ mod tests {
         f.set_sas(false);
         f.time_warp_to(60., 10.);
         let event = f.last_collision.unwrap();
+        assert_eq!(f.collision_starts(), &[event]);
+        assert_eq!(event.impulse, Vec3::ZERO);
         let instant = f.clone();
         let t = instant.time;
         f.step(0.00025);
+        assert!(f.collision_starts().is_empty());
         let partial = f.last_collision.unwrap();
         assert!(f.compression.is_some());
         assert!(partial.impulse.x > 0. && f.relative_motion().unwrap().closing > 0.);

@@ -27,7 +27,7 @@ mod swing;
 /// Latest impact. At first touch a coupled contact has no impulse yet.
 /// Body 0 is the pilot or its wreck. Body
 /// n+1 is debris[n]. Indices are stable because releases only append.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Collision {
     pub time: f64,
     pub bodies: [usize; 2],
@@ -1205,6 +1205,9 @@ fn sliding_support(
 
 #[derive(Default)]
 pub(super) struct Workspace {
+    // Writer-side output at first contact. The HUD summary may select
+    // just one of several simultaneous pairs and evolve during compression.
+    pub(super) starts: Vec<Collision>,
     index: intercept::Index,
     stats: EncounterStats,
     trial: Option<Box<Flight>>,
@@ -1238,6 +1241,7 @@ impl Clone for Workspace {
     }
     fn clone_from(&mut self, source: &Self) {
         self.index.copy_clearance(&source.index);
+        self.starts.clear();
     }
 }
 
@@ -1966,6 +1970,7 @@ impl Workspace {
             {
                 world.last_collision = Some(event);
             }
+            self.starts.push(event);
             world.collision_count += 1;
         }
         if direct != mutual {
@@ -2611,6 +2616,40 @@ mod tests {
         assert_eq!(f.collision_count, 1);
         let (q, k, after) = conserved(&f, origin);
         assert!((p - q).len() < 1e-7 && (l - k).len() < 1e-7 && after <= e);
+    }
+
+    #[test]
+    fn t23_two_simultaneous_hits_survive_the_same_hud_update() {
+        let mut f = crossing(0.);
+        let width = f64::from(Part::Tank.spec().width);
+        let offset = Vec3::X * (width - 0.00001);
+        f.vel = Vec3::ZERO;
+        f.debris[0].pos = f.pos + offset;
+        f.debris[0].vel = Vec3::X * -0.8;
+        let mut left = f.debris[0].clone();
+        left.pos = f.pos - offset;
+        left.vel = Vec3::X * 1.2;
+        f.debris.push(left);
+        let mut replay = f.clone();
+        for world in [&mut f, &mut replay] {
+            world.time_warp_to(1., 1000.);
+            let events = world.collision_starts();
+            assert_eq!(events.len(), 2);
+            assert_eq!(world.collision_count, 2);
+            assert_eq!([events[0].bodies, events[1].bodies], [[0, 1], [0, 2]]);
+            assert_eq!(events[0].time, events[1].time);
+            assert_eq!(events[0].time, world.time);
+            assert!(events[0].impulse.x > 0. && events[1].impulse.x < 0.);
+            assert!(events.contains(&world.last_collision.unwrap()));
+        }
+        assert_eq!(f.collision_starts(), replay.collision_starts());
+        assert!(replay.clone().collision_starts().is_empty());
+        replay.clone_from(&f);
+        assert!(replay.collision_starts().is_empty());
+        assert_eq!(replay.last_collision, f.last_collision);
+        f.step_to(f.time);
+        assert!(f.collision_starts().is_empty());
+        assert_eq!(f.collision_count, 2);
     }
 
     #[test]

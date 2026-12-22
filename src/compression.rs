@@ -285,6 +285,7 @@ impl Workspace {
         world.displace(Vec3::ZERO);
         world.debris[0].displace(Vec3::ZERO);
         world.last_collision = Some(event);
+        self.starts.push(event);
         world.collision_count += 1;
         world.compression = Some(pulse);
         world.manifold.clear();
