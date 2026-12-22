@@ -281,7 +281,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     id<MTLCommandQueue> _queue;
     id<MTLRenderPipelineState> _pipelines[8];
     id<MTLBuffer> _grid;
-    id<MTLTexture> _trees;
+    id<MTLTexture> _trees, _ground;
     id<MTLComputePipelineState> _sky;
     id<MTLTexture> _air, _noise, _weather, _skyView, _cloudTransmission;
     id<MTLDepthStencilState> _depth, _background;
@@ -311,6 +311,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(!library){NSLog(@"Metal shader error: %@",err);return NO;}
     id<MTLComputePipelineState> bake=computePipeline(device,library,@"bakeAir");
     id<MTLComputePipelineState> clouds=computePipeline(device,library,@"bakeClouds");
+    id<MTLComputePipelineState> ground=computePipeline(device,library,@"bakeGround");
     id<MTLComputePipelineState> weather=computePipeline(device,library,@"bakeWeather");
     _sky=computePipeline(device,library,@"skyView");
     _air=skyTexture(device,MTLPixelFormatR16Float,256,128);
@@ -322,6 +323,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     volume.storageMode=MTLStorageModePrivate;
     volume.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
     _noise=[device newTextureWithDescriptor:volume];
+    _ground=[device newTextureWithDescriptor:volume];
     MTLTextureDescriptor *globe=[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm size:256 mipmapped:YES];
     globe.storageMode=MTLStorageModePrivate;
     globe.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
@@ -335,7 +337,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     sheet.storageMode=MTLStorageModePrivate;
     sheet.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
     _trees=[device newTextureWithDescriptor:sheet];
-    if(!trees||!_trees)return NO;
+    if(!trees||!_trees||!ground||!_ground)return NO;
     // Bake once on the same queue as the draws. Metal tracks the dependency.
     id<MTLCommandBuffer> init=[_queue commandBuffer];
     id<MTLComputeCommandEncoder> enc=[init computeCommandEncoder];
@@ -349,6 +351,9 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc setComputePipelineState:clouds];
     [enc setTexture:_noise atIndex:0];
     [enc dispatchThreads:MTLSizeMake(_noise.width,_noise.height,_noise.depth) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
+    [enc setComputePipelineState:ground];
+    [enc setTexture:_ground atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(_ground.width,_ground.height,_ground.depth) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
     [enc setComputePipelineState:weather];
     [enc setTexture:_weather atIndex:0];
     [enc dispatchThreads:MTLSizeMake(_weather.width,_weather.height,6) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
@@ -357,6 +362,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(!mips)return NO;
     [mips generateMipmapsForTexture:_trees];
     [mips generateMipmapsForTexture:_noise];
+    [mips generateMipmapsForTexture:_ground];
     [mips generateMipmapsForTexture:_weather];
     [mips endEncoding];
     [init commit];
@@ -497,6 +503,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(p.patchCount){
         [enc setRenderPipelineState:_pipelines[5]];
         [enc setFragmentTexture:_noise atIndex:2];
+        [enc setFragmentTexture:_ground atIndex:3];
         [enc setDepthStencilState:_depth];
         [enc setVertexBuffer:buf offset:terrainOffset atIndex:0];
         [enc setVertexBytes:p.scene length:sizeof(p.scene) atIndex:2];

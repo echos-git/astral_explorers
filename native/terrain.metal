@@ -15,37 +15,79 @@ inline float stackShadow(float2 point,float3 eye,float3 sun,float altitude,const
     return max(ambient,dark*.549f*smoothstep(0.f,.13f,sun.y)*(1.f-smoothstep(.7f,124.f,altitude)));
 }
 
+// Sparse convolution noise. Buckets locate the nearby points during
+// baking only. Every point contributes a smooth, radially symmetric
+// kernel with independent signed weights for color and distortion.
+inline float2 soilNoise(float3 uv,int period){
+    float3 p=uv*float(period);
+    int3 cell=int3(floor(p));
+    float2 sum=0.f;
+    for(int z=-1;z<=1;z++)
+        for(int y=-1;y<=1;y++)
+            for(int x=-1;x<=1;x++){
+                int3 offset=int3(x,y,z);
+                uint3 c=uint3((cell+offset+period)%period);
+                uint seed=c.x*1597334677u^c.y*3812015801u^c.z*2798796415u;
+                for(uint i=0;i<3;i++){
+                    uint h=seed+i*0x9e3779b9u;
+                    h=(h^(h>>16))*2246822519u;
+                    h=(h^(h>>13))*3266489917u;
+                    h^=h>>16;
+                    float3 r=fract(p)-float3(offset)-float3(uint3(h,h>>10,h>>20)&1023u)/1024.f;
+                    float w=max(0.f,1.f-dot(r,r));
+                    h=(h^(h>>15))*0x846ca68bu;
+                    float2 weight=float2(uint2(h,h>>16)&65535u)/65535.f-.5f;
+                    sum+=weight*(w*w*w);
+                }
+            }
+    return sum;
+}
+kernel void bakeGround(texture3d<float,access::write> volume [[texture(0)]],
+                       uint3 id [[thread_position_in_grid]]){
+    float3 uv=(float3(id)+.5f)/float(volume.get_width());
+    float2 noise=.5f+.36f*soilNoise(uv,7)+.28f*soilNoise(uv,23);
+    volume.write(float4(noise,0,1),id);
+}
+
 // Integer rotation scaled by three. Shifting p by a whole texture period
 // still shifts every rotated coordinate by a whole number of periods.
 inline float3 turnGrain(float3 p){
     return float3(2.f*p.x-2.f*p.y+p.z,p.x+2.f*p.y+2.f*p.z,-2.f*p.x-p.y+2.f*p.z);
 }
-inline float3 detail(float3 soil,float3 p,float3 block,float aa,bool lunar,texture3d<float> noise){
+// Fade out before only a handful of texels fill a whole repeat. At
+// that scale a trilinear sample starts to reveal the mip's voxel grid.
+inline float2 grainLayer(texture3d<float> noise,float3 uv,float lod){
     constexpr sampler ss(coord::normalized,filter::linear,mip_filter::linear,address::repeat);
+    if(lod>=3.4f)return 0.f;
+    return (noise.sample(ss,uv,level(lod)).rg-.5f)*(1.f-smoothstep(1.6f,3.4f,lod));
+}
+inline float3 detail(float3 soil,float3 p,float3 block,float aa,bool lunar,texture3d<float> noise){
     float lod=log2(max(.0001f,aa)*float(noise.get_width()));
     // Vary the color and shape of fields across blocks. These two scales
     // span 32 and 9 blocks, so their phases meet again only after 147 km.
     float3 region=fract(turnGrain(block.yzx)/32.f)+turnGrain(p.yzx)/16384.f;
-    float2 wide=noise.sample(ss,region+.41f,level(lod-12.4f)).rg-.5f;
+    float2 wide=grainLayer(noise,region+.41f,lod-12.4f);
     float3 phase=float3(int3(turnGrain(block.zxy))%9);
     float3 belt=(phase+turnGrain(p.zxy)/512.f)/9.f;
     belt+=wide.yxx*float3(.31f,-.23f,.27f);
-    float2 meadow=noise.sample(ss,belt,level(lod-10.5f)).rg-.5f;
-    float3 warped=p+wide.xyx*float3(265,-362,213)+meadow.yxy*float3(131,173,-149);
-    float2 field=noise.sample(ss,turnGrain(warped)/512.f+.32f,level(lod-7.4f)).rg-.5f;
-    float3 q=turnGrain(p)+field.xyx*float3(32,-19,25)+meadow.xyy*float3(-77,93,84);
-    float2 patch=noise.sample(ss,q/128.f,level(lod-5.4f)).rg-.5f;
-    float3 r=turnGrain(q.zxy)+patch.yxx*float3(7,12,-11);
-    float2 clump=noise.sample(ss,r/32.f,level(lod-1.7f)).rg-.5f;
-    float grain=0.f;
-    if(aa<.18f){
-        float3 grit=turnGrain(r.yxz)+clump.xyy*float3(6,-4,5);
-        float2 fine=noise.sample(ss,grit/16.f,level(lod+1.f)).rg-.5f;
-        grain=dot(fine,float2(.15f,.21f))*(1.f-smoothstep(.04f,.18f,aa));
-    }
+    float2 meadow=grainLayer(noise,belt,lod-10.5f);
+    float3 warped=p+wide.xyx*float3(146,-181,113)+meadow.yxy*float3(56,69,-64);
+    float2 field=grainLayer(noise,turnGrain(warped)/512.f+.32f,lod-7.4f);
+    // Start each octave from the original position. Reusing the warped
+    // coordinates magnifies tiny interpolation steps in the coarse samples.
+    float3 q=turnGrain(p.zxy)+field.xyx*float3(12,-14,11)+meadow.xyy*float3(-39,45,37);
+    float2 patch=grainLayer(noise,q/128.f,lod-5.4f);
+    float3 brush=turnGrain(p.yxz)+patch.xyy*float3(-5,3,4)+field.yxx*float3(8,-7,6);
+    float2 scrub=grainLayer(noise,brush/32.f+.67f,lod-3.4f);
+    float3 rotated=turnGrain(turnGrain(p).zxy);
+    float3 r=rotated+scrub.xyx*float3(5,-6,4)+patch.yxx*float3(11,9,-12);
+    float2 clump=grainLayer(noise,r/32.f,lod-1.7f);
+    float3 grit=turnGrain(rotated.yxz)+clump.xyy*float3(5,-6,4);
+    float grain=dot(grainLayer(noise,grit/16.f,lod+1.f),float2(.15f,.21f));
     float mottle=dot(wide,float2(.24f,.21f))+dot(meadow,float2(.41f,.29f))
-                +dot(field,float2(.34f,.25f))+dot(patch,float2(.36f,.31f));
-    float speck=dot(clump,float2(.09f,.13f))+grain;
+                +dot(field,float2(.36f,.28f))+dot(patch,float2(.35f,.31f))
+                +dot(scrub,float2(.17f,.21f));
+    float speck=dot(clump,float2(.115f,.15f))+grain;
     float3 color;
     if(lunar){
         // Dark basaltic patches with a dusting of pale crushed rock.
@@ -169,7 +211,7 @@ vertex GroundRaster terrainVertex(uint vid [[vertex_id]],uint tile [[instance_id
 
 fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [[buffer(0)]],
                                  texture2d<float> sky [[texture(0)]],texture2d<float> clouds [[texture(1)]],
-                                 texture3d<float> noise [[texture(2)]]){
+                                 texture3d<float> noise [[texture(2)]],texture3d<float> ground [[texture(3)]]){
     bool lunar=in.land.y<-.5f;
     bool map=s[2]>1.5f;
     bool primary=!map && lunar==(s[10]>.5f);
@@ -218,7 +260,7 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
         // position. Fine grain still uses the precise CPU-reduced origin.
         float3 eye=primary?readAxis(s,20)+float3(0,s[8]+s[9],0):-readAxis(s,35);
         float3 block=round((bodyAxes(flightBasis(s)*eye,spin)-readAxis(s,84))/512.f);
-        soil=detail(soil,fixed,block,aa,lunar,noise);
+        soil=detail(soil,fixed,block,aa,lunar,ground);
         if(!lunar && primary){
             float3 pad=offset-bodyAxes(flightBasis(s)*readAxis(s,71),spin);
             if(abs(pad.y)<100.f)soil=launchSite(soil,pad.xz,width,aa);

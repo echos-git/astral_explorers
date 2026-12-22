@@ -115,6 +115,22 @@ int main(void){ @autoreleasepool {
          "    float3 same=detail(soil,p-512.f*axis,block+axis,.03f,moon,noise);"
          "    error.w=dot(near-same,near-same);"
          "    out[id.y*size.x+id.x]=error;"
+         "    uint i=id.y*size.x+id.x;"
+         "    float2 uv=fract(float2(i)*float2(.75487767f,.56984029f))-.5f;"
+         "    float4 footprint=float4(.008f,.055f,.38f,2.65f);"
+         "    for(uint j=0;j<8;++j){"
+         "        float angle=float(j)*M_PI_F/8.f;"
+         "        float3 dir=float3(cos(angle),0,sin(angle));"
+         "        float4 delta;"
+         "        for(int k=0;k<4;++k){"
+         "            float3 site=float3(54,-64,137)+float3(uv.x,0,uv.y)*(512.f*footprint[k]);"
+         "            float3 d=dir*footprint[k];"
+         "            float3 a=detail(soil,site-d,float3(0,1172,0),footprint[k],false,noise);"
+         "            float3 b=detail(soil,site+d,float3(0,1172,0),footprint[k],false,noise);"
+         "            delta[k]=dot(b-a,b-a);"
+         "        }"
+         "        out[((1+j)*size.y+id.y)*size.x+id.x]=delta;"
+         "    }"
          "}"
          "struct Ray {float3 eye,ray,sun; float pixel,height;};"
          "kernel void probe(device const Ray* rays [[buffer(0)]],device float4* out [[buffer(1)]],"
@@ -185,7 +201,7 @@ int main(void){ @autoreleasepool {
     if(!lib){NSLog(@"%@",err);return 1;}
     id<MTLBuffer> input=[gpu newBufferWithBytes:rays length:sizeof(rays) options:MTLResourceStorageModeShared];
     int ground=2*(total+ascent)+4*weatherCount;
-    id<MTLBuffer> output=[gpu newBufferWithLength:(ground+weatherCount)*sizeof(simd_float4) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output=[gpu newBufferWithLength:(ground+9*weatherCount)*sizeof(simd_float4) options:MTLResourceStorageModeShared];
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:256 height:128 mipmapped:NO];
     desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
     id<MTLTexture> table=[gpu newTextureWithDescriptor:desc];
@@ -204,7 +220,7 @@ int main(void){ @autoreleasepool {
     for(int i=0;i<6;i++)
         [globe replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 slice:i withBytes:&solid bytesPerRow:4 bytesPerImage:4];
     id<MTLCommandBuffer> cmd=[[gpu newCommandQueue] commandBuffer];
-    for(NSString *name in @[@"bakeAir",@"probe",@"bakeClouds",@"bakeWeather",@"probe",@"probeWeather",@"probeGround"]){
+    for(NSString *name in @[@"bakeAir",@"probe",@"bakeClouds",@"bakeWeather",@"probe",@"probeWeather",@"bakeGround",@"probeGround"]){
         id<MTLComputePipelineState> pipeline=[gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&err];
         if(!pipeline){NSLog(@"%@",err);return 1;}
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
@@ -226,7 +242,7 @@ int main(void){ @autoreleasepool {
             [enc setTexture:globe atIndex:1];
             [enc setBuffer:output offset:2*(total+ascent)*sizeof(simd_float4) atIndex:0];
             [enc dispatchThreads:MTLSizeMake(azimuths,axes,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
-        }else if([name isEqual:@"bakeClouds"]){
+        }else if([name isEqual:@"bakeClouds"]||[name isEqual:@"bakeGround"]){
             volume.width=volume.height=volume.depth=96;
             volume.mipmapLevelCount=7;
             volume.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
@@ -234,6 +250,11 @@ int main(void){ @autoreleasepool {
             noise=[gpu newTextureWithDescriptor:volume];
             [enc setTexture:noise atIndex:0];
             [enc dispatchThreads:MTLSizeMake(96,96,96) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
+            [enc endEncoding];
+            id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
+            [blit generateMipmapsForTexture:noise];
+            [blit endEncoding];
+            continue;
         }else if([name isEqual:@"bakeWeather"]){
             cube=[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm size:256 mipmapped:YES];
             cube.storageMode=MTLStorageModePrivate;
@@ -243,7 +264,6 @@ int main(void){ @autoreleasepool {
             [enc dispatchThreads:MTLSizeMake(256,256,6) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
             [enc endEncoding];
             id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
-            [blit generateMipmapsForTexture:noise];
             [blit generateMipmapsForTexture:globe];
             [blit endEncoding];
             continue;
@@ -265,6 +285,25 @@ int main(void){ @autoreleasepool {
         double ratio=2.*d.y/(d.x+d.z), drift=sqrt(d.w/3.);
         printf("%s %c, 512 m / controls %.3f, wrap RMS %.6f\n",axis<3?"Vale":"Lune",'X'+axis%3,ratio,drift);
         assert(d.y>.001&&ratio>.8&&drift<.001);
+    }
+    // Measure local alignment on one patch at a time. Averaging over
+    // distant sites with different grid orientations hides the artifact.
+    simd_double4 mean={0}, x={0}, y={0}, u={0}, v={0};
+    for(int j=0;j<8;j++){
+        simd_double4 d={0};
+        for(int i=0;i<weatherCount;i++)
+            d+=__builtin_convertvector(result[ground+(1+j)*weatherCount+i],simd_double4)/weatherCount;
+        mean+=d;
+        u+=cos(2*j*M_PI/8.)*d;
+        v+=sin(2*j*M_PI/8.)*d;
+        x+=cos(4*j*M_PI/8.)*d;
+        y+=sin(4*j*M_PI/8.)*d;
+    }
+    for(int k=0;k<4;k++){
+        double along=hypot(u[k],v[k])/mean[k], grid=hypot(x[k],y[k])/mean[k];
+        double rms=sqrt(mean[k]/24.);
+        printf("Ground band %d, RGB RMS %.5f, twofold %.5f, fourfold %.5f\n",k,rms,along,grid);
+        assert(rms>.008&&along<.035&&grid<.01);
     }
     // Compare the 37 km shape period to neighboring chord lengths. At
     // distance, filtering should remove fine detail but leave broad weather.
