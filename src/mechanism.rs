@@ -10,7 +10,7 @@ use crate::inertia::{Inertia, Tensor};
 use std::f64::consts::{PI, TAU};
 #[path = "guide.rs"]
 mod guide;
-pub use guide::{ContactId, ContactReading, Unresolved};
+pub use guide::{ContactId, ContactReading, ImpactId, Unresolved};
 use guide::{Contacts, Pair};
 #[path = "motion_checkpoint.rs"]
 mod motion_checkpoint;
@@ -613,6 +613,7 @@ pub struct Mechanism {
     joints: Vec<Joint>,
     reactions: Vec<Reaction>,
     pairs: Vec<Pair>,
+    impact_cursor: u64,
     floats: Vec<Wetted>,
     scratch: Scratch,
 }
@@ -621,6 +622,7 @@ reuse_clone!(Mechanism {
     joints,
     reactions,
     pairs,
+    impact_cursor,
     floats,
     scratch
 });
@@ -768,8 +770,8 @@ impl Mechanism {
                 .sum::<f64>()
     }
 
-    /// Advance to a requested duration. A failed cast reports the
-    /// elapsed prefix and leaves the first unverified interval unspent.
+    /// Advance to a requested duration. A failed cast or exhausted impact
+    /// sequence reports the accepted prefix and the pending contact.
     pub fn step(&mut self, dt: f64, gravity: Vec3) -> Result<(), Unresolved> {
         assert!(dt >= 0. && dt.is_finite());
         Contacts::reset(&mut self.pairs);
@@ -781,7 +783,8 @@ impl Mechanism {
             return Ok(());
         }
         if self.refit() || self.joints.iter().any(|j| j.strikes_stop(&self.bodies)) {
-            self.impact();
+            self.impact()
+                .map_err(|pair| Unresolved { pair, elapsed: 0. })?;
         }
         let steps = (dt / SUBSTEP).ceil() as usize;
         let h = dt / steps as f64;
@@ -824,7 +827,10 @@ impl Mechanism {
                     break;
                 }
             }
-            self.commit(h);
+            self.commit(h).map_err(|pair| Unresolved {
+                pair,
+                elapsed: at + (dt - remaining) + h,
+            })?;
             remaining -= h;
         }
         Ok(())
@@ -885,7 +891,12 @@ impl Mechanism {
         }
     }
 
-    fn impact(&mut self) {
+    fn impact(&mut self) -> Result<(), ContactId> {
+        if self.impact_cursor == u64::MAX
+            && let Some(pair) = self.scratch.contacts.first_pair()
+        {
+            return Err(pair);
+        }
         self.solve(0., Vec3::ZERO);
         self.record(true);
         let Scratch {
@@ -893,7 +904,7 @@ impl Mechanism {
             rows,
             contacts,
         } = &self.scratch;
-        contacts.record(&mut self.pairs, motion);
+        contacts.record(&mut self.pairs, motion, Some(&mut self.impact_cursor));
         for (body, m) in self.bodies.iter_mut().zip(motion.iter()) {
             body.velocity = m.vel;
             body.spin = m.spin;
@@ -903,9 +914,10 @@ impl Mechanism {
                 joint.stop_loss -= rows[stops.row].work(motion);
             }
         }
+        Ok(())
     }
 
-    fn commit(&mut self, h: f64) {
+    fn commit(&mut self, h: f64) -> Result<(), ContactId> {
         self.record(false);
         for f in &mut self.floats {
             f.commit(h, &self.bodies, &self.scratch.motion);
@@ -915,7 +927,7 @@ impl Mechanism {
             rows,
             contacts,
         } = &mut self.scratch;
-        contacts.record(&mut self.pairs, motion);
+        contacts.record(&mut self.pairs, motion, None);
         for (body, m) in self.bodies.iter_mut().zip(motion.iter()) {
             body.integrate(m, h);
         }
@@ -940,8 +952,9 @@ impl Mechanism {
             impact |= j.strikes_stop(&self.bodies);
         }
         if impact {
-            self.impact();
+            self.impact()?;
         }
+        Ok(())
     }
 }
 

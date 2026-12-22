@@ -63,12 +63,51 @@ fn t09_motion_replay_preserves_two_impacts_in_a_moving_frame() {
             let hit = replay.contact(pair);
             if hit.impulse.len() > 1e-6 {
                 assert!((hit.impulse + Vec3::X * 3.).len() < 1e-9);
-                strikes.push((tick, lane));
+                strikes.push((tick, lane, hit.last_impact.unwrap().ordinal()));
                 // Resume with a retained contact and a nonzero impulse.
                 replay = restart(&expected, now);
+            } else {
+                assert_eq!(hit.last_impact, None);
             }
         }
     }
     // The gaps close at ticks 12.8 and 27.2. The first save was at tick 4.
-    assert_eq!(strikes, [(9, 1), (24, 0)]);
+    assert_eq!(strikes, [(9, 1, 1), (24, 0, 2)]);
+}
+
+#[test]
+fn t01_simultaneous_contacts_share_an_id_and_support_does_not_consume_one() {
+    let mut rig = Mechanism::default();
+    let floor = rig.insert(Rigid::fixed(Vec3::Y * -0.125));
+    let slab = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(3., 0.125, 1.));
+    let pairs = [-1., 1.].map(|x| {
+        let ball = rig.insert(
+            Rigid::sphere(Vec3::new(x, 0.25, 0.), 0.25, 1.).moving(Vec3::Y * -1., Vec3::ZERO),
+        );
+        rig.collide([floor, ball], [slab, Piece::sphere(Vec3::ZERO, 0.25)], 0.)
+    });
+    let gravity = Vec3::Y * -9.;
+    let mut full = rig.clone();
+    full.impact_cursor = u64::MAX;
+    let stop = full.step(1. / 120., gravity).unwrap_err();
+    assert_eq!(stop.elapsed, 0.);
+    assert_eq!(stop.pair, pairs[0]);
+    assert_eq!(full.impact_cursor, u64::MAX);
+    for p in pairs {
+        assert_eq!(full.contact(p).impulse, Vec3::ZERO);
+    }
+
+    rig.step(1. / 120., gravity).unwrap();
+    for pair in pairs {
+        let hit = rig.contact(pair);
+        assert!(hit.impulse.y >= 1.);
+        assert_eq!(hit.last_impact.unwrap().ordinal(), 1);
+    }
+    rig.step(1. / 120., gravity).unwrap();
+    for pair in pairs {
+        let steady = rig.contact(pair);
+        assert!(steady.impulse.y > 0.);
+        assert_eq!(steady.last_impact, None);
+    }
+    assert_eq!(rig.impact_cursor, 1);
 }

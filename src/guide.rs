@@ -3,16 +3,31 @@
 use super::super::intercraft::Constraint;
 use super::{BodyId, Joint, Mechanism, Motion, Rigid, Vec3};
 use crate::encounter::{self, Path, Piece, Sweep, Touch};
+use std::num::NonZeroU64;
 
 const TOUCH: f64 = 1e-6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContactId(usize);
 
+/// A simultaneous impact group within one mechanism's timeline. Scope
+/// this ordinal to the frame and timeline when merging event streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ImpactId(pub(super) NonZeroU64);
+
+impl ImpactId {
+    pub fn ordinal(self) -> u64 {
+        self.0.get()
+    }
+}
+
 /// Integrated impulse on the second member, signed mechanical loss,
 /// worst penetration and latest slip during a single call to step.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct ContactReading {
+    /// Last impulse-bearing impact for this pair during the step.
+    /// Steady support impulses alone leave this empty.
+    pub last_impact: Option<ImpactId>,
     pub impulse: Vec3,
     pub loss: f64,
     pub penetration: f64,
@@ -185,10 +200,25 @@ impl Contacts {
         quiet
     }
 
-    pub fn record(&self, pairs: &mut [Pair], motion: &[Motion]) {
+    pub fn first_pair(&self) -> Option<ContactId> {
+        self.points.first().map(|p| ContactId(p.0))
+    }
+
+    pub fn record(&self, pairs: &mut [Pair], motion: &[Motion], mut cursor: Option<&mut u64>) {
+        let mut group = None;
         for (&(i, _, _), row) in self.points.iter().zip(&self.rows) {
             let state = &mut pairs[i].state;
             let (impulse, loss, slip) = row.result(motion);
+            // Allocate only for a committed, nonzero contact impulse.
+            // All witnesses in this instantaneous solve share one ID.
+            if let Some(count) = cursor.as_deref_mut()
+                && impulse != Vec3::ZERO
+            {
+                state.last_impact = Some(*group.get_or_insert_with(|| {
+                    *count = count.checked_add(1).expect("impact sequence exhausted");
+                    ImpactId(NonZeroU64::new(*count).unwrap())
+                }));
+            }
             state.impulse = state.impulse + impulse;
             state.loss += loss;
             state.slip = slip;

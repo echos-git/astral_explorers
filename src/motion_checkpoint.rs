@@ -1,7 +1,7 @@
-//! Version 1 motion records for a known rigid-body scene. The immutable
+//! Version 2 motion records for a known rigid-body scene. The immutable
 //! scene supplies the mass tensors, collision geometry and pair ordering.
 //! Preserve each working origin separately from the local accumulator.
-use super::{Basis, ContactReading, Mechanism, Origin, Vec3};
+use super::{Basis, ContactReading, ImpactId, Mechanism, Origin, Vec3};
 use crate::{
     epoch::Epoch,
     flight::{Body, OrbitalState},
@@ -27,11 +27,11 @@ pub enum MotionError {
 use MotionError::*;
 
 // Little endian. The counts fix the record length before any allocation.
-// Header, frame ID and revision, counts, primary, epoch and two vectors.
-const TAG: &[u8; 4] = b"KMF\x01";
-const HEADER: usize = 4 + 4 * 8 + 1 + 12 + 2 * 24;
+// Header, frame ID and revision, counts, primary, epoch, origin, velocity and impact cursor.
+const TAG: &[u8; 4] = b"KMF\x02";
+const HEADER: usize = 4 + 4 * 8 + 1 + 12 + 2 * 24 + 8;
 const MEMBER: usize = 6 * 24;
-const CONTACT: usize = 2 + 24 + 3 * 8;
+const CONTACT: usize = 2 + 8 + 24 + 3 * 8;
 
 fn basis_valid(b: Basis) -> bool {
     (b.right.dot(b.right) - 1.).abs() <= 1e-10
@@ -113,6 +113,7 @@ impl Mechanism {
         out.extend_from_slice(&frame.epoch.to_bytes());
         vector(&mut out, frame.position)?;
         vector(&mut out, frame.velocity)?;
+        out.extend_from_slice(&self.impact_cursor.to_le_bytes());
         for b in &self.bodies {
             if !basis_valid(b.basis) {
                 return Err(InvalidState);
@@ -131,6 +132,7 @@ impl Mechanism {
         for p in &self.pairs {
             let s = p.state;
             out.extend_from_slice(&[p.retained as u8, s.touching as u8]);
+            out.extend_from_slice(&s.last_impact.map_or(0, ImpactId::ordinal).to_le_bytes());
             vector(&mut out, s.impulse)?;
             write(&mut out, &[s.loss, s.penetration, s.slip])?;
         }
@@ -167,6 +169,7 @@ impl Mechanism {
             velocity: r.vector()?,
         };
 
+        let cursor = u64::from_le_bytes(r.take()?);
         let mut bodies = Vec::new();
         bodies
             .try_reserve_exact(self.bodies.len())
@@ -191,8 +194,14 @@ impl Mechanism {
             .map_err(|_| Capacity)?;
         for _ in &self.pairs {
             let retained = r.flag()?;
+            let touching = r.flag()?;
+            let ordinal = u64::from_le_bytes(r.take()?);
+            if ordinal > cursor {
+                return Err(InvalidState);
+            }
             let state = ContactReading {
-                touching: r.flag()?,
+                touching,
+                last_impact: std::num::NonZeroU64::new(ordinal).map(ImpactId),
                 impulse: r.vector()?,
                 loss: r.value()?,
                 penetration: r.value()?,
@@ -204,6 +213,7 @@ impl Mechanism {
             contacts.push((retained, state));
         }
         debug_assert!(r.0.is_empty());
+        self.impact_cursor = cursor;
         self.bodies = bodies;
         for (p, (retained, state)) in self.pairs.iter_mut().zip(contacts) {
             p.retained = retained;
@@ -231,7 +241,7 @@ fn t09_reject_a_bad_frame_without_publishing_a_partial_restore() {
     rig.collide([a, b], [Piece::sphere(Vec3::ZERO, 0.5); 2], 0.5);
     let saved = rig.save_motion(key, frame).unwrap();
     assert_eq!(saved.len(), HEADER + MEMBER * 2 + CONTACT);
-    assert_eq!(&saved[..4], b"KMF\x01");
+    assert_eq!(&saved[..4], b"KMF\x02");
     rig.step(0.01, Vec3::ZERO).unwrap();
     let live = rig.save_motion(key, frame).unwrap();
     assert_ne!(live, saved);
@@ -255,6 +265,9 @@ fn t09_reject_a_bad_frame_without_publishing_a_partial_restore() {
         bad[i] = 255;
         assert_eq!(rig.restore_motion(key, &bad), Err(err));
     }
+    let mut future = saved.clone();
+    future[HEADER + 2 * MEMBER + 2] = 1;
+    assert_eq!(rig.restore_motion(key, &future), Err(InvalidState));
     let mut invalid_epoch = saved.clone();
     invalid_epoch[45..49].copy_from_slice(&1_000_000_000_u32.to_le_bytes());
     assert_eq!(rig.restore_motion(key, &invalid_epoch), Err(Format));
