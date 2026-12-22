@@ -526,57 +526,52 @@ impl Editor {
     }
 
     fn telemetry(&self, g: &mut Canvas, preview: Option<&Candidate>) {
-        let r = rect(12., g.h - FOOT - 187., LEFT - 16., 173.);
-        panel(g, r);
-        let (report, count) = if let Some(edit) = preview {
-            g.txt(r.x + 13., r.y + 10., 14., MINT, BOLD, "PREVIEW");
-            (&edit.report, edit.craft.count())
+        let y = g.h - FOOT;
+        let x = LEFT + 11.;
+        let (report, count, label) = if let Some(edit) = preview {
+            (&edit.report, edit.craft.count(), "PREVIEW")
         } else {
-            g.txt(r.x + 13., r.y + 10., 14., WHITE, BOLD, "VEHICLE");
-            (&self.report, self.craft.count())
+            (&self.report, self.craft.count(), "VEHICLE")
         };
-        g.right(
-            r.right() - 13.,
-            r.y + 11.,
+        lamp(g, x, y + 13., if preview.is_some() { AMBER } else { MINT });
+        g.txt(x + 10., y + 6., 11., WHITE, BOLD, label);
+        g.txt(
+            x + 10.,
+            y + 21.,
             12.,
             STEEL,
             MONO,
-            format_args!("{count:02} {}", if count == 1 { "PART" } else { "PARTS" }),
+            format_args!("{count} {}", if count == 1 { "part" } else { "parts" }),
         );
-        let glass = rect(r.x + 8., r.y + 35., r.w - 16., r.h - 44.);
-        well(g, glass);
-        for (j, (label, value, prec, unit)) in [
-            ("Mass", report.mass / 1000., 2, "t"),
-            ("Delta-v", report.dv, 0, "m/s"),
-            ("TWR", report.twr(), 2, "x"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let y = glass.y + 14. + j as f32 * 40.;
-            g.txt(glass.x + 10., y, 13., WHITE, NORMAL, label);
+        for (dx, width, tag, value, prec, unit) in [
+            (78., 136., "MASS", report.mass / 1000., 2, "t"),
+            (218., 103., "TWR", report.twr(), 2, ""),
+            (325., 172., "DELTA-V", report.dv, 0, "m/s"),
+        ] {
+            let r = rect(x + dx, y + 5., width, 34.);
+            well(g, r);
+            g.txt(r.x + 7., y + 15., 11., STEEL, BOLD, tag);
             g.right(
-                glass.right() - 40.,
-                y - 3.,
-                17.,
+                r.right() - 8.,
+                y + 12.,
+                15.,
                 MINT,
                 MONO,
-                format_args!("{value:.prec$}"),
+                format_args!("{value:.prec$} {unit}"),
             );
-            g.txt(glass.right() - 33., y + 2., 12., STEEL, MONO, unit);
         }
     }
     fn in_bay(&mut self, g: &mut Canvas, bay: Rect, show_ruler: bool) -> Option<Candidate> {
         let work = rect(LEFT, bay.y, bay.w - LEFT - RIGHT, bay.h);
-        let over_tools = g.over(Tools::bounds(g.w))
+        let over_tools = g.over(Tools::bounds())
             || g.over(balance::Balance::bounds(g.h))
             || (self.balance.loads && self.part_window.is_none() && g.over(loads::bounds(g.h)));
         // Keep the camera used to establish the drag until the release.
         if self.handle.is_none() {
             self.orbit.update_bay(
                 g,
-                work,
-                self.grip.is_none() && self.stage_drag.is_none() && !over_tools,
+                if over_tools { Rect::default() } else { work },
+                self.grip.is_none() && self.stage_drag.is_none(),
             );
         }
         if self.handle.is_some()
@@ -590,7 +585,7 @@ impl Editor {
             let report = &grip.lifted.report;
             let size = report.size;
             let mut ghost = Vec::new();
-            let beside_picker = g.over(bay) && g.mx < work.x;
+            let beside_picker = g.over(rect(0., TOP, LEFT, g.h - TOP));
             if inside || beside_picker {
                 let camera = spatial::bay_camera(bay, &self.orbit, size);
                 let candidate = if beside_picker {
@@ -970,28 +965,26 @@ impl Editor {
 
     fn controls(&mut self, g: &mut Canvas) {
         let y = g.h - FOOT;
-        let mut x = 16.;
-        for (binding, action) in [
-            ("RMB", "Configure / orbit"),
-            ("Scroll", "Zoom"),
-            ("Shift+Scroll", "Pan"),
-            ("Opt+Click", "Copy"),
-            ("X", "Symmetry"),
-            ("Ctrl", "Insert"),
-            ("QWEASD", "Rotate"),
-            ("Del", "Remove"),
-            ("Z / Y", "Undo / redo"),
-        ] {
-            let width = crate::platform::measure(binding, 12., MONO)
-                + 7.
-                + crate::platform::measure(action, 12., NORMAL);
-            if x + width > g.w - 438. {
-                break;
-            }
-            g.txt(x, y + 14., 12., WHITE, MONO, binding);
-            x += crate::platform::measure(binding, 12., MONO) + 7.;
-            g.txt(x, y + 14., 12., STEEL, NORMAL, action);
-            x += crate::platform::measure(action, 12., NORMAL) + 22.;
+        let left = LEFT + 526.;
+        let right = g.w - 437.;
+        let (first, second) = self.tools.hint(g).unwrap_or(if self.grip.is_some() {
+            ("QWEASD  Rotate", "Ctrl  Insert")
+        } else {
+            ("RMB  Inspect / orbit", "Opt+Click  Copy")
+        });
+        let center = (left + right) * 0.5;
+        if right - left > 280. {
+            g.center(
+                center,
+                y + 14.,
+                12.,
+                STEEL,
+                NORMAL,
+                format_args!("{first}      {second}"),
+            );
+        } else {
+            g.center(center, y + 7., 11., WHITE, NORMAL, first);
+            g.center(center, y + 22., 11., STEEL, NORMAL, second);
         }
         crate::ui_scale::selector(g, rect(g.w - 427., y + 7., 147., 30.), true);
         let x = g.w - 208.;
@@ -1071,7 +1064,7 @@ impl Editor {
         }
         if ready
             && !self.part_window.is_some_and(config::Window::dragging)
-            && (g.hit(b'V') || g.clicked(Tools::weld_button(g.w)))
+            && (g.hit(b'V') || g.clicked(Tools::weld_button()))
         {
             self.open_welds();
             self.draw_welds(g, time, false);
@@ -1088,17 +1081,12 @@ impl Editor {
         }
         let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
         g.scene(0, bay, time);
-        self.tools.draw(
-            g,
-            self.grip.is_none() && self.handle.is_none() && self.stage_drag.is_none(),
-            self.craft.welds().len(),
-        );
+        self.tools.input(g, ready);
         let hover = self.catalogue(g, &PARTS);
         // Text is composited after all plates, so hide the ruler behind the
         // open specification panel, including its floating height label.
         let preview = self.in_bay(g, bay, hover.is_none());
         self.balance.switches(g, &self.report);
-        self.telemetry(g, preview.as_ref().or_else(|| self.lifted()));
         let had_selection = self.selected.is_some() && preview.is_none() && self.grip.is_none();
         self.stages(g, preview.as_ref());
         // A tall stage rack can occupy the inspector's space until selection.
@@ -1114,11 +1102,13 @@ impl Editor {
         }
         rails(g);
         self.controls(g);
+        self.telemetry(g, preview.as_ref().or_else(|| self.lifted()));
+        self.tools.draw(g, self.craft.welds().len());
         let destination = self.toolbar(g);
         if let Some((part, y)) = hover
             && self.part_window.is_none()
         {
-            info(g, part, y.max(Tools::bounds(g.w).bottom() + 6.));
+            info(g, part, y.max(Tools::bounds().bottom() + 6.));
         }
         if let Some(grip) = &self.grip
             && g.over(bay)
@@ -1603,6 +1593,29 @@ mod tests {
         assert_eq!(e.report.mass, 30090.);
         keypress(&mut e, b'Z', false);
         assert_eq!(e.craft, Craft::default());
+    }
+
+    #[test]
+    fn wheel_and_snap_keep_the_held_part_until_a_wall_click() {
+        let mut e = Editor::default();
+        e.replace(Craft::empty());
+        keypress(&mut e, b'6', false);
+        let craft = e.craft.clone();
+        let history = e.undo.len();
+        grab(&mut e, Radial);
+        for x in [55., 55., LEFT - 55.] {
+            let frame = place(&mut e, (x, test_input().height - 58.), false, true);
+            assert_eq!(frame.scene[70], e.lifted().unwrap().index as f32);
+            assert_eq!(e.craft, craft);
+            assert_eq!(e.undo.len(), history);
+        }
+        assert!(!e.tools.snap);
+        let a = 32f32.to_radians();
+        let at = camera(&e).project(1.7 * a.sin(), 3.53, 1.7 * a.cos());
+        place(&mut e, at, false, true);
+        assert_eq!(e.craft.copies(1), 4);
+        assert_eq!(e.craft.degrees(1), 32);
+        assert_eq!(e.undo.len(), history + 1);
     }
 
     #[test]

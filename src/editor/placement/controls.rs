@@ -1,0 +1,324 @@
+//! The wheel and snap button sit outside the catalog's discard area.
+//! Read them before projecting a held part, draw them over the bottom rail.
+use super::*;
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+
+const STRIP: [(&str, u8, Tool); 3] = [
+    ("Place", b'B', Tool::Place),
+    ("Translate", b'T', Tool::Translate),
+    ("Rotate", b'G', Tool::Rotate),
+];
+
+fn button(i: usize) -> Rect {
+    rect(LEFT + 9. + 55. * i as f32, TOP + 6., 52., 44.)
+}
+
+fn mode_button() -> Rect {
+    rect(button(3).right() + 7., button(0).y, 97., 44.)
+}
+
+fn wheel(h: f32) -> Rect {
+    rect(5., h - 93., LEFT * 0.52 - 5., 89.)
+}
+
+fn snap(h: f32) -> Rect {
+    let r = wheel(h);
+    rect(r.right(), r.y, LEFT - r.right() - 5., r.h)
+}
+
+impl Tools {
+    pub(in crate::editor) fn bounds() -> Rect {
+        rect(LEFT, TOP, mode_button().right() + 9. - LEFT, 57.)
+    }
+
+    pub(in crate::editor) fn weld_button() -> Rect {
+        button(3)
+    }
+
+    fn cycle(&mut self, reverse: bool) {
+        let n = SYMMETRY.len();
+        let i = SYMMETRY.iter().position(|&v| v == self.copies).unwrap();
+        self.copies = SYMMETRY[(i + if reverse { n - 1 } else { 1 }) % n];
+    }
+
+    pub(in crate::editor) fn input(&mut self, g: &Canvas, allow_switch: bool) {
+        if allow_switch {
+            for (i, (_, shortcut, tool)) in STRIP.iter().enumerate() {
+                if g.clicked(button(i)) || g.hit(*shortcut) {
+                    self.tool = *tool;
+                }
+            }
+        }
+        if g.clicked(snap(g.h)) || g.hit(b'F') {
+            self.snap = !self.snap;
+        }
+        if self.tool != Tool::Place {
+            return;
+        }
+        if g.clicked(mode_button()) || g.hit(b'R') {
+            self.mode = match self.mode {
+                Mode::Auto => Mode::Nodes,
+                Mode::Nodes => Mode::Surface,
+                Mode::Surface => Mode::Auto,
+            };
+        }
+        let dial = wheel(g.h);
+        let back = g.over(dial) && g.i.right_pressed;
+        if g.hit(b'X') || g.clicked(dial) || back {
+            self.cycle(back || g.i.keys[crate::platform::SHIFT] != 0);
+        }
+    }
+
+    pub(in crate::editor) fn draw(&self, g: &mut Canvas, welds: usize) {
+        let r = Self::bounds();
+        panel(g, r);
+        for (i, (label, shortcut, tool)) in STRIP
+            .into_iter()
+            .chain([("Weld", b'V', Tool::Place)])
+            .enumerate()
+        {
+            let b = button(i);
+            let active = i < STRIP.len() && self.tool == tool;
+            key(g, b, "", active);
+            let c = if g.over(b) {
+                GOLD
+            } else if active {
+                MINT
+            } else {
+                WHITE
+            };
+            tool_icon(g, i, b.cx(), b.y + 15., c);
+            g.center(b.cx(), b.y + 28., 10., c, BOLD, label);
+            if i == 3 && welds > 0 {
+                lamp(g, b.right() - 7., b.y + 7., MINT);
+            }
+            if g.over(b) {
+                let tip = rect(r.x + 8., r.bottom() + 3., 143., 25.);
+                well(g, tip);
+                if i == 3 {
+                    g.center(
+                        tip.cx(),
+                        tip.y + 5.,
+                        12.,
+                        WHITE,
+                        BOLD,
+                        format_args!("V  Welds   {welds}"),
+                    );
+                } else {
+                    g.center(
+                        tip.cx(),
+                        tip.y + 5.,
+                        12.,
+                        WHITE,
+                        BOLD,
+                        format_args!("{}   {label}", shortcut as char),
+                    );
+                }
+            }
+        }
+        let b = mode_button();
+        if self.tool == Tool::Place {
+            let label = match self.mode {
+                Mode::Auto => "Auto",
+                Mode::Nodes => "Nodes",
+                Mode::Surface => "Surface",
+            };
+            key(g, b, "", self.mode != Mode::Auto);
+            g.center(b.cx(), b.y + 6., 10., STEEL, BOLD, "R   ATTACH");
+            g.center(b.cx(), b.y + 19., 15., WHITE, BOLD, label);
+        } else {
+            well(g, b);
+            g.center(b.cx(), b.y + 6., 11., STEEL, BOLD, "SHIFT");
+            g.center(
+                b.cx(),
+                b.y + 20.,
+                13.,
+                WHITE,
+                MONO,
+                if self.tool == Tool::Translate {
+                    "1 cm"
+                } else {
+                    "1 deg"
+                },
+            );
+        }
+        self.dials(g);
+    }
+
+    fn dials(&self, g: &mut Canvas) {
+        let dial = wheel(g.h);
+        let step = snap(g.h);
+        let base = rect(0., dial.y - 4., LEFT, g.h - dial.y + 4.);
+        g.gradient(base, 0x414950ff, 0x242a2eff);
+        g.fill(rect(0., base.y, LEFT, 2.), BLACK);
+        g.fill(rect(0., base.y + 2., LEFT, 1.), 0x717b83ff);
+        for x in [7., LEFT - 7.] {
+            screw(g, x, base.y + 9.);
+            screw(g, x, g.h - 7.);
+        }
+
+        let y = dial.y + 35.;
+        let place = self.tool == Tool::Place;
+        let lit = place && g.over(dial);
+        let x = dial.cx();
+        socket(g, x, y, 33., lit);
+        let color = if lit {
+            0xffed87ff
+        } else if place {
+            0xffca3aff
+        } else {
+            0x887c55ff
+        };
+        g.circle(x, y + 1., 24., mix(color, BLACK, 0.36));
+        g.circle(x, y - 1., 24., color);
+        if self.copies > 1 {
+            for n in 0..self.copies {
+                let a = TAU * n as f32 / self.copies as f32 - FRAC_PI_2;
+                g.line((x, y), (x + a.cos() * 25., y + a.sin() * 25.), 2.8, BLACK);
+            }
+        }
+        let tag = rect(x + 14., y + 12., 31., 20.);
+        bevel(g, tag, 3., BLACK, 0x182023ff);
+        g.center(
+            tag.cx(),
+            tag.y + 1.,
+            14.,
+            color,
+            MONO,
+            format_args!("{}x", self.copies),
+        );
+        g.center(
+            x,
+            dial.bottom() - 19.,
+            12.,
+            if lit { GOLD } else { WHITE },
+            BOLD,
+            "X  Symmetry",
+        );
+
+        let x = step.cx();
+        socket(g, x, y, 26., g.over(step));
+        let c = if g.over(step) { 0xffed87ff } else { GOLD };
+        if self.snap {
+            let point = |i: i32| {
+                let a = PI * i as f32 / 3.;
+                (x + a.cos() * 16., y + a.sin() * 16.)
+            };
+            for i in 0..6 {
+                g.line(point(i), point(i + 1), 3., c);
+            }
+        } else {
+            g.ring(x, y, 15., 2.5, STEEL);
+        }
+        g.circle(x, y, 5., c);
+        let label = match (self.snap, self.tool) {
+            (false, _) => "F  Free",
+            (true, Tool::Translate) => "F  10 cm",
+            _ => "F  15 deg",
+        };
+        g.center(
+            x,
+            step.bottom() - 19.,
+            12.,
+            if g.over(step) { GOLD } else { WHITE },
+            BOLD,
+            label,
+        );
+    }
+
+    pub(in crate::editor) fn hint(&self, g: &Canvas) -> Option<(&'static str, &'static str)> {
+        if g.over(wheel(g.h)) {
+            return Some(if self.tool == Tool::Place {
+                ("Click or X to cycle", "RMB or Shift+X back")
+            } else {
+                ("B  Place", "to change symmetry")
+            });
+        }
+        if g.over(snap(g.h)) {
+            return Some(("F  Toggle snap", "Angle and position"));
+        }
+        match self.tool {
+            Tool::Translate => Some(("Drag an axis to move", "Shift for 1 cm")),
+            Tool::Rotate => Some(("Drag ring or QWEASD", "Shift for 1 deg")),
+            Tool::Place => None,
+        }
+    }
+}
+
+fn socket(g: &mut Canvas, x: f32, y: f32, r: f32, hot: bool) {
+    g.circle(x, y + 1., r + 1., BLACK);
+    g.circle(x, y, r, 0x555f66ff);
+    g.arc(
+        (x, y),
+        r - 1.,
+        PI,
+        TAU,
+        2.,
+        if hot { GOLD } else { 0x909ba2ff },
+    );
+    g.circle(x, y + 1., r - 4., BLACK);
+    g.arc((x, y + 1.), r - 4., 0., PI, 1.5, 0x76828bff);
+}
+
+fn tool_icon(g: &mut Canvas, i: usize, x: f32, y: f32, c: Color) {
+    match i {
+        0 => {
+            g.triangle((x - 7., y - 10.), (x - 4., y + 7.), (x + 7., y - 1.), c);
+            g.line((x, y), (x + 6., y + 9.), 3.5, c);
+        }
+        1 => {
+            for (u, v) in [(1., 0.), (-1., 0.), (0., 1.), (0., -1.)] {
+                let p = |a: f32, b: f32| (x + u * a - v * b, y + v * a + u * b);
+                g.line((x, y), p(7., 0.), 2., c);
+                g.triangle(p(11., 0.), p(6., 3.5), p(6., -3.5), c);
+            }
+        }
+        2 => {
+            g.arc((x, y), 8., -1.4, 3.8, 2.3, c);
+            g.triangle((x - 1., y - 2.), (x - 9., y - 4.), (x - 4., y - 10.), c);
+            g.circle(x, y, 2., c);
+        }
+        _ => {
+            for sign in [-1., 1.] {
+                g.fill(rect(x + sign * 7. - 3., y - 7., 6., 15.), c);
+            }
+            for n in -1..=1 {
+                let t = y + 5. * n as f32;
+                g.line((x - 2., t + 1.), (x + 2., t - 1.), 2., GOLD);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{Frame, SHIFT, test_input};
+    use crate::ui_scale::UiScale;
+
+    #[test]
+    fn wheel_tracks_the_full_cycle_at_both_ui_limits() {
+        for scale in [UiScale::MIN, UiScale::MAX] {
+            let mut input = test_input();
+            let mut frame = Frame::default();
+            let mut tools = Tools::default();
+            let dial = wheel(input.height / scale.factor());
+            input.mx = dial.cx() * scale.factor();
+            input.my = dial.cy() * scale.factor();
+            input.pressed = true;
+            for count in [3, 4, 6, 8, 1, 2] {
+                tools.input(&Canvas::scaled(&mut frame, &input, scale), false);
+                assert_eq!(tools.copies, count);
+            }
+            input.pressed = false;
+            input.right_pressed = true;
+            tools.input(&Canvas::scaled(&mut frame, &input, scale), false);
+            assert_eq!(tools.copies, 1);
+            input.right_pressed = false;
+            input.hits[b'X' as usize] = 1;
+            input.keys[SHIFT] = 1;
+            tools.input(&Canvas::scaled(&mut frame, &input, scale), false);
+            assert_eq!(tools.copies, 8);
+        }
+    }
+}

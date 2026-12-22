@@ -1,6 +1,7 @@
 //! Screen-space sockets use the same projection as the mesh. Only a finite
 //! capture radius can acquire a node. A hull wall uses an actual camera ray.
 use super::*;
+mod controls;
 use astral_explorers::craft::{Instance, Placement, RAIL_DEPTH, SYMMETRY};
 use spatial::Camera;
 
@@ -32,135 +33,6 @@ impl Default for Tools {
 impl Tools {
     pub(super) fn grab_ring(&mut self, copies: u8) {
         self.copies = copies;
-    }
-    pub(super) fn bounds(w: f32) -> Rect {
-        rect(w * 0.5 - 451., TOP + 14., 868., 48.)
-    }
-    pub(super) fn weld_button(w: f32) -> Rect {
-        let r = Self::bounds(w);
-        rect(r.x + 270., r.y + 8., 79., 32.)
-    }
-
-    pub(super) fn draw(&mut self, g: &mut Canvas, allow_switch: bool, welds: usize) {
-        let r = Self::bounds(g.w);
-        panel(g, r);
-        let y = r.y + 8.;
-        let x = r.x + 9.;
-        for (left, width, shortcut, label, tool) in [
-            (0., 70., b'B', "Place", Tool::Place),
-            (73., 99., b'T', "Translate", Tool::Translate),
-            (175., 83., b'G', "Rotate", Tool::Rotate),
-        ] {
-            let button = rect(x + left, y, width, 32.);
-            if allow_switch && (g.clicked(button) || g.hit(shortcut)) {
-                self.tool = tool;
-            }
-            key(
-                g,
-                button,
-                format_args!("{}  {label}", shortcut as char),
-                self.tool == tool,
-            );
-        }
-        let weld_button = Self::weld_button(g.w);
-        if welds == 0 {
-            key(g, weld_button, "V   Weld", false);
-        } else {
-            key(g, weld_button, format_args!("V  Weld {welds}"), false);
-            lamp(g, weld_button.right() - 5., weld_button.y + 4., MINT);
-        }
-        let x = x + 350.;
-        if self.tool != Tool::Place {
-            let moving = self.tool == Tool::Translate;
-            g.txt(
-                x + 8.,
-                y + 7.,
-                13.,
-                WHITE,
-                BOLD,
-                if moving {
-                    "Drag an axis to move"
-                } else {
-                    "Drag a ring or use QWEASD"
-                },
-            );
-            g.txt(
-                x + 241.,
-                y + 8.,
-                12.,
-                STEEL,
-                MONO,
-                if moving {
-                    "Shift for 1 cm"
-                } else {
-                    "Shift for 1 deg"
-                },
-            );
-            let mode = if !self.snap {
-                "Free"
-            } else if moving {
-                "10 cm"
-            } else {
-                "15 deg"
-            };
-            if key(
-                g,
-                rect(x + 413., y, 87., 32.),
-                format_args!("F   {mode}"),
-                self.snap,
-            ) || g.hit(b'F')
-            {
-                self.snap = !self.snap;
-            }
-            return;
-        }
-        let mode = match self.mode {
-            Mode::Auto => "Auto",
-            Mode::Nodes => "Nodes",
-            Mode::Surface => "Surface",
-        };
-        if key(
-            g,
-            rect(x, y, 98., 32.),
-            format_args!("R   {mode}"),
-            self.mode != Mode::Auto,
-        ) || g.hit(b'R')
-        {
-            self.mode = match self.mode {
-                Mode::Auto => Mode::Nodes,
-                Mode::Nodes => Mode::Surface,
-                Mode::Surface => Mode::Auto,
-            };
-        }
-        if g.hit(b'X') {
-            let n = SYMMETRY.len();
-            let i = SYMMETRY.iter().position(|c| *c == self.copies).unwrap();
-            self.copies = SYMMETRY[(i + if g.i.keys[crate::platform::SHIFT] != 0 {
-                n - 1
-            } else {
-                1
-            }) % n];
-        }
-        g.txt(x + 110., y + 9., 12., WHITE, BOLD, "Symmetry");
-        for (j, copies) in SYMMETRY.into_iter().enumerate() {
-            if key(
-                g,
-                rect(x + 182. + j as f32 * 37., y, 35., 32.),
-                format_args!("{copies}x"),
-                self.copies == copies,
-            ) {
-                self.copies = copies;
-            }
-        }
-        if key(
-            g,
-            rect(x + 413., y, 87., 32.),
-            if self.snap { "F   15 deg" } else { "F   Free" },
-            self.snap,
-        ) || g.hit(b'F')
-        {
-            self.snap = !self.snap;
-        }
     }
     fn nodes(self, p: Part, ctrl: bool) -> bool {
         p.axial() && (ctrl || !p.surface() || self.mode != Mode::Surface)

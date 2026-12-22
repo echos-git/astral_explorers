@@ -117,7 +117,7 @@ impl Window {
         } else {
             self.at.0 + gap
         };
-        let lo = Tools::bounds(g.w).bottom() + 10.;
+        let lo = Tools::bounds().bottom() + 10.;
         let hi = balance::Balance::bounds(g.h).y - 34. - height - reserve;
         rect(
             x.clamp(left, right),
