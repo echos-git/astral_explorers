@@ -62,7 +62,12 @@ static unsigned keyIndex(NSEvent *e){
     _controls->keys[132]=(e.modifierFlags&NSEventModifierFlagShift)!=0;
     _controls->keys[133]=(e.modifierFlags&NSEventModifierFlagControl)!=0;
 }
--(void)mouseDown:(NSEvent*)e{if(_controls){_controls->down=true;_controls->pressed=true;}}
+-(void)mouseDown:(NSEvent*)e{
+    if(!_controls)return;
+    NSPoint mouse=[self convertPoint:e.locationInWindow fromView:nil];
+    _controls->x=mouse.x;_controls->y=self.bounds.size.height-mouse.y;
+    _controls->down=true;_controls->pressed=true;
+}
 -(void)mouseUp:(NSEvent*)e{
     if(!_controls)return;
     _controls->down=false;
@@ -358,9 +363,13 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         input.dt=_last?MIN(now-_last,0.1):0.;
         _last=now;
         if(pass && drawable && view.bounds.size.width>0 && view.bounds.size.height>0){
-            NSPoint mouse=[view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil];
             input.w=view.bounds.size.width; input.h=view.bounds.size.height;
-            input.x=mouse.x;input.y=input.h-mouse.y;
+            // A left press belongs to its event location, even if the cursor
+            // moves before the next frame. Keep polling for hover and drag.
+            if(!input.pressed){
+                NSPoint mouse=[view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil];
+                input.x=mouse.x;input.y=input.h-mouse.y;
+            }
             if(![self render:pass drawable:drawable]){_failed=YES;[NSApp stop:nil];}
         }
     }

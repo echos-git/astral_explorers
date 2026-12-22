@@ -20,7 +20,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 01 | Partial | SI and body transforms in [flight](src/flight.rs). Integer epoch, typed frames, generations and T01a remain. |
 | 02 | Partial | Craft save/load and undo. Add flight checkpoint, transaction and replay checks T09. |
 | 03 | Open | Checkpoint supervisor and exact restart T09. |
-| 04 | Partial | AppKit and Metal host with shared frame data. Validate compute, replay and presentation T08. |
+| 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. Validate compute, replay and presentation T08. |
 | 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Lunar projection uses an inert coast fixture. Independent accuracy and cutoff fixtures T01 remain. |
 | 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
@@ -46,6 +46,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **04 · Mouse presses.** In a release window, open the flight menu and click a button with the cursor moved away before the next draw. The old host could miss the button. Using the AppKit event position registered the same automated click on the intended row. Hover and subsequent drag frames still poll the cursor. Full T08 remains open.
 
 - **32 · Physics and time warp.** `RUSTC_WRAPPER= cargo test --locked` passed 122 checks in a checkout with the warp changes. The warp cases cover both ladders, Option-period, 100,000× coasting, atmosphere entry, liquid and solid thrust, and exact maneuver arrival. `RUSTC_WRAPPER= cargo run --locked -- --mission` landed on Lune at 1.50 m/s. Metal captures with `--capture target/warp-pad.png pad`, `--capture target/warp-coast.png map 540 0 20 1 248 57` and `--capture target/warp-burn.png map 170 0 20 1 248 57` showed five physics rates, eight time rates and the thrust limit. Translation, engine roles and full T06 remain.
 
