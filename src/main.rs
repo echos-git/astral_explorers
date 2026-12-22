@@ -149,11 +149,43 @@ fn main() -> Result<(), &'static str> {
         Some("--capture") => {
             let path = args.next().ok_or("--capture requires a PNG path")?;
             let mode = args.next().unwrap_or_default();
+            if mode == "track" {
+                use klone::flight::road::{Input as Driver, Pedal, Road, TICK};
+                let time = seconds(args.next(), 0.)?;
+                if time > 120. {
+                    return Err("Expected up to two minutes of driving");
+                }
+                let lane = match args.next().as_deref() {
+                    None | Some("steps") => 0.,
+                    Some("ramp") => 7.,
+                    Some("slick") => -7.,
+                    _ => return Err("Expected steps, ramp or slick"),
+                };
+                let mut run = Road::new(lane);
+                for _ in 0..(time / TICK).round() as usize {
+                    run.tick(Driver {
+                        pedal: Pedal::Forward,
+                        steering: 0,
+                    })
+                    .map_err(|_| "Unresolved wheel contact")?;
+                }
+                let data = run.view();
+                let mut camera = spatial::TrackCamera::default();
+                let quality = game.clouds;
+                return platform::screenshot(&path, 1440, 900, move |i, f| {
+                    let mut c = Canvas::new(f, i);
+                    camera.draw(&mut c, &data, false);
+                    c.f.scene[18] = quality as u8 as f32;
+                    c.f.active_labels = c.text_count;
+                })
+                .then_some(())
+                .ok_or("Could not draw the proving ground");
+            }
             if !matches!(
                 mode.as_str(),
                 "" | "bay" | "pad" | "flight" | "map" | "entry"
             ) {
-                return Err("Unknown view. Use bay, pad, flight, entry or map");
+                return Err("Unknown view. Use bay, pad, flight, entry, track or map");
             }
             if mode == "bay"
                 && let Some(option) = args.next()

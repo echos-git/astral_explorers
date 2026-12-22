@@ -62,7 +62,8 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     HullVertex v=vertices[vid];
     float3 p=v.pos, n=v.normal;
     bool flame=(v.part & 0x80000000u)!=0u;
-    bool deck=v.part==0x40000000u;
+    bool track=v.part==0x40000001u;
+    bool deck=v.part==0x40000000u || track;
     bool floating=(v.part & 0x10000000u)!=0u;
     // A mesh with moving fins starts with four unindexed hinge records,
     // already transformed with the engine's full editor pose.
@@ -104,7 +105,7 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     uint part=v.part & ~0x1e3f0000u;
     float selectAmount=(float(part)==s[11]) ? .56f :
                        (float(part)==s[69]) ? .42f : (float(part)==s[70] ? .18f : 0.f);
-    float material=flame?1.f:(floating?-1.f:0.f);
+    float material=flame?1.f:(floating?-1.f:(track?-2.f:0.f));
     return {clip,normal,-delta,decodeColor(v.color),float4(material,selectAmount,heat)};
 }
 fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[buffer(0)]]) {
@@ -118,6 +119,31 @@ fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[b
     float3 lighting=ambient+bounce+float3(.83f,.77f,.68f)*diffuse;
     float highlight=pow(saturate(dot(n,normalize(sun+v))),42.f);
     float edge=pow(1.f-saturate(abs(dot(v,n))),3.f);
+    if(in.light.x < -1.5f) {
+        // Project the frame and ball on the actual receiving surface.
+        // Use the same camera-relative coordinate system as the rigid draws.
+        float3 r=-in.eye-readAxis(s,56);
+        float2 slope=sun.xz/max(sun.y,.12f);
+        float2 along=normalize(readAxis(s,59).xz+float2(1.e-6f,0));
+        float2x2 local=float2x2(along,float2(-along.y,along.x));
+        float2 q=abs((r.xz-r.y*slope)*local);
+        float pen=.07f+.12f*abs(r.y);
+        float frame=1.f-smoothstep(-pen,pen,max(q.x-.8f,q.y-.47f));
+        float2 under=abs(r.xz*local);
+        float ao=(1.f-smoothstep(.1f,1.f,length(under*float2(1.f,1.25f))))*saturate(1.52f+r.y);
+        float tires=(1.f-smoothstep(.09f,.255f,length((under-float2(.57f,.615f))*float2(1.f,1.6f))))*saturate(2.f+2.25f*r.y);
+        float3 ball=-in.eye-readAxis(s,14);
+        float weight=1.f-smoothstep(.225f,.38f,length(ball.xz-ball.y*slope));
+        float shadow=max(max(frame,weight)*.52f,max(tires*.76f,ao*.72f));
+        float2 p=-in.eye.xz-readAxis(s,71).xz;
+        float2 seams=abs(fract((p+1.45f)*.25f)-.5f)*4.f;
+        float aa=clamp(.65f*length(fwidth(p)),.001f,.35f);
+        float score=1.f-smoothstep(.004f,.011f+aa,min(seams.x,seams.y));
+        float grain=.075f*(noise2(p*4.2f)-.5f)+.045f*(noise2(p*51.f)-.5f)*(1.f-smoothstep(.013f,.04f,aa));
+        float3 surface=in.color.rgb*lighting+.055f*highlight;
+        surface*=1.f+grain-.22f*score*min(1.f,.013f/aa);
+        return float4(surface*(1.f-shadow),1.f);
+    }
     float3 c=in.color.rgb*lighting+.34f*highlight+float3(.15f,.22f,.33f)*edge;
     if(in.light.x<-.5f) {
         float grey=dot(saturate(c),float3(.21f,.72f,.07f));

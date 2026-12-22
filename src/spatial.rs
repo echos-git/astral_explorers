@@ -13,6 +13,9 @@ use std::f32::consts::TAU;
 #[path = "flight_camera.rs"]
 mod flight_camera;
 pub(crate) use flight_camera::{FlightCamera, Follow};
+#[path = "track_view.rs"]
+mod track_view;
+pub(crate) use track_view::TrackCamera;
 
 /// Index range in the shared mesh, followed by the camera-relative model
 /// origin and its three axes. Copied by the Metal encoder during the frame.
@@ -56,6 +59,7 @@ impl DebrisMesh {
 
 #[derive(Default)]
 pub struct Model {
+    track: Option<vehicle::rover::Parts>,
     pub mesh: Mesh,
     plume: Mesh,
     pub opaque_count: usize,
@@ -117,7 +121,8 @@ impl Model {
         self.draws.clear();
         self.flex.clear();
         self.active_flex = 0;
-        if self.revision != 0
+        if self.track.take().is_none()
+            && self.revision != 0
             && self.instances == instances
             && self.deployed == deployed
             && self.deck == deck

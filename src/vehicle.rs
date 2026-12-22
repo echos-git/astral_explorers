@@ -1,6 +1,8 @@
 //! Retained, local-space vehicle mesh. All dimensions are in metres.
 use klone::craft::{Instance, Profile};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+#[path = "rover_mesh.rs"]
+pub mod rover;
 
 #[derive(Default)]
 pub struct Mesh {
