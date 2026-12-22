@@ -364,3 +364,14 @@ For the 3.526 mm gap at `53d0ad1`, using one accelerating chord through burnout 
 - An assembly that loses its static deflection on entering a coast sweeps through its change of shape. Keep that transition within 1 µs, shortening it for relative translation and spin above 500 m/s. This approximates the existing static unloading law. It does not assign a material propagation speed.
 
 On `1a9fa33` with the fix, all six single-step contact times matched the explicit split. All 151,200 crash tick digests matched the unmodified build. The highest scenario p99 was 3.55 ms of thread CPU and the peak was 5.26 ms at tick 213 on the powered straight eight-booster run released at tick 60. Five mission files and nine groups matched across 80 scheduled runs and 88 restores.
+
+## Initial clearance and overlap
+
+Run `cargo test --locked --lib oblique_box_edge` and `cargo run --locked --release --example wreck_perf -- --cpu --scale 60`. For the full replay comparison run with `--trace --scale 60` and `--trace --all`. The powered eight-booster release without steering presses two adjacent sections of a tilted booster nose against the capsule rim.
+
+At tick 213 the [choice of motion model](../../src/intercraft.rs) and the first step of the cast often asked the same distance question. Probing [convex distance](../../src/encounter.rs) on `a4780b1` counted 3,303 calls to `gap_until` across the 1,959 candidate casts. The revised step made 2,570 calls for the same candidates and the same 24 trials. Two facts about the initial query suffice.
+
+- A separating plane gives a lower bound on distance. Skip the cast only if this exceeds the entire relative travel plus the support band. Travel includes translation, rotation of each tip and the maximum departure from the chord. Moving gear and free precession keep their separate paths.
+- A negative signed gap requires completing the same convex query for either tolerance. Reuse its normal, depth and both lever arms for this immutable pair. The analytic box, cylinder and sphere casts still run before this shortcut. Positive skin contacts and future poses still need their own check.
+
+On the M3 Max, six alternating pairs of release runs compared the 24 scale cases plus releases 110, 115 and 145 in all four control combinations. The median peak for eight powered boosters flying straight dropped from 5.381 to 4.888 ms of thread CPU time. Median total time across 36 cases dropped from 5.587 to 5.488 s. Three of the 216 timed case runs still crossed 5 ms, reaching 5.072 ms. All 151,200 tick digests across the 168 crashes matched. A separate full run peaked at 4.854 ms with a worst per-case p99 of 3.588 ms. These are simulation timings on one machine.

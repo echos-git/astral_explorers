@@ -34,7 +34,14 @@ fn t01a_fast_impacts_in_translated_frames() {
     let slab = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.001, 1., 1.));
     let contact = |a: Path, b: Path| {
         let relative = |_| b.velocity - a.velocity;
-        first_contact(&a, &b, [0.002; 2], false, || None, relative, relative)
+        first_contact(
+            &UniformSweep::new(&a, &b),
+            [0.002; 2],
+            false,
+            || None,
+            relative,
+            relative,
+        )
     };
     for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
         for shift in [0., 6e5, -6e5, 7e6, -7e6, 1.5e11, -1.5e11] {
@@ -114,22 +121,17 @@ fn a_slow_sweep_can_cross_a_thin_plate_between_clear_endpoints() {
             Cast::Clear
         ));
         let velocity = |_| pin.velocity;
-        let Cast::Hit(hit) = first_contact(
-            &plate,
-            &pin,
-            [CONTROL_DT; 2],
-            true,
-            || None,
-            velocity,
-            velocity,
-        ) else {
+        let mut pair = UniformSweep::new(&plate, &pin);
+        pair.start();
+        let Cast::Hit(hit) =
+            first_contact(&pair, [CONTROL_DT; 2], true, || None, velocity, velocity)
+        else {
             panic!("lost a thin plate at {gap} m")
         };
         assert!((hit.time - gap / 0.5).abs() < 1e-7);
         assert!(hit.normal.x < -0.9999);
         let Cast::Hit(accelerating) = first_contact(
-            &plate,
-            &pin,
+            &pair,
             [CONTROL_DT; 2],
             true,
             || None,
@@ -158,8 +160,9 @@ fn t05_a_rotating_graze_uses_the_actual_velocity_before_dropping_a_hit() {
     );
     pin.spin = Vec3::Z * 20.;
     let physical = |h: Touch| pin.spin.cross(h.arm_b);
-    let Cast::Hit(hit) = first_contact(&plate, &pin, [dt; 2], true, || None, physical, physical)
-    else {
+    let mut pair = UniformSweep::new(&plate, &pin);
+    pair.start();
+    let Cast::Hit(hit) = first_contact(&pair, [dt; 2], true, || None, physical, physical) else {
         panic!("missed a closing tip");
     };
     assert!(hit.time > 0. && hit.time < dt / 16.);
@@ -167,7 +170,7 @@ fn t05_a_rotating_graze_uses_the_actual_velocity_before_dropping_a_hit() {
     // actually be opening. There is no impulse to apply in this case.
     let opening = |h: Touch| physical(h) - Vec3::X * 0.021;
     assert!(matches!(
-        first_contact(&plate, &pin, [dt; 2], true, || None, opening, physical),
+        first_contact(&pair, [dt; 2], true, || None, opening, physical),
         Cast::Clear
     ));
 }
@@ -183,7 +186,9 @@ fn t05_grazing_support_follows_a_rail_and_changes_faces_at_its_corner() {
         let mut p = fixed(pin, Vec3::new(-0.00202, y, 0.));
         p.velocity = Vec3::new(0.02, speed, 0.);
         let v = |_| p.velocity;
-        let Cast::Hit(hit) = first_contact(&plate, &p, [CONTROL_DT; 2], speed == 0., || None, v, v)
+        let mut pair = UniformSweep::new(&plate, &p);
+        pair.start();
+        let Cast::Hit(hit) = first_contact(&pair, [CONTROL_DT; 2], speed == 0., || None, v, v)
         else {
             panic!("lost a shallow sliding contact")
         };

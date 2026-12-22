@@ -1149,18 +1149,69 @@ impl Pair {
 /// inertial spin. The individual convex pieces may travel on arcs around
 /// their mass centers, including more than a full turn between endpoints.
 pub fn sweep(a: Path, b: Path, duration: f64) -> Sweep {
-    query(a, b, duration, TOL)
+    query(&a, &b, duration, TOL, None)
 }
 
 /// Static support after an articulated cast. Include small positive
 /// gaps so a rounded TOI still creates the common inelastic patch. The
 /// continuous query remains authoritative for all other motion.
 pub(crate) fn support(a: Path, b: Path, skin: f64) -> Option<(Touch, f64)> {
+    match proximity(a, b, skin) {
+        Proximity::Near(h, gap) => Some((h, gap)),
+        Proximity::Apart(_) => None,
+    }
+}
+
+/// Retain a lower bound on separation even when a static support
+/// query stops at the first plane outside the requested band.
+pub(crate) enum Proximity {
+    Apart(f64),
+    Near(Touch, f64),
+}
+
+/// One simultaneous sweep of an immutable pair. A support check can
+/// supply the initial penetration to both the wide and precise cast.
+/// Neither the paths nor the witness can change independently.
+pub(crate) struct UniformSweep<'a> {
+    paths: [&'a Path; 2],
+    overlap: Option<Touch>,
+}
+
+impl<'a> UniformSweep<'a> {
+    pub(crate) fn new(a: &'a Path, b: &'a Path) -> Self {
+        Self {
+            paths: [a, b],
+            overlap: None,
+        }
+    }
+
+    pub(crate) fn paths(&self) -> [&'a Path; 2] {
+        self.paths
+    }
+
+    pub(crate) fn start(&mut self) -> Proximity {
+        let [a, b] = self.paths;
+        let start = proximity(*a, *b, SUPPORT_BAND);
+        if let Proximity::Near(h, gap) = start
+            && gap < 0.
+        {
+            self.overlap = Some(h);
+        }
+        start
+    }
+
+    pub(crate) fn cast(&self, duration: f64, skin: f64) -> Sweep {
+        let [a, b] = self.paths;
+        query(a, b, duration, skin, self.overlap.as_ref())
+    }
+}
+
+fn proximity(a: Path, b: Path, skin: f64) -> Proximity {
     let delta = b.center - a.center;
     let d = delta + b.piece.offset - a.piece.offset;
     let diameter = a.piece.size() + b.piece.size() + skin;
     if d.dot(d) > diameter * diameter {
-        return None;
+        return Proximity::Apart(skin);
     }
     let pair = Pair {
         a: a.piece,
@@ -1169,10 +1220,10 @@ pub(crate) fn support(a: Path, b: Path, skin: f64) -> Option<(Touch, f64)> {
     };
     let gap = pair.gap_until(None, skin);
     if gap.upper > skin {
-        return None;
+        return Proximity::Apart(gap.lower);
     }
     let gap = pair.witness(gap);
-    Some((
+    Proximity::Near(
         Touch {
             time: 0.,
             normal: gap.normal,
@@ -1181,7 +1232,7 @@ pub(crate) fn support(a: Path, b: Path, skin: f64) -> Option<(Touch, f64)> {
             penetration: (-gap.upper).max(0.),
         },
         gap.upper,
-    ))
+    )
 }
 
 /// Return matching witnesses for a graze confined to
@@ -1268,12 +1319,6 @@ pub(crate) fn bounded_slide(a: Path, b: Path, hit: Touch, dt: f64) -> Option<Tou
         .then_some(Touch { time: dt, ..last })
 }
 
-/// Early candidate band for slow close neighbours. The flight solver
-/// confirms contact on the end pose before accepting a resting constraint.
-pub(crate) fn neighbour(a: Path, b: Path, duration: f64) -> Sweep {
-    query(a, b, duration, SUPPORT_BAND)
-}
-
 /// Lower-bound the projection of every pair of material points by
 /// its endpoint chord minus the maximum curvature error. Even when
 /// the closest feature switches, the bound at fraction x is
@@ -1289,7 +1334,9 @@ pub(crate) fn chord_span(start: f64, finish: f64, accel: f64, duration: f64) -> 
     Some(duration * (2. * start / (fall + disc.sqrt())))
 }
 
-fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
+/// An optional penetration must come from proximity() on these
+/// same initial paths. Keep the analytic casts' own contact rules.
+fn query(a: &Path, b: &Path, duration: f64, skin: f64, overlap: Option<&Touch>) -> Sweep {
     debug_assert!(duration >= 0. && duration.is_finite());
     let offset = b.center - a.center;
     let v = b.velocity - a.velocity;
@@ -1335,6 +1382,12 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
             delta: offset + v * time,
         };
         return pair.spheres(ra, rb).hit(time, pair.delta);
+    }
+    // A negative gap requires the complete initial convex query
+    // regardless of the early-out distance or the sweep skin.
+    if let Some(h) = overlap {
+        debug_assert!(h.time == 0. && h.penetration > 0.);
+        return Sweep::Hit(*h);
     }
     let size = a.piece.size() + b.piece.size() + TOL;
     let (d, bound) = if reach == 0. {
@@ -1548,6 +1601,16 @@ mod tests {
             let hit = check(sweep(a, b, 0.), 0., 0.);
             assert!((hit.penetration - depth).abs() < 1e-6);
             assert!(hit.normal.dot(axis) > 0.999999);
+            let mut pair = UniformSweep::new(&a, &b);
+            assert!(matches!(pair.start(), Proximity::Near(_, gap) if gap < 0.));
+            for skin in [SUPPORT_BAND, TOL] {
+                let h = check(pair.cast(0.001, skin), 0., 0.);
+                assert_eq!(
+                    (h.normal, h.arm_a, h.arm_b),
+                    (hit.normal, hit.arm_a, hit.arm_b)
+                );
+                assert_eq!(h.penetration, hit.penetration);
+            }
         }
     }
 

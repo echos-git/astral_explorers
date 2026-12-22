@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     airframe::Properties,
-    encounter::{self, Path, Sweep as Cast, Touch, sphere_window},
+    encounter::{self, Path, Sweep as Cast, Touch, UniformSweep, sphere_window},
     inertia::Tensor,
 };
 use std::ops::Range;
@@ -1083,48 +1083,66 @@ struct Proxy {
     half: Vec3,
     rotation_speed: f64,
 }
+
+enum SweepPlan<'a> {
+    Clear,
+    Curved,
+    Uniform(UniformSweep<'a>),
+}
+
 impl Proxy {
-    fn curved(
-        &self,
-        other: &Self,
-        dt: f64,
-        translation: f64,
+    fn approach<'a>(
+        &'a self,
+        other: &'a Self,
+        [dt, translation, travel]: [f64; 3],
         load: impl FnOnce() -> Option<[u32; 2]>,
         initial: impl FnOnce(Touch) -> Vec3,
-    ) -> bool {
+    ) -> SweepPlan<'a> {
         if self.swinging || other.swinging {
-            return true;
+            return SweepPlan::Curved;
         }
+        let mut sweep = UniformSweep::new(&self.path, &other.path);
         let error = self.sag + other.sag + translation;
         if error <= encounter::TOL {
-            return false;
+            return SweepPlan::Uniform(sweep);
         }
         if error > 0.5 * SLOP {
-            return true;
+            return SweepPlan::Curved;
         }
         // Within half the admitted support slop keep a loaded pair in
         // the ordinary manifold. Two adjoining surfaces must not start
         // alternating new impacts as they carry the same sliding load.
         let features = load();
         if features == Some([self.feature, other.feature]) {
-            return false;
+            return SweepPlan::Uniform(sweep);
         }
-        let (a, b) = (self.path, other.path);
-        let Some((h, gap)) = encounter::support(a, b, encounter::SUPPORT_BAND) else {
-            return true;
+        let (h, gap) = match sweep.start() {
+            encounter::Proximity::Near(h, gap) => (h, gap),
+            // Travel bounds the relative translation, both tip arcs
+            // and the full deviation from the chord over this trial.
+            encounter::Proximity::Apart(lower) if lower > travel + encounter::SUPPORT_BAND => {
+                return SweepPlan::Clear;
+            }
+            encounter::Proximity::Apart(_) => return SweepPlan::Curved,
         };
         if gap <= 0.
             || (features.is_some() && gap <= encounter::GRAZE_GAP && error <= encounter::GRAZE_GAP)
         {
-            return false;
+            return SweepPlan::Uniform(sweep);
         }
         // Never drop a new strike on the evidence of the initial gap
         // alone. Only a slow approach that actually reaches the final
         // contact patch can use the endpoint support path.
         // Bulk spin can be high even when this pair of surfaces
         // touch near the rotation axis. Use the witness velocity.
-        initial(h).dot(h.normal) < -CLOSING
+        let [a, b] = sweep.paths();
+        if initial(h).dot(h.normal) < -CLOSING
             || !matches!(encounter::sweep(a.at(dt), b.at(dt), 0.), Cast::Hit(last) if h.normal.dot(last.normal)>0.995)
+        {
+            SweepPlan::Curved
+        } else {
+            SweepPlan::Uniform(sweep)
+        }
     }
 
     // Bound translation and rotation independently along each axis.
@@ -1180,19 +1198,20 @@ const SHORT_IMPACT: f64 = CONTROL_DT / 8.;
 /// can enter and leave the contact band entirely within one slow step.
 /// Reserve the wider tolerance for existing, slowly closing contacts.
 fn first_contact(
-    a: &Path,
-    b: &Path,
+    pair: &UniformSweep<'_>,
     [dt, until]: [f64; 2],
     slow: bool,
     prior: impl FnOnce() -> Option<Vec3>,
     initial: impl Fn(Touch) -> Vec3,
     end: impl Fn(Touch) -> Vec3,
 ) -> Cast {
-    let candidate = if slow {
-        encounter::neighbour(*a, *b, until)
+    let [a, b] = pair.paths();
+    let sweep = |skin| pair.cast(until, skin);
+    let candidate = sweep(if slow {
+        encounter::SUPPORT_BAND
     } else {
-        encounter::sweep(*a, *b, until)
-    };
+        encounter::TOL
+    });
     let Cast::Hit(h) = candidate else {
         return candidate;
     };
@@ -1212,7 +1231,7 @@ fn first_contact(
         return Cast::Hit(Touch { time: dt, ..last });
     }
     let exact = if slow {
-        encounter::sweep(*a, *b, until)
+        sweep(encounter::TOL)
     } else {
         candidate
     };
@@ -1652,8 +1671,9 @@ impl Workspace {
                     {
                         continue;
                     }
-                    let slow =
-                        (v.len() + speed + x.rotation_speed + y.rotation_speed) * dt + turn < 0.018;
+                    let travel =
+                        (v.len() + speed + x.rotation_speed + y.rotation_speed) * dt + turn;
+                    let slow = travel < 0.018;
                     self.stats.casts += 1;
                     let initial = |h: Touch| dv + bv.surface(y, h.arm_b) - av.surface(x, h.arm_a);
                     let finish = |h: Touch| {
@@ -1672,22 +1692,20 @@ impl Workspace {
                         let p = load()?;
                         (p.features == [x.feature, y.feature]).then_some(p.normal)
                     };
-                    let curved =
-                        precessing || x.curved(y, dt, sag, || load().map(|p| p.features), initial);
-                    let links =
-                        curved.then(|| swing::Pair::new([x, y], [&av, &bv], end, ids, dt, turns));
-                    let candidate = if let Some(moving) = &links {
-                        moving.first([dt, earliest], prior, initial, finish)
+                    let approach = if precessing {
+                        SweepPlan::Curved
                     } else {
-                        first_contact(
-                            &x.path,
-                            &y.path,
-                            [dt, earliest],
-                            slow,
-                            prior,
-                            initial,
-                            finish,
-                        )
+                        x.approach(y, [dt, sag, travel], || load().map(|p| p.features), initial)
+                    };
+                    let mut links = None;
+                    let candidate = match approach {
+                        SweepPlan::Clear => continue,
+                        SweepPlan::Curved => links
+                            .insert(swing::Pair::new([x, y], [&av, &bv], end, ids, dt, turns))
+                            .first([dt, earliest], prior, initial, finish),
+                        SweepPlan::Uniform(pair) => {
+                            first_contact(&pair, [dt, earliest], slow, prior, initial, finish)
+                        }
                     };
                     let mut hit = match candidate {
                         Cast::Clear => continue,
@@ -2869,8 +2887,7 @@ mod tests {
                 ..a
             };
             first_contact(
-                &a,
-                &b,
+                &UniformSweep::new(&a, &b),
                 [0.00025; 2],
                 true,
                 || prior,
