@@ -1,0 +1,325 @@
+"""Synthetic ConfigNode and catalogue checks. No installed game is required."""
+
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import tomllib
+import unittest
+
+from import_ksp import bake_model, run
+from ksp.catalogue import definition, Unsupported
+from ksp.config import parse
+
+
+def part(body, category="Pods"):
+    return parse(f"""PART {{
+        name = test-kit
+        title = #test
+        mass = 0.25
+        category = {category}
+        {body}
+    }}""").node("PART")
+
+
+PROBE = """
+    MODULE {
+        name = ModuleCommand
+        RESOURCE {
+            name = ElectricCharge
+            rate = 0.2
+        }
+    }
+    MODULE {
+        name = ModuleReactionWheel
+        PitchTorque = 2
+        YawTorque = 2
+        RollTorque = 0.4
+        RESOURCE {
+            name = ElectricCharge
+            rate = 0.3
+        }
+    }
+    RESOURCE {
+        name = ElectricCharge
+        amount = 3
+        maxAmount = 15
+    }
+"""
+
+
+class ConfigTests(unittest.TestCase):
+    def test_inline_braces_repeated_nodes_and_comments(self):
+        root = parse("\ufeffPART { name = kit // }\n MODULE { mode = a=b } }\nPART { name = second }")
+        self.assertEqual([p.get("name") for p in root.nodes("PART")], ["kit", "second"])
+        self.assertEqual(root.node("PART").node("MODULE").get("mode"), "a=b")
+        for bad in ("PART {", "}", "{ }"):
+            with self.assertRaises(ValueError):
+                parse(bad)
+
+    def test_probe_has_separate_storage_idle_draw_and_wheel_cost(self):
+        fields, radial, _ = definition(part(PROBE), {"#test": 'Unit "Atlas" node'})
+        self.assertFalse(radial)
+        self.assertTrue(fields["probe"])
+        self.assertEqual(fields["label"], "Atlas")
+        self.assertEqual(fields["dry"], 250)
+        self.assertEqual(fields["charge"], 3)
+        self.assertEqual(fields["capacity"], 15)
+        self.assertEqual(fields["drain"], 0.2)
+        self.assertEqual(fields["wheel_drain"], 0.3)
+        self.assertEqual(fields["torque"], 2000)
+        self.assertEqual(fields["roll_torque"], 400)
+        with self.assertRaises(ValueError):
+            definition(part(PROBE.replace("amount = 3", "amount = 90")), {})
+
+    def test_cabin_is_not_a_command_station(self):
+        cabin, _, _ = definition(part("CrewCapacity = 3", "Utility"), {})
+        self.assertEqual(cabin["crew"], 3)
+        self.assertTrue(cabin["cabin"])
+        pod, _, _ = definition(part("CrewCapacity = 2\nMODULE { name = ModuleCommand }"), {})
+        self.assertEqual(pod["crew"], 2)
+        self.assertNotIn("cabin", pod)
+        self.assertNotIn("probe", pod)
+
+    def test_auxiliary_equipment(self):
+        panel, radial, _ = definition(part("""
+            attachRules = 0,1,0,0,1
+            MODULE {
+                name = ModuleDeployableSolarPanel
+                chargeRate = 8.4
+            }""", "Electrical"), {})
+        self.assertEqual(panel["solar"], 8.4)
+        self.assertTrue(radial)
+        chute, _, _ = definition(part("""
+            MODULE {
+                name = ModuleParachute
+                fullyDeployedDrag = 200
+                deployAltitude = 850
+                minAirPressureToOpen = .03
+            }""", "Utility"), {})
+        self.assertEqual(chute["chute_area"], 500)
+        self.assertEqual(chute["deploy_altitude"], 850)
+        self.assertEqual(chute["min_pressure"], 0.03)
+
+    def test_rocket_and_fuel_units(self):
+        motor = """
+            MODULE {
+                name = ModuleEnginesFX
+                maxThrust = 14
+                PROPELLANT { name = LiquidFuel }
+                PROPELLANT { name = Oxidizer }
+                atmosphereCurve {
+                    key = 1 240
+                    key = 0 300 0 0
+                }
+            }
+            MODULE {
+                name = ModuleAlternator
+                RESOURCE {
+                    name = ElectricCharge
+                    rate = 1.5
+                }
+            }
+        """
+        engine, _, _ = definition(part(motor, "Engine"), {})
+        self.assertEqual(engine["thrust"], 14000)
+        self.assertEqual(engine["isp"], 300)
+        self.assertEqual(engine["alternator"], 1.5)
+        self.assertEqual(engine["profile"]["shape"], "engine")
+        legacy, _, _ = definition(part(motor, "Propulsion"), {})
+        self.assertEqual(legacy, engine)
+        tank, _, _ = definition(part("""
+            RESOURCE { name = LiquidFuel
+                amount = 45 }
+            RESOURCE { name = Oxidizer
+                amount = 55 }
+        """, "FuelTank"), {})
+        self.assertEqual(tank["fuel"], 500)
+        with self.assertRaises(Unsupported):
+            definition(part(motor.replace("Oxidizer", "IntakeAir"), "Engine"), {})
+
+    def test_generators_and_solid_charges(self):
+        generator, _, _ = definition(part("""
+            MODULE {
+                name = ModuleGenerator
+                OUTPUT_RESOURCE { name = ElectricCharge
+                    rate = 1.5 }
+            }
+        """, "Electrical"), {})
+        self.assertEqual(generator["generator"], 1.5)
+
+        booster, radial, _ = definition(part("""
+            MODULE {
+                name = ModuleEngines
+                maxThrust = 12
+                atmosphereCurve { key = 0 250 }
+                PROPELLANT { name = SolidFuel }
+            }
+            RESOURCE { name = SolidFuel
+                amount = 80 }
+        """, "Engine"), {})
+        self.assertTrue(radial)
+        self.assertTrue(booster["solid"])
+        self.assertEqual(booster["fuel"], 600)
+        self.assertEqual(booster["profile"]["shape"], "booster")
+
+    def test_excluded_categories_do_not_import_auxiliary_batteries(self):
+        for category in ("Science", "Cargo", "Robotics", "none", "Ground"):
+            with self.assertRaises(Unsupported):
+                definition(part(PROBE, category), {})
+        with self.assertRaises(Unsupported):
+            definition(part(PROBE + "MODULE { name = ModuleResourceHarvester }", "Utility"), {})
+
+
+class SampleModel:
+    span, height, depth, width = 0.5, 0.2, 1.5, 1.5
+
+    def __init__(self, data=b"fixture"):
+        self.data = data
+
+    def write(self, destination):
+        destination.write_bytes(self.data)
+
+
+class ConversionTests(unittest.TestCase):
+    def test_radial_hardware_uses_separate_span_and_depth(self):
+        def read_model(game, cfg, node, radial):
+            self.assertTrue(radial)
+            return SampleModel(node.get("category").encode())
+
+        with TemporaryDirectory() as temporary:
+            output = Path(temporary)
+            (output / "models").mkdir()
+            for shape, category, body in (
+                ("rail", "Coupling", """attachRules = 0,1,0,0,1
+                    MODULE { name = ModuleAnchoredDecoupler }"""),
+                ("jet", "Control", """MODULE {
+                    name = ModuleRCSFX
+                    thrusterPower = 2
+                    PROPELLANT { name = LiquidFuel }
+                    PROPELLANT { name = Oxidizer }
+                    atmosphereCurve { key = 0 250 }
+                }"""),
+                ("booster", "Propulsion", """MODULE {
+                    name = ModuleEngines
+                    maxThrust = 5
+                    PROPELLANT { name = SolidFuel }
+                    atmosphereCurve { key = 0 250 }
+                }
+                RESOURCE { name = SolidFuel
+                    amount = 3 }"""),
+            ):
+                with self.subTest(shape=shape):
+                    node = part(body, category)
+                    fields, radial, _ = definition(node, {})
+                    self.assertEqual(fields["profile"]["shape"], shape)
+                    bake_model(None, None, node, fields, radial, output, read_model)
+                    self.assertEqual(fields["width"], 0.5)
+                    self.assertEqual(fields["mount_depth"], 1.5)
+
+    def test_local_scan_stable_codes_and_external_models(self):
+        def read_model(game, cfg, part, radial):
+            self.assertTrue(radial)
+            return SampleModel()
+
+        with TemporaryDirectory() as temporary:
+            base = Path(temporary) / "KSP"
+            game = base / "GameData"
+            parts = game / "Squad/Parts"
+            parts.mkdir(parents=True)
+            (game / "Squad/Localization").mkdir()
+            (game / "Squad/Localization/dictionary.cfg").write_text('#test = Unit "A" \\ \\')
+            cfg = parts / "fixture.cfg"
+            cfg.write_text("""PART {
+                name = test-kit
+                mass = 0.1
+                title = #test
+                category = Electrical
+                attachRules = 0,1,0,0,1
+                RESOURCE {
+                    name = ElectricCharge
+                    maxAmount = 14
+                }
+            }
+            PART { category = Science }
+            """)
+            output = Path(temporary) / "private"
+            results = run(base, output, read_model)
+            self.assertEqual([r["status"] for r in results], ["imported", "skipped"])
+            catalogue = output / "parts.toml"
+            original = catalogue.read_bytes()
+            self.assertIn("*", (output / ".gitignore").read_text().splitlines())
+            item = tomllib.loads(original.decode())["parts"][0]
+            self.assertEqual(item["title"], 'Unit "A" \\ \\')
+            self.assertEqual(item["width"], 0.5)
+            self.assertEqual(item["mount_depth"], 1.5)
+            self.assertTrue(256 <= item["code"] <= 65535)
+            self.assertEqual((output / item["model"]).read_bytes(), b"fixture")
+            run(game, output, read_model)
+            self.assertEqual(catalogue.read_bytes(), original)
+            duplicate = game / "SquadExpansion/Test/Parts/same.cfg"
+            duplicate.parent.mkdir(parents=True)
+            duplicate.write_bytes(cfg.read_bytes())
+            results = run(game, output, read_model)
+            self.assertIn("conflicts", results[2]["reason"])
+            self.assertEqual(results[2]["status"], "error")
+            self.assertEqual(catalogue.read_bytes(), original)
+            duplicate.write_text("PART { category = Science }")
+            cfg.write_text("PART {")
+            with self.assertRaisesRegex(ValueError, "no compatible"):
+                run(game, output, read_model)
+            self.assertEqual(catalogue.read_bytes(), original)
+            with self.assertRaisesRegex(ValueError, "outside GameData"):
+                run(game, parts, read_model)
+
+    def test_failed_refresh_preserves_previous_import_and_success_reuses_assets(self):
+        with TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            game = base / "GameData"
+            parts = game / "Squad/Parts"
+            parts.mkdir(parents=True)
+            (parts / "fixture.cfg").write_text(
+                "PART { name = beam\n category = Structural\n mass = 0.5 }")
+            output = base / "private"
+            catalogue = output / "parts.toml"
+
+            def snapshot():
+                return {p.relative_to(output): p.read_bytes()
+                        for p in output.rglob("*") if p.is_file()}
+
+            def model_path():
+                return output / tomllib.loads(catalogue.read_text())["parts"][0]["model"]
+
+            run(game, output, lambda *a, **kw: SampleModel())
+            original, first = snapshot(), model_path()
+            broken = parts / "broken.cfg"
+            broken.write_text("PART {")
+
+            def updated(*args, **kwargs):
+                return SampleModel(b"changed")
+
+            results = run(game, output, updated)
+            self.assertCountEqual([r["status"] for r in results], ["imported", "error"])
+            self.assertEqual(snapshot(), original)
+            broken.write_text("PART { category = Science }")
+            run(game, output, updated)
+            self.assertNotEqual(first, model_path())
+            self.assertEqual(first.read_bytes(), b"fixture")
+            self.assertEqual(model_path().read_bytes(), b"changed")
+            refreshed = snapshot()
+            run(game, output, updated)
+            self.assertEqual(snapshot(), refreshed)
+
+    def test_installation_and_symlinked_game_data_are_read_only(self):
+        with TemporaryDirectory() as temporary:
+            base = Path(temporary)
+            install, game = base / "KSP", base / "external"
+            install.mkdir()
+            (game / "Squad/Parts").mkdir(parents=True)
+            (install / "GameData").symlink_to(game, target_is_directory=True)
+            for output in (install / "private", game / "private"):
+                with self.assertRaisesRegex(ValueError, "outside GameData"):
+                    run(install, output, None)
+                self.assertFalse(output.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

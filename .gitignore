@@ -3,3 +3,4 @@
 /Kerbal Space Program Alias
 *.xcuserstate
 *.dSYM/
+/tools/**/__pycache__/

@@ -319,7 +319,16 @@ because the edited code can read new inputs. Use the normal release
 build for frame timings. See the [reload checks](benchmarks/frame/README.md#live-shader-replacement)
 for binding restrictions, memory measurements and test coverage.
 
-## Use a local catalogue
+## Import KSP parts locally
+
+If you own KSP 1, the [local converter](tools/ksp/README.md) reads stock and installed expansion parts, models and textures. It requires Python 3.11 or newer with Pillow. Use your installation path in place of the Steam default below.
+
+```sh
+python3.14 -B tools/import_ksp.py "$HOME/Library/Application Support/Steam/steamapps/common/Kerbal Space Program"
+ASTRAL_KSP_PARTS="$PWD/target/ksp/parts.toml" cargo run --locked --release
+```
+
+Check `target/ksp/report.json` for details about skipped parts and simplified features. Keep converted files, local builds and KFR captures private.
 
 Set `ASTRAL_KSP_PARTS` to the path of a converted `parts.toml` when running Cargo. Leave it unset for an ordinary build. The game appends the local parts to the assembly tabs, reads the referenced meshes and textures from disk, and stores part codes in designs. Recordings of flights that use imported hardware require the same catalogue. Stock flights work in both builds.
 
