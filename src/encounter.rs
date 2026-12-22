@@ -1120,29 +1120,29 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
         return Sweep::Clear;
     };
     let speed_bound = v.len() + reach;
+    let pose = |time| Pair {
+        a: a.piece.rotated(a.spin, time),
+        b: b.piece.rotated(b.spin, time),
+        delta: offset + v * time,
+    };
     let mut hint = None;
     let mut endpoint = None;
     let mut final_plane = None;
-    for _ in 0..80 {
-        let delta = offset + v * t;
-        let pair = Pair {
-            a: a.piece.rotated(a.spin, t),
-            b: b.piece.rotated(b.spin, t),
-            delta,
-        };
+    for iteration in 0..80 {
+        let pair = pose(t);
         // Translation plus rotational reach bounds closure along any
         // unit normal. Keep the full skin as a margin near a tangent.
         let gap = pair.gap_until(hint, skin + speed_bound * (end - t));
         hint = Some(gap.normal);
         if gap.upper <= skin {
-            return gap.hit(t, delta);
+            return gap.hit(t, pair.delta);
         }
         if gap.lower <= 0. {
             // At a grazing cylinder/box edge numerical stagnation can
             // straddle zero. Accept a witnessed separation below 1 µm,
             // still three orders below the smallest guide clearance.
             if gap.upper <= GRAZE_GAP {
-                return gap.hit(t, delta);
+                return gap.hit(t, pair.delta);
             }
             return Sweep::Unresolved(t);
         }
@@ -1160,11 +1160,7 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
             // A spinning edge can move quickly while staying parallel
             // to this plane.
             let n = gap.normal;
-            let last = endpoint.get_or_insert_with(|| Pair {
-                a: a.piece.rotated(a.spin, end),
-                b: b.piece.rotated(b.spin, end),
-                delta: offset + v * end,
-            });
+            let last = endpoint.get_or_insert_with(|| pose(end));
             let finish = -last.vertex(n).w.dot(n) - TOL * 0.01;
             let accel = a.piece.acceleration(a.spin, n) + b.piece.acceleration(b.spin, n);
             let Some(span) = chord_span(start, finish, accel, remaining) else {
@@ -1192,6 +1188,22 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
                     return Sweep::Clear;
                 };
                 step = step.max(span);
+                // A distant endpoint can make the curvature allowance
+                // dominate the true closing speed on a sliding face.
+                // Use a shorter chord with error on the scale of the
+                // gap, then apply the same proof to that interval.
+                if iteration >= 20 && step < remaining / 64. {
+                    let probe = (start / curvature).sqrt().min(remaining * 0.25);
+                    if probe > step * 3. {
+                        let mid = pose(t + probe).gap(Some(n));
+                        let rate = (mid.normal - n).len() / probe;
+                        let bound = accel + 2. * rate * speed;
+                        step = step.max(
+                            chord_span(start, mid.lower - TOL * 0.01, bound, probe)
+                                .unwrap_or(probe),
+                        );
+                    }
+                }
             }
         }
         let next = (t + step).min(end);
@@ -1223,6 +1235,33 @@ mod tests {
         let dt = (c.time - time).abs();
         assert!(dt <= 1e-6 && dt * speed <= 0.001, "{c:?} at {time}");
         c
+    }
+
+    #[test]
+    fn co_rotating_rail_can_close_and_reopen_inside_a_step() {
+        let mut barrel = path(0., 0., 1.);
+        barrel.piece = Piece::tapered(Vec3::ZERO, Vec3::Y, 2., 1., 1.);
+        let omega = 6.;
+        let x = 1.1 + 12.5e-6;
+        let mut rail = path(x, -0.033, 1.);
+        rail.piece = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.1, 2., 2.));
+        rail.velocity.y = x * omega;
+        barrel.spin = Vec3::Z * omega;
+        rail.spin = barrel.spin;
+        let separation = |t: f64| {
+            let (s, c) = (omega * t).sin_cos();
+            (x + rail.velocity.x * t) * c + rail.velocity.y * t * s - 1.1
+        };
+        let dt = 0.008;
+        assert!(separation(dt) > 0.);
+        assert!(separation(0.0008) < 0.);
+        let Sweep::Hit(hit) = sweep(barrel, rail, dt) else {
+            panic!("missed a brief contact between rotating faces");
+        };
+        assert!(hit.time > 0. && hit.time < 0.0008 && separation(hit.time).abs() <= TOL);
+        // Back the rail off 2 µm. The minimum gap is now positive.
+        rail.center.x += 2e-6;
+        assert!(matches!(sweep(barrel, rail, dt), Sweep::Clear));
     }
 
     #[test]
