@@ -299,7 +299,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     id<MTLTexture> _trees, _ground;
     id<MTLComputePipelineState> _sky;
     id<MTLTexture> _air, _noise, _weather, _skyView, _surfaceLight, _skyCloud;
-    id<MTLDepthStencilState> _depth, _background;
+    id<MTLDepthStencilState> _depth, _background, _overlay;
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
     id<MTLTexture> _atlas;
@@ -419,8 +419,10 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     depth.depthCompareFunction=MTLCompareFunctionEqual;
     depth.depthWriteEnabled=NO;
     _background=[device newDepthStencilStateWithDescriptor:depth];
+    depth.depthCompareFunction=MTLCompareFunctionAlways;
+    _overlay=[device newDepthStencilStateWithDescriptor:depth];
     _atlas=buildFont(device,_adv);
-    return _atlas && _queue && _depth && _background;
+    return _atlas && _queue && _depth && _background && _overlay;
 }
 // Only the smooth atmospheric field is filtered. Planet silhouettes, surface
 // detail, stars, the vehicle and the UI still use the full drawable.
@@ -543,7 +545,6 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc setDepthStencilState:_background];
     [enc setRenderPipelineState:_pipelines[0]];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
-    [enc setDepthStencilState:nil];
     if(showModel){
         [enc setRenderPipelineState:_pipelines[3]];
         [enc setDepthStencilState:_depth];
@@ -579,8 +580,9 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
                                indexBuffer:_indices indexBufferOffset:sizeof(uint32_t)*d->first];
             }
         }
-        [enc setDepthStencilState:nil];
     }
+    // Draw the navball and HUD over the world without changing its depth.
+    [enc setDepthStencilState:_overlay];
     if(p.scene[82]>0){
         [enc setRenderPipelineState:_pipelines[4]];
         [enc setVertexBytes:p.scene length:sizeof(p.scene) atIndex:2];
