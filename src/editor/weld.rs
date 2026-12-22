@@ -288,7 +288,7 @@ impl Editor {
         let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
         let work = rect(0., TOP, g.w - WIDTH - 24., bay.h);
         if g.hit(b'C') {
-            self.orbit = spatial::Orbit::default();
+            self.orbit = spatial::Orbit::bay();
         }
         self.orbit.update_bay(g, work, false);
         g.scene(0, bay, time);

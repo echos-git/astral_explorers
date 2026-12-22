@@ -368,6 +368,13 @@ impl Default for Orbit {
     }
 }
 impl Orbit {
+    /// Look north along −Z with east (+X) on the right, as on the pad.
+    pub fn bay() -> Self {
+        Self {
+            yaw: 0.,
+            ..Self::default()
+        }
+    }
     pub fn update_bay(&mut self, g: &Canvas, area: Rect, allow_left_drag: bool) {
         if g.over(area) && g.i.keys[crate::platform::SHIFT] != 0 {
             self.lift =

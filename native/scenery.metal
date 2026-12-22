@@ -147,10 +147,7 @@ float3 serviceGantry(float3 c,float2 p,float aa,float beamHeight){
 }
 
 float3 hangar(float3 eye,float3 dir,float pixel,float length){
-    // Align the access towers with the roll-out rails.
-    float2 right=float2(.961055f,-.276356f),back=float2(-right.y,right.x);
-    eye.xz=float2(dot(eye.xz,right),dot(eye.xz,back));
-    dir.xz=float2(dot(dir.xz,right),dot(dir.xz,back));
+    // Keep the rollout rails on the same north–south axis as the craft (Z).
     float roof=max(46.f,length+17.f);
     float3 hi=float3(68.f,roof,76.f);
     float3 walls=farFaces(eye,dir,float3(-hi.x,0,-hi.z),hi);

@@ -450,7 +450,7 @@ mod tests {
     use super::*;
 
     fn camera(report: &Report, yaw: f64, elevation: f64, zoom: f32) -> Camera {
-        let mut orbit = spatial::Orbit::default();
+        let mut orbit = spatial::Orbit::bay();
         orbit.yaw = yaw;
         orbit.elevation = elevation;
         orbit.zoom = zoom;

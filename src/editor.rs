@@ -155,7 +155,7 @@ impl Default for Editor {
             grip: None,
             part_window: None,
             right_click: None,
-            orbit: spatial::Orbit::default(),
+            orbit: spatial::Orbit::bay(),
             tools: Tools::default(),
             balance: balance::Balance::default(),
             loads: None,
@@ -242,7 +242,7 @@ impl Editor {
         }
     }
     fn replace(&mut self, c: Craft) {
-        self.orbit = spatial::Orbit::default();
+        self.orbit = spatial::Orbit::bay();
         self.catalogue_page = 0;
         let report = c.check();
         self.commit(c, report, None);
@@ -366,7 +366,7 @@ impl Editor {
             return;
         }
         if g.hit(b'C') {
-            self.orbit = spatial::Orbit::default();
+            self.orbit = spatial::Orbit::bay();
         }
         if control(g)
             && g.hit(b'D')
@@ -1012,7 +1012,7 @@ impl Editor {
             format_args!("{:.0}%", self.orbit.zoom * 100.),
         );
         if key(g, rect(x + 136., y + 7., 60., 30.), "Reset", false) {
-            self.orbit = spatial::Orbit::default();
+            self.orbit = spatial::Orbit::bay();
         }
     }
     pub(crate) fn show_loads(&mut self) {
@@ -1274,6 +1274,24 @@ mod tests {
             &e.orbit,
             e.report.size,
         )
+    }
+    #[test]
+    fn bay_opens_and_resets_facing_north() {
+        let mut e = Editor::default();
+        let aligned = |e: &Editor| {
+            let cam = camera(e);
+            let (center, _) = cam.socket(10.);
+            let (east, y) = cam.project(3., 10., 0.);
+            let (west, other_y) = cam.project(-3., 10., 0.);
+            assert!(east > center && west < center);
+            assert_eq!(y, other_y);
+            assert_eq!(cam.project(0., 10., -3.).0, center);
+            assert_eq!(cam.project(0., 10., 3.).0, center);
+        };
+        aligned(&e);
+        e.orbit.yaw = 1.2;
+        keypress(&mut e, b'C', false);
+        aligned(&e);
     }
     fn grab(e: &mut Editor, part: Part) -> Frame {
         let index = PARTS.iter().position(|&p| p == part).unwrap();

@@ -512,7 +512,7 @@ mod tests {
         let report = craft.check();
         let camera = spatial::bay_camera(
             rect(0., 64., 1440., 790.),
-            &spatial::Orbit::default(),
+            &spatial::Orbit::bay(),
             report.size,
         );
         let host = report.instances()[0];

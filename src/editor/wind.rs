@@ -126,7 +126,7 @@ impl Editor {
             metric: Metric::Lift,
             drag: None,
             pinned: None,
-            orbit: spatial::Orbit::default(),
+            orbit: spatial::Orbit::bay(),
         });
         p.sample(&self.report);
         self.part_window = None;
@@ -208,7 +208,7 @@ impl Preview {
         }
         self.sample(report);
         if g.hit(b'C') {
-            self.orbit = spatial::Orbit::default();
+            self.orbit = spatial::Orbit::bay();
         }
         self.orbit.update_bay(g, work, false);
         g.scene(0, bay, time);
