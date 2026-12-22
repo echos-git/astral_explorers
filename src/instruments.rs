@@ -133,10 +133,15 @@ pub(super) fn camera_key(width: f32) -> Rect {
     rect(width - 161., 59., 151., 30.)
 }
 
+fn gear_panel(width: f32) -> Rect {
+    rect(width * 0.5 + 172., -8., 179., 88.)
+}
+
 impl Mission {
     pub(super) fn over_dial(&self, g: &Canvas) -> bool {
         let center = g.w * 0.5;
-        g.over(rect(center - 237., g.h - 253., 474., 253.))
+        g.over(gear_panel(g.w))
+            || g.over(rect(center - 237., g.h - 253., 395., 253.))
             || self.run.sim.target().is_some() && g.over(rect(center - 237., g.h - 288., 77., 36.))
     }
 
@@ -629,6 +634,50 @@ impl Mission {
         Action::Stay
     }
 
+    fn landing_instruments(&mut self, g: &mut Canvas, enabled: bool) {
+        let f = &self.run.sim;
+        let r = gear_panel(g.w);
+        let x = r.x;
+        panel(g, r);
+        let deployed = f.gear().extending();
+        let gear = match f.gear() {
+            _ if f.gear_jammed() => "JAM",
+            gear if gear.blocked() => "BLOCK",
+            gear if gear.stalled() => "HOLD",
+            Gear::Missing => "NONE",
+            Gear::Deployed => "DOWN",
+            Gear::Stowed => "UP",
+            Gear::Travel(_) if deployed => "EXT",
+            Gear::Travel(_) => "RET",
+        };
+        let toggle = key(g, rect(x + 8., 7., 78., 31.), "GEAR  G", deployed);
+        let ink = match f.gear() {
+            _ if f.gear_jammed() => RED,
+            Gear::Deployed => LAMP,
+            Gear::Travel(_) => AMBER,
+            _ => MUTED,
+        };
+        well(g, rect(x + 90., 7., 81., 31.));
+        lamp(g, x + 102., 22., ink);
+        g.right(x + 162., 14., 13., ink, MONO, gear);
+        if let Gear::Travel(_) = f.gear() {
+            g.fill(
+                rect(x + 94., 33., 73. * f.gear().fraction() as f32, 2.),
+                ink,
+            );
+        }
+        for (cx, label, value) in [
+            (x + 47., "TILT  deg", f.tilt()),
+            (x + 131., "LAT  m/s", f.horizontal_speed()),
+        ] {
+            g.center(cx, 42., 10., SILVER, BOLD, label);
+            g.center(cx, 55., 14., MINT, MONO, format_args!("{value:.1}"));
+        }
+        if enabled && toggle {
+            self.command(Command::Gear);
+        }
+    }
+
     fn navball(&mut self, g: &mut Canvas, enabled: bool) {
         let mut input = None;
         let f = &self.run.sim;
@@ -822,51 +871,6 @@ impl Mission {
         {
             input = Some(command);
         }
-        let bx = x + 148.;
-        g.rounded(rect(bx, y - 76., 88., 152.), 6., 0x1d2429df);
-        let deployed = f.gear().extending();
-        let gear = match f.gear() {
-            _ if f.gear_jammed() => "JAM",
-            gear if gear.blocked() => "BLOCK",
-            gear if gear.stalled() => "HOLD",
-            Gear::Missing => "NONE",
-            Gear::Deployed => "DOWN",
-            Gear::Stowed => "UP",
-            Gear::Travel(_) if deployed => "EXT",
-            Gear::Travel(_) => "RET",
-        };
-        if key(g, rect(bx + 7., y - 69., 74., 32.), "GEAR  G", deployed) && (enabled || can_wake) {
-            input = Some(Command::Gear);
-        }
-
-        let ready = f.gear() == Gear::Deployed && !f.gear_jammed();
-        lamp(g, bx + 21., y - 21., if ready { LAMP } else { AMBER });
-        g.right(bx + 71., y - 28., 12., WHITE, MONO, gear);
-        if let Gear::Travel(_) = f.gear() {
-            g.fill(
-                rect(bx + 12., y - 13., 64. * f.gear().fraction() as f32, 2.),
-                AMBER,
-            );
-        }
-        g.fill(rect(bx + 10., y - 5., 68., 1.), 0xffffff24);
-        g.center(bx + 44., y + 2., 10., SILVER, BOLD, "TILT  deg");
-        g.center(
-            bx + 44.,
-            y + 17.,
-            15.,
-            MINT,
-            MONO,
-            format_args!("{:.1}", f.tilt()),
-        );
-        g.center(bx + 44., y + 38., 10., SILVER, BOLD, "LAT  m/s");
-        g.center(
-            bx + 44.,
-            y + 51.,
-            12.,
-            MINT,
-            MONO,
-            format_args!("{:.1}", f.horizontal_speed()),
-        );
         if let Some(command) = input {
             self.command(command);
         }
@@ -1588,10 +1592,9 @@ impl Mission {
         if self.view == View::Pilot {
             target::draw(g, &self.run.sim);
         }
-        self.stages(
-            g,
-            enabled || (manual && self.run.sim.status == Status::Landed),
-        );
+        let can_wake = manual && self.run.sim.status == Status::Landed;
+        self.landing_instruments(g, enabled || can_wake);
+        self.stages(g, enabled || can_wake);
         self.navball(g, enabled);
         if self.view == View::Pilot {
             self.camera_panel(g);
@@ -1695,4 +1698,39 @@ fn data_switch_hides_routine_telemetry_but_never_joint_warnings() {
     draw(&mut mission, &mut frame, &input);
     assert!(has(&frame, "JOINT") && has(&frame, "85%"));
     assert!(!mission.hud.data);
+}
+
+#[test]
+fn gear_panel_moves_with_the_altimeter_and_captures_clicks_at_both_scales() {
+    use crate::{
+        platform::{Frame, test_input},
+        ui_scale::UiScale,
+    };
+    for view in [View::Pilot, View::Map] {
+        for scale in [UiScale::MIN, UiScale::MAX] {
+            let mut mission = Mission::new(&Editor::default()).unwrap();
+            mission.view = view;
+            mission.run.sim.orbit_test();
+            let mut input = test_input();
+            let r = gear_panel(input.width / scale.factor());
+            input.mx = (r.x + 47.) * scale.factor();
+            input.my = 22. * scale.factor();
+            input.pressed = true;
+            input.dt = 0.;
+            let mut frame = Frame::default();
+            let mut g = Canvas::scaled(&mut frame, &input, scale);
+            assert!(mission.flight_control_pressed(&g));
+            assert_eq!(mission.run.sim.gear(), Gear::Stowed);
+            mission.draw(&mut g, 0., &mut None, &mut Default::default());
+            assert!(mission.run.sim.gear().extending());
+            let labels = &g.f.texts[..g.text_count];
+            for name in ["GEAR  G", "TILT  deg", "LAT  m/s"] {
+                assert!(
+                    labels
+                        .iter()
+                        .any(|t| t.text == name && r.has(t.x / g.scale, t.y / g.scale))
+                );
+            }
+        }
+    }
 }

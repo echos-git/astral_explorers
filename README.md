@@ -181,6 +181,8 @@ The fixed amber sight on the **navball** shows the nose. The green velocity symb
 
 The **SAS** switch sits above the direction buttons in both views. Hover over a symbol to see its name. Green holds prograde or retrograde, pink holds normal or anti-normal and cyan holds radial out or in. These directions follow the selected speed reference. **UP** points along the local vertical even on a steep climb. Selecting a direction takes control from the mission pilot and leaves the throttle in your hands.
 
+The gear panel beside the altimeter shows leg position and travel, tilt and lateral speed in flight and on the map. Click **Gear** or press **G** to toggle the legs.
+
 The white **Stability** button holds the current nose direction and roll in inertial space. The blue **Maneuver** button points along the selected node’s planned velocity change. It lights up when selected and follows edits to the plan. Fly the burn yourself. The last direction stays available after node time so you can finish the burn. If the selected burn becomes unavailable, SAS switches to Stability. A grey button indicates there’s no reachable burn with a direction.
 
 In flight, the readout below the warp controls shows the current orbit’s apoapsis, periapsis, inclination and period. A countdown appears for each apsis the unpowered forecast reaches before impact or a change of primary. Dashes mean there is no such event on this segment. Violet marks entry into or exit from Lune’s sphere of influence. Red warns of predicted surface contact.
