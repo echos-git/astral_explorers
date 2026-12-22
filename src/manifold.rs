@@ -8,7 +8,7 @@ pub(super) struct Frame {
     basis: Basis,
     body: Body,
     rest: bool,
-    gear: Gear,
+    pub(super) gear: Gear,
 }
 
 impl Frame {

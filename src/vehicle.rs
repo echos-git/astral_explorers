@@ -1,5 +1,6 @@
 //! Retained, local-space vehicle mesh. All dimensions are in metres.
 use klone::craft::{Instance, Profile};
+use klone::flight::gear::{FOLDED_DEPTH, FOLDED_RADIUS, HINGE_DEPTH, HINGE_RADIUS};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 #[path = "rover_mesh.rs"]
 pub mod rover;
@@ -20,6 +21,10 @@ pub struct Vertex {
 }
 
 const HULL: u32 = 0xebece6ff;
+// Bits 0..7 hold the logical pick ID, including parked assemblies.
+// On moving leg vertices 8..15 give the distance back to the pivot.
+const STRUT: u32 = 1 << 22;
+const SOLE: u32 = 1 << 23;
 const PANEL: u32 = 0xcbd1d2ff;
 const STEEL: u32 = 0x98a7b6ff;
 const IRON: u32 = 0x49576aff;
@@ -314,18 +319,28 @@ impl Builder<'_> {
         let (d, r) = if deployed {
             (2.85, 2.95)
         } else {
-            (-2.82, 1.57)
+            (FOLDED_DEPTH as f32, FOLDED_RADIUS as f32)
         };
         for j in 0..4 {
             let a = FRAC_PI_4 + j as f32 * FRAC_PI_2;
             let foot = at(a, d, r);
-            let mount = at(a, 0.21, 1.47);
+            let mount = at(a, HINGE_DEPTH as f32, HINGE_RADIUS as f32);
+            let bearing = |sign| add(mount, scale(at(a + FRAC_PI_2, 0., 0.414), sign));
             let brace = add(scale(foot, 0.64), scale(mount, 0.36));
             self.block(a, 0.31, 1.365, [0.49, 0.54, 0.29], STEEL);
             for dir in [-1., 1.] {
                 let b = a + dir * 0.31;
                 self.block(b, 0.33, 1.35, [0.19, 0.33, 0.18], INK);
-                self.tube(at(b, 0.35, 1.4), brace, 0.055, IRON);
+            }
+            self.tube(bearing(-1.), bearing(1.), 0.076, IRON);
+            // Two unindexed records locate the hinge and its plane after
+            // the editor transform. Relative addressing also works on a
+            // released stage drawn from the middle of the shared mesh.
+            let pivot = self.out.vertices.len();
+            self.vertex(mount, at(a, 0., 1.), 0);
+            self.vertex(mount, [0., 1., 0.], 0);
+            for dir in [-1., 1.] {
+                self.tube(bearing(dir), brace, 0.055, IRON);
             }
             self.tube(mount, foot, 0.089, STEEL);
             self.tube(mount, brace, 0.132, GOLD);
@@ -335,8 +350,17 @@ impl Builder<'_> {
                 0.144,
                 INK,
             );
+            let sole = self.out.vertices.len() - pivot;
             self.block(a, d, r, [0.27, 0.18, 0.27], IRON);
             self.block(a, d + 0.08, r, [0.56, 0.12, 0.46], INK);
+            let leg = &mut self.out.vertices[pivot..];
+            assert!(leg.len() <= 256 && self.part & 0xff00 == 0);
+            for (offset, v) in leg.iter_mut().enumerate().skip(2) {
+                v.part |= STRUT | ((offset as u32) << 8);
+                if offset >= sole {
+                    v.part |= SOLE;
+                }
+            }
         }
     }
 
@@ -628,15 +652,9 @@ pub fn build(out: &mut Mesh, instances: &[Instance], deployed: bool, damage: &[u
 
 /// Detached hardware shares the main vertex buffer and its index space.
 /// Its control surfaces stay neutral, independent of the pilot's commands.
-pub fn append_debris(
-    out: &mut Mesh,
-    instances: &[Instance],
-    deployed: bool,
-    damage: &[u8],
-    exhaust: &[Plume],
-) {
+pub fn append_debris(out: &mut Mesh, instances: &[Instance], damage: &[u8], exhaust: &[Plume]) {
     debug_assert!(!out.vertices.is_empty());
-    generate(out, instances, deployed, None, damage);
+    generate(out, instances, false, None, damage);
     if !exhaust.is_empty() {
         generate(out, instances, false, Some(exhaust), &[]);
     }

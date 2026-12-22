@@ -236,12 +236,9 @@ pub enum Status {
     Crashed,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Gear {
-    Missing,
-    Stowed,
-    Deployed,
-}
+#[path = "gear.rs"]
+pub mod gear;
+pub use gear::Gear;
 #[derive(Clone, Copy, Debug)]
 pub struct Stage {
     /// The following activation drops a radial group, leaving the core.
@@ -931,35 +928,26 @@ impl Flight {
     }
 
     pub fn gear_jammed(&self) -> bool {
-        self.gear != Gear::Missing
-            && self
-                .group(self.stages.len() - 1)
-                .instances
-                .iter()
-                .enumerate()
-                .any(|(i, v)| v.part.gear() && (self.jammed(i) || self.overheated(i)))
+        matches!(self.gear, Gear::Travel(_)) && !self.gear.moving()
+            || self.gear != Gear::Missing
+                && self
+                    .group(self.stages.len() - 1)
+                    .instances
+                    .iter()
+                    .enumerate()
+                    .any(|(i, v)| v.part.gear() && (self.jammed(i) || self.overheated(i)))
     }
 
     pub fn toggle_gear(&mut self) {
-        if self.status == Status::Crashed || self.gear_jammed() {
+        if self.status == Status::Crashed || self.gear == Gear::Missing || self.gear_jammed() {
             return;
         }
-        if self.gear != Gear::Missing {
-            self.wake();
-            self.ground.hulls[self.stages.len() - 1].invalidate_contact();
-        }
-        if matches!(self.status, Status::Pad | Status::Flying) {
-            let seated = self.grounded();
-            self.gear = match self.gear {
-                Gear::Stowed => Gear::Deployed,
-                Gear::Deployed => Gear::Stowed,
-                Gear::Missing => Gear::Missing,
-            };
-            if seated {
-                self.seat_on_pad();
-            }
-        }
+        self.wake();
+        self.ground.hulls[self.stages.len() - 1].invalidate_contact();
+        self.recheck_supports();
+        self.gear = self.gear.reverse();
     }
+
     pub fn mass(&self) -> f64 {
         if self.status == Status::Pad {
             return self.pad_mass;
@@ -1345,6 +1333,9 @@ impl Flight {
     }
 
     pub fn physics_warp_limit(&self) -> (f64, &'static str) {
+        if self.gear.moving() {
+            return (1., "Landing gear");
+        }
         if self.status == Status::Landed {
             return (16., "");
         }
@@ -1380,6 +1371,9 @@ impl Flight {
     }
 
     pub fn time_warp_limit(&self) -> (f64, &'static str) {
+        if self.gear.moving() {
+            return (1., "Landing gear");
+        }
         if self.reaction.busy() {
             return (1., "Reaction controls");
         }
@@ -1476,8 +1470,15 @@ impl Flight {
         self.time = until;
         self.seat_on_pad();
     }
+    /// Until ignition the stack is restrained to the launch deck. Gear
+    /// can move the supports without advancing the mission clock.
     pub fn step(&mut self, dt: f64) {
-        self.step_to(self.time + dt);
+        if self.status != Status::Pad {
+            self.step_to(self.time + dt);
+        } else if self.gear.moving() && dt.is_finite() && dt > 0. {
+            self.gear = self.gear.after(dt);
+            self.seat_on_pad();
+        }
     }
     /// Stop at an exact absolute mission time, including fractional maneuver
     /// epochs. Touchdown or loss of the vehicle can stop the step early.
@@ -1558,6 +1559,7 @@ impl Flight {
                 .set_mixed_outputs(row, &pulse.outputs, self.reaction.mask());
             let axis = self.airframe.thrust_axis(row);
             if self.grounded()
+                && !self.gear.moving()
                 && force * axis.y
                     <= mass * (VALE_G - Body::Vale.angular_speed().powi(2) * VALE_RADIUS)
             {
@@ -1602,6 +1604,7 @@ impl Flight {
                 .map(|index| old.body.time_warp_altitudes()[index])
                 .filter(|&altitude| altitude > 0.);
             let cap = if transient
+                || self.gear.moving()
                 || torque != Vec3::ZERO
                 || force > 0.
                 || old.in_air()
@@ -1702,6 +1705,12 @@ impl Flight {
             let (direction, flow) = (burn.direction, burn.flow);
             self.consume(&pulse, elapsed);
             self.apply_failures(burned);
+            if self.gear.moving() {
+                self.gear = self.gear.after(elapsed);
+                if self.gear_jammed() {
+                    self.gear.jam();
+                }
+            }
             let empty = self.stages.last().unwrap().fuel <= 0.;
             // Depleted tanks stop delivering thrust immediately. Keep the
             // pilot's setting for a continuing core or a custom sequence.

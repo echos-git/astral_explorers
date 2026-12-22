@@ -357,7 +357,9 @@ impl Run {
 
     pub fn running(&self) -> bool {
         !self.paused()
-            && (self.sim.status != Status::Pad || self.sticks.throttle != 0)
+            && (self.sim.status != Status::Pad
+                || self.sticks.throttle != 0
+                || self.sim.gear().moving())
             && (self.sim.status != Status::Crashed
                 || !self.sim.grounded()
                 || self.sim.debris().iter().any(|piece| !piece.parked()))
@@ -397,6 +399,7 @@ impl Run {
             }
         }
         if self.sim.status == Status::Pad {
+            self.sim.step(1. / 60.);
             return false;
         }
         if self.sim.under_thrust() || self.sim.autopilot {

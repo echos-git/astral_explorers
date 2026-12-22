@@ -523,7 +523,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         [enc setRenderPipelineState:_pipelines[3]];
         [enc setDepthStencilState:_depth];
         [enc setVertexBuffer:_model offset:0 atIndex:0];
-        // Eight floats per slot, at most 2 KiB. These bytes are copied
+        // Eight floats per slot plus one optional 32-byte leg pose. Copied
         // while the Rust presentation buffer still belongs to this frame.
         static const float straight[8]={0};
         if(p.flexCount){

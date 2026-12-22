@@ -286,6 +286,7 @@ fn t07_frozen_wind_matches_live_sites_across_staging() {
             f.attitude.fins = Vec3::Z * -w.control;
             if gear_down {
                 f.toggle_gear();
+                f.gear = f.gear.after(3.);
             }
             let arc = f.arc();
             let air = f.attitude.air(&f.airframe, props, f.gear);
@@ -312,6 +313,7 @@ fn t07_frozen_wind_matches_live_sites_across_staging() {
             }
             if gear_down {
                 f.toggle_gear();
+                f.gear = f.gear.after(3.);
             }
         }
         if row > 0 {

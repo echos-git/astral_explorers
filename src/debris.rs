@@ -522,7 +522,7 @@ impl Debris {
             );
             let old = arc;
             let transient = self.frame.as_deref().is_some_and(Frame::transient);
-            let cap = if transient || force > 0. || old.in_air() {
+            let cap = if transient || self.gear.moving() || force > 0. || old.in_air() {
                 CONTROL_DT
             } else if target - start > 2.
                 && !self.thermal.active()
@@ -597,6 +597,19 @@ impl Debris {
             };
             let burned = self.thermal.commit(trial);
             self.attitude.integrate(torque, self.props.inertia, dt);
+            if self.gear.moving() {
+                self.gear = self.gear.after(dt);
+                if self.instances.iter().enumerate().any(|(i, instance)| {
+                    instance.part.gear()
+                        && (self
+                            .frame
+                            .as_ref()
+                            .is_some_and(|f| f.structure.jammed(0, i))
+                            || self.part_heat(i).is_some_and(|h| h.damage == 1.))
+                }) {
+                    self.gear.jam();
+                }
+            }
             let mut replan = false;
             if force > 0. {
                 replan = self.feed.consume(start, arc.time);
@@ -706,6 +719,7 @@ impl Debris {
         let spin = self.attitude.damp_rolling(arc.body, self.props.inertia, dt);
         // A supported rocket can still burn down to its liftoff mass.
         if self.feed.thrust > 0.
+            || self.gear.moving()
             || speed >= 0.025
             || spin >= 0.01
             || self.attitude.floats(self.props.mass)

@@ -76,7 +76,22 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
         n=rotateFin(n,axis,sn,cs);
     }
     uint slot=(v.part>>16)&63u;
-    bool hasPose=!deck && slot<(uint(members[0].shift.w)&127u);
+    uint count=uint(members[0].shift.w)&127u;
+    bool hasPose=!deck && slot<count;
+    // Rotate the leg about its bearing before flexing the whole mount.
+    // The level foot follows the ankle's translation only.
+    if((v.part & (1u<<22))!=0u && hasPose && members[slot].shift.w>=128.f) {
+        uint hinge=vid-((v.part>>8)&255u);
+        float3 radial=vertices[hinge].normal, up=vertices[hinge+1].normal;
+        float4 leg=members[count].rotation;
+        if((v.part & (1u<<23))!=0u) {
+            p+=radial*leg.z+up*leg.w;
+        } else {
+            float3 pivot=vertices[hinge].pos, axis=cross(up,radial);
+            p=pivot+rotateFin(p-pivot,axis,leg.x,leg.y);
+            n=rotateFin(n,axis,leg.x,leg.y);
+        }
+    }
     if(flame) {
         float flicker=1.f+.052f*sin(75.f*s[7])+.038f*sin(125.f*s[7]);
         // Main motors use s[83]. For jets the pose holds 1 + 255*sqrt(power).
@@ -105,7 +120,7 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     float2 size=float2(s[0],s[1]);
     float2 center=float2(s[32],s[33])/size*float2(2,-2)+float2(-1,1);
     float4 clip=float4(center*depth+xy*(2*s[34])/size,.1f,depth);
-    uint part=v.part & ~0x1e3f0000u;
+    uint part=v.part & 255u;
     float selectAmount=s[2]!=0.f ? 0.f : (float(part)==s[11]) ? .56f :
                        (float(part)==s[69]) ? .42f : (float(part)==s[70] ? .18f : 0.f);
     float material=flame?1.f:(floating?-1.f:(track?-2.f:0.f));

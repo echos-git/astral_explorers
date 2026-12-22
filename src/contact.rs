@@ -3,6 +3,7 @@
 //! Only the current contact set needs planetary precision.
 use super::{
     Attitude, Body, Deflection, Gear, LAND_HORIZONTAL, LAND_VERTICAL, PartPose, State, Vec3,
+    gear::{HINGE_DEPTH, HINGE_RADIUS, LegPose},
     impulse::{Field, Motion, friction, normal_step},
     rotation::Basis,
 };
@@ -80,11 +81,72 @@ struct Frame {
 }
 
 #[derive(Debug, Clone, Copy)]
+struct Leg(u8);
+
+impl Leg {
+    fn radial(self, frame: Frame) -> Vec3 {
+        let right = frame.right;
+        let out = right.cross(frame.axis);
+        let x = if self.0 < 2 { right } else { right * -1. };
+        let z = if matches!(self.0, 0 | 3) {
+            out
+        } else {
+            out * -1.
+        };
+        (x + z) * std::f64::consts::FRAC_1_SQRT_2
+    }
+    fn shift(self, frame: Frame, pose: LegPose) -> Vec3 {
+        self.radial(frame) * (pose.radius - 2.95) - frame.axis * (pose.depth - 2.85)
+    }
+    fn speed(self, frame: Frame, pose: LegPose) -> Vec3 {
+        self.radial(frame) * pose.radial_speed - frame.axis * pose.descent
+    }
+
+    fn hinge(self, frame: Frame) -> Vec3 {
+        let half = f64::from(frame.kind.spec().height) * 0.5;
+        frame.center + frame.axis * (half - HINGE_DEPTH) + self.radial(frame) * HINGE_RADIUS
+    }
+    fn pin(self, frame: Frame, pose: LegPose) -> Vec3 {
+        let half = f64::from(frame.kind.spec().height) * 0.5;
+        frame.center + frame.axis * (half - pose.depth) + self.radial(frame) * pose.radius
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Link {
+    Sole(Leg),
+    Strut(Leg),
+}
+impl Link {
+    fn piece(self, frame: Frame, pose: LegPose) -> Piece {
+        match self {
+            Self::Sole(leg) => Piece::cuboid(
+                leg.pin(frame, pose) - frame.axis * 0.08,
+                leg.radial(frame),
+                frame.axis,
+                Vec3::new(0.23, 0.06, 0.28),
+            ),
+            Self::Strut(leg) => {
+                let root = leg.hinge(frame);
+                let pin = leg.pin(frame, pose);
+                let rod = pin - root;
+                Piece::cuboid(
+                    (root + pin) * 0.5,
+                    frame.axis.cross(leg.radial(frame)),
+                    rod,
+                    Vec3::new(0.08, rod.len() * 0.5, 0.08),
+                )
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 struct Feature {
     at: Vec3,
     radius: f64,
     part: usize,
-    gear: Option<Gear>,
+    gear: Option<Leg>,
     bell: bool,
 }
 
@@ -113,7 +175,7 @@ impl Feature {
 pub(super) struct Solid {
     pub slot: usize,
     pub piece: Piece,
-    pub gear: Option<Gear>,
+    gear: Option<Link>,
     bell: bool,
 }
 
@@ -200,11 +262,14 @@ fn vec3([x, y, z]: [f32; 3]) -> Vec3 {
 }
 
 impl Shape {
-    fn posed(&self, f: &Feature, poses: &[PartPose]) -> (Feature, Frame) {
+    fn posed(&self, f: &Feature, poses: &[PartPose], leg_pose: LegPose) -> (Feature, Frame) {
         let mut frame = self.frames[f.part];
         let mut site = *f;
+        if let Some(leg) = site.gear {
+            site.at = site.at + leg.shift(frame, leg_pose);
+        }
         if let Some(&motion) = poses.get(f.part) {
-            site.at = motion.point(f.at);
+            site.at = motion.point(site.at);
             frame.axis = motion.direction(frame.axis);
             frame.right = motion.direction(frame.right);
         }
@@ -218,14 +283,15 @@ impl Shape {
         center: Vec3,
         gear: Gear,
         poses: &[PartPose],
-        mut accept: impl FnMut(Vec3, Vec3, &Feature),
+        mut accept: impl FnMut(Vec3, Vec3, &Feature, Vec3),
     ) {
         let limit_sq = (body.radius() + SKIN).powi(2);
+        let leg_pose = gear.pose();
         for feature in &self.features {
-            if feature.gear.is_some_and(|g| g != gear) {
+            if feature.gear.is_some() && gear == Gear::Missing {
                 continue;
             }
-            let (feature, frame) = self.posed(feature, poses);
+            let (feature, frame) = self.posed(feature, poses, leg_pose);
             let first = feature.nearest(origin, &frame);
             let p = origin + first;
             if p.dot(p) > limit_sq {
@@ -242,9 +308,18 @@ impl Shape {
                 if surface.dot(surface) > limit_sq {
                     continue;
                 }
-                accept(pos - center, surface.normalized(), &feature);
+                let drive = feature
+                    .gear
+                    .map_or(Vec3::ZERO, |leg| leg.speed(frame, leg_pose));
+                accept(pos - center, surface.normalized(), &feature, drive);
             }
         }
+    }
+}
+
+impl Solid {
+    pub fn leg(&self) -> bool {
+        self.gear.is_some()
     }
 }
 
@@ -419,40 +494,20 @@ impl Hull {
                     ring(0., r);
                     ring(h, r);
                     for j in 0..4 {
+                        let leg = Leg(j);
                         let (x, z) = (FRAC_PI_4 + j as f32 * FRAC_PI_2).sin_cos();
-                        add([x * 1.57, 2.91, z * 1.57], 0., Some(Gear::Stowed));
-                        let radial = vec3(pose.direction([x, 0., z]));
-                        for (state, radius, depth) in
-                            [(Gear::Stowed, 1.57, -2.85), (Gear::Deployed, 2.95, 2.93)]
-                        {
-                            let end = at(x * radius, depth, z * radius);
-                            let root = at(x * r, h * 0.5, z * r);
-                            let leg = end - root;
-                            let tangent = axis.cross(radial);
-                            solid(
-                                Piece::cuboid(end, radial, axis, Vec3::new(0.23, 0.06, 0.28)),
-                                Some(state),
-                                false,
-                            );
-                            solid(
-                                Piece::cuboid(
-                                    (root + end) * 0.5,
-                                    tangent,
-                                    leg,
-                                    Vec3::new(0.08, leg.len() * 0.5, 0.08),
-                                ),
-                                Some(state),
-                                false,
-                            );
-                        }
+                        // The local sites are baked at full extension.
+                        // Move them as one level foot, even on a tilted ring.
                         for a in [-0.28, 0.28] {
                             for b in [2.95 - 0.23, 2.95 + 0.23] {
-                                add(
-                                    [x * b + z * a, -2.99, z * b - x * a],
-                                    0.,
-                                    Some(Gear::Deployed),
-                                );
+                                for y in [-2.99, -2.87] {
+                                    add([x * b + z * a, y, z * b - x * a], 0., Some(leg));
+                                }
                             }
+                        }
+                        add([2.95 * x, -2.76, 2.95 * z], 0., Some(leg));
+                        for link in [Link::Sole(leg), Link::Strut(leg)] {
+                            solid(link.piece(frame, Gear::Deployed.pose()), Some(link), false);
                         }
                     }
                 }
@@ -466,6 +521,17 @@ impl Hull {
                 }
             }
         }
+        let midpoint = (low + high) * 0.5;
+        // Include the full sweep about every hinge, even when a moving
+        // foot sticks out farther than at either end stop. A sphere at
+        // each ring avoids inflating the entire hull's bounding box.
+        let mut extent = (high - low).len() * 0.5 + 0.4;
+        for frame in &frames {
+            if frame.kind.gear() {
+                // Mount to pin 1.475 m, arm 3.030 m, far corner 0.389 m.
+                extent = extent.max((frame.center - midpoint).len() + 4.90);
+            }
+        }
         Self {
             damage: vec![0; frames.len()],
             shape: std::sync::Arc::new(Shape {
@@ -474,9 +540,8 @@ impl Hull {
                 solids,
                 cells,
             }),
-            midpoint: (low + high) * 0.5,
-            // Thickness beyond the tip markers of fins and folded feet.
-            extent: (high - low).len() * 0.5 + 0.4,
+            midpoint,
+            extent,
             points: Vec::with_capacity(capacity),
             stamp: None,
             last_push: f64::NEG_INFINITY,
@@ -500,6 +565,45 @@ impl Hull {
 
     pub fn cells(&self) -> &[(usize, Cell)] {
         &self.shape.cells
+    }
+
+    pub fn member_piece(&self, solid: &Solid, gear: Gear) -> Piece {
+        if let Some(link) = solid.gear
+            && gear != Gear::Deployed
+        {
+            return link.piece(self.shape.frames[solid.slot], gear.pose());
+        }
+        solid.piece
+    }
+
+    pub fn hinge_axis(&self, solid: &Solid) -> Vec3 {
+        if let Some(Link::Strut(leg)) = solid.gear {
+            let f = self.shape.frames[solid.slot];
+            self.pose(solid.slot).direction(f.axis.cross(leg.radial(f)))
+        } else {
+            Vec3::ZERO
+        }
+    }
+
+    pub fn drive(&self, feature: usize, at: Vec3, gear: Gear) -> Vec3 {
+        if !gear.moving() {
+            return Vec3::ZERO;
+        }
+        let Some(s) = self.shape.solids.get(feature) else {
+            return Vec3::ZERO;
+        };
+        let Some(link) = s.gear else {
+            return Vec3::ZERO;
+        };
+        let frame = self.shape.frames[s.slot];
+        let bend = self.pose(s.slot);
+        let leg_pose = gear.pose();
+        match link {
+            Link::Sole(leg) => bend.direction(leg.speed(frame, leg_pose)),
+            Link::Strut(leg) => {
+                self.hinge_axis(s).cross(at - bend.point(leg.hinge(frame))) * leg_pose.rate
+            }
+        }
     }
 
     pub fn poses(&self) -> &[PartPose] {
@@ -669,11 +773,12 @@ impl Hull {
     ) -> f64 {
         let origin = basis.local(pos - patch.offset) - center;
         let mut nearest = f64::INFINITY;
+        let leg_pose = gear.pose();
         for feature in &self.shape.features {
-            if feature.gear.is_some_and(|g| g != gear) {
+            if feature.gear.is_some() && gear == Gear::Missing {
                 continue;
             }
-            let (feature, frame) = self.shape.posed(feature, &self.poses);
+            let (feature, frame) = self.shape.posed(feature, &self.poses, leg_pose);
             let p = origin + feature.nearest(origin, &frame);
             nearest = nearest.min(p.dot(p));
         }
@@ -689,7 +794,7 @@ impl Hull {
         basis: Basis,
         center: Vec3,
         gear: Gear,
-        mut accept: impl FnMut(usize, Vec3, Vec3),
+        mut accept: impl FnMut(usize, Vec3, Vec3, Vec3),
     ) {
         let Some(patch) = arc.contact_patch(self.radius(center), terrain) else {
             return;
@@ -701,7 +806,14 @@ impl Hull {
             center,
             gear,
             &self.poses,
-            |arm, n, feature| accept(feature.part, basis.world(arm), basis.world(n)),
+            |arm, n, feature, drive| {
+                accept(
+                    feature.part,
+                    basis.world(arm),
+                    basis.world(n),
+                    basis.world(drive),
+                )
+            },
         );
     }
 
@@ -765,10 +877,10 @@ impl Hull {
             props.center,
             gear,
             &self.poses,
-            |arm, normal, feature| {
+            |arm, normal, feature, drive| {
                 let axis = motion.mode.axis(field.at(feature.part, arm + props.center));
-                let mut next = motion.point(arm, normal, feature, axis);
-                let incoming = motion.at(arm, axis);
+                let mut next = motion.point(arm, normal, feature, axis, drive);
+                let incoming = motion.at(arm, axis) + drive;
                 slow &= incoming.dot(incoming) < 0.25;
                 if let Some(old) = self.points.get_mut(count) {
                     if reuse {
@@ -801,7 +913,7 @@ impl Hull {
             let share = props.mass / count as f64;
             for point in &mut self.points {
                 if !reuse {
-                    let vn = before.at(point.arm, point.axis).dot(point.normal);
+                    let vn = (before.at(point.arm, point.axis) + point.drive).dot(point.normal);
                     point.push = if count == 1 {
                         0.
                     } else {
@@ -909,6 +1021,7 @@ impl Hull {
 
 #[derive(Debug, Clone, Copy)]
 struct Point {
+    drive: Vec3,
     axis: Vec3,
     part: usize,
     arm: Vec3,
@@ -972,14 +1085,15 @@ fn supported(points: &[Point], up: Vec3) -> bool {
 }
 
 impl Motion {
-    fn point(&self, arm: Vec3, normal: Vec3, feature: &Feature, axis: Vec3) -> Point {
-        let foot = feature.gear == Some(Gear::Deployed);
-        let vn = self.at(arm, axis).dot(normal);
+    fn point(&self, arm: Vec3, normal: Vec3, feature: &Feature, axis: Vec3, drive: Vec3) -> Point {
+        let foot = feature.gear.is_some();
+        let vn = (self.at(arm, axis) + drive).dot(normal);
         let (n, t) = self.compliance(arm, normal, axis);
         let normal_mass = n.recip();
         let tangent_mass = t.recip();
         let normal_limit = if foot { LAND_VERTICAL } else { 2. };
         Point {
+            drive,
             axis,
             part: feature.part,
             arm,
@@ -997,7 +1111,7 @@ impl Motion {
         }
     }
     fn project(&mut self, p: &mut Point) -> bool {
-        let normal_speed = self.at(p.arm, p.axis).dot(p.normal);
+        let normal_speed = (self.at(p.arm, p.axis) + p.drive).dot(p.normal);
         let step = normal_step(
             p.rebound - normal_speed,
             p.normal_mass,
@@ -1010,7 +1124,7 @@ impl Motion {
 
         let next = friction(
             p.friction,
-            self.at(p.arm, p.axis),
+            self.at(p.arm, p.axis) + p.drive,
             p.normal,
             p.tangent_mass,
             p.grip * push,

@@ -33,7 +33,6 @@ struct DebrisMesh {
     instances: Vec<Instance>,
     damage: Vec<u8>,
     exhaust: Vec<Plume>,
-    deployed: bool,
     first: u32,
     count: u32,
 }
@@ -50,8 +49,7 @@ impl DebrisMesh {
         })
     }
     fn matches(&self, d: &Debris) -> bool {
-        self.deployed == (d.gear() == Gear::Deployed)
-            && self.instances == d.instances()
+        self.instances == d.instances()
             && self.damage == d.impact_damage()
             && (self.exhaust.is_empty() || self.exhaust.iter().copied().eq(Self::plumes(d)))
     }
@@ -83,24 +81,32 @@ pub struct Model {
 /// fraction of shift.w for incandescence [0, .45] and a .5 burn flag.
 /// The low seven integer bits of slot zero hold the member count (<=64).
 /// The remaining integer bits hold 0 for normal power or 1..256 for a
-/// jet's exhaust length. At most 32832 leaves eight fractional bits
+/// jet's exhaust length. A gear ring uses 1 to select the stroke record
+/// after the actual members. At most 32832 leaves eight fractional bits
 /// for glow and keeps the original 32-byte stride.
 fn append_poses(
     buffer: &mut Vec<[f32; 8]>,
     poses: &[flight::PartPose],
-    count: usize,
+    instances: &[Instance],
+    gear: Gear,
     read: impl Fn(usize) -> Option<flight::PartHeat>,
     jet: impl Fn(usize) -> Option<f32>,
 ) -> (u32, u32) {
     let first = buffer.len();
+    let count = instances.len();
+    let shifted = matches!(gear, Gear::Travel(_) | Gear::Deployed);
     debug_assert!(count <= MAX_PARTS && (poses.is_empty() || poses.len() == count));
     let encoded = |slot: usize| {
         let cell = read(slot).expect("visible member has no heat store");
         let glow = ((cell.kelvin as f32 - 650.) / 1200.).clamp(0., 1.);
-        let power = jet(slot).map_or(0., |fraction| {
-            let length = (fraction.clamp(0., 1.).sqrt() * 255.).round();
-            (1. + length) * 128.
-        });
+        let power = if shifted && instances[slot].part.gear() {
+            128.
+        } else {
+            jet(slot).map_or(0., |fraction| {
+                let length = (fraction.clamp(0., 1.).sqrt() * 255.).round();
+                (1. + length) * 128.
+            })
+        };
         power + 0.45 * glow + if cell.damage >= 1. { 0.5 } else { 0. }
     };
     if poses.is_empty() && (0..count).all(|i| encoded(i) == 0.) {
@@ -112,7 +118,21 @@ fn append_poses(
         floats
     }));
     buffer[first][7] += count as f32;
-    (first as u32, count as u32)
+    if shifted {
+        use flight::gear::{FOLDED_DEPTH, FOLDED_RADIUS};
+        let leg = gear.pose();
+        buffer.push([
+            leg.sin as f32,
+            leg.cos as f32,
+            (leg.radius - FOLDED_RADIUS) as f32,
+            (FOLDED_DEPTH - leg.depth) as f32,
+            0.,
+            0.,
+            0.,
+            0.,
+        ]);
+    }
+    (first as u32, (buffer.len() - first) as u32)
 }
 
 impl Model {
@@ -178,7 +198,6 @@ impl Model {
             cached.instances.extend_from_slice(d.instances());
             cached.damage.clear();
             cached.damage.extend_from_slice(d.impact_damage());
-            cached.deployed = d.gear() == Gear::Deployed;
             cached.exhaust.clear();
             if d.instances().iter().any(|v| v.firing) {
                 cached.exhaust.extend(DebrisMesh::plumes(d));
@@ -187,7 +206,6 @@ impl Model {
             vehicle::append_debris(
                 &mut self.mesh,
                 d.instances(),
-                cached.deployed,
                 d.impact_damage(),
                 &cached.exhaust,
             );
@@ -220,7 +238,7 @@ impl Model {
         };
         self.update(
             instances,
-            f.gear() == Gear::Deployed,
+            false,
             deck,
             f.impact_damage(),
             &outputs[..count],
@@ -231,7 +249,8 @@ impl Model {
         let (_, count) = append_poses(
             &mut self.flex,
             poses,
-            instances.len(),
+            instances,
+            f.gear(),
             |i| f.part_heat(i),
             |i| {
                 (i < count && stage.reaction_motor(i))
@@ -280,7 +299,7 @@ impl Model {
                 best = distance;
                 // Mask the slot, fin and floating tags. All copies of a part
                 // carry the same logical index for whole-ring edits.
-                hit = Some((v[tri[0] as usize].part & !0x1e3f_0000) as usize);
+                hit = Some((v[tri[0] as usize].part & 0xff) as usize);
             }
         }
         self.last_pick = Some((o, d, hit));
@@ -637,7 +656,8 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
         let (flex_start, flex_count) = append_poses(
             &mut g.f.model.flex,
             d.part_poses(),
-            d.instances().len(),
+            d.instances(),
+            d.gear(),
             |i| d.part_heat(i),
             |_| None,
         );
@@ -806,6 +826,42 @@ mod tests {
         draw(&f, &mut frame);
         assert_ne!(frame.model.draws[0].pose[..3], frame.scene[56..59]);
         assert_eq!(frame.model.revision, revision);
+    }
+
+    #[test]
+    fn moving_gear_keeps_its_mesh_and_finishes_after_separation() {
+        let mut craft = Craft::empty();
+        for part in [
+            Part::Capsule,
+            Part::Tank,
+            Part::Engine,
+            Part::Split,
+            Part::Gear,
+        ] {
+            craft.insert(part, craft.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        let mut model = Model::default();
+        let row = f.stages().len() - 1;
+        model.flight(&f.group(row).instances, true, &f);
+        let revision = model.revision;
+        f.toggle_gear();
+        f.step(1.2);
+        assert_eq!(f.time, 0.);
+        assert_eq!(f.gear().fraction(), 0.5);
+        model.flight(&f.group(row).instances, true, &f);
+        assert_eq!(revision, model.revision);
+        assert_eq!(model.active_flex, 6);
+        assert_eq!(model.flex[0][7] as u32 & 127, 5);
+        assert_eq!(model.flex[4][7] as u32 >> 7, 1);
+        assert!(model.flex[5][2] > 2.);
+        f.orbit_test();
+        let half = f.gear();
+        assert!(f.stage());
+        assert_eq!(f.gear(), Gear::Missing);
+        assert_eq!(f.debris()[0].gear(), half);
+        f.step(1.4);
+        assert_eq!(f.debris()[0].gear(), Gear::Deployed);
     }
 
     #[test]

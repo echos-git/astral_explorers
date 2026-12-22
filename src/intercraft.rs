@@ -65,8 +65,19 @@ impl View<'_> {
                 .at(slot, self.props.center + self.basis.local(arm)),
         )
     }
-    fn surface(&self, slot: usize, arm: Vec3) -> Vec3 {
-        self.spin.cross(arm) + self.internal(slot, arm)
+    fn drive(&self, feature: u32, arm: Vec3) -> Vec3 {
+        if !self.gear.moving() {
+            return Vec3::ZERO;
+        }
+        self.basis.world(self.hull.drive(
+            (feature >> 8) as usize,
+            self.props.center + self.basis.local(arm),
+            self.gear,
+        ))
+    }
+
+    fn surface(&self, proxy: &Proxy, arm: Vec3) -> Vec3 {
+        self.spin.cross(arm) + self.internal(proxy.slot, arm) + self.drive(proxy.feature, arm)
     }
 }
 
@@ -279,6 +290,7 @@ pub(super) struct Constraint {
     ids: [usize; 2],
     slots: [usize; 2],
     features: [u32; 2],
+    drive: Vec3,
     axes: [Vec3; 2],
     hit: Touch,
     before: Vec3,
@@ -297,6 +309,7 @@ impl Constraint {
             ids,
             slots,
             features: [0; 2],
+            drive: Vec3::ZERO,
             axes: [Vec3::ZERO; 2],
             hit,
             before: Vec3::ZERO,
@@ -358,13 +371,14 @@ impl Constraint {
     fn relative(&self, motion: &[Motion]) -> Vec3 {
         let [a, b] = self.ids;
         motion[b].at(self.hit.arm_b, self.axes[1]) - motion[a].at(self.hit.arm_a, self.axes[0])
+            + self.drive
     }
 
     fn mean_for_work(&self, motion: &[Motion]) -> Vec3 {
         let [a, b] = self.ids;
         let end = motion[b].work_end(self.hit.arm_b, self.axes[1])
             - motion[a].work_end(self.hit.arm_a, self.axes[0]);
-        (self.before + end) * 0.5
+        (self.before + end + self.drive) * 0.5
     }
 
     fn prepare(&mut self, d: Vec3, motion: &[Motion], material: Material) {
@@ -792,15 +806,16 @@ impl Workspace {
         };
         let index = self.solids.len();
         for (index, s) in old.hull.solids().iter().enumerate() {
-            if s.gear.is_some_and(|g| g != old.gear) {
+            if s.leg() && old.gear == Gear::Missing {
                 continue;
             }
             let initial = old.hull.pose(s.slot);
             let final_pose = new.hull.pose(s.slot);
+            let shape = old.hull.member_piece(s, old.gear);
             let moved = if initial == PartPose::IDENTITY {
-                s.piece
+                shape
             } else {
-                s.piece.deformed(initial)
+                shape.deformed(initial)
             };
             let piece = moved.placed(origin, |p| x.world(p));
             let (offset, radius) = piece.bounds();
@@ -810,12 +825,23 @@ impl Workspace {
                 velocity,
                 spin,
             };
-            if initial != final_pose {
+            let swinging = s.leg() && old.gear.moving();
+            if initial != final_pose || swinging {
                 // Transport the exact end center of this piece, including
                 // internal motion around an off-center fitting. The small
                 // relative turn is superimposed on the bulk attitude arc.
-                let end_arm = y.world(final_pose.point(s.piece.bounds().0) - origin);
-                path.spin = spin + x.world(initial.angle_to(final_pose)) * dt.recip();
+                let mut turn = initial.angle_to(final_pose);
+                let end_shape = if swinging {
+                    let gear = old.gear.after(dt);
+                    turn = turn
+                        + old.hull.hinge_axis(s)
+                            * ((gear.fraction() - old.gear.fraction()) * gear::ARC);
+                    old.hull.member_piece(s, gear)
+                } else {
+                    shape
+                };
+                let end_arm = y.world(final_pose.point(end_shape.bounds().0) - origin);
+                path.spin = spin + x.world(turn) * dt.recip();
                 let rotated = path.at(dt).piece.bounds().0;
                 path.velocity = velocity + (end_arm - rotated) * dt.recip();
             }
@@ -911,12 +937,12 @@ impl Workspace {
                         dt,
                         earliest,
                         slow,
-                        |h| dv + bv.surface(y.slot, h.arm_b) - av.surface(x.slot, h.arm_a),
+                        |h| dv + bv.surface(y, h.arm_b) - av.surface(x, h.arm_a),
                         |h| {
                             let after = end.collider(b);
                             let before = end.collider(a);
-                            after.vel - before.vel + after.surface(y.slot, h.arm_b)
-                                - before.surface(x.slot, h.arm_a)
+                            after.vel - before.vel + after.surface(y, h.arm_b)
+                                - before.surface(x, h.arm_a)
                         },
                     ) {
                         Cast::Clear => continue,
@@ -930,7 +956,7 @@ impl Workspace {
                             // stack is a load, not another impact. Limit
                             // travel under it to the support band and
                             // recast every other feature as usual.
-                            let v = dv + bv.surface(y.slot, t.arm_b) - av.surface(x.slot, t.arm_a);
+                            let v = dv + bv.surface(y, t.arm_b) - av.surface(x, t.arm_a);
                             let speed = -v.dot(t.normal);
                             if speed * dt > 0.00012 {
                                 support_limit = support_limit.min(0.000119 / speed);
@@ -983,7 +1009,12 @@ impl Workspace {
             let [a, b] = ids;
             let va = world.collider(a);
             let vb = world.collider(b);
-            if va.body != vb.body || va.thrust > 0. || vb.thrust > 0. {
+            if va.body != vb.body
+                || va.thrust > 0.
+                || vb.thrust > 0.
+                || va.gear.moving()
+                || vb.gear.moving()
+            {
                 continue;
             }
             let primary = va.body.center(world.time);
@@ -1046,7 +1077,7 @@ impl Workspace {
                 view.basis,
                 view.props.center,
                 view.gear,
-                |slot, arm, n| {
+                |slot, arm, n, drive| {
                     if self.motion.len() == ground {
                         // Ground velocities are expressed about this
                         // vehicle center, using the same contact arms.
@@ -1059,23 +1090,30 @@ impl Workspace {
                             inv_i: Tensor::default(),
                         });
                     }
-                    self.contacts.push(Constraint::new(
-                        [ground, id],
-                        [0, slot],
-                        Touch {
-                            time: 0.,
-                            normal: n,
-                            arm_a: arm,
-                            arm_b: arm,
-                            penetration: 0.,
-                        },
-                    ));
+                    self.contacts.push(Constraint {
+                        drive,
+                        ..Constraint::new(
+                            [ground, id],
+                            [0, slot],
+                            Touch {
+                                time: 0.,
+                                normal: n,
+                                arm_a: arm,
+                                arm_b: arm,
+                                penetration: 0.,
+                            },
+                        )
+                    });
                 },
             );
         }
         for c in &mut self.contacts {
             let [a, b] = c.ids;
             let delta = self.frames[b].pos - self.frames[a].pos;
+            if a < count && (self.frames[a].gear.moving() || self.frames[b].gear.moving()) {
+                c.drive = world.collider(b).drive(c.features[1], c.hit.arm_b)
+                    - world.collider(a).drive(c.features[0], c.hit.arm_a);
+            }
             if self.motion[a].mode.active() || self.motion[b].mode.active() {
                 let point = (c.hit.arm_a + c.hit.arm_b + delta) * 0.5;
                 for (side, arm) in [point, point - delta].into_iter().enumerate() {

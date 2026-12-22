@@ -548,8 +548,8 @@ impl Airframe {
             let wave = wave_drag(speed * inverse_sound);
             let cross_speed = cross.len();
             let mut pressure = site.axis * (axial * along * along.abs());
-            if site.gear && gear == Gear::Deployed {
-                pressure = pressure + v * (1.25 * speed);
+            if site.gear && gear != Gear::Missing {
+                pressure = pressure + v * (1.25 * speed * gear.fraction());
             }
             let (force, moment) =
                 if let Some(shade) = exposure::shadow(stack, i, cross, cross_speed, along) {

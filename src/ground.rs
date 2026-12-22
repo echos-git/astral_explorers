@@ -361,6 +361,12 @@ impl<'a> Sweep<'a> {
                     + self.radius * (spin * spin + alpha)
                     + (travel + self.radius * spin).powi(2) / body.radius()),
         };
+        if self.gear.moving() && self.torque.is_some() {
+            // Maximum hinge speed 1.63 rad/s, angular acceleration
+            // 2.71 rad/s² and a 3.03 m link. Include the cross term
+            // between bulk attitude and the leg's own motion.
+            envelope.curvature += 20. + 11. * spin;
+        }
         let across = rate(start).max(rate(end));
         let run = across * dt;
         let fixed = body.rotation().carry(up, -start.time);
@@ -412,8 +418,13 @@ impl<'a> Sweep<'a> {
             Some(torque) => self.attitude.pose_at(torque, self.inertia, dt),
             None => self.attitude.basis, // the map holds the current pose
         };
+        let gear = if self.torque.is_some() {
+            self.gear.after(dt)
+        } else {
+            self.gear
+        };
         self.hull
-            .clearance(patch, arc.local.r, basis, self.center, self.gear)
+            .clearance(patch, arc.local.r, basis, self.center, gear)
     }
 
     /// The ordinary two-second coast still resolves every threshold.
@@ -892,6 +903,7 @@ impl Flight {
         }
         let spin = self.attitude.basis.world(self.angular_velocity()) - self.body.rotation().spin();
         if self.stress.damage < 1.
+            && !self.gear.moving()
             && hit.supported
             && !self.attitude.floats(props.mass)
             && self.surface_velocity().len() < 0.025
@@ -958,6 +970,59 @@ mod tests {
         }
     }
 
+    #[test]
+    fn gear_lifts_the_lander_and_can_reverse_under_load() {
+        let mut craft = Craft::empty();
+        for part in [Part::Capsule, Part::Tank, Part::Gear, Part::Engine] {
+            craft.insert(part, craft.stack_len()).unwrap();
+        }
+        // Start resting on the bell, on level ground and on a gentle
+        // lunar slope. Only a moving foot can supply upward momentum.
+        for (body, x) in [(Body::Vale, 0.), (Body::Lune, 8700.)] {
+            let mut f = Flight::try_new(&craft).unwrap();
+            f.launch();
+            f.set_throttle(0.);
+            let center = f.center_altitude();
+            f.ground.release();
+            f.body = body;
+            let up = Vec3::new(x, body.radius(), 0.).normalized();
+            f.attitude.basis.nose = up;
+            f.attitude.basis.right = up.cross(Vec3::Z);
+            let origin = body.center(0.);
+            f.pos = origin.r
+                + up * (body.radius() + crate::terrain::height(body, up, 0.) + center + 0.015);
+            f.vel = origin.v + body.surface_velocity(f.pos - origin.r) - up * 0.2;
+            f.step(3.);
+            assert_eq!(f.status, Status::Landed);
+            let h = f.center_altitude();
+            f.toggle_gear();
+            assert_eq!(f.time_warp_limit().0, 1.);
+            f.step(1.);
+            assert!(f.gear().moving() && (f.center_altitude() - h).abs() < 0.02);
+            let mut peak = 0_f64;
+            for _ in 0..180 {
+                let old = f.center_altitude();
+                f.step(1. / 60.);
+                assert!(f.center_altitude() - old < 0.1);
+                peak = peak.max(f.surface_velocity().dot(f.up()));
+            }
+            assert!(peak > 1.);
+            assert_eq!(f.gear(), Gear::Deployed);
+            f.step(12.);
+            assert_eq!(f.status, Status::Landed);
+            assert!((f.center_altitude() - h - 0.69).abs() < 0.02);
+            assert_eq!(f.impact_damage(), &[0; 4]);
+            f.toggle_gear();
+            f.step(0.25);
+            assert!(f.gear().moving() && !f.gear().extending());
+            let part = f.gear().fraction();
+            f.toggle_gear();
+            assert_eq!(f.gear().fraction(), part);
+            f.step(1.);
+            assert_eq!(f.gear(), Gear::Deployed);
+        }
+    }
+
     fn drop_lander(speed: f64, legs: bool) -> Flight {
         let mut craft = Craft::empty();
         for part in [Part::Capsule, Part::Tank, Part::Gear, Part::Engine] {
@@ -968,6 +1033,7 @@ mod tests {
         let mut f = Flight::try_new(&craft).unwrap();
         if legs {
             f.toggle_gear();
+            f.step(3.);
         }
         f.launch();
         f.set_throttle(0.);

@@ -732,19 +732,28 @@ impl Mission {
         }
         let bx = x + 148.;
         g.rounded(rect(bx, y - 76., 88., 152.), 6., 0x1d2429df);
-        let deployed = f.gear() == Gear::Deployed;
+        let deployed = f.gear().extending();
         let gear = match f.gear() {
             _ if f.gear_jammed() => "JAM",
             Gear::Missing => "NONE",
             Gear::Deployed => "DOWN",
             Gear::Stowed => "UP",
+            Gear::Travel(_) if deployed => "EXT",
+            Gear::Travel(_) => "RET",
         };
         if key(g, rect(bx + 7., y - 69., 74., 32.), "GEAR  G", deployed) && (enabled || can_wake) {
             input = Some(Command::Gear);
         }
 
-        lamp(g, bx + 21., y - 21., if deployed { LAMP } else { AMBER });
+        let ready = f.gear() == Gear::Deployed && !f.gear_jammed();
+        lamp(g, bx + 21., y - 21., if ready { LAMP } else { AMBER });
         g.right(bx + 71., y - 28., 12., WHITE, MONO, gear);
+        if let Gear::Travel(_) = f.gear() {
+            g.fill(
+                rect(bx + 12., y - 13., 64. * f.gear().fraction() as f32, 2.),
+                AMBER,
+            );
+        }
         g.fill(rect(bx + 10., y - 5., 68., 1.), 0xffffff24);
         g.center(bx + 44., y + 2., 10., SILVER, BOLD, "TILT  deg");
         g.center(
