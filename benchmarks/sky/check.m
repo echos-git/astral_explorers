@@ -4,7 +4,7 @@
 #import <simd/simd.h>
 #include <assert.h>
 
-typedef struct { simd_float3 eye, ray, sun; } Ray;
+typedef struct { simd_float3 eye, ray, sun; float pixel; } Ray;
 static const simd_double3 beta={.010,.022,.049};
 
 static double density(simd_double3 p){
@@ -52,8 +52,8 @@ int main(void){ @autoreleasepool {
     const double elevations[]={-90.,-5.,-.2,.2,2.,15.,70.};
     const double suns[]={-45.,-6.,0.,45.};
     enum { H=sizeof(heights)/sizeof(double), E=sizeof(elevations)/sizeof(double),
-           S=sizeof(suns)/sizeof(double), count=H*E*S };
-    Ray rays[count];
+           S=sizeof(suns)/sizeof(double), count=H*E*S, total=count+3 };
+    Ray rays[total];
     int used=0;
     for(int i=0;i<H;i++){
         double radius=600.+heights[i];
@@ -61,9 +61,14 @@ int main(void){ @autoreleasepool {
             double a=fmax(-M_PI_2,elevations[j]*M_PI/180.-acos(600./radius));
             for(int k=0;k<S;k++){
                 double b=suns[k]*M_PI/180.;
-                rays[used++]=(Ray){{0,radius,0},{cos(a),sin(a),0},{cos(b),sin(b),0}};
+                rays[used++]=(Ray){{0,radius,0},{cos(a),sin(a),0},{cos(b),sin(b),0},0};
             }
         }
+    }
+    // At 1 km the ground can hide the far layer without a near cloud in front.
+    for(int j=-1;j<=1;j++){
+        double a=-acos(600./601.)+.002*j;
+        rays[used++]=(Ray){{0,601,0},{cos(a),sin(a),0},{0,1,0},.001f};
     }
     id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
     assert(gpu);
@@ -73,16 +78,16 @@ int main(void){ @autoreleasepool {
     assert(source&&clouds);
     source=[source stringByAppendingString:clouds];
     source=[source stringByAppendingString:
-        @"\nstruct Ray {float3 eye,ray,sun;};"
+        @"\nstruct Ray {float3 eye,ray,sun; float pixel;};"
          "kernel void probe(device const Ray* rays [[buffer(0)]],device float4* out [[buffer(1)]],"
          "texture2d<float> table [[texture(0)]],texture3d<float> noise [[texture(1)]],uint i [[thread_position_in_grid]]){"
-         "Ray r=rays[i]; out[2*i]=clearAir(r.eye,r.ray,r.sun,table);"
-         "CloudLight c=marchClouds(airPath(r.eye,r.ray),r.ray,r.sun,0.f,.5f,noise);"
+         "Ray r=rays[i]; AirPath p=airPath(r.eye,r.ray,r.pixel); out[2*i]=clearAir(p,r.ray,r.sun,table);"
+         "CloudLight c=marchClouds(p,r.ray,r.sun,0.f,.5f,noise);"
          "out[2*i+1]=float4(c.direct,c.ambient,c.distance,c.transmission);}"];
     id<MTLLibrary> lib=[gpu newLibraryWithSource:source options:nil error:&err];
     if(!lib){NSLog(@"%@",err);return 1;}
     id<MTLBuffer> input=[gpu newBufferWithBytes:rays length:sizeof(rays) options:MTLResourceStorageModeShared];
-    id<MTLBuffer> output=[gpu newBufferWithLength:2*count*sizeof(simd_float4) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output=[gpu newBufferWithLength:2*total*sizeof(simd_float4) options:MTLResourceStorageModeShared];
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:256 height:128 mipmapped:NO];
     desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
     id<MTLTexture> table=[gpu newTextureWithDescriptor:desc];
@@ -105,7 +110,7 @@ int main(void){ @autoreleasepool {
             [enc setTexture:noise atIndex:1];
             [enc setBuffer:input offset:0 atIndex:0];
             [enc setBuffer:output offset:0 atIndex:1];
-            [enc dispatchThreads:MTLSizeMake(count,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+            [enc dispatchThreads:MTLSizeMake(total,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
         }else{
             [enc dispatchThreads:MTLSizeMake(256,128,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
         }
@@ -114,9 +119,12 @@ int main(void){ @autoreleasepool {
     [cmd commit];
     [cmd waitUntilCompleted];
     assert(cmd.status==MTLCommandBufferStatusCompleted);
+    simd_float4 *result=output.contents;
+    float below=result[2*count+1].w, limb=result[2*count+3].w, above=result[2*count+5].w;
+    printf("Cloud transmission below / at / above the horizon %.3f / %.3f / %.3f\n",below,limb,above);
+    assert(below==1.f&&fabsf(limb-.5f)<.03f&&above<.02f);
     double errors[count],refinement[count],worstT=0.;
     for(int i=0;i<count;i++){
-        simd_float4 *result=output.contents;
         simd_double4 pixel=__builtin_convertvector(result[2*i],simd_double4);
         simd_float4 cloud=result[2*i+1];
         for(int k=0;k<4;k++)assert(isfinite(cloud[k]));

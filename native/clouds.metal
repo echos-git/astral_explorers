@@ -85,7 +85,7 @@ inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float footprint
     // Space samples progressively farther apart from entry, independent of
     // the exit distance. A changing exit near tangency must not slide all
     // the samples at the front. 104 steps cover the longest chord (115 km).
-    float offset=0.f;
+    float offset=0.f,through=1.f;
     for(int i=0;i<104;++i){
         if(offset>=span)break;
         float ds=min(.13f+.035f*offset,span-offset);
@@ -104,12 +104,17 @@ inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float footprint
             float3 q=p+sun*(1.5f*width-.36f);
             shadow+=width*cloudDensity(q,cloudHeight(q),max(lod,float(j)),noise,false);
         }
-        float weight=cloud.transmission*(1.f-exp(-3.4f*density*ds));
+        float weight=through*(1.f-exp(-3.4f*density*ds));
+        through-=weight;
+        // Ground hides the far interval over part of a horizon texel.
+        // Apply that coverage to the result, keeping extinction along
+        // the unobstructed ray independent of the covered area.
+        if(x>=nearSpan)weight*=path.skyFraction;
         cloud.direct+=weight*exp(-2.7f*shadow);
         cloud.ambient+=weight*(.15f+.25f*h);
         cloud.distance+=weight*t;
         cloud.transmission-=weight;
-        if(cloud.transmission<.01f)break;
+        if(through<.01f)break;
     }
     return cloud;
 }

@@ -47,8 +47,13 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
     }
     float pixel=(s[1]/size.y)/(s[2]<1.5f?s[34]:s[18]);
     eye*=.001f;
-    float4 air=clearAir(eye,ray,sun,table,pixel);
-    AirPath path=airPath(eye,ray);
+    AirPath path=airPath(eye,ray,pixel);
+    if(path.start>=path.end){
+        sky.write(float4(0),gid);
+        transmission.write(float4(1),gid);
+        return;
+    }
+    float4 air=clearAir(path,ray,sun,table);
     // Transform the small impact vector instead of rotating an interplanetary
     // position in single precision. Distances along the ray stay unchanged.
     AirPath fixedPath=path;
@@ -67,7 +72,7 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
         float t=cloud.distance/(1.f-cloud.transmission);
         path.end=clamp(t,path.start,path.end);
         float4 front=integrateAir(path,ray,sun,table,10);
-        float3 pCloud=path.closest+t*ray;
+        float3 pCloud=path.closest+path.end*ray;
         float h=max(0.f,length(pCloud)-valeRadius);
         float along=dot(pCloud,sun);
         float daylight=smoothstep(-.14f,.18f,along/valeRadius);

@@ -41,7 +41,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Open | Programmable controllers with budgets, leases and faults T06. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Open | Shared-clock multiplayer, docking and impaired-link T10. |
-| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass. [Reference rays](benchmarks/sky/README.md) pass. Terrain streaming, eclipse checks and full T08 remain. |
+| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass. [Reference rays and horizon coverage](benchmarks/sky/README.md) pass. Terrain streaming, eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
@@ -136,3 +136,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **21, 22 · Powered separation.** `cargo test --lib routing::tests` checks independent motor cutoffs, an interrupted crossfeed, unlit boosters and a dropped stage that burns down to liftoff mass. The mixed-stage check sees a 144 kN liquid engine outlast two 130 kN solids. A throttle change on the upper stage leaves all three outputs alone. Released assemblies coast from actual cutoff. The controller on the active vehicle still owns future staging commands.
 
 - **21, 30 · Released engine plumes.** `cargo test released_stage_moves` checks thrust settings on the released mesh and reuse while the parent cuts throttle. A Metal capture with a solid and a liquid side booster on separate rails showed both still firing at T+4.05 s. Launch at full power, set 40% at T+3 s, release the rails and cut the core. The liquid booster produced 52 kN and the solid 130 kN. The active craft showed 0%.
+
+- **51 · Horizon coverage.** The [Metal probe and timing procedure](benchmarks/sky/README.md) measured cloud transmission of 1.000 / 0.505 / 0.005 below, at and above the horizon. The 196 clear-air rays still passed. On the M3 Max at 3456 × 2234, medians over 30 frames for the sky pass alone were 1.32 ms on the pad, 1.54 / 1.19 / 0.75 ms at 22 / 29 / 45 s, 1.81 ms at 300 s and 0.68 ms on the map at 540 s. This excludes composition and uses the spherical terrain build. Moving-camera shimmer and full-frame T08 remain open.

@@ -12,6 +12,8 @@ The probe dispatches the production optical table and tests 196 rays. The mask c
 
 A white 3D texture forces a solid cloud layer for the same rays. Check that rays ending below the layer and those missing it from space see no cloud. Rays through the full layer should transmit under 2%. This tests shell clipping and extinction independently of the noise pattern.
 
+Three additional rays at 1 km check horizon filtering. Below the horizon the ground hides the far cloud layer. The tangent ray should transmit about half the light, and the ray above the horizon should transmit under 2%.
+
 ## Visual checks
 
 ```sh
@@ -35,3 +37,5 @@ The [project atmosphere notes](../../research/reports/P6.md#p6b--atmosphere-view
 ## Full-panel timing procedure
 
 Use identical game code and replay the same capture with the old and new renderer. In a disposable release build set the screenshot size in `src/main.rs` to 3456 × 2234. In `Renderer.capture` reuse the offscreen render pass for 35 calls to `render:drawable:` before the PNG readback. The capture input has zero elapsed time. Record `1000 * (cmd.GPUEndTime - cmd.GPUStartTime)` after each offscreen completion in `native/host.m`, skip the first five frames and compare the remaining 30. Alternate renderer order between scenes. These times cover the whole submitted GPU frame, including MSAA and UI. They exclude simulation, startup bakes, presentation and PNG encoding. Other GPU workloads can affect both samples.
+
+To time the sky compute pass alone, commit the command buffer immediately after `encodeSky`, wait for completion and record its GPU timestamps. Use a fresh buffer for the remaining passes. This diagnostic adds a synchronization point and excludes the full-resolution composite.
