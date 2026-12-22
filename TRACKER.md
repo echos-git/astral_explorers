@@ -33,7 +33,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 22 | Active | Per-site drag, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Active | [Local camera](src/spatial.rs), Metal geometry, per-instance impact wear and perspective map. Working on camera follow, zoom, staging and orbit rendering. Terrain patches, timing and T08 remain. |
-| 31 | Active | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
+| 31 | Active | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Active | [Flight instruments](src/instruments.rs), localized impact readouts, attitude, SAS, [maneuver plans](src/planner.rs) and warp. Working on flight events and node editing. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
@@ -99,3 +99,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **13, 31 · Propellant settings.** `cargo test --lib craft::config` passes both cases. Side boosters start solid, decouplers start closed and customized parts retain settings through parking, saving and reattachment. Routing and editor controls remain in progress.
 
 - **13, 22, 31 · Shared fuel routing.** `cargo test --lib craft::routing` covers same-row ignition and release, independent radial feeds, mixture starvation, priorities, throttling and exact solid cutoff. `cargo run -- --mission` landed on Lune at 1.50 m/s with 47.9% fuel. Manual staging can depart from the full-power estimate. General plumbing and full T03, T04 and T06 checks remain.
+
+- **31 · VAB part settings.** `cargo test editor::config` passed five cases including right-click versus orbit, live adjustment, undo, symmetry, parking and decoupler settings. Inspected Metal captures of the solid, liquid, tank and stack panels. Load overlay and weld preview remain open.

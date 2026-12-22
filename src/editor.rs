@@ -1,5 +1,6 @@
 use crate::{draw::*, model, spatial};
 mod balance;
+mod config;
 mod floating;
 mod gizmo;
 use gizmo::Tool;
@@ -103,7 +104,7 @@ fn part_label(p: Part) -> &'static str {
         Part::Adapter => "Adaptor",
         Part::Radial => "Radial dec.",
         Part::Core => "T-145",
-        Part::Booster => "Booster",
+        Part::Booster => "Solid booster",
         Part::Main => "Atlas",
     }
 }
@@ -141,6 +142,8 @@ pub struct Editor {
     pub report: Report,
     selected: Option<usize>,
     grip: Option<Grip>,
+    part_window: Option<config::Window>,
+    right_click: Option<(usize, f32, f32)>,
     orbit: spatial::Orbit,
     tools: Tools,
     balance: balance::Balance,
@@ -161,6 +164,8 @@ impl Default for Editor {
             report,
             selected: None,
             grip: None,
+            part_window: None,
+            right_click: None,
             orbit: spatial::Orbit::default(),
             tools: Tools::default(),
             balance: balance::Balance::default(),
@@ -210,19 +215,24 @@ impl Editor {
             self.copy = 0;
         }
         self.selected = selected;
+        self.part_window = None;
+        self.right_click = None;
         self.handle = None;
         self.grip = None;
         self.stage_scroll = 0;
         self.stage_drag = None;
         self.notice = None;
     }
-    fn commit(&mut self, craft: Craft, report: Report, selected: Option<usize>) {
+    fn remember(&mut self, previous: Craft) {
         if self.undo.len() == 64 {
             self.undo.pop_front();
         }
-        self.undo
-            .push_back(std::mem::replace(&mut self.craft, craft));
+        self.undo.push_back(previous);
         self.redo.clear();
+    }
+    fn commit(&mut self, craft: Craft, report: Report, selected: Option<usize>) {
+        let previous = std::mem::replace(&mut self.craft, craft);
+        self.remember(previous);
         self.changed(report, selected);
     }
     fn replace(&mut self, c: Craft) {
@@ -294,6 +304,7 @@ impl Editor {
             self.history(false)
         }
         if g.hit(27) {
+            self.right_click = None;
             self.stage_drag = None;
             self.handle = None;
             self.selected = None;
@@ -537,6 +548,7 @@ impl Editor {
         let height = size.height();
         let camera = floating::draw_bay(g, bay, &self.orbit, &self.craft, &self.report, size, 0.);
         self.balance.markers(g, &camera, &self.report, 0.);
+        self.part_click(g, &camera, inside);
         let hover =
             if inside && self.grip.is_none() && !g.i.right_down && (!g.i.down || g.i.pressed) {
                 camera.pick(g)
@@ -570,7 +582,7 @@ impl Editor {
                 NORMAL,
                 "Click or drag a stack part to begin",
             );
-        } else if height > 0. && show_ruler {
+        } else if height > 0. && show_ruler && self.part_window.is_none() {
             // Project each metre separately: the two ends are at different depths
             // while looking down on the vehicle.
             let (_, tip) = camera.socket(-size.overhang);
@@ -611,17 +623,20 @@ impl Editor {
     fn selection(&mut self, g: &mut Canvas) {
         let Some(j) = self.selected else { return };
         let p = self.craft.part(j).unwrap();
+        let config = self.craft.config(j).unwrap();
         let copies = self.craft.copies(j);
         let split = copies > 1 && self.craft.ring_number(j).is_some();
-        let r = rect(
-            g.w - RIGHT + 4.,
-            TOP + 14.,
-            RIGHT - 16.,
-            if split { 194. } else { 155. },
-        );
+        let r = rect(g.w - RIGHT + 4., TOP + 14., RIGHT - 16., 194.);
         panel(g, r);
         lamp(g, r.x + 17., r.y + 20., AMBER);
-        g.txt(r.x + 31., r.y + 10., 15., WHITE, BOLD, p.spec().title);
+        g.txt(
+            r.x + 31.,
+            r.y + 10.,
+            15.,
+            WHITE,
+            BOLD,
+            config::title(p, config),
+        );
         let x = r.x + 10.;
         let y = r.y + 38.;
         well(g, rect(x, y, r.w - 20., 30.));
@@ -648,15 +663,27 @@ impl Editor {
             MONO,
             format_args!(
                 "{:.0} kg",
-                (p.spec().dry + p.spec().fuel) * f64::from(copies)
+                (p.spec().dry + config.mass(p)) * f64::from(copies)
             ),
         );
+        if key(
+            g,
+            rect(x, y + 110., if split { 92. } else { r.w - 20. }, 33.),
+            if config::editable(p) {
+                "Configure"
+            } else {
+                "Details"
+            },
+            self.part_window.is_some(),
+        ) {
+            self.open_part(g, j);
+        }
         if split
             && key(
                 g,
-                rect(x, y + 110., r.w - 20., 33.),
+                rect(x + 95., y + 110., r.w - 115., 33.),
                 if copies >= 4 {
-                    "Split into opposite pairs"
+                    "Split into pairs"
                 } else {
                     "Unlink symmetry"
                 },
@@ -763,6 +790,7 @@ impl Editor {
             self.notice = (t > g.i.dt).then_some((text, t - g.i.dt));
         }
         let enabled = !self.craft.is_empty()
+            && !self.part_window.is_some_and(config::Window::dragging)
             && self.grip.is_none()
             && self.handle.is_none()
             && self.stage_drag.is_none();
@@ -793,7 +821,7 @@ impl Editor {
         g.fill(rect(0., y, g.w, 1.5), STEEL);
         let mut x = 16.;
         for (binding, action) in [
-            ("RMB", "Orbit"),
+            ("RMB", "Configure / drag to orbit"),
             ("Scroll", "Zoom"),
             ("Shift+Scroll", "Pan"),
             ("X", "Symmetry"),
@@ -807,7 +835,7 @@ impl Editor {
             bevel(g, r, 4., 0x1a232cff, 0x11181eff);
             g.center(r.cx(), r.y + 5., 12., WHITE, MONO, binding);
             g.txt(r.right() + 8., r.y + 5., 13., WHITE, NORMAL, action);
-            x = r.right() + 31. + crate::platform::measure(action, 13., NORMAL);
+            x = r.right() + 23. + crate::platform::measure(action, 13., NORMAL);
         }
         let x = g.w - 208.;
         g.txt(x - 49., y + 15., 12., STEEL, MONO, "VIEW");
@@ -831,7 +859,15 @@ impl Editor {
         }
     }
     pub fn draw(&mut self, g: &mut Canvas, time: f32) -> bool {
-        self.keys(g);
+        if !self.part_window.is_some_and(|w| w.dragging() || g.hit(27)) {
+            self.keys(g);
+        }
+        // A floating control owns the pointer until release, even when a
+        // slider is dragged across another panel or off the vehicle.
+        let mouse = (g.mx, g.my);
+        if self.configure(g) {
+            (g.mx, g.my) = (-1., -1.);
+        }
         let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
         g.scene(0, bay, time);
         self.tools.draw(
@@ -859,7 +895,9 @@ impl Editor {
         }
         self.controls(g);
         let launch = self.toolbar(g);
-        if let Some((part, y)) = hover {
+        if let Some((part, y)) = hover
+            && self.part_window.is_none()
+        {
             info(g, part, y.max(Tools::bounds(g.w).bottom() + 6.));
         }
         if let Some(grip) = &self.grip
@@ -874,20 +912,30 @@ impl Editor {
             };
             model::icon(g, p, g.mx + 30., g.my + 20., 48.);
         }
+        (g.mx, g.my) = mouse;
+        self.draw_part_window(g);
         launch
     }
 }
 fn info(g: &mut Canvas, p: Part, y: f32) {
     let spec = p.spec();
+    let h = if spec.thrust > 0. { 211. } else { 156. };
     let r = rect(
         LEFT + 8.,
         y,
-        232.,
-        if spec.thrust > 0. { 211. } else { 156. },
+        244.,
+        h + if config::editable(p) { 28. } else { 0. },
     );
     panel(g, r);
     let x = r.x + 14.;
-    g.txt(x, y + 10., 16., WHITE, BOLD, spec.title);
+    g.txt(
+        x,
+        y + 10.,
+        16.,
+        WHITE,
+        BOLD,
+        config::title(p, klone::craft::Config::for_part(p)),
+    );
     g.txt(x, y + 33., 12., AMBER, MONO, spec.kind);
     screw(g, r.right() - 13., y + 16.);
     well(g, rect(r.x + 7., y + 56., r.w - 14., r.h - 63.));
@@ -910,6 +958,20 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
     if spec.thrust > 0. {
         line(3, "Thrust", format_args!("{:.0} kN", spec.thrust / 1000.));
         line(4, "Isp", format_args!("{:.0} s", spec.isp));
+    }
+    if config::editable(p) {
+        g.center(
+            r.cx(),
+            r.bottom() - 32.,
+            12.,
+            AMBER,
+            BOLD,
+            match p {
+                Part::Booster => "Right-click to switch to liquid",
+                Part::Split | Part::Radial => "Right-click to set crossfeed",
+                _ => "Right-click a part to configure",
+            },
+        );
     }
 }
 

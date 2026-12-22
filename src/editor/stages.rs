@@ -47,6 +47,7 @@ impl Editor {
         screw(g, rack.x + 13., rack.y + 21.);
         g.txt(rack.x + 26., rack.y + 12., 15., WHITE, BOLD, "STAGING");
         let mut edit = None;
+        let mut inspect = None;
         if key(
             g,
             rect(rack.right() - 127., rack.y + 7., 77., 29.),
@@ -189,7 +190,10 @@ impl Editor {
                 }
                 if hot {
                     hover = Some(i);
-                    hint = p.spec().title;
+                    hint = config::title(p, craft.config(i).unwrap());
+                    if g.i.right_pressed {
+                        inspect = Some(i);
+                    }
                     if g.clicked(tile) {
                         self.stage_drag = Some(Drag {
                             row,
@@ -257,6 +261,9 @@ impl Editor {
             spatial::highlight(g, selection, hover);
         }
         self.selected = selection;
+        if let Some(i) = inspect {
+            self.open_part(g, i);
+        }
         match edit {
             Some(Ok(next)) => {
                 let report = next.check();
