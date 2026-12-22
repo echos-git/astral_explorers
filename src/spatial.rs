@@ -10,6 +10,8 @@ use astral_explorers::{
     flight::{self, Body, Debris, Flight, Gear, Status, Vec3},
 };
 use std::f32::consts::TAU;
+#[path = "canopy.rs"]
+mod canopy;
 #[path = "effects.rs"]
 mod effects;
 pub(crate) use effects::Effects;
@@ -56,6 +58,7 @@ pub struct Model {
     plume: Mesh,
     pub opaque_count: usize,
     pub active_count: usize,
+    canopy: std::ops::Range<u32>,
     debris: Vec<DebrisMesh>,
     pub draws: Vec<DebrisDraw>,
     // Pose blocks for the pilot followed by visible fragments. Keep
@@ -167,6 +170,7 @@ impl Model {
         self.deployed = deployed;
         self.deck = deck;
         self.last_pick = None;
+        self.canopy = 0..0;
         self.revision += 1;
         self.mesh.imports.prepare(
             instances
@@ -668,7 +672,7 @@ pub fn pilot_scene(
     f: &Flight,
 ) -> (Camera, Camera) {
     let height = group.size.axial;
-    let cam = camera.compose(g, area, group.size, f);
+    let mut cam = camera.compose(g, area, group.size, f);
     let up = f.up();
     let east = f.east();
     let south = east.cross(up);
@@ -695,6 +699,7 @@ pub fn pilot_scene(
     let firing =
         g.f.model
             .flight(&group.instances, !moon && pad.len() < 260., f);
+    canopy::draw(&mut g.f.model, &mut cam, camera, group, f);
     let s = &mut g.f.scene;
     s[8] = altitude as f32;
     s[13] = (altitude - f.terrain().height(f.body, up, f.time)) as f32;

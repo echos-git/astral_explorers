@@ -663,6 +663,89 @@ pub fn exhaust(out: &mut Mesh, instances: &[Instance], outputs: &[Plume]) {
     generate(out, instances, false, Some(outputs), &[])
 }
 
+/// One retained, unit-radius canopy for all open packs. Its local +Y axis
+/// points downstream. The suspension lines meet the case at the origin.
+pub fn canopy(out: &mut Mesh) -> std::ops::Range<u32> {
+    let first = out.indices.len() as u32;
+    let mut b = Builder {
+        out,
+        origin: [0.; 3],
+        part: 0,
+        sides: 64,
+    };
+    const GORES: usize = 16;
+    const RED: u32 = 0xed4626ff;
+    const IVORY: u32 = 0xfff6dfff;
+    const NAVY: u32 = 0x24324aff;
+    const SEAM: u32 = 0x894132ff;
+    const SKIRT: f32 = 1.22;
+    // The pressure bulge rises between adjacent seams, with an open spill
+    // vent at the crown. Narrow contrasting bands reinforce the vent and hem.
+    let cloth = |gore: usize, u: f32, t: f32| {
+        let span = TAU / GORES as f32;
+        let angle = (gore as f32 + u) * span;
+        let (s, c) = (0.105 + (FRAC_PI_2 - 0.105) * t).sin_cos();
+        let (bulge, slope) = (u * PI).sin_cos();
+        let y = SKIRT + 0.61 * c + 0.035 * bulge * s;
+        let r = s * (0.96 + 0.04 * bulge * s);
+        // Use both cloth tangents to smooth out the profile while keeping
+        // the fold at each seam.
+        let along = at(
+            angle,
+            0.61 * s - 0.035 * bulge * c,
+            c * (0.96 + 0.08 * bulge * s),
+        );
+        let across = add(
+            at(angle + FRAC_PI_2, 0., span * r),
+            scale(at(angle, -0.035, 0.04 * s), PI * slope * s),
+        );
+        (at(angle, -y, r), unit(cross(along, across)))
+    };
+    let rows = [
+        0., 0.045, 0.16, 0.28, 0.4, 0.52, 0.64, 0.76, 0.86, 0.91, 0.96, 1.,
+    ];
+    b.tube([0.; 3], [0., 0.13, 0.], 0.014, NAVY);
+    for g in 0..GORES {
+        let riser = at(
+            (g / 4) as f32 * FRAC_PI_2 + 1.5 * TAU / GORES as f32,
+            -0.23,
+            0.09,
+        );
+        if g % 4 == 0 {
+            b.tube([0., 0.12, 0.], riser, 0.008, GOLD);
+        }
+        b.tube(riser, cloth(g, 0., 1.).0, 0.0044, PANEL);
+        let ring = |t| [0., 0.035, 0.25, 0.5, 0.75, 1.].map(|u| cloth(g, u, t));
+        let mut a = ring(0.);
+        for pair in rows.windows(2) {
+            let [top, bottom] = [pair[0], pair[1]];
+            let next = ring(bottom);
+            let base = if top == 0. || top == 0.91 {
+                NAVY
+            } else if top == 0.96 {
+                GOLD
+            } else if g % 4 < 2 {
+                RED
+            } else {
+                IVORY
+            };
+            for j in 0..a.len() - 1 {
+                let color = if j == 0 {
+                    crate::draw::mix(base, SEAM, 0.47)
+                } else {
+                    base
+                };
+                for (position, normal) in [a[j], next[j], a[j + 1], next[j + 1]] {
+                    b.vertex(position, normal, color);
+                }
+                b.join(true, true);
+            }
+            a = next;
+        }
+    }
+    first..b.out.indices.len() as u32
+}
+
 fn generate(
     out: &mut Mesh,
     instances: &[Instance],
@@ -790,7 +873,32 @@ fn generate(
             Profile::Adapter { top_width } => b.adapter(top_width * 0.5, r, h),
             Profile::Rail => b.radial_decoupler(spec.width, h),
             Profile::Module { radial } => {
-                if radial {
+                if spec.chute_area > 0. && radial {
+                    let d = spec.mount_depth;
+                    b.block(0., h * 0.5, 0., [2. * r, h, d], IRON);
+                    b.block(0., h * 0.48, d * 0.45, [1.84 * r, 0.88 * h, 0.26 * d], HULL);
+                    for step in [0.24, 0.72] {
+                        b.block(
+                            0.,
+                            h * step,
+                            d * 0.58,
+                            [1.86 * r, 0.12 * h, 0.09 * d],
+                            0xed4626ff,
+                        );
+                    }
+                    b.block(0., h * 0.48, d * 0.6, [0.64 * r, 0.15 * h, 0.08 * d], GOLD);
+                } else if spec.chute_area > 0. {
+                    b.lathe(&[
+                        (0., 0., HULL),
+                        (0., 0.35 * r, HULL),
+                        (0.22 * h, 0.78 * r, 0xed4626ff),
+                        (0.50 * h, 0.94 * r, PANEL),
+                        (0.78 * h, r, IRON),
+                        (0.91 * h, r, GOLD),
+                        (h, r, IRON),
+                        (h, 0., 0),
+                    ]);
+                } else if radial {
                     let d = spec.mount_depth;
                     b.block(0., h * 0.5, 0., [2. * r, h, d], STEEL);
                     for i in 0..4 {

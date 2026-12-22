@@ -933,6 +933,10 @@ impl Mission {
                     g.fill(rect(13., y + dy, 12., 2.), ink);
                 }
             }
+            if f.arms_chutes(index) && stage.thrust == 0. {
+                g.txt(34., y + 12., 12., ink, BOLD, "PARACHUTE");
+                continue;
+            }
             let tank = rect(34., y + 8., 119., 9.);
             g.fill(tank, NIGHT);
             if group.stage.fuel > 0. {
@@ -989,6 +993,8 @@ impl Mission {
             r,
             if pad {
                 "IGNITE   SPACE"
+            } else if count > 1 && f.arms_chutes(count - 2) {
+                "ARM CHUTE   SPACE"
             } else if count > 1 {
                 "STAGE   SPACE"
             } else {
@@ -1285,6 +1291,31 @@ impl Mission {
         };
         let f = &self.run.sim;
         let e = f.electricity();
+        let top = if let Some(p) = (0..f.display_group().instances.len())
+            .filter_map(|i| f.parachute(i))
+            .find(|p| p.armed)
+        {
+            let r = rect(g.w - 244., top - 26., 252., 26.);
+            g.rounded(r, 4., 0x10161def);
+            g.txt(r.x + 12., r.y + 5., 12., WHITE, BOLD, "PARACHUTE");
+            if p.spent {
+                g.right(g.w - 10., r.y + 5., 12., AMBER, BOLD, "SPENT");
+            } else if p.opening == 0. {
+                g.right(g.w - 10., r.y + 5., 12., AMBER, BOLD, "ARMED");
+            } else {
+                g.right(
+                    g.w - 10.,
+                    r.y + 5.,
+                    12.,
+                    MINT,
+                    MONO,
+                    format_args!("{:.0}% OPEN", p.opening * 100.),
+                );
+            }
+            top - 28.
+        } else {
+            top
+        };
         let top =
             if e.capacity > 0. || e.seats > 0 || e.probes > 0 || e.generation > 0. || !e.control {
                 let r = rect(g.w - 244., top - 46., 252., 46.);

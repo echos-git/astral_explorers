@@ -12,7 +12,9 @@ impl Craft {
         for ring in self.rings.iter().filter(|r| r.drops()) {
             drops[self.central_host(ring)] = true;
         }
-        let mut next = 0usize;
+        // Reserve the final activation for recovery on a fresh design.
+        let recovery = (0..self.logical_len()).any(|i| self.part(i).unwrap().chute());
+        let mut next = usize::from(recovery);
         let mut start = 0;
         for end in 1..=self.stack.len() {
             if end < self.stack.len() && !self.stack[end].part.separator() {
@@ -47,6 +49,11 @@ impl Craft {
         let mut rows = vec![Vec::new(); count];
         for (index, &default) in inferred.iter().enumerate().take(self.logical_len()) {
             if self.part(index).is_some_and(Part::stageable) {
+                let default = if self.part(index).unwrap().chute() {
+                    0
+                } else {
+                    default
+                };
                 let row = self.action_stage(index).map_or(default, usize::from);
                 rows[row.min(count - 1)].push(index);
             }

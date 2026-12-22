@@ -1,4 +1,4 @@
-//! KFS v2 checks the replayed boundary against the original writer.
+//! KFS v3 checks the replayed boundary against the original writer.
 //! A mismatch rejects the whole restore. No value here is injected into
 //! the simulation. Hidden state (including solver history) comes from KMR.
 use crate::view_bytes::Output;
@@ -193,6 +193,12 @@ pub(super) fn observed(run: &Run) -> Vec<u8> {
     let active = &f.display_group().instances;
     out.count(active.len());
     for (i, p) in active.iter().enumerate() {
+        out.number(f.part_charge(i));
+        out.optional(f.parachute(i), |o, p| {
+            o.byte(u8::from(p.armed));
+            o.number(p.opening);
+            o.byte(u8::from(p.spent));
+        });
         part(
             &mut out,
             p.part.spec().code,

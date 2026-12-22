@@ -245,6 +245,7 @@ fn main() -> Result<(), &'static str> {
                     | "pad"
                     | "flight"
                     | "map"
+                    | "chute"
                     | "entry"
                     | "crash"
                     | "scrape"
@@ -255,7 +256,7 @@ fn main() -> Result<(), &'static str> {
                     | "program"
             ) {
                 return Err(
-                    "Unknown view. Use bay, pad, flight, entry, crash, scrape, splash, jets, rendezvous, slide, program, track, map, recording, timeline or saved-flight",
+                    "Unknown view. Use bay, pad, flight, chute, entry, crash, scrape, splash, jets, rendezvous, slide, program, track, map, recording, timeline or saved-flight",
                 );
             }
             if mode == "bay"
@@ -306,9 +307,11 @@ fn main() -> Result<(), &'static str> {
                 }
             }
             let drop_test = matches!(mode.as_str(), "crash" | "scrape");
-            if drop_test || matches!(mode.as_str(), "entry" | "splash") {
+            if drop_test || matches!(mode.as_str(), "chute" | "entry" | "splash") {
                 let craft = astral_explorers::craft::Craft::decode(if drop_test {
                     "KSP7 0 AaBa"
+                } else if mode == "chute" {
+                    "KSP7 0 RaAa"
                 } else {
                     "KSP7 0 Aa"
                 })?;
@@ -388,12 +391,16 @@ fn main() -> Result<(), &'static str> {
                     } else if mode != "splash" {
                         m.run.sim.launch();
                     }
-                    if mode == "entry" || drop_test {
+                    if matches!(mode.as_str(), "entry" | "chute") || drop_test {
                         use astral_explorers::flight::{VALE_RADIUS, Vec3};
                         let f = &mut m.run.sim;
                         f.set_autopilot(false);
                         f.set_throttle(0.);
                         let (height, east, up) = match mode.as_str() {
+                            "chute" => {
+                                f.stage();
+                                (VALE_RADIUS + 480., 0., -90.)
+                            }
                             "scrape" => (f.pos.y + 0.07, 25., -1.2),
                             "crash" => (f.pos.y + 1.5, 3., -34.),
                             _ => (VALE_RADIUS + 65_000., 3600., -1250.),
@@ -405,6 +412,7 @@ fn main() -> Result<(), &'static str> {
                         args.next(),
                         match mode.as_str() {
                             "entry" => 52.,
+                            "chute" => 8.,
                             "crash" | "scrape" => 0.2,
                             "splash" => 5.,
                             "map" if pair_map => 1.,
@@ -437,6 +445,7 @@ fn main() -> Result<(), &'static str> {
                 || matches!(
                     mode.as_str(),
                     "flight"
+                        | "chute"
                         | "entry"
                         | "crash"
                         | "scrape"

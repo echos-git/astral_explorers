@@ -155,7 +155,7 @@ impl Editor {
             {
                 return place(Node {
                     index,
-                    top: p.pod() || ctrl && p.inline(),
+                    top: p.pod() || p.chute() || ctrl && p.inline(),
                 });
             }
             if ctrl && p.inline() && last > 0 {
@@ -165,7 +165,7 @@ impl Editor {
                     .unwrap_or(last);
                 return place(Node { index, top: true });
             }
-            return place(if p.pod() {
+            return place(if p.pod() || p.chute() {
                 Node {
                     index: 0,
                     top: true,

@@ -266,6 +266,37 @@ title = "Ember generator"
 kind = "Continuous / 0.75 EC/s"
 generator = 0.75
 
+[[parts]]
+name = "Parachute"
+code = "R"
+profile = { shape = "module" }
+height = 0.42
+width = 0.78
+dry = 60
+impact = 32000
+label = "Cirrus"
+title = "Cirrus parachute"
+kind = "Stage / opens at 1 km"
+chute_area = 420
+deploy_altitude = 1000
+min_pressure = 0.04
+
+[[parts]]
+name = "SideChute"
+code = "U"
+profile = { shape = "module", radial = true }
+height = 0.72
+width = 0.49
+mount_depth = 0.35
+dry = 38
+impact = 21000
+label = "Nimbus"
+title = "Nimbus side chute"
+kind = "Stage / opens at 1 km"
+chute_area = 210
+deploy_altitude = 1000
+min_pressure = 0.04
+
 # Test-only fixtures exercise additional shapes and non-ASCII save codes.
 
 # Match the T-22 envelope and mass for the reversing-spin contact oracle.

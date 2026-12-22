@@ -45,15 +45,15 @@ the boundary and decodes the display. A fresh process replays from the
 start and can report progress every 64 control ticks. Cold load time
 therefore depends on flight duration and complexity.
 
-## KFS v2 layout and limits
+## KFS v3 layout and limits
 
 A [KMS v1 slot](../../src/checkpoint.rs) wraps the four bytes `KFS` and
-version byte 2, followed by three length-prefixed blobs in the order
+version byte 3, followed by three length-prefixed blobs in the order
 above. The lengths are little-endian u32. KMR is bounded at 64 MiB and
 24 hours of 60 Hz control ticks. The checked state can occupy at most
 1 MiB. The display can occupy 256 KiB with up to 1,024 trail samples
 and 4,096 maneuver nodes. Integers use fixed widths and floating point
-values are little-endian f64. The state blob begins with mission seconds.
+values are little-endian f64. The state blob begins with mission seconds. It checks retained battery charges and parachute state against the replay.
 A recording limit stops further saves without stopping play.
 
 The files `0.kms` and `1.kms` alternate. A short write or failed

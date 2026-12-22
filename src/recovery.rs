@@ -1,0 +1,227 @@
+//! Parachute state follows a physical pack, including releases and fractures.
+//! Staging arms a barometric trigger. The cord load acts at the pack site.
+use super::*;
+use crate::craft::Instance;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Parachute {
+    pub armed: bool,
+    /// Fraction of the full canopy diameter. Drag area varies with its square.
+    pub opening: f64,
+    pub spent: bool,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(super) struct Recovery(Vec<(usize, Parachute)>);
+
+impl Recovery {
+    pub fn new(instances: &[Instance]) -> Self {
+        Self(
+            instances
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.part.chute())
+                .map(|(i, _)| (i, Parachute::default()))
+                .collect(),
+        )
+    }
+
+    pub fn fragment(&self, hull: &contact::Hull, mut mask: u64) -> Self {
+        if self.0.is_empty() {
+            return Self::default();
+        }
+        let mut next = Self::default();
+        let mut slot = 0;
+        while mask != 0 {
+            let id = hull.id(mask.trailing_zeros() as usize);
+            if let Some(p) = self.get(id) {
+                next.0.push((slot, p));
+            }
+            mask &= mask - 1;
+            slot += 1;
+        }
+        next
+    }
+
+    fn get(&self, id: usize) -> Option<Parachute> {
+        self.0.iter().find_map(|&(i, p)| (i == id).then_some(p))
+    }
+
+    /// Advance only after a trial has committed. Initial opening is reefed
+    /// above the deployment height. A hard opening load tears an open canopy.
+    pub fn advance(
+        &mut self,
+        hull: &contact::Hull,
+        failed: u64,
+        arc: Arc,
+        terrain: &Terrain,
+        dt: f64,
+    ) {
+        if self.0.is_empty() || dt <= 0. || arc.body != Body::Vale {
+            return;
+        }
+        let r = arc.local.r;
+        let height = r.len() - VALE_RADIUS;
+        let Some(layer) = atmosphere::Layer::at(height) else {
+            return;
+        };
+        let velocity = arc.local.v - Body::Vale.surface_velocity(r);
+        let q = 0.5 * layer.density * velocity.dot(velocity);
+        let pressure = layer.density * 287. * layer.temperature / 101325.;
+        for (slot, &damage) in hull.damage.iter().enumerate() {
+            let id = hull.id(slot);
+            let Some((_, p)) = self.0.iter_mut().find(|(i, _)| *i == id) else {
+                continue;
+            };
+            if !p.armed || p.spent {
+                continue;
+            }
+            let s = hull.member(slot).0.spec();
+            if damage >= 100 || failed & (1 << id) != 0 || (p.opening > 0. && q > 24000.) {
+                p.spent = true;
+                p.opening = 0.;
+                continue;
+            }
+            if p.opening == 0. && (pressure < s.min_pressure || q > 12000. || velocity.dot(r) >= 0.)
+            {
+                continue;
+            }
+            let above_ground = height - terrain.levels(arc.body, r.normalized(), arc.time).height;
+            let target: f64 = if above_ground <= s.deploy_altitude {
+                1.
+            } else {
+                0.12
+            };
+            p.opening = p.opening.max((p.opening + dt / 6.).min(target));
+        }
+    }
+
+    pub fn collapse(&mut self) {
+        for (_, pack) in &mut self.0 {
+            if pack.opening > 0. {
+                pack.opening = 0.;
+                pack.spent = true;
+            }
+        }
+    }
+
+    pub fn sync(&self, hull: &contact::Hull, frame: &mut Airframe, row: usize) {
+        if self.0.is_empty() {
+            return;
+        }
+        for (i, &damage) in hull.damage.iter().enumerate() {
+            if let Some(p) = self.get(hull.id(i)) {
+                let area = if damage >= 100 {
+                    0.
+                } else {
+                    p.opening.powi(2) * hull.member(i).0.spec().chute_area
+                };
+                frame.set_canopy(row, i, area);
+            }
+        }
+    }
+}
+
+impl Flight {
+    pub fn parachute(&self, slot: usize) -> Option<Parachute> {
+        let v = self.display_group().instances.get(slot)?;
+        if !v.part.chute() {
+            return None;
+        }
+        self.recovery.get(self.hardware_id(slot))
+    }
+    pub fn chute_opening(&self, slot: usize) -> f64 {
+        self.parachute(slot).map_or(0., |p| p.opening)
+    }
+    pub fn arms_chutes(&self, row: usize) -> bool {
+        let group = self.group(row);
+        group
+            .instances
+            .iter()
+            .any(|v| v.part.chute() && group.actions.contains(&v.index))
+    }
+    pub(super) fn arm_chutes(&mut self, row: usize) {
+        if self.recovery.0.is_empty() {
+            return;
+        }
+        // Commands also reach packs mounted on the hardware being released.
+        for i in 0..self.display_group().instances.len() {
+            let v = self.display_group().instances[i];
+            if v.part.chute() && self.group(row).actions.contains(&v.index) {
+                let id = self.hardware_id(i);
+                if let Some((_, p)) = self.recovery.0.iter_mut().find(|(j, _)| *j == id) {
+                    p.armed = true;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn drop(parts: &str, height: f64, speed: f64) -> Flight {
+        let craft = Craft::decode(&format!("KSP7 0 {parts}")).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.ground.release();
+        f.pos = Vec3::Y * (VALE_RADIUS + height);
+        f.vel = Body::Vale.surface_velocity(f.pos) - Vec3::Y * speed;
+        f
+    }
+
+    #[test]
+    fn parachute_has_its_own_stage_and_only_opens_on_safe_descent() {
+        for (h, speed) in [(100000., 50.), (500., -10.), (1500., 250.), (27000., 50.)] {
+            let mut f = drop("RaAa", h, speed);
+            assert!(!f.parachute(0).unwrap().armed);
+            assert!(f.stage());
+            assert!(f.parachute(0).unwrap().armed);
+            f.step(0.2);
+            assert_eq!(f.chute_opening(0), 0.);
+        }
+        let mut f = drop("RaAa", 2500., 50.);
+        f.stage();
+        f.step(2.);
+        assert_eq!(f.chute_opening(0), 0.12);
+    }
+
+    #[test]
+    fn opening_slows_the_capsule_and_transmits_drag_at_the_canopy_mount() {
+        for parts in ["RaAa", "Aa 0,90,0,2,0,0,Ua"] {
+            let mut f = drop(parts, 480., 90.);
+            assert!(f.stage());
+            let mut half_steps = f.clone();
+            for _ in 0..480 {
+                half_steps.step(CONTROL_DT * 0.5);
+            }
+            f.step(2.);
+            let slot = usize::from(parts.starts_with('A'));
+            assert!((f.chute_opening(slot) - 1. / 3.).abs() < 1e-8);
+            f.step_to(4.);
+            assert!((f.vertical_speed() - half_steps.vertical_speed()).abs() < 0.3);
+            f.step_to(9.);
+            let drag = f.aerodynamic_loads().nth(slot).unwrap().drag.len();
+            assert_eq!(f.chute_opening(slot), 1.);
+            assert!(
+                (4.5..7.).contains(&-f.vertical_speed()),
+                "{parts}: {} {drag}",
+                f.vertical_speed()
+            );
+            assert!(drag > 3000.);
+            f.step_to(110.);
+            assert_eq!(
+                f.status,
+                Status::Landed,
+                "{parts}: {:?} {} {}",
+                f.status,
+                f.vertical_speed(),
+                f.time
+            );
+            assert!(f.touchdown_speed < 6.);
+            assert!(f.parachute(slot).unwrap().spent);
+            assert_eq!(f.chute_opening(slot), 0.);
+        }
+    }
+}

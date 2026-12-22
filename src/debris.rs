@@ -75,6 +75,7 @@ pub struct Debris {
     props: Properties,
     airframe: Airframe,
     feed: ReleasedFeed,
+    recovery: recovery::Recovery,
     hull: Hull,
     gear: Gear,
     frame: Option<Box<Frame>>,
@@ -94,6 +95,7 @@ reuse_clone!(Debris {
     instances,
     props,
     airframe,
+    recovery,
     feed,
     hull,
     gear,
@@ -115,6 +117,7 @@ struct Parent<'a> {
     transmitting: bool,
     loss: &'a [f64],
     thermal: &'a crate::thermal::Thermal,
+    recovery: &'a recovery::Recovery,
     attitude: &'a Attitude,
     props: Properties,
     gear: Gear,
@@ -149,6 +152,7 @@ impl Debris {
             transmitting: f.ground.transmitting,
             loss: &f.ground.loss,
             thermal: &f.thermal,
+            recovery: &f.recovery,
             attitude: &f.attitude,
             props: before,
             gear: f.gear(),
@@ -244,6 +248,7 @@ impl Debris {
         );
         let mut piece = Self {
             thermal,
+            recovery: p.recovery.fragment(p.hull, mask),
             feedback: Default::default(),
             pos,
             vel,
@@ -325,6 +330,7 @@ impl Debris {
             transmitting: frame.transmitting,
             loss: &self.loss,
             thermal: &self.thermal,
+            recovery: &self.recovery,
             attitude: &self.attitude,
             props: self.props,
             gear: self.gear,
@@ -684,6 +690,7 @@ impl Debris {
         let burning = self.ruptures().count();
         while arc.time < target {
             let start = arc.time;
+            self.recovery.sync(&self.hull, &mut self.airframe, 0);
             let air = self.attitude.air(&self.airframe, self.props, self.gear);
             let force = self.feed.thrust;
             let mut torque = self.attitude.torque(
@@ -803,6 +810,8 @@ impl Debris {
             };
             let applied = burn.direction * burn.force;
             let burned = self.thermal.commit(trial);
+            self.recovery
+                .advance(&self.hull, self.thermal.failed(), old, terrain, dt);
             if let Some(measured) = endpoint {
                 debug_assert_eq!(
                     measured.basis,

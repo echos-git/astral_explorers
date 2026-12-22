@@ -1062,6 +1062,9 @@ impl Editor {
 fn info(g: &mut Canvas, p: Part, y: f32) {
     let spec = p.spec();
     let equipment = [
+        ("Canopy", spec.chute_area, "m2"),
+        ("Full opening", spec.deploy_altitude, "m"),
+        ("Min. pressure", spec.min_pressure, "atm"),
         ("Seats", spec.crew as f64, ""),
         ("Storage", spec.capacity, "EC"),
         ("Probe draw", spec.drain, "EC/s"),

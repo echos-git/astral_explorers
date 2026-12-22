@@ -160,6 +160,7 @@ struct Site {
     side: f64,
     transfer: f64,
     gear: bool,
+    canopy: f64,
     thrust_share: f64,
 }
 
@@ -286,6 +287,7 @@ impl Airframe {
                     side: spec.side_cd * height * radius * 2.,
                     transfer: 0.021 / radius.sqrt(),
                     gear,
+                    canopy: 0.,
                     thrust_share: 0.,
                 });
                 if spec.fins && instance.column == 0 && instance.exposed {
@@ -490,6 +492,12 @@ impl Airframe {
     pub fn has_fins(&self, props: Properties) -> bool {
         self.stacks[props.stack].fins.is_some_and(|f| !f.locked)
     }
+    pub fn set_canopy(&mut self, row: usize, slot: usize, area: f64) {
+        let stack = &mut self.stacks[row];
+        let site = &mut stack.sites[slot];
+        stack.pressure_bound += area - site.canopy;
+        site.canopy = area;
+    }
     pub fn pressure_bound(&self, props: Properties) -> f64 {
         self.stacks[props.stack].pressure_bound
     }
@@ -591,11 +599,14 @@ impl Airframe {
                         Vec3::ZERO,
                     )
                 };
-            result.apply(arm, force);
+            // The line pulls against the local airflow. Fabric drag is
+            // independent of body shielding and does not heat the pack.
+            let canopy = v * (-half_rho * speed * site.canopy);
+            result.apply(arm, force + canopy);
             result.torque = result.torque + moment;
             if let Some(out) = &mut parts {
                 out.sites[i] = Loads {
-                    force,
+                    force: force + canopy,
                     torque: moment,
                 };
                 out.watts[i] = out.absorbed(

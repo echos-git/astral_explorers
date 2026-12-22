@@ -1,5 +1,8 @@
 //! Flight in a right-handed Vale inertial frame (SI units).
 //! +Y goes through the launch site at t=0, +X is east there, -Z is north.
+#[path = "recovery.rs"]
+mod recovery;
+pub use recovery::Parachute;
 #[path = "electric.rs"]
 mod electric;
 pub use electric::Electricity;
@@ -918,6 +921,7 @@ pub struct Flight {
     pub thrust_delta_v: Vec3,
     crew: Crew,
     bus: electric::Bus,
+    recovery: recovery::Recovery,
     ground: Ground,
     terrain: Terrain,
     thermal: crate::thermal::Thermal,
@@ -970,6 +974,7 @@ reuse_clone!(Flight {
     thrust_delta_v,
     crew,
     bus,
+    recovery,
     ground,
     terrain,
     thermal,
@@ -1028,6 +1033,7 @@ impl Flight {
             thermal: crate::thermal::Thermal::new(&report, &structure),
             structure,
             bus: electric::Bus::new(&report),
+            recovery: recovery::Recovery::new(report.instances()),
             layout: report,
             last_break: None,
             parts_lost: 0,
@@ -1113,7 +1119,9 @@ impl Flight {
     }
 
     fn has_stage_action(&self, row: usize) -> bool {
-        self.group(row + 1).count > 0 || self.layout.routing.can_ignite(row)
+        self.group(row + 1).count > 0
+            || self.layout.routing.can_ignite(row)
+            || self.arms_chutes(row)
     }
 
     /// Each row describes the vehicle *after* that activation. When the
@@ -1489,6 +1497,7 @@ impl Flight {
         if self.ground.on_pad() && !self.terrain.has_launch_deck() {
             self.ground.release();
         }
+        self.arm_chutes(self.stages.len() - 1);
         // The first row can release hardware on ignition.
         let mut origin = None;
         if self.layout.pad.is_some() {
@@ -1565,6 +1574,7 @@ impl Flight {
         }
         let seated = self.grounded();
         let before = self.airframe.properties(&self.stages);
+        self.arm_chutes(self.stages.len() - 2);
         let cuts = self.structure.stage_release(self.stages.len() - 1);
         let retained = self.release_debris(&cuts, before);
         let released = self.stages.pop().unwrap();
@@ -1989,6 +1999,8 @@ impl Flight {
                 self.airframe.steering_thrust(props, force),
                 assisted,
             );
+            self.recovery
+                .sync(&self.ground.hulls[row], &mut self.airframe, row);
             let air = self.attitude.air(&self.airframe, props, self.gear);
             let mut arc = self.arc();
             let old = arc;
@@ -2123,6 +2135,13 @@ impl Flight {
                 self.crew.advance(self.stress.cabin_g, elapsed);
             }
             let (applied, flow) = (burn.direction * burn.force, burn.flow);
+            self.recovery.advance(
+                &self.ground.hulls[row],
+                self.thermal.failed(),
+                old,
+                &self.terrain,
+                elapsed,
+            );
             self.spend(e, self.attitude.wheel_fraction, elapsed);
             let used = self.consume(&pulse, elapsed);
             if used > 0. {
@@ -2181,6 +2200,7 @@ impl Flight {
                 self.break_attachments();
             }
             if self.status == Status::Landed {
+                self.recovery.collapse();
                 self.throttle = 0.;
                 self.autopilot = false;
             }

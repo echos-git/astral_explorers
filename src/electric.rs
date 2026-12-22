@@ -116,7 +116,7 @@ impl Flight {
     pub fn has_control(&self) -> bool {
         self.status != Status::Crashed && self.electricity().control
     }
-    fn hardware_id(&self, slot: usize) -> usize {
+    pub(super) fn hardware_id(&self, slot: usize) -> usize {
         if self.status == Status::Pad {
             slot
         } else {

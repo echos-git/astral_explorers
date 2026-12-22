@@ -58,6 +58,12 @@ Open **Command** in the assembly bay. Build a **Relay** probe with a **Cell 500*
 - Helio provides 1.6 EC/s in sunlight. Panels assume perfect tracking and check both Vale and Lune for eclipses at intervals of at most two simulated seconds. Ember supplies 0.75 EC/s continuously. Pico and Atlas alternators follow delivered thrust.
 - Attached hardware shares charge even across a closed fuel valve. Released or destroyed hardware stops supplying the retained vehicle. Stored energy follows each battery through stage changes.
 
+## Recover a capsule
+
+Add **Cirrus** above Aster or attach a pair of **Nimbus** packs to its sides from **Landing**. The bay puts parachutes on the last staging row by default. Press **Space** on their row to arm them. A pack waits for descent in Vale's atmosphere, at least 0.04 atm of pressure and dynamic pressure at or below 12 kPa. The canopy opens partway above 1,000 m over the surface and spreads to full diameter over six seconds below it. Opening too low can still end in a crash. Above 24 kPa an open pack tears. Touchdown releases open canopies.
+
+Run `cargo run --locked -- --capture target/cirrus.png chute 8` for an eight-second view of the 480 m drop test. The trajectory preview holds the current opening fixed.
+
 ## Try a design in orbit
 
 Click **Jets** in the bay to load an editable maneuvering vehicle. **Z** restores your previous design. Choose **Orbit** or press **I** on any assembled craft to start prograde in a circular orbit 100 km above Vale. The first staging row fires, including solid boosters and separators. Liquid throttle starts closed, SAS damps rotation and fitted reaction jets are armed.

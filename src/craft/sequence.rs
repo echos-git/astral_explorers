@@ -97,7 +97,7 @@ impl Craft {
             return Err("Unknown stage");
         }
         let Some(from) = rows.iter().position(|r| r.contains(&index)) else {
-            return Err("Select an engine or decoupler");
+            return Err("Select a stageable part");
         };
         if from == row {
             return Ok(self.clone());

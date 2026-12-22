@@ -46,6 +46,9 @@ pub struct Spec {
     pub face_cd: f64,
     pub side_cd: f64,
     /// Seats, electric charge (EC), EC/s rates, wheel authority (N m) and wall depth (m).
+    pub chute_area: f64,
+    pub deploy_altitude: f64,
+    pub min_pressure: f64,
     pub crew: u16,
     pub probe: bool,
     pub cabin: bool,
@@ -69,6 +72,9 @@ pub struct Spec {
 
 impl Spec {
     const DEFAULT: Self = Self {
+        chute_area: 0.,
+        deploy_altitude: 0.,
+        min_pressure: 0.,
         crew: 0,
         probe: false,
         cabin: false,
@@ -180,10 +186,16 @@ impl Spec {
             Rail => assert!(self.height >= 1. && self.width >= 0.44),
             Jet => assert!(self.height == 0.52 && self.width == 0.52),
         }
-        self.stageable = matches!(
-            self.profile,
-            Engine { .. } | Booster | Jet | Rail | Separator
+        assert!(self.chute_area >= 0. && self.deploy_altitude >= 0. && self.min_pressure >= 0.);
+        assert!(
+            self.chute_area == 0.
+                || self.deploy_altitude > 0. && matches!(self.profile, Module { .. })
         );
+        self.stageable = self.chute_area > 0.
+            || matches!(
+                self.profile,
+                Engine { .. } | Booster | Jet | Rail | Separator
+            );
         self
     }
 }
@@ -271,6 +283,9 @@ impl Part {
     }
     pub fn gear(self) -> bool {
         matches!(self.spec().profile, Legs)
+    }
+    pub fn chute(self) -> bool {
+        self.spec().chute_area > 0.
     }
     pub fn command(self) -> bool {
         let s = self.spec();

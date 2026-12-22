@@ -10,7 +10,7 @@ pub(super) fn title(part: Part, config: Config) -> &'static str {
 }
 
 pub(super) fn editable(part: Part) -> bool {
-    part.tank() || part.stageable()
+    part.tank() || (part.stageable() && !part.chute())
 }
 
 #[derive(Clone, Copy, PartialEq)]

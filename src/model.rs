@@ -147,7 +147,12 @@ fn part(g: &mut Canvas, spec: &Spec, y: f32) {
     let h = spec.height;
     match spec.profile {
         Profile::Module { .. } => {
-            if spec.solar > 0. {
+            if spec.chute_area > 0. {
+                shell(g, 0., y, w * 0.42, w, h * 0.62, SHELL);
+                band(g, 0., y + h * 0.28, w * 0.88, h * 0.19, 0xeb5536ff);
+                band(g, 0., y + h * 0.62, w, h * 0.38, DARK);
+                band(g, 0., y + h * 0.75, w, h * 0.10, PAINT);
+            } else if spec.solar > 0. {
                 g.fill(rect(-w * 0.5, y, w, h), STEEL);
                 for i in 0..4 {
                     for j in 0..8 {
