@@ -144,7 +144,7 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
             activation[index] = Some(row as u8);
         }
     }
-    let mut order = Vec::with_capacity(parts.len().saturating_sub(1));
+    let mut order = Vec::with_capacity(parts.len().saturating_sub(1) + craft.welds.len());
     let mut attach = |child: usize, parent: usize, normal: Vec3, socket: Vec3, radius: f64| {
         let inv_force = (600_000. * radius).recip();
         let part = parts[child].part;
@@ -250,7 +250,16 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
         attach(child, child - 1, n, p, r);
     }
     debug_assert_eq!(first, parts.len());
-    debug_assert_eq!(order.len() + 1, parts.len());
+    if !craft.welds.is_empty() {
+        for seam in craft.compiled_welds(parts) {
+            let [a, b] = seam.slots;
+            attach(b.into(), a.into(), seam.normal, seam.socket, seam.radius);
+        }
+        for (i, weld) in order.iter_mut().skip(parts.len() - 1).enumerate() {
+            weld.id = parts.len() + i;
+        }
+    }
+    debug_assert_eq!(order.len() + 1, parts.len() + craft.welds.len());
     order
 }
 
@@ -785,6 +794,20 @@ impl Structure {
         })
     }
 
+    /// A failed mount may still be held by extra seams. Split fuel
+    /// circuits before projecting the connected components into bodies.
+    pub fn cut_feeds(&self, report: &mut Report, row: usize) {
+        let stack = &self.stacks[row];
+        if stack.joints.iter().any(|j| j.id >= self.pose.len()) {
+            let paths = stack
+                .joints
+                .iter()
+                .filter(|j| j.id < self.pose.len() && self.damage[j.id] < 1.)
+                .map(|j| (stack.members[j.parent].id, stack.members[j.child].id));
+            report.routing.restrict(paths);
+        }
+    }
+
     /// Compact each reachable stage after the outgoing bodies have been
     /// reconstructed. The root has no attachment and always survives.
     pub fn detach_failed(&mut self, report: &mut Report, row: usize, cuts: &Release) -> usize {
@@ -946,6 +969,41 @@ mod tests {
         loads.fill(Loads::default());
         let unloaded = frame.update(&stages, Vec3::ZERO, &mut loads, 5.);
         assert_eq!((unloaded.elastic_energy, unloaded.flex), (0., 0.));
+    }
+
+    #[test]
+    fn a_weld_carries_load_after_the_wall_fitting_and_feed_line_break() {
+        let mut craft = Craft::decode("KSP5 0 BaBaDa 0,90,0,1,0,0,BaBa|1,4").unwrap();
+        for i in 0..2 {
+            let mut config = craft.config(i).unwrap();
+            config.fuel = 0;
+            config.oxidizer = 0;
+            craft.set_config(i, config).unwrap();
+        }
+        let mut report = craft.check();
+        let mut frame = Structure::new(&craft, &report);
+        let mut stages = report.stages().unwrap();
+        assert!(stages[0].outputs[2] > 0.);
+        let mut loads = [Loads::default(); 5];
+        loads[4].force = Vec3::Y * 10_000.;
+        let mut reload = loads;
+        frame.update(&stages, Vec3::ZERO, &mut loads, 0.1);
+        assert!(frame.history[5].elastic > 0.);
+        frame.damage[3] = 1.;
+        let cuts = frame.failed_release(0);
+        assert!(cuts.components().is_empty());
+        frame.cut_feeds(&mut report, 0);
+        assert_eq!(frame.detach_failed(&mut report, 0, &cuts), 0);
+        report.routing.update(0, &mut stages[0]);
+        assert_eq!(stages[0].outputs[2], 0.);
+        assert!(stages[0].loads[3] > 0. && stages[0].loads[4] > 0.);
+        let stress = frame.update(&stages, Vec3::ZERO, &mut reload, 0.1);
+        assert!(stress.damage == 0. && frame.history[5].elastic > 0.);
+        frame.damage[5] = 1.;
+        let cuts = frame.failed_release(0);
+        assert_eq!(cuts.components(), &[0b11000]);
+        assert_eq!(frame.detach_failed(&mut report, 0, &cuts), 2);
+        assert_eq!(report.instances().len(), 3);
     }
 
     #[test]

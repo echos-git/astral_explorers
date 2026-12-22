@@ -1,0 +1,294 @@
+//! Extra seams connect physical instances, independently of placement,
+//! staging commands and fuel circuits. All geometry tests are cold-path.
+use super::{Craft, Instance, MAX_PARTS, Piece};
+use crate::flight::Vec3;
+
+type Pair = [u8; 2];
+
+#[derive(Clone, Copy, Debug)]
+pub struct WeldSite {
+    /// Physical slots in the full pad layout, never logical part indices.
+    pub slots: Pair,
+    pub socket: Vec3,
+    pub normal: Vec3,
+    pub radius: f64,
+    pub installed: bool,
+    /// A nearby panel belongs to the opposite side of a separator.
+    pub blocked: bool,
+}
+
+fn vec([x, y, z]: [f32; 3]) -> Vec3 {
+    Vec3::new(x.into(), y.into(), z.into())
+}
+
+#[derive(Clone, Copy)]
+struct Panel {
+    center: Vec3,
+    axis: Vec3,
+    radius: f64,
+    half: f64,
+    column: usize,
+    // A barrier is the closest separator toward the root, even if
+    // several release commands are set to fire on the same keypress.
+    barrier: usize,
+    direct_parent: Option<usize>,
+}
+
+impl Panel {
+    fn new(v: Instance, barrier: usize, direct_parent: Option<usize>) -> Self {
+        let spec = v.part.spec();
+        Self {
+            center: vec(v.center()),
+            axis: vec(v.direction([0., 1., 0.])).normalized(),
+            radius: f64::from(spec.width) * 0.5,
+            half: f64::from(spec.height) * 0.5,
+            column: v.column,
+            barrier,
+            direct_parent,
+        }
+    }
+
+    fn seam(self, side: Self, slots: Pair) -> Option<WeldSite> {
+        // Do not double an existing wall fitting or tie two members of
+        // one column together. Use only parallel cylindrical tank panels.
+        if self.column == side.column
+            || side.direct_parent == Some(slots[0] as usize)
+            || self.axis.dot(side.axis) < 0.99996
+        {
+            return None;
+        }
+        let axis = (self.axis + side.axis).normalized();
+        let distance = side.center - self.center;
+        let offset = axis.dot(distance);
+        let start = (-self.half).max(offset - side.half);
+        let end = self.half.min(offset + side.half);
+        let overlap = end - start;
+        // A seam needs enough common wall beyond the end bands. Nominal
+        // surface mounts have a 10 mm gap. Never span arbitrary open space.
+        if overlap < 0.20 {
+            return None;
+        }
+        let transverse = distance - axis * offset;
+        let spacing = transverse.len();
+        let gap = spacing - (self.radius + side.radius);
+        if !(-0.001..=0.021).contains(&gap) {
+            return None;
+        }
+        let normal = transverse * spacing.recip();
+        let socket =
+            self.center + axis * (0.5 * (start + end)) + normal * (self.radius + 0.5 * gap);
+        Some(WeldSite {
+            slots,
+            socket,
+            normal,
+            radius: 0.8_f64.min(self.radius.min(side.radius)).min(0.5 * overlap),
+            blocked: self.barrier != side.barrier,
+            installed: false,
+        })
+    }
+}
+
+struct Panels([Option<Panel>; MAX_PARTS]);
+
+impl Panels {
+    fn new(craft: &Craft, parts: &[Instance]) -> Self {
+        let mut panels = Self([None; MAX_PARTS]);
+        let mut barrier = 0;
+        for (slot, v) in parts.iter().copied().take(craft.stack.len()).enumerate() {
+            if v.part.separator() {
+                barrier = slot + 1;
+            } else if v.part.tank() {
+                panels.0[slot] = Some(Panel::new(v, barrier, None));
+            }
+        }
+        let mut slot = craft.stack.len();
+        for ring in &craft.rings {
+            let base = panels.0[ring.host]
+                .expect("surface host must be a tank")
+                .barrier;
+            for _ in 0..ring.copies {
+                let barrier = if ring.rail.is_some() {
+                    slot += 1;
+                    slot
+                } else {
+                    base
+                };
+                for i in 0..ring.stack.len() {
+                    let v = parts[slot];
+                    if v.part.tank() {
+                        let host = (i == ring.anchor && ring.rail.is_none()).then_some(ring.host);
+                        panels.0[slot] = Some(Panel::new(v, barrier, host));
+                    }
+                    slot += 1;
+                }
+            }
+        }
+        debug_assert_eq!(slot, parts.len());
+        panels
+    }
+
+    fn seam(&self, [a, b]: Pair) -> Option<WeldSite> {
+        if a >= b || b as usize >= MAX_PARTS {
+            return None;
+        }
+        self.0[a as usize]?.seam(self.0[b as usize]?, [a, b])
+    }
+}
+
+impl Craft {
+    /// A full preview is created on demand, never per animation frame.
+    pub fn weld_sites(&self) -> Vec<WeldSite> {
+        if self.rings.is_empty() {
+            return Vec::new();
+        }
+        let parts = self.layout();
+        let panels = Panels::new(self, &parts);
+        let mut options = Vec::new();
+        for a in 0..parts.len() as u8 {
+            for b in a + 1..parts.len() as u8 {
+                if let Some(mut site) = panels.seam([a, b]) {
+                    site.installed = self.welds.binary_search(&site.slots).is_ok();
+                    options.push(site);
+                }
+            }
+        }
+        options
+    }
+
+    pub fn welds(&self) -> &[[u8; 2]] {
+        &self.welds
+    }
+
+    /// Replace the complete accepted set atomically, including removals.
+    /// The editor additionally checks its revision when accepting a preview.
+    pub fn with_welds(&self, mut pairs: Vec<Pair>) -> Result<Self, &'static str> {
+        pairs.sort_unstable();
+        if pairs.windows(2).any(|w| w[0] == w[1]) {
+            return Err("Duplicate weld");
+        }
+        let panels = Panels::new(self, &self.layout());
+        for &pair in &pairs {
+            let site = panels.seam(pair).ok_or("Panels no longer line up")?;
+            if site.blocked {
+                return Err("Weld would prevent separation");
+            }
+        }
+        let mut next = self.clone();
+        next.welds = pairs;
+        Ok(next)
+    }
+
+    pub(super) fn compiled_welds(&self, parts: &[Instance]) -> impl Iterator<Item = WeldSite> + '_ {
+        let panels = Panels::new(self, parts);
+        self.welds.iter().map(move |&pair| {
+            let seam = panels.seam(pair).expect("unvalidated weld");
+            assert!(!seam.blocked);
+            seam
+        })
+    }
+
+    // The edit clone carries its pre-edit physical addresses until the
+    // operation is accepted. New parts have no old slots. A removed part
+    // can never pass a weld on to a different part reusing its index.
+    fn visit_pieces(&mut self, mut visit: impl FnMut(&mut Piece, u64)) {
+        for (i, p) in self.stack.iter_mut().enumerate() {
+            visit(p, 1 << i);
+        }
+        let mut first = self.stack.len();
+        for r in &mut self.rings {
+            let stride = r.len();
+            let mut copies = 0;
+            for k in 0..usize::from(r.copies) {
+                copies |= 1_u64 << (first + k * stride);
+            }
+            for (i, p) in r.stack.iter_mut().enumerate() {
+                visit(p, copies << (usize::from(r.rail.is_some()) + i));
+            }
+            first += usize::from(r.copies) * stride;
+        }
+    }
+
+    pub(super) fn begin_geometry_edit(&mut self) {
+        if !self.welds.is_empty() {
+            self.visit_pieces(|p, slots| p.previous_slots = slots);
+        }
+    }
+
+    pub(super) fn finish_geometry_edit(&mut self) {
+        if self.welds.is_empty() {
+            return;
+        }
+        let mut map = [u8::MAX; MAX_PARTS];
+        self.visit_pieces(|p, mut new| {
+            let mut old = std::mem::take(&mut p.previous_slots);
+            while old != 0 && new != 0 {
+                map[old.trailing_zeros() as usize] = new.trailing_zeros() as u8;
+                old &= old - 1;
+                new &= new - 1;
+            }
+        });
+        let panels = Panels::new(self, &self.layout());
+        self.welds.retain_mut(|pair| {
+            *pair = pair.map(|old| map[old as usize]);
+            pair.sort_unstable();
+            panels.seam(*pair).is_some_and(|w| !w.blocked)
+        });
+        self.welds.sort_unstable();
+    }
+
+    pub(super) fn refit_welds(&mut self) {
+        if !self.welds.is_empty() {
+            let panels = Panels::new(self, &self.layout());
+            self.welds
+                .retain(|&pair| panels.seam(pair).is_some_and(|w| !w.blocked));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::craft::{Part, Pose};
+
+    #[test]
+    fn adjacent_tank_pairs_follow_their_parts_and_never_bridge_a_release() {
+        let design = "KSP5 0 BaBaDa 0,90,0,2,0,0,BaBa";
+        let c = Craft::decode(design).unwrap();
+        let sites = c.weld_sites();
+        assert_eq!(
+            sites.iter().map(|s| s.slots).collect::<Vec<_>>(),
+            [[1, 4], [1, 6]]
+        );
+        assert!(sites.iter().all(|s| !s.blocked && !s.installed));
+        let mut welded = c.with_welds(vec![[1, 6], [1, 4]]).unwrap();
+        assert_eq!(welded.check().mass, c.check().mass);
+        assert_eq!(Craft::decode(&welded.encode()).unwrap(), welded);
+        assert!(Craft::decode(&format!("{design}|0,3")).is_err());
+        assert!(Craft::decode(&format!("{design}|1,4 1,4")).is_err());
+        assert!(Craft::decode(&format!("{design}|4,255")).is_err());
+
+        welded.insert(Part::Capsule, 0).unwrap();
+        assert_eq!(welded.welds(), [[2, 5], [2, 7]]);
+        let mut moved = welded.clone();
+        moved
+            .set_pose(
+                5,
+                Pose {
+                    rotation: [0, 0, 2],
+                    ..Pose::default()
+                },
+            )
+            .unwrap();
+        assert!(moved.welds().is_empty());
+        let mut reused = welded.removed(2).unwrap();
+        reused.insert(Part::Tank, 2).unwrap();
+        assert!(reused.welds().is_empty());
+        assert_eq!(reused.weld_sites().len(), 2);
+
+        let blocked = Craft::decode("KSP5 0 BaEaBaDa 0,90,0,1,0,0,BaBa").unwrap();
+        let sites = blocked.weld_sites();
+        assert_eq!(sites.len(), 1);
+        assert!(sites[0].blocked);
+        assert!(blocked.with_welds(vec![sites[0].slots]).is_err());
+    }
+}

@@ -267,6 +267,7 @@ impl Craft {
             return self.reattach(i, target, ctrl, turns);
         }
         let mut next = self.clone();
+        next.begin_geometry_edit();
         let part = self.held_part(source).ok_or("Missing part")?;
         let selected = match target {
             Placement::First if self.is_empty() && part.axial() => {
@@ -393,6 +394,7 @@ impl Craft {
             next.turn(selected, turns)?;
         }
         next.validate()?;
+        next.finish_geometry_edit();
         Ok((next, selected))
     }
 
@@ -446,6 +448,7 @@ impl Craft {
             return self.discard_floating(index);
         }
         let mut next = self.clone();
+        next.begin_geometry_edit();
         match self.locate(index).ok_or("Missing part")? {
             Center(i) => {
                 next.stack.remove(i);
@@ -471,12 +474,14 @@ impl Craft {
             }
         }
         next.validate()?;
+        next.finish_geometry_edit();
         Ok(next)
     }
     pub fn rotate(&mut self, index: usize, left: bool) -> Edit<()> {
         let mut next = self.clone();
         next.turn(index, if left { 23 } else { 1 })?;
         next.validate()?;
+        next.refit_welds();
         *self = next;
         Ok(())
     }
@@ -505,6 +510,7 @@ impl Craft {
             let mut next = self.clone();
             next.rings[b].offset += if up { -10 } else { 10 };
             next.validate()?;
+            next.refit_welds();
             return Ok((next, index));
         }
         let adjacent = if up {

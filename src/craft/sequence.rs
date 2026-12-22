@@ -193,7 +193,7 @@ mod tests {
         assert!(c.assign_stage(1, 1).is_err());
         assert!(c.insert_stage(4).is_err());
         assert!(c.swap_stages(4, 0).is_err());
-        assert!(Craft::decode("KSP4 1 Fa;0,0,0,0,0,0,0,0").is_err());
-        assert!(Craft::decode("KSP4 1 Da;0,1,0,0,0,0,0,0").is_err());
+        assert!(Craft::decode("KSP5 1 Fa;0,0,0,0,0,0,0,0").is_err());
+        assert!(Craft::decode("KSP5 1 Da;0,1,0,0,0,0,0,0").is_err());
     }
 }

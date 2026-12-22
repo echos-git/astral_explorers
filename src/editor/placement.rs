@@ -505,7 +505,7 @@ mod tests {
 
     #[test]
     fn wall_hit_is_local_to_the_translated_and_rotated_tank() {
-        let mut craft = Craft::decode("KSP3 Fb").unwrap();
+        let mut craft = Craft::decode("KSP5 0 Fb").unwrap();
         let pose = klone::craft::Pose {
             offset: [120, 35, -70],
             rotation: [-8, 5, 18],

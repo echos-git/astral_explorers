@@ -35,6 +35,7 @@ impl Floating {
             || self.position.iter().any(|p| p.unsigned_abs() > 100_000)
             || self.local.stack.is_empty()
             || !self.local.floating.is_empty()
+            || !self.local.welds.is_empty()
         {
             return Err(INVALID);
         }
@@ -246,9 +247,11 @@ impl Craft {
         let include_tail = remaining.is_err();
         if include_tail && let Some(Center(i)) = self.locate(index) {
             let mut upper = self.clone();
+            upper.begin_geometry_edit();
             upper.stack.truncate(i);
             upper.rings.retain(|r| r.host < i);
             upper.validate()?;
+            upper.finish_geometry_edit();
             remaining = Ok(upper);
         }
         Ok((remaining?, self.copy_attachment(index, include_tail)?))
@@ -294,6 +297,7 @@ impl Craft {
         let f = base.floating.remove(self.floating_slot(index)?);
         let part = f.local.part(f.root).ok_or(INVALID)?;
         let (mut next, id) = base.placed_rotated(Source::New(part), target, ctrl, turns)?;
+        next.begin_geometry_edit();
         let mut local = f.local;
         // A stage may have been removed while the hardware was detached.
         for i in 0..local.logical_len() {
@@ -329,6 +333,7 @@ impl Craft {
             }
             let selected = id + if part.rail() { 0 } else { ring.anchor };
             next.validate()?;
+            next.finish_geometry_edit();
             return Ok((next, selected));
         }
         let mut piece = if f.root == 0 {
@@ -365,6 +370,7 @@ impl Craft {
             _ => return Err("Attach this group to a central node"),
         }
         next.validate()?;
+        next.finish_geometry_edit();
         Ok((next, id))
     }
 
@@ -501,7 +507,7 @@ mod tests {
 
     #[test]
     fn duplicates_share_the_limit_and_validate_positions() {
-        let c = Craft::decode(&format!("KSP3 {}", "Ba".repeat(MAX_PARTS / 2))).unwrap();
+        let c = Craft::decode(&format!("KSP5 0 {}", "Ba".repeat(MAX_PARTS / 2))).unwrap();
         assert!(c.duplicated(usize::MAX, [0; 3]).is_err());
         assert!(c.duplicated(0, [i32::MIN; 3]).is_err());
         let (p, id) = c.duplicated(0, [500, 500, 500]).unwrap();
@@ -645,14 +651,14 @@ mod tests {
     #[test]
     fn detached_records_require_a_valid_root_and_share_the_part_limit() {
         for line in [
-            "1,2,3,1,0,KSP3 -",
-            "1,2,3,1,9,KSP3 Fa",
-            "1,2,3,5,0,KSP3 Ba",
-            "1,2,3,1,18446744073709551615,KSP3 Fa",
+            "1,2,3,1,0,KSP5 0 -",
+            "1,2,3,1,9,KSP5 0 Fa",
+            "1,2,3,5,0,KSP5 0 Ba",
+            "1,2,3,1,18446744073709551615,KSP5 0 Fa",
         ] {
-            assert!(Craft::decode(&format!("KSP4 0 -\n{line}")).is_err());
+            assert!(Craft::decode(&format!("KSP5 0 -\n{line}")).is_err());
         }
-        let too_many = format!("KSP4 0 Aa{}", "\n1,2,3,8,0,KSP3 Ba".repeat(8));
+        let too_many = format!("KSP5 0 Aa{}", "\n1,2,3,8,0,KSP5 0 Ba".repeat(8));
         assert!(Craft::decode(&too_many).is_err());
     }
 }

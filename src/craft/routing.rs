@@ -257,6 +257,30 @@ impl Routing {
         }
     }
 
+    /// Keep only intact feed paths after a structural break. The caller
+    /// supplies the surviving original attachments in physical pad IDs.
+    /// A reinforcing seam never creates a pipe or opens a closed valve.
+    pub(crate) fn restrict(&mut self, paths: impl Iterator<Item = (usize, usize)>) {
+        let mut groups: [usize; MAX_PARTS] = std::array::from_fn(|i| i);
+        for (a, b) in paths {
+            if self.sites[a].network != self.sites[b].network {
+                continue;
+            }
+            let x = groups[a];
+            let y = groups[b];
+            if x != y {
+                for group in &mut groups[..self.sites.len()] {
+                    if *group == y {
+                        *group = x;
+                    }
+                }
+            }
+        }
+        for (site, group) in self.sites.iter_mut().zip(groups) {
+            site.network = group;
+        }
+    }
+
     /// A buckled liquid-engine feed jams shut. A lit solid has no
     /// corresponding valve and keeps its remaining charge and thrust.
     pub(crate) fn seize(&mut self, mut ids: u64) {

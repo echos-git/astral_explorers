@@ -13,8 +13,10 @@ mod staging;
 #[path = "structure.rs"]
 pub(crate) mod structure;
 mod transform;
+mod weld;
 use floating::Floating;
 pub use transform::{Mount, Pose};
+pub use weld::WeldSite;
 pub const MAX_STAGES: usize = 32;
 use crate::flight::{G0, Stage, VALE_G};
 pub use assembly::{Placement, Source};
@@ -30,6 +32,8 @@ pub const MAX_PARTS: usize = 64;
 pub const RAIL_DEPTH: f32 = 0.34;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Piece {
+    // Nonzero only in the private clone during an assembly edit.
+    previous_slots: u64,
     part: Part,
     turn: u8,
     pose: Pose,
@@ -40,6 +44,7 @@ impl Piece {
     fn new(part: Part) -> Self {
         Self {
             part,
+            previous_slots: 0,
             turn: 0,
             pose: Pose::default(),
             stage: None,
@@ -82,6 +87,7 @@ pub struct Craft {
     rings: Vec<Ring>,
     stage_count: u8,
     floating: Vec<Floating>,
+    welds: Vec<[u8; 2]>,
 }
 impl Default for Craft {
     fn default() -> Self {
@@ -195,6 +201,7 @@ impl Craft {
             rings: Vec::new(),
             stage_count: 0,
             floating: Vec::new(),
+            welds: Vec::new(),
         }
     }
     pub fn is_empty(&self) -> bool {

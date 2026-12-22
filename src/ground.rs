@@ -490,6 +490,7 @@ impl Flight {
         }
         self.last_break = self.stress.part;
         let cuts = self.structure.failed_release(row);
+        self.structure.cut_feeds(&mut self.layout, row);
         self.release_debris(&cuts, before);
         let lost = self.structure.detach_failed(&mut self.layout, row, &cuts);
         self.supported_break = lost == 0;
@@ -499,6 +500,10 @@ impl Flight {
         // thermal history, impact wear, fuel inventory and unspent pulse.
         self.thermal.rebuild(&self.layout, &self.structure);
         if self.supported_break {
+            for (i, stage) in self.stages.iter_mut().enumerate() {
+                self.layout.routing.update(i, stage);
+                self.airframe.set_outputs(i, &stage.outputs);
+            }
             self.stress = self.structure.retained(&self.stages);
             return;
         }
