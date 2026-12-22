@@ -138,6 +138,152 @@ impl Seam {
     }
 }
 
+/// Candidate blockers for a side projected onto the plane across the
+/// crossflow. Keep this table immutable across simulation snapshots.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Side {
+    radius: f64,
+    half: f64,
+    nearby: u64,
+    clear_slope2: f64,
+    center: Vec3,
+    axis: Vec3,
+}
+
+impl Side {
+    const SHIFT: f64 = 0.001;
+    const TURN: f64 = 0.0001;
+    pub fn current(&self, site: &Site) -> bool {
+        let delta = self.center - site.center;
+        let turn = self.axis - site.axis;
+        delta.dot(delta) <= Self::SHIFT.powi(2) && turn.dot(turn) <= Self::TURN.powi(2)
+    }
+
+    /// A blocker must overlap in both projections. At lateral distance
+    /// r, the minimum possible upstream depth is sqrt(r²-width²).
+    /// At that depth, too little crossflow sweeps the projected face
+    /// past the axial extent. Reserve motion on both centers and the
+    /// receiving axis. Revert to direct queries outside those bounds.
+    fn include(&mut self, j: usize, d: Vec3, half: f64, width: f64) {
+        self.nearby |= 1 << j;
+        let margin = 2. * Self::SHIFT + d.len() * Self::TURN + 1e-6;
+        let r = (self.axis.cross(d).len() - margin).max(0.);
+        let height = self.axis.dot(d).abs() + half + margin;
+        self.clear_slope2 = self
+            .clear_slope2
+            .min((r * r - width * width).max(0.) / (height * height));
+    }
+
+    pub fn bake(sites: &[Site], parts: &[crate::craft::Instance]) -> std::sync::Arc<[Self]> {
+        if parts.iter().all(|p| p.column == parts[0].column) {
+            return std::sync::Arc::default();
+        }
+        let mut sides: Vec<_> = parts
+            .iter()
+            .zip(sites)
+            .map(|(p, site)| {
+                let spec = p.part.spec();
+                Self {
+                    radius: 0.5 * f64::from(spec.width),
+                    half: 0.5 * f64::from(spec.height),
+                    nearby: 0,
+                    clear_slope2: f64::MAX,
+                    center: site.center,
+                    axis: site.axis,
+                }
+            })
+            .collect();
+        for (i, a) in sites.iter().enumerate() {
+            for (j, b) in sites[..i].iter().enumerate() {
+                if parts[i].column == parts[j].column {
+                    continue;
+                }
+                let half = sides[i].half + sides[j].half;
+                let width = sides[i].radius + sides[j].radius;
+                let reach = half + 3.2 * width;
+                let d = a.center - b.center;
+                if d.dot(d) < reach * reach {
+                    sides[i].include(j, d, half, width);
+                    sides[j].include(i, d, half, width);
+                }
+            }
+        }
+        sides.into()
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Shadow {
+    pub fraction: f64,
+    pub centroid: Vec3,
+}
+
+fn interval(center: f64, half: f64, wall: f64) -> (f64, f64) {
+    let lo = (center - half).max(-wall);
+    let hi = (center + half).min(wall);
+    ((hi - lo).max(0.), 0.5 * (hi + lo))
+}
+
+/// A short wake follows the local incident direction. Intersect the
+/// projected axial and transverse intervals of neighbouring cylinders.
+/// Use the largest silhouette per site, preventing double subtraction
+/// through a row of coincident blockers. No long-range wake modelling.
+pub(super) fn shadow(
+    stack: &super::Stack,
+    i: usize,
+    cross: Vec3,
+    speed: f64,
+    along: f64,
+) -> Option<Shadow> {
+    let sides = &stack.sides;
+    let sites = &stack.sites;
+    let target = sides.get(i)?;
+    if target.nearby == 0
+        || speed <= 1e-8 * along.abs()
+        || (stack.within_bounds && speed * speed < target.clear_slope2 * along * along)
+    {
+        return None;
+    }
+    let p = &sites[i];
+    let wind = cross * speed.recip();
+    let across = p.axis.cross(wind);
+    let slope = along / speed;
+    let mut best = Shadow {
+        fraction: 0.,
+        centroid: Vec3::ZERO,
+    };
+    let mut mask = target.nearby;
+    while mask != 0 {
+        let j = mask.trailing_zeros() as usize;
+        mask &= mask - 1;
+        let delta = sites[j].center - p.center;
+        let depth = wind.dot(delta);
+        let other = sides[j];
+        let width = target.radius + other.radius;
+        if depth <= 0. || depth >= 3. * width {
+            continue;
+        }
+        let height = p.axis.dot(delta) - depth * slope;
+        if height.abs() >= target.half + other.half {
+            continue;
+        }
+        let x = across.dot(delta);
+        if x.abs() >= width {
+            continue;
+        }
+        let (dx, cx) = interval(x, other.radius, target.radius);
+        let (dy, cy) = interval(height, other.half, target.half);
+        let alignment = p.axis.dot(sites[j].axis).clamp(-1., 1.);
+        let wake = 1. - ((depth - width) / (2. * width)).clamp(0., 1.);
+        let fraction = dx * dy / (4. * target.half * target.radius) * wake * alignment * alignment;
+        if fraction > best.fraction {
+            best.fraction = fraction.min(1.);
+            best.centroid = across * cx + p.axis * cy;
+        }
+    }
+    (best.fraction > 0.).then_some(best)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -146,6 +292,86 @@ mod tests {
         craft::{Craft, Part},
         flight::Gear,
     };
+
+    #[test]
+    fn crossflow_swaps_the_sheltered_side_and_tracks_the_exposed_centroid() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::TestTank, 0).unwrap();
+        craft.insert(Part::TestTank, 1).unwrap();
+        let mut pair = craft.check().instances().to_vec();
+        pair[1].column = 1;
+        pair[1].x = 2.;
+        pair[1].depth = 0.;
+        let mut a = Airframe::fragment(&pair);
+        let face = a.stacks[0].sites[0].side;
+        let sample = |frame: &Airframe, velocity| {
+            let p = frame.moments(0, [0.; 2].into_iter());
+            let mut loads = [Loads::default(); 2];
+            let mut watts = [0.; 2];
+            let flow = Flow {
+                density: 2.,
+                inverse_sound: 1. / 340.,
+                velocity,
+                omega: Vec3::ZERO,
+                fins: Vec3::ZERO,
+            };
+            frame.loads(
+                p,
+                Gear::Stowed,
+                flow,
+                Some(Readings {
+                    sites: &mut loads,
+                    watts: &mut watts,
+                    stalled: &mut 0,
+                }),
+            );
+            (loads, watts)
+        };
+        for (v, expected) in [
+            (Vec3::X, [0., face]),
+            (Vec3::X * (-1.), [face, 0.]),
+            (Vec3::Z, [face, face]),
+        ] {
+            let (loads, watts) = sample(&a, v);
+            assert_eq!(watts, expected);
+            for (w, p) in loads.iter().zip(expected) {
+                assert_eq!(w.force, v * (-p));
+            }
+        }
+        assert!(a.stacks[0].within_bounds);
+        let offset = a.stacks[0].sites[1].center + Vec3::Y;
+        a.reposition(0, 1, Part::TestTank, offset, Vec3::Y, Vec3::X);
+        a.refresh_exposure(0);
+        assert!(!a.stacks[0].within_bounds);
+        let (loads, watts) = sample(&a, Vec3::X);
+        assert_eq!(watts, [0.5 * face, face]);
+        assert_eq!(loads[0].torque, Vec3::Z * (-0.25 * face));
+        // Separation bakes a new mask, removing the former neighbour.
+        let solo = Airframe::fragment(&pair[..1]);
+        assert_eq!(sample(&solo, Vec3::X).1, [face, 0.]);
+
+        // Compare bounded rejections to the full candidate list across
+        // axial, oblique, broadside and reverse flow with angular motion.
+        let report = Craft::default().check();
+        let fast = Airframe::new(&report);
+        let p = fast.properties(&report.stages().unwrap());
+        let mut direct = fast.clone();
+        direct.stacks[p.stack].within_bounds = false;
+        for i in 0..360 {
+            let angle = (i as f64).to_radians();
+            let (s, c) = angle.sin_cos();
+            let flow = Flow {
+                density: 1.,
+                inverse_sound: 1. / 340.,
+                velocity: Vec3::new(s, c, 0.4 * s * (3. * angle).cos()) * 404.,
+                omega: Vec3::new(0.4, 0.03, 0.06),
+                fins: Vec3::ZERO,
+            };
+            let a = fast.loads(p, Gear::Stowed, flow, None);
+            let b = direct.loads(p, Gear::Stowed, flow, None);
+            assert_eq!((a.force, a.torque), (b.force, b.torque));
+        }
+    }
 
     #[test]
     fn t07_shoulder_area_center_and_heat_follow_the_current_seam() {

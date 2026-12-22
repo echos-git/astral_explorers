@@ -10,7 +10,7 @@ use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 const MAX_THROW: f64 = PI / 12.;
 #[path = "exposure.rs"]
 mod exposure;
-use exposure::{BASE_DRAG, Face, Seam, Shoulder};
+use exposure::{BASE_DRAG, Face, Seam, Shoulder, Side};
 #[path = "strips.rs"]
 mod strips;
 
@@ -62,6 +62,8 @@ struct Stack {
     sites: Vec<Site>,
     seams: std::sync::Arc<[Seam]>,
     shoulders: Vec<Shoulder>,
+    sides: std::sync::Arc<[Side]>,
+    within_bounds: bool,
     thrust_moment: Vec3,
     thrust_axis: Vec3,
     has_gear: bool,
@@ -72,6 +74,8 @@ reuse_clone!(Stack {
     sites,
     seams,
     shoulders,
+    sides,
+    within_bounds,
     thrust_moment,
     thrust_axis,
     has_gear,
@@ -206,6 +210,8 @@ impl Airframe {
                 pair.update(&mut sites, &mut shoulders);
             }
             frame.stacks.push(Stack {
+                sides: Side::bake(&sites, group),
+                within_bounds: true,
                 sites,
                 seams: seams.into(),
                 shoulders,
@@ -237,7 +243,7 @@ impl Airframe {
         tensor.accumulate(Tensor::shift(center), 1.);
         site.tensor = tensor;
         site.center = center;
-        site.axis = axis;
+        site.axis = axis.normalized();
         if let Some(fins) = &mut stack.fins
             && fins.site == i
         {
@@ -252,6 +258,11 @@ impl Airframe {
 
     pub(crate) fn refresh_exposure(&mut self, row: usize) {
         let stack = &mut self.stacks[row];
+        stack.within_bounds = stack
+            .sides
+            .iter()
+            .zip(&stack.sites)
+            .all(|(s, p)| s.current(p));
         stack.shoulders.clear();
         for seam in stack.seams.iter() {
             seam.update(&mut stack.sites, &mut stack.shoulders);
@@ -405,16 +416,45 @@ impl Airframe {
             let cross = v - site.axis * along;
             let speed = speed_sq.sqrt();
             let wave = wave_drag(speed * inverse_sound);
-            let mut pressure =
-                site.axis * (axial * along * along.abs()) + cross * (site.side * cross.len());
+            let cross_speed = cross.len();
+            let mut pressure = site.axis * (axial * along * along.abs());
             if site.gear && gear == Gear::Deployed {
                 pressure = pressure + v * (1.25 * speed);
             }
-            let force = pressure * (-half_rho * wave);
+            let (force, moment) =
+                if let Some(shade) = exposure::shadow(stack, i, cross, cross_speed, along) {
+                    let area = 1. - shade.fraction;
+                    let fore = pressure * (-half_rho * wave);
+                    if area < 1e-10 {
+                        (fore, Vec3::ZERO)
+                    } else {
+                        // The open rectangle has the opposite first moment
+                        // to the shielded portion. Sample spin at its center.
+                        let offset = shade.centroid * (-shade.fraction / area);
+                        let local = v + omega.cross(offset);
+                        let side = local - site.axis * local.dot(site.axis);
+                        let load = side
+                            * (-half_rho
+                                * site.side
+                                * area
+                                * side.len()
+                                * wave_drag(local.len() * inverse_sound));
+                        (fore + load, offset.cross(load))
+                    }
+                } else {
+                    (
+                        (pressure + cross * (site.side * cross_speed)) * (-half_rho * wave),
+                        Vec3::ZERO,
+                    )
+                };
             result.apply(arm, force);
+            result.torque = result.torque + moment;
             if let Some(out) = &mut parts {
-                out.sites[i].force = force;
-                out.watts[i] = -force.dot(v);
+                out.sites[i] = Loads {
+                    force,
+                    torque: moment,
+                };
+                out.watts[i] = -force.dot(v) - moment.dot(omega);
             }
         }
         for site in &stack.shoulders {
