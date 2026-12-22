@@ -58,17 +58,19 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
     float4 air=clearAir(path,ray,sun,table);
     // Transform the small impact vector instead of rotating an interplanetary
     // position in single precision. Distances along the ray stay unchanged.
+    // Apply wind once to the entire ray and its shadow projection.
+    CloudWind wind=cloudWind(spin);
     AirPath fixedPath=path;
-    fixedPath.closest=bodyAxes(basis*path.closest,spin);
-    float3 fixedRay=bodyAxes(basis*ray,spin);
-    float3 fixedSun=bodyAxes(basis*sun,spin);
+    fixedPath.closest=bodyAxes(basis*path.closest,wind.rotation);
+    float3 fixedRay=bodyAxes(basis*ray,wind.rotation);
+    float3 fixedSun=bodyAxes(basis*sun,wind.rotation);
     float origin=dot(eye,ray);
     int quality=int(s[s[2]<1.5f?18:30]);
-    CloudLight cloud=marchClouds(fixedPath,fixedRay,fixedSun,pixel,origin,noise,weather,quality);
+    CloudLight cloud=marchClouds(fixedPath,fixedRay,fixedSun,pixel,origin,noise,weather,wind.shear,quality);
     float groundLight=cloud.transmission;
     if(quality>=CloudsBalanced&&path.end<0.f&&groundLight>.01f){
         float footprint=pixel*max(0.f,path.end-origin);
-        groundLight*=cloudShadow(fixedPath.closest+path.end*fixedRay,fixedSun,footprint,noise,weather);
+        groundLight*=cloudShadow(fixedPath.closest+path.end*fixedRay,fixedSun,footprint,noise,weather,wind.shear);
     }
     if(cloud.transmission<1.f){
         // Integrate the air in front of the opacity-weighted cloud depth

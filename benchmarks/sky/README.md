@@ -18,7 +18,7 @@ At the flight camera’s minimum clearance of 0.55 m, 96 rays sweep the azimuth 
 
 The ascent regression uses the baked 96³ volume and weather cube. It follows 288 grazing directions at eight heights spaced 10 m apart starting at 12.6 km. A second integrator samples the same density with 50 m steps from the eye. High must stay below 0.02 RMS error for transmission and 0.01 for its change between adjacent frames. Balanced allows 0.015 for the change. Fast uses a coarser field and allows 0.16 and 0.015 respectively. Off must transmit exactly 1. The comparison separates real changes in cloud coverage from sampling artifacts.
 
-To catch a repeating grid, sample density at the ends of 31, 37 and 43 km chords on a 604 km sphere. At each of two filter levels, compare mean squared differences over 1,024 azimuths along each planet and formation axis. A repeat makes the 37 km difference smaller than its neighbors. The ratio must exceed 0.85, and distant filtering must preserve broad variation while suppressing detail at 500 m. The probe also straddles every cube edge at weather mip levels 0 and 2.
+To catch a repeating grid, sample density at the ends of 31, 37 and 43 km chords on a 604 km sphere. At each of two filter levels, compare mean squared differences over 1,024 azimuths along each planet and formation axis. A repeat makes the 37 km difference smaller than its neighbors. The ratio must exceed 0.85, and distant filtering must preserve broad variation while suppressing detail at 500 m. The probe also straddles every cube edge at weather mip levels 0 and 2. It tracks 6,144 points fixed to the planet to check that weather changes smoothly over a frame, moves over five minutes and joins at the end of a rotation.
 
 ## Visual checks
 
@@ -34,9 +34,11 @@ target/release/klone --capture target/globe.png map 540
 target/release/klone --capture target/fronts.png map 540 20 70 1.4
 ```
 
-Follow cloud bases through the ascent, check the blue limb against the stars and inspect the terminator. The 3.1–5.8 km cloud shell rotates with Vale. At startup, four circulation centers curl a noisy pressure field into broken fronts. A 256² RGBA8 cube face stores moisture, relative cloud height and two displacement components. Sampling by direction gives continuous coverage at the poles. The displacement bends the 37 km formation texture so nearby copies have different outlines. The 96³ volume still supplies local billows and 4.7 km erosion on separate axes. Each density sample trades the old 371 km coverage lookup for one cube lookup. Nearby lighting probes reuse that result.
+Follow cloud bases through the ascent, check the blue limb against the stars and inspect the terminator. The cloud shell spans 3.1–5.8 km. At startup, four circulation centers curl a noisy pressure field into broken fronts. A 256² RGBA8 cube face stores moisture, relative cloud height and two displacement components. Sampling by direction gives continuous coverage at the poles. The displacement bends the 37 km formation texture so nearby copies have different outlines. The 96³ volume still supplies local billows and 4.7 km erosion on separate axes. Each density sample trades the old 371 km coverage lookup for one cube lookup. Nearby lighting probes reuse that result.
 
-The march clips each step to its own shell interval, uses deterministic midpoints and filters the noise by distance from the eye. On High, spacing grows from 125 to 350 m with the width of a sky texel. The march stops below 1% transmission. High uses three sunward probes for self-shadow. Foreground haze is evaluated at the opacity-weighted mean cloud distance. Ground shadows use the reference sphere. Thin clouds at grazing angles are the hardest case for the bounded step count.
+Vale’s rotation supplies a shared clock for flight, the map and shadows. A smooth east-west drift peaks near 10.5 m/s at the equator. Taller clouds move farther relative to the front, changing individual outlines. This visual model repeats once per Vale day, freezes on pause and requires no history during time warp. It does not affect flight physics.
+
+The march skips volume reads outside the local cloud height, clips each step to its own shell interval, uses deterministic midpoints and filters the noise by distance from the eye. On High, spacing grows from 125 to 350 m with the width of a sky texel. The march stops below 1% transmission. High uses three sunward probes for self-shadow. Foreground haze is evaluated at the opacity-weighted mean cloud distance. Ground shadows use the reference sphere. Thin clouds at grazing angles are the hardest case for the bounded step count.
 
 The sky pass reruns without history or camera-cut dependencies. At 3456 × 2234 its two outputs are 1152 × 745, about 7.4 MiB together. The static 256 × 128 optical table and noise volume with mipmaps take about 2 MiB together. All six weather faces and their mipmaps add 2 MiB. The main scene stays at drawable resolution.
 
@@ -58,6 +60,26 @@ for mode in off fast balanced high; do
     KLONE_CLOUDS=$mode KLONE_PROFILE=150 target/release/klone --capture target/$mode.png flight 27 >target/$mode.csv
 done
 ```
+
+## Weather cost
+
+To isolate clouds, build two release copies of `8ceb0bd`. In the second copy use `native/host.m` from `fdb8427` and the moving weather versions of `native/clouds.metal` and `native/sky.metal`. For each copy, run the following with a separate output directory. Alternate build order between scenes, then repeat in reverse order.
+
+```sh
+profile_sky() {
+    KLONE_CLOUDS=balanced KLONE_PROFILE=150 target/release/klone --capture "target/$1$2.png" "$@" >"target/$1$2.csv"
+}
+profile_sky pad
+for t in 27 42 87 297; do profile_sky flight "$t"; done
+profile_sky map 540
+```
+
+On Apple M3 Max, 36 GiB, macOS 27.2.1 (26B131), nominal thermal state, low power mode off, 3456 × 2234 with 4× MSAA, each version contributed 1,800 frames after warmup. Times below pool the six scenes. GPU time covers the full command buffer. Serial time includes simulation and the wait for GPU completion. Startup, PNG encoding and presentation are excluded. GPU clocks and the amount of visible cloud can vary between runs.
+
+| Balanced | Median GPU | p95 GPU | p99 serial | Maximum serial |
+|---|---:|---:|---:|---:|
+| Previous coverage | 1.90 ms | 3.37 ms | 9.27 ms | 14.02 ms |
+| Weather and drift | 2.03 ms | 3.56 ms | 8.79 ms | 9.59 ms |
 
 ## Real-time cloud rendering review
 

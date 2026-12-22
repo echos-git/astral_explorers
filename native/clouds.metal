@@ -97,19 +97,30 @@ constexpr sampler cloudSampler(coord::normalized,filter::linear,mip_filter::line
 inline float cloudHeight(float3 p){
     return (length(p)-cloudBase)/(cloudTop-cloudBase);
 }
-inline float4 cloudWeather(float3 p,float lod,texturecube<float> weather){
+// Both views supply sin and cos of Vale's rotation in mission time.
+// Let the layer drift by up to 0.06 radians, with a smaller, out-of-phase
+// shift of the billows within each front. The cycle joins smoothly at warp.
+struct CloudWind { float2 rotation, shear; };
+inline CloudWind cloudWind(float2 spin){
+    float2 rotation=normalize(spin+.06f*spin.x*float2(spin.y,-spin.x));
+    return {rotation,.2f*float2(spin.x,1.f-spin.y)};
+}
+inline float4 cloudWeather(float3 p,float lod,texturecube<float> weather,float2 shear){
     constexpr sampler globe(coord::normalized,filter::linear,mip_filter::linear);
     // A weather texel spans roughly eight 96³ formation texels.
-    return weather.sample(globe,p,level(max(0.f,lod-3.f)));
+    float4 field=weather.sample(globe,p,level(max(0.f,lod-3.f)));
+    field.ba+=shear*(.5f+field.g);
+    return field;
 }
 inline float cloudDensity(float3 p,float h,float lod,texture3d<float> noise,float4 weather,bool detail){
-    if(h<=0.f||h>=1.f)return 0.f;
+    // The envelope vanishes outside the local layer. Skip both volume reads.
+    float top=.6f+.4f*weather.g;
+    if(h<=.01f||h>=top)return 0.f;
     // Rotate the shape lattice away from the erosion axes. The two local
     // wind components bend it differently on opposite sides of a front.
     float2 d=(weather.ba-.5f)*30.f;
     float3 shapePos=(2.f*(p+p.yzx)-p.zxy)/3.f+float3(d,.64f*d.x-.76f*d.y);
     float2 shape=noise.sample(cloudSampler,shapePos/37.f,level(lod)).rg;
-    float top=.6f+.4f*weather.g;
     float envelope=smoothstep(.01f,.16f,h)*(1.f-smoothstep(.36f*top,top,h));
     float density=1.34f*(weather.r-.5f)+.92f*(shape.r-.5f)+.54f*(shape.g-.5f)+.32f*envelope-.31f;
     if(density<=0.f)return 0.f;
@@ -124,14 +135,15 @@ inline float cloudDensity(float3 p,float h,float lod,texture3d<float> noise,floa
 
 // A ray may encounter both sides of the shell, start inside the layer,
 // or stop at the ground. March only the occupied intervals, skipping the
-// central gap entirely. All positions here rotate with Vale.
+// central gap entirely. Positions here follow the cloud layer.
 struct CloudLight {
     float direct, ambient, distance, transmission;
 };
 // Keep these values aligned with CloudQuality in src/clouds.rs.
 enum CloudQuality { CloudsOff, CloudsFast, CloudsBalanced, CloudsHigh };
 inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
-                              float origin,texture3d<float> noise,texturecube<float> weather,int quality){
+                              float origin,texture3d<float> noise,texturecube<float> weather,
+                              float2 shear,int quality){
     CloudLight cloud={0.f,0.f,0.f,1.f};
     if(quality==CloudsOff)return cloud;
     float side2=dot(path.closest,path.closest);
@@ -163,7 +175,7 @@ inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
         float lod=log2(max(filterWidth,radius*.6f)*float(noise.get_width())/37.f);
         float3 p=path.closest+mid*ray;
         float h=cloudHeight(p);
-        float4 coverage=cloudWeather(p,lod,weather);
+        float4 coverage=cloudWeather(p,lod,weather,shear);
         float density=cloudDensity(p,h,lod,noise,coverage,!fast);
         if(density<=0.f)continue;
         // Reuse broad weather coverage across the sun probes. Fast
@@ -198,7 +210,7 @@ inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
 // Project a soft shadow onto the reference surface. The same coverage and
 // height profile determine the shadow and visible cloud, including at dusk.
 inline float cloudShadow(float3 ground,float3 sun,float footprint,
-                          texture3d<float> noise,texturecube<float> weather){
+                          texture3d<float> noise,texturecube<float> weather,float2 shear){
     float b=dot(ground,sun);
     if(b<=0.f)return 1.f;
     float lod=max(0.f,log2(max(.01f,footprint)*float(noise.get_width())/37.f));
@@ -208,7 +220,7 @@ inline float cloudShadow(float3 ground,float3 sun,float footprint,
         float r=mix(cloudBase,cloudTop,h);
         float t=sqrt(b*b+(r-valeRadius)*(r+valeRadius))-b;
         float3 q=ground+t*sun;
-        float4 coverage=cloudWeather(q,lod,weather);
+        float4 coverage=cloudWeather(q,lod,weather,shear);
         depth+=cloudDensity(q,h,lod,noise,coverage,false);
     }
     return 1.f-.53f*smoothstep(0.f,.3f*valeRadius,b)*(1.f-exp(-2.f*depth));

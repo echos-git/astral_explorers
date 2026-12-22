@@ -100,7 +100,7 @@ int main(void){ @autoreleasepool {
          "texture2d<float> table [[texture(0)]],texture3d<float> noise [[texture(1)]],"
          "texturecube<float> globe [[texture(2)]],uint i [[thread_position_in_grid]]){"
          "Ray r=rays[i]; AirPath p=airPath(r.eye,r.ray,r.pixel,r.height);"
-         "CloudLight c=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,globe,CloudsHigh);"
+         "CloudLight c=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,globe,float2(0),CloudsHigh);"
          "out[2*i+1]=float4(c.direct,c.ambient,c.distance,c.transmission);"
          "if(noise.get_width()==1){out[2*i]=clearAir(p,r.ray,r.sun,table);return;}"
          // Uniform 50 m midpoints from the eye through both layers. Share
@@ -110,10 +110,10 @@ int main(void){ @autoreleasepool {
          "    float d=(float(j)+.5f)*.05f; float3 q=r.eye+d*r.ray; float h=cloudHeight(q);"
          "    if(h<=0.f||h>=1.f) continue;"
          "    float lod=log2(max(.035f,.6f*d*r.pixel)*float(noise.get_width())/37.f);"
-         "    mass+=cloudDensity(q,h,lod,noise,cloudWeather(q,lod,globe),true);"
+         "    mass+=cloudDensity(q,h,lod,noise,cloudWeather(q,lod,globe,float2(0)),true);"
          "} float4 modes=float4(exp(-3.4f*.05f*mass));"
          "for(int level=CloudsOff;level<CloudsHigh;level++)"
-         "    modes[level]=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,globe,level).transmission;"
+         "    modes[level]=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,globe,float2(0),level).transmission;"
          "out[2*i]=modes;}"
          // Both endpoints of each chord have the same height. Rotate each
          // pair about both the planet and the formation axes. This catches a
@@ -122,7 +122,7 @@ int main(void){ @autoreleasepool {
          "    float3 p=float3(x,sqrt(604.f*604.f-x*x)*v);"
          "    p=axis%3==0?p:(axis%3==1?p.zxy:p.yzx);"
          "    if(axis>=3)p=(2.f*(p+p.zxy)-p.yzx)/3.f;"
-         "    return cloudDensity(p,cloudHeight(p),lod,noise,cloudWeather(p,lod,globe),true);"
+         "    return cloudDensity(p,cloudHeight(p),lod,noise,cloudWeather(p,lod,globe,float2(0)),true);"
          "}"
          "kernel void probeWeather(device float4* out [[buffer(0)]],texture3d<float> noise [[texture(0)]],"
          "    texturecube<float> globe [[texture(1)]],uint2 id [[thread_position_in_grid]],uint2 size [[threads_per_grid]]){"
@@ -143,14 +143,27 @@ int main(void){ @autoreleasepool {
          "        float2 edge=j<2?float2(side,t):float2(t,side);"
          "        float3 u=weatherDirection(edge*.99999f,id.y), v=weatherDirection(edge*1.00001f,id.y);"
          "        for(int lod=0;lod<=5;lod+=5)"
-         "            jump=max(jump,abs(cloudWeather(u,lod,globe)-cloudWeather(v,lod,globe)));"
+         "            jump=max(jump,abs(cloudWeather(u,lod,globe,float2(0))-cloudWeather(v,lod,globe,float2(0))));"
          "    }"
          "    out[(2*size.y+id.y)*size.x+id.x]=jump;"
+         // Hold a point fixed to the planet and advance the weather across
+         // the phase wrap, one frame forward, and five minutes forward.
+         "    float3 p=604.f*normalize(weatherDirection(float2(v),id.y));"
+         "    float4 values;"
+         "    for(int j=0;j<4;j++){"
+         "        float angle=float4(0.f,2.f*M_PI_F,174.94f/600000.f/60.f,174.94f/600000.f*300.f)[j];"
+         "        float2 spin=float2(sin(angle),cos(angle)); CloudWind w=cloudWind(spin);"
+         "        float c=dot(spin,w.rotation), s=dot(float2(spin.y,-spin.x),w.rotation);"
+         "        float3 q=float3(c*p.x-s*p.y,c*p.y+s*p.x,p.z);"
+         "        float4 weather=cloudWeather(q,0.f,globe,w.shear);"
+         "        values[j]=cloudDensity(q,cloudHeight(q),0.f,noise,weather,true);"
+         "    }"
+         "    out[(3*size.y+id.y)*size.x+id.x]=values;"
          "}"];
     id<MTLLibrary> lib=[gpu newLibraryWithSource:source options:nil error:&err];
     if(!lib){NSLog(@"%@",err);return 1;}
     id<MTLBuffer> input=[gpu newBufferWithBytes:rays length:sizeof(rays) options:MTLResourceStorageModeShared];
-    id<MTLBuffer> output=[gpu newBufferWithLength:(2*(total+ascent)+3*weatherCount)*sizeof(simd_float4) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output=[gpu newBufferWithLength:(2*(total+ascent)+4*weatherCount)*sizeof(simd_float4) options:MTLResourceStorageModeShared];
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:256 height:128 mipmapped:NO];
     desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
     id<MTLTexture> table=[gpu newTextureWithDescriptor:desc];
@@ -239,6 +252,16 @@ int main(void){ @autoreleasepool {
     }
     printf("Maximum weather channel step across cube edges %.5f\n",maxJump);
     assert(maxJump<.01f);
+    simd_double3 changes={0};
+    for(int i=0;i<weatherCount;i++){
+        simd_float4 sample=result[2*(total+ascent)+3*weatherCount+i];
+        simd_double3 delta=__builtin_convertvector(sample.yzw-sample.x,simd_double3);
+        changes+=delta*delta/weatherCount;
+    }
+    for(int i=0;i<3;i++)changes[i]=sqrt(changes[i]);
+    printf("Wind RMS density change after wrap %.5f, one frame %.5f, five minutes %.5f\n",
+           changes.x,changes.y,changes.z);
+    assert(changes.x<.001&&changes.y<.005&&changes.z>.02);
     float below=result[2*count+1].w, limb=result[2*count+3].w, above=result[2*count+5].w;
     printf("Cloud transmission below / at / above the horizon %.3f / %.3f / %.3f\n",below,limb,above);
     assert(below==1.f&&fabsf(limb-.5f)<.03f&&above<.02f);
