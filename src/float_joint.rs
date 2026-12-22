@@ -33,7 +33,7 @@ pub(super) struct Wetted {
     cells: Box<[Cell]>,
     water: Water,
     sample: Sample,
-    reading: WaterReading,
+    pub(super) reading: WaterReading,
 }
 
 impl Mechanism {

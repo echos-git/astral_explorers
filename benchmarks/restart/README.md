@@ -19,7 +19,7 @@ initial state and a second checkpoint after the first of two strikes. It
 exits with code 76 while holding the writer lock, one unpublished step later.
 The successor opens the [store](../../src/checkpoint.rs) in the temporary
 directory. It checks generation 2 against an independent uninterrupted run.
-The 665-byte KMF v3 payload has a moving origin at 7.5 km/s near 150 Gm,
+The 681-byte KMF v4 payload has a moving origin at 7.5 km/s near 150 Gm,
 epoch 1000000000000.975000000 s and impact cursor 1. Three workers then run
 sequentially using the recovered record.
 
@@ -32,7 +32,7 @@ sequentially using the recovered record.
    The supervisor compares every byte against uninterrupted integration.
    The cursor advances to 2 on step 6 and stays there.
 
-## Local baseline
+## Local baseline at `15c2e4e` (KMF v3)
 
 Apple M3 Max, 14 logical CPUs, 36 GiB memory, arm64 macOS 27.2.1 (26B131).
 The release build took 11.38 s with an empty target and 0.10 s on a repeat

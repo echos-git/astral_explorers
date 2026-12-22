@@ -111,3 +111,85 @@ fn t01_simultaneous_contacts_share_an_id_and_support_does_not_consume_one() {
     }
     assert_eq!(rig.impact_cursor, 1);
 }
+
+#[test]
+fn t09_resume_steering_reactions_suspension_and_water_across_release() {
+    use crate::encounter::displacement::{Cell, Plane, Water};
+
+    let scene = || {
+        let mut rig = Mechanism::default();
+        let rover = RunningGear::install(&mut rig, Vec3::ZERO, 2., 9.81);
+        let ground = rig.insert(Rigid::fixed(Vec3::Y * -0.25));
+        let deck = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(5., 0.25, 5.));
+        for w in rover.wheels {
+            rig.collide([ground, w.disk], [deck, RunningGear::tread()], 0.9);
+        }
+        let hull = rig.insert(Rigid::block(Vec3::Z * 10., Vec3::new(2., 1., 1.), 800.));
+        let water = Water::new(Plane::new(Vec3::Y, 0.), None, 1000.);
+        let cell = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(1., 0.5, 0.5));
+        let water_id = rig.immerse(hull, water, [Cell::new(cell).unwrap()]);
+        (rig, rover, water_id)
+    };
+
+    let key = FrameKey {
+        id: 109,
+        revision: 1,
+    };
+    let mut frame = OrbitalState {
+        primary: Body::Vale,
+        epoch: Epoch::new(12, 990_000_000).unwrap(),
+        position: Vec3::Y * 600_000.,
+        velocity: Vec3::X * 175.,
+    };
+    let tick = |rig: &mut Mechanism| rig.step(0.01, Vec3::Y * -9.81).unwrap();
+    let (mut rig, rover, float) = scene();
+    let motor = rover.wheels[0].drive;
+    rover.command(&mut rig, 0.1, Drive::Rate(-12.));
+    rig.command(rover.wheels[3].drive, Drive::Effort(-2.));
+    tick(&mut rig);
+    assert!(rig.reaction(motor).support.push.len() > 0.);
+    assert!(rig.reading(motor).steering_work != 0.);
+    assert!(rig.water(float).impulse.y > 0.);
+    let first = rig.save_motion(key, frame).unwrap();
+
+    let mut restored = scene().0;
+    restored.release(motor);
+    let old = restored.save_motion(key, frame).unwrap();
+    let mut bad = first.clone();
+    // Corrupt the very last water reading after all joints were decoded.
+    let last = bad.len() - 8;
+    bad[last..].copy_from_slice(&f64::NAN.to_le_bytes());
+    assert_eq!(
+        restored.restore_motion(key, &bad),
+        Err(MotionError::InvalidState)
+    );
+    assert_eq!(restored.save_motion(key, frame).unwrap(), old);
+    assert_eq!(restored.restore_motion(key, &first).unwrap(), frame);
+    assert_eq!(restored.save_motion(key, frame).unwrap(), first);
+
+    for i in 1..=30 {
+        if i == 8 {
+            rig.coast_wheel(motor);
+            restored.coast_wheel(motor);
+        }
+        if i == 15 {
+            rig.release(motor);
+            restored.release(motor);
+            assert!(rig.reading(motor).release_loss > 0.);
+        }
+        tick(&mut rig);
+        tick(&mut restored);
+        frame.epoch = frame.epoch.checked_add_nanos(10_000_000).unwrap();
+        let expected = rig.save_motion(key, frame).unwrap();
+        assert_eq!(
+            restored.save_motion(key, frame).unwrap(),
+            expected,
+            "step {i}"
+        );
+        if matches!(i, 8 | 15) {
+            restored = scene().0;
+            assert_eq!(restored.restore_motion(key, &expected).unwrap(), frame);
+            assert_eq!(restored.save_motion(key, frame).unwrap(), expected);
+        }
+    }
+}

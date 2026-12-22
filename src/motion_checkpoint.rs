@@ -1,7 +1,9 @@
-//! Version 3 motion records for a known rigid-body scene. The immutable
+//! Version 4 motion records for a known rigid-body scene. The immutable
 //! scene supplies the mass tensors, collision geometry and pair ordering.
 //! Preserve each working origin separately from the local accumulator.
-use super::{Basis, ContactReading, ImpactId, Mechanism, Origin, Vec3};
+use super::{Basis, ContactReading, ImpactId, Mechanism, Origin, Vec3, WaterReading};
+#[path = "joint_checkpoint.rs"]
+mod joint;
 use crate::{
     epoch::Epoch,
     flight::{Body, OrbitalState},
@@ -17,7 +19,6 @@ pub struct FrameKey {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MotionError {
-    UnsupportedScene,
     WrongScene,
     Units,
     Format,
@@ -29,13 +30,14 @@ use MotionError::*;
 
 // Little endian. The counts fix the record length before any allocation.
 // Header, frame ID and revision, counts, primary, epoch, origin, velocity and impact cursor.
-const TAG: &[u8; 4] = b"KMF\x03";
+const TAG: &[u8; 4] = b"KMF\x04";
 // Fixed-width base units for length, mass, time and angle. Velocity,
 // impulse, energy and spin use the corresponding derived units.
 const UNITS: &[u8] = b"m |kg|s |rad";
-const HEADER: usize = 4 + 4 * 8 + 1 + 12 + 2 * 24 + 8 + UNITS.len();
+const HEADER: usize = 4 + 6 * 8 + 1 + 12 + 2 * 24 + 8 + UNITS.len();
 const MEMBER: usize = 6 * 24;
 const CONTACT: usize = 2 + 8 + 24 + 3 * 8;
+const WATER: usize = 9 * 8;
 
 fn basis_valid(b: Basis) -> bool {
     (b.right.dot(b.right) - 1.).abs() <= 1e-10
@@ -85,13 +87,23 @@ impl Reader<'_> {
 }
 
 impl Mechanism {
+    fn motion_header(&self, key: FrameKey) -> [u64; 6] {
+        [
+            key.id,
+            key.revision,
+            self.bodies.len() as u64,
+            self.pairs.len() as u64,
+            self.joints.len() as u64,
+            self.floats.len() as u64,
+        ]
+    }
+
     pub(crate) fn motion_record_size(&self) -> Result<usize, MotionError> {
-        if !self.joints.is_empty() || !self.floats.is_empty() {
-            return Err(UnsupportedScene);
-        }
         HEADER
             .checked_add(self.bodies.len().checked_mul(MEMBER).ok_or(Capacity)?)
             .and_then(|n| n.checked_add(self.pairs.len().checked_mul(CONTACT)?))
+            .and_then(|n| n.checked_add(self.joints.len().checked_mul(joint::BYTES)?))
+            .and_then(|n| n.checked_add(self.floats.len().checked_mul(WATER)?))
             .ok_or(Capacity)
     }
 
@@ -102,18 +114,13 @@ impl Mechanism {
     }
 
     /// Capture a completed step, including prescribed supports and retained
-    /// contact witnesses. Joints and floats require additional solver state.
+    /// contacts, drives, joint reactions and water readings.
     pub fn save_motion(&self, key: FrameKey, frame: OrbitalState) -> Result<Vec<u8>, MotionError> {
         let size = self.motion_record_size()?;
         let mut out = Vec::new();
         out.try_reserve_exact(size).map_err(|_| Capacity)?;
         out.extend_from_slice(TAG);
-        for field in [
-            key.id,
-            key.revision,
-            self.bodies.len() as u64,
-            self.pairs.len() as u64,
-        ] {
+        for field in self.motion_header(key) {
             out.extend_from_slice(&field.to_le_bytes());
         }
         out.push(match frame.primary {
@@ -147,6 +154,15 @@ impl Mechanism {
             vector(&mut out, s.impulse)?;
             write(&mut out, &[s.loss, s.penetration, s.slip])?;
         }
+        for (j, reaction) in self.joints.iter().zip(&self.reactions) {
+            joint::save(&mut out, j, reaction)?;
+        }
+        for f in &self.floats {
+            let w = f.reading;
+            write(&mut out, &[w.volume, w.drag_joules, w.buoyancy_joules])?;
+            vector(&mut out, w.impulse)?;
+            vector(&mut out, w.angular_impulse)?;
+        }
         debug_assert_eq!(out.len(), size);
         Ok(out)
     }
@@ -160,12 +176,7 @@ impl Mechanism {
     ) -> Result<OrbitalState, MotionError> {
         let size = self.motion_record_size()?;
         let mut r = Reader(bytes.strip_prefix(TAG).ok_or(Format)?);
-        for expected in [
-            key.id,
-            key.revision,
-            self.bodies.len() as u64,
-            self.pairs.len() as u64,
-        ] {
+        for expected in self.motion_header(key) {
             if u64::from_le_bytes(r.take()?) != expected {
                 return Err(WrongScene);
             }
@@ -224,12 +235,43 @@ impl Mechanism {
             }
             contacts.push((retained, state));
         }
+        let mut joints = Vec::new();
+        joints
+            .try_reserve_exact(self.joints.len())
+            .map_err(|_| Capacity)?;
+        for j in &self.joints {
+            joints.push(joint::read(&mut r, *j)?);
+        }
+        let mut readings = Vec::new();
+        readings
+            .try_reserve_exact(self.floats.len())
+            .map_err(|_| Capacity)?;
+        for _ in &self.floats {
+            let water = WaterReading {
+                volume: r.value()?,
+                drag_joules: r.value()?,
+                buoyancy_joules: r.value()?,
+                impulse: r.vector()?,
+                angular_impulse: r.vector()?,
+            };
+            if water.volume < 0. {
+                return Err(InvalidState);
+            }
+            readings.push(water);
+        }
         debug_assert!(r.0.is_empty());
         self.impact_cursor = cursor;
         self.bodies = bodies;
         for (p, (retained, state)) in self.pairs.iter_mut().zip(contacts) {
             p.retained = retained;
             p.state = state;
+        }
+        for (i, (j, reaction)) in joints.into_iter().enumerate() {
+            self.joints[i] = j;
+            self.reactions[i] = reaction;
+        }
+        for (f, reading) in self.floats.iter_mut().zip(readings) {
+            f.reading = reading;
         }
         self.scratch = Default::default();
         Ok(frame)
@@ -253,7 +295,7 @@ fn t09_reject_a_bad_frame_without_publishing_a_partial_restore() {
     rig.collide([a, b], [Piece::sphere(Vec3::ZERO, 0.5); 2], 0.5);
     let saved = rig.save_motion(key, frame).unwrap();
     assert_eq!(saved.len(), HEADER + MEMBER * 2 + CONTACT);
-    assert_eq!(&saved[..4], b"KMF\x03");
+    assert_eq!(&saved[..4], b"KMF\x04");
     rig.step(0.01, Vec3::ZERO).unwrap();
     let live = rig.save_motion(key, frame).unwrap();
     assert_ne!(live, saved);
@@ -270,7 +312,9 @@ fn t09_reject_a_bad_frame_without_publishing_a_partial_restore() {
         (12, WrongScene),
         (20, WrongScene),
         (28, WrongScene),
-        (36, Format),
+        (36, WrongScene),
+        (44, WrongScene),
+        (52, Format),
         (HEADER + 2 * MEMBER, Format),
     ] {
         let mut bad = saved.clone();
@@ -287,10 +331,10 @@ fn t09_reject_a_bad_frame_without_publishing_a_partial_restore() {
     future[HEADER + 2 * MEMBER + 2] = 1;
     assert_eq!(rig.restore_motion(key, &future), Err(InvalidState));
     let mut invalid_epoch = saved.clone();
-    invalid_epoch[45..49].copy_from_slice(&1_000_000_000_u32.to_le_bytes());
+    invalid_epoch[61..65].copy_from_slice(&1_000_000_000_u32.to_le_bytes());
     assert_eq!(rig.restore_motion(key, &invalid_epoch), Err(Format));
     for (i, value) in [
-        (49, f64::INFINITY),
+        (65, f64::INFINITY),
         (HEADER + 3 * 24, 0.),
         (saved.len() - 8, f64::NAN),
     ] {
@@ -303,6 +347,8 @@ fn t09_reject_a_bad_frame_without_publishing_a_partial_restore() {
     assert_eq!(rig.save_motion(key, loaded).unwrap(), saved);
 
     rig.connect([a, b], JointKind::Slider, Vec3::ZERO, Vec3::X, 0.);
-    assert_eq!(rig.save_motion(key, frame), Err(UnsupportedScene));
-    assert_eq!(rig.restore_motion(key, &saved), Err(UnsupportedScene));
+    assert_eq!(rig.restore_motion(key, &saved), Err(WrongScene));
+    let mut old = rig.save_motion(key, frame).unwrap();
+    old[3] = 3;
+    assert_eq!(rig.restore_motion(key, &old), Err(Format));
 }
