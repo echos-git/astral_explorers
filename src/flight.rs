@@ -19,6 +19,8 @@ mod guidance;
 mod impulse;
 #[path = "intercept.rs"]
 mod intercept;
+#[path = "mechanism.rs"]
+pub mod mechanism;
 pub use intercept::EncounterStats;
 #[path = "intercraft.rs"]
 mod intercraft;

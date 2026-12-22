@@ -3,7 +3,10 @@
 use klone::{
     craft::{Craft, Part},
     encounter::{self, Path, Piece, Sweep},
-    flight::{Flight, Vec3},
+    flight::{
+        Flight, Vec3,
+        mechanism::{Drive, JointKind, Mechanism, Rigid},
+    },
 };
 use std::{hint::black_box, time::Instant};
 
@@ -53,6 +56,17 @@ fn main() {
     slider.velocity.x = 0.001;
     measure("Straight slider (side contact)", 20_000, || {
         black_box(encounter::sweep(black_box(slider), black_box(rail), 5.));
+    });
+    let mut rig = Mechanism::default();
+    let a = rig.insert(Rigid::block(Vec3::ZERO, Vec3::new(0.6, 0.3, 0.3), 8.));
+    let b = rig.insert(Rigid::block(Vec3::Y * 0.3, Vec3::new(0.5, 0.3, 0.4), 3.));
+    let motor = rig.connect([a, b], JointKind::Hinge, Vec3::Y * 0.15, Vec3::Y, 5.);
+    rig.command(motor, Drive::Rate(3.));
+    let mut dual = rig.clone();
+    measure("Motor hinge (one 60 Hz tick)", 1_000, || {
+        dual.clone_from(&rig);
+        dual.step(1. / 60., Vec3::ZERO);
+        black_box(&dual);
     });
     let mut pilot = Flight::try_new(&Craft::default()).unwrap();
     pilot.set_autopilot(true);

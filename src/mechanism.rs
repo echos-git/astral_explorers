@@ -1,0 +1,544 @@
+//! Joints between independent rigid bodies in a shared local frame.
+//! A joint and a motor are separate. Cutting drive never deletes a
+//! constraint, zeroes an angular velocity or welds a moving body.
+use super::{
+    Vec3,
+    impulse::{Mode, Motion},
+    rotation::Basis,
+};
+use crate::inertia::{Inertia, Tensor};
+use std::f64::consts::{PI, TAU};
+#[path = "joint_row.rs"]
+mod joint_row;
+use joint_row::{Axis, Row};
+
+const LOCK: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
+const SUBSTEP: f64 = 1. / 240.;
+
+/// Stable handles in an append-only assembly.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BodyId(usize);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JointId(usize);
+
+#[derive(Debug, Clone, Copy)]
+struct Mass {
+    kg: f64,
+    inertia: Inertia,
+}
+
+/// Origin at the mass center. All input positions and velocities are
+/// relative to the same nonrotating working frame. Spin is in rad/s.
+#[derive(Debug, Clone, Copy)]
+pub struct Rigid {
+    mass: Option<Mass>,
+    center: Vec3,
+    basis: Basis,
+    velocity: Vec3,
+    spin: Vec3,
+}
+
+impl Rigid {
+    pub fn fixed(center: Vec3) -> Self {
+        Self {
+            mass: None,
+            center,
+            basis: Basis {
+                right: Vec3::X,
+                nose: Vec3::Y,
+            },
+            velocity: Vec3::ZERO,
+            spin: Vec3::ZERO,
+        }
+    }
+
+    fn free(center: Vec3, kg: f64, tensor: Tensor) -> Self {
+        assert!(kg > 0. && kg.is_finite());
+        Self {
+            mass: Some(Mass {
+                kg,
+                inertia: Inertia::new(tensor),
+            }),
+            ..Self::fixed(center)
+        }
+    }
+
+    /// A uniform block, with full lengths in metres.
+    pub fn block(center: Vec3, size: Vec3, kg: f64) -> Self {
+        assert!(size.x > 0. && size.y > 0. && size.z > 0. && size.dot(size).is_finite());
+        let Vec3 { x, y, z } = size;
+        let diagonal = Vec3::new(y * y + z * z, x * x + z * z, x * x + y * y) * (kg / 12.);
+        let tensor =
+            Tensor::symmetric(|v| Vec3::new(v.x * diagonal.x, v.y * diagonal.y, v.z * diagonal.z));
+        Self::free(center, kg, tensor)
+    }
+
+    pub fn rotated(mut self, axis_angle: Vec3) -> Self {
+        self.basis = self.basis.turn(axis_angle);
+        self
+    }
+    pub fn moving(mut self, velocity: Vec3, spin: Vec3) -> Self {
+        assert!(self.mass.is_some());
+        self.velocity = velocity;
+        self.spin = spin;
+        self
+    }
+    pub fn center(&self) -> Vec3 {
+        self.center
+    }
+    pub fn velocity(&self) -> Vec3 {
+        self.velocity
+    }
+    pub fn spin(&self) -> Vec3 {
+        self.spin
+    }
+    pub fn direction(&self, local: Vec3) -> Vec3 {
+        self.basis.world(local)
+    }
+    pub fn point(&self, local: Vec3) -> Vec3 {
+        self.center + self.direction(local)
+    }
+    pub fn momentum(&self) -> Vec3 {
+        self.mass.map_or(Vec3::ZERO, |m| self.velocity * m.kg)
+    }
+    pub fn angular_momentum(&self) -> Vec3 {
+        self.mass.map_or(Vec3::ZERO, |m| {
+            self.direction(m.inertia.body.apply(self.basis.local(self.spin)))
+        })
+    }
+    pub fn energy(&self) -> f64 {
+        0.5 * (self.velocity.dot(self.momentum()) + self.spin.dot(self.angular_momentum()))
+    }
+
+    fn motion(&self) -> Motion {
+        let mut m = Motion {
+            mode: Mode::default(),
+            vel: Vec3::ZERO,
+            spin: Vec3::ZERO,
+            inv_mass: 0.,
+            inv_i: Tensor::default(),
+        };
+        if let Some(mass) = self.mass {
+            m.vel = self.velocity;
+            m.spin = self.spin;
+            m.inv_mass = mass.kg.recip();
+            m.inv_i = Tensor::symmetric(|a| {
+                self.direction(mass.inertia.inverse.apply(self.basis.local(a)))
+            });
+        }
+        m
+    }
+
+    fn integrate(&mut self, v: &Motion, h: f64) {
+        let Some(mass) = self.mass else {
+            return;
+        };
+        // Center the applied impulse in the interval. For constant
+        // acceleration the motor work now equals effort times travel.
+        self.center = self.center + (self.velocity + v.vel) * (0.5 * h);
+        self.velocity = v.vel;
+        let average = (self.spin + v.spin) * 0.5;
+        self.spin = v.spin;
+        if average != Vec3::ZERO {
+            let l = self.angular_momentum();
+            let half = self.direction(mass.inertia.body.apply(self.basis.local(average)));
+            let mid = self.basis.turn(average * (0.5 * h));
+            self.basis = self
+                .basis
+                .turn(mid.world(mid.omega(half, mass.inertia)) * h);
+            self.spin = self.basis.world(self.basis.omega(l, mass.inertia));
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JointKind {
+    Hinge,
+    Slider,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub enum Drive {
+    #[default]
+    Off,
+    /// Direct effort in N or N m, clamped to the installed motor rating.
+    Effort(f64),
+    /// Relative rate in m/s or rad/s. Zero requests active braking.
+    Rate(f64),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Socket {
+    local: Vec3,
+    axis: Vec3,
+    guide: Vec3,
+}
+impl Socket {
+    fn new(body: &Rigid, anchor: Vec3, axis: Vec3, guide: Vec3) -> Self {
+        Self {
+            local: body.basis.local(anchor - body.center),
+            axis: body.basis.local(axis),
+            guide: body.basis.local(guide),
+        }
+    }
+    fn at(self, body: &Rigid) -> (Vec3, [Vec3; 3]) {
+        let n = body.direction(self.axis);
+        let u = body.direction(self.guide);
+        (body.point(self.local), [n, u, n.cross(u)])
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Joint {
+    pair: [usize; 2],
+    sockets: [Socket; 2],
+    kind: JointKind,
+    rating: f64,
+    drive: Drive,
+    attached: bool,
+    motor_row: Option<usize>,
+    motor_work: f64,
+    effort: f64,
+    travel: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Reading {
+    /// Metres for a slider or unwrapped radians for a hinge.
+    pub travel: f64,
+    pub error: f64,
+    pub misalignment: f64,
+    pub effort: f64,
+    pub motor_work: f64,
+}
+
+impl Joint {
+    fn frames(&self, bodies: &[Rigid]) -> [(Vec3, [Vec3; 3]); 2] {
+        std::array::from_fn(|i| self.sockets[i].at(&bodies[self.pair[i]]))
+    }
+    fn measure(&self, bodies: &[Rigid]) -> Reading {
+        let [(a, [n, u, v]), (b, [axis, guide, third])] = self.frames(bodies);
+        let gap = b - a;
+        let (travel, error, misalignment) = match self.kind {
+            JointKind::Slider => {
+                let d = n.dot(gap);
+                (
+                    d,
+                    (gap - n * d).len(),
+                    0.5 * (n.cross(axis) + u.cross(guide) + v.cross(third)).len(),
+                )
+            }
+            JointKind::Hinge => {
+                let wrapped = v.dot(guide).atan2(u.dot(guide));
+                let delta = (wrapped - self.travel + PI).rem_euclid(TAU) - PI;
+                (self.travel + delta, gap.len(), n.cross(axis).len())
+            }
+        };
+        Reading {
+            travel,
+            error,
+            misalignment,
+            effort: self.effort,
+            motor_work: self.motor_work,
+        }
+    }
+
+    fn emit(&mut self, bodies: &[Rigid], state: &[Motion], rows: &mut Vec<Row>, h: f64) {
+        self.motor_row = None;
+        self.effort = 0.;
+        if !self.attached {
+            return;
+        }
+        let [(a, [n, u, v]), (b, [axis, guide, third])] = self.frames(bodies);
+        let arms = self.pair.map(|i| b - bodies[i].center);
+        let gap = b - a;
+        let hinge = self.kind == JointKind::Hinge;
+        let turn = if hinge {
+            n.cross(axis)
+        } else {
+            (n.cross(axis) + u.cross(guide) + v.cross(third)) * 0.5
+        };
+        // Predict the common line of action at mid-step. A rotating
+        // lever needs a centripetal change of velocity even with zero
+        // initial constraint error. Tie the correction to the same lever
+        // used for the impulse so an ideal pivot does no angular work.
+        let [left, right] = self.pair.map(|i| &state[i]);
+        let half = 0.5 * h;
+        let swing = right.spin.cross(arms[1]);
+        let mid_arms = [
+            arms[0] + (right.vel - left.vel + swing) * half,
+            arms[1] + swing * half,
+        ];
+        let middle = |d| (d + left.spin.cross(d) * half).normalized();
+        let mut lock = |start: Axis, mid: Axis, error: f64| {
+            let turn = mid.speed(left, right) - start.speed(left, right);
+            rows.push(Row::new(
+                self.pair,
+                mid,
+                state,
+                -0.25 * error / h - turn,
+                LOCK,
+            ));
+        };
+        for d in [u, v] {
+            let nd = middle(d);
+            lock(Axis::line(d, arms), Axis::line(nd, mid_arms), gap.dot(d));
+            lock(Axis::couple(d), Axis::couple(nd), turn.dot(d));
+        }
+        let nm = middle(n);
+        let along = Axis::line(nm, mid_arms);
+        let spin = Axis::couple(nm);
+        let free = if hinge {
+            lock(Axis::line(n, arms), along, gap.dot(n));
+            spin
+        } else {
+            lock(Axis::couple(n), spin, turn.dot(n));
+            along
+        };
+        let capacity = self.rating * h;
+        let (goal, limit) = match self.drive {
+            Drive::Off => return,
+            Drive::Effort(request) => {
+                let impulse = (request * h).clamp(-capacity, capacity);
+                (0., [impulse; 2])
+            }
+            Drive::Rate(request) => (request, [-capacity, capacity]),
+        };
+        self.motor_row = Some(rows.len());
+        rows.push(Row::new(self.pair, free, state, goal, limit));
+    }
+}
+
+#[derive(Default)]
+struct Scratch {
+    motion: Vec<Motion>,
+    rows: Vec<Row>,
+}
+
+// Neither scratch array belongs to the physical snapshot.
+impl Clone for Scratch {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+    fn clone_from(&mut self, _: &Self) {}
+}
+
+/// An island of rigid parts, including closed kinematic chains.
+#[derive(Default)]
+pub struct Mechanism {
+    bodies: Vec<Rigid>,
+    joints: Vec<Joint>,
+    scratch: Scratch,
+}
+reuse_clone!(Mechanism {
+    bodies,
+    joints,
+    scratch
+});
+
+impl Mechanism {
+    pub fn insert(&mut self, body: Rigid) -> BodyId {
+        let key = BodyId(self.bodies.len());
+        self.bodies.push(body);
+        key
+    }
+    pub fn body(&self, id: BodyId) -> &Rigid {
+        &self.bodies[id.0]
+    }
+
+    /// Define coincident sockets in the present configuration. A zero
+    /// rating creates a passive joint. Geometry and commands are independent.
+    pub fn connect(
+        &mut self,
+        pair: [BodyId; 2],
+        kind: JointKind,
+        anchor: Vec3,
+        axis: Vec3,
+        rating: f64,
+    ) -> JointId {
+        let [a, b] = pair.map(|id| self.body(id));
+        assert!(pair[0] != pair[1] && (a.mass.is_some() || b.mass.is_some()));
+        assert!(rating >= 0. && rating.is_finite());
+        let n = axis.normalized();
+        assert!(n.dot(n) > 0.9999);
+        let guide = n
+            .cross(if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X })
+            .normalized();
+        let id = JointId(self.joints.len());
+        self.joints.push(Joint {
+            pair: pair.map(|id| id.0),
+            sockets: [a, b].map(|b| Socket::new(b, anchor, n, guide)),
+            kind,
+            rating,
+            drive: Drive::Off,
+            attached: true,
+            motor_row: None,
+            motor_work: 0.,
+            effort: 0.,
+            travel: 0.,
+        });
+        id
+    }
+    pub fn command(&mut self, id: JointId, drive: Drive) {
+        if let Drive::Rate(x) | Drive::Effort(x) = drive {
+            assert!(x.is_finite());
+        }
+        self.joints[id.0].drive = drive;
+    }
+    pub fn release(&mut self, id: JointId) {
+        let joint = &mut self.joints[id.0];
+        joint.attached = false;
+        joint.effort = 0.;
+        joint.drive = Drive::Off;
+    }
+    pub fn reading(&self, id: JointId) -> Reading {
+        self.joints[id.0].measure(&self.bodies)
+    }
+    pub fn energy(&self) -> f64 {
+        self.bodies.iter().map(Rigid::energy).sum()
+    }
+
+    pub fn step(&mut self, dt: f64, gravity: Vec3) {
+        assert!(dt >= 0. && dt.is_finite());
+        let steps = (dt / SUBSTEP).ceil() as usize;
+        for _ in 0..steps {
+            self.advance(dt / steps as f64, gravity);
+        }
+    }
+
+    fn advance(&mut self, h: f64, gravity: Vec3) {
+        let Scratch { motion, rows } = &mut self.scratch;
+        motion.clear();
+        motion.extend(self.bodies.iter().map(Rigid::motion));
+        rows.clear();
+        for joint in &mut self.joints {
+            joint.emit(&self.bodies, motion, rows, h);
+        }
+        // The work integral starts at the original velocity, including
+        // when a motor must hold its carriage against gravity.
+        for m in motion.iter_mut() {
+            if m.inv_mass > 0. {
+                m.vel = m.vel + gravity * h;
+            }
+        }
+        for _ in 0..40 {
+            let mut peak: f64 = 0.;
+            for row in rows.iter_mut() {
+                peak = peak.max(row.solve(motion));
+            }
+            if peak < 1e-10 {
+                break;
+            }
+        }
+        for (body, m) in self.bodies.iter_mut().zip(motion.iter()) {
+            body.integrate(m, h);
+        }
+        for j in &mut self.joints {
+            if let Some(i) = j.motor_row {
+                j.effort = rows[i].impulse / h;
+                j.motor_work += rows[i].work(motion);
+            }
+            j.travel = j.measure(&self.bodies).travel;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn mass(at: Vec3) -> Rigid {
+        Rigid::block(at, Vec3::new(0.05, 0.05, 0.05), 1.)
+    }
+    #[test]
+    fn slider_saturates_then_coasts_after_cutoff_and_support_release() {
+        let mut rig = Mechanism::default();
+        let base = rig.insert(Rigid::fixed(Vec3::ZERO));
+        let slider = rig.insert(mass(Vec3::ZERO));
+        let joint = rig.connect([base, slider], JointKind::Slider, Vec3::ZERO, Vec3::X, 2.);
+        let gravity = Vec3::Y * (-9.81);
+        rig.command(joint, Drive::Rate(100.));
+        rig.step(0.5, gravity);
+        let first = rig.reading(joint);
+        assert!((first.effort - 2.).abs() < 1e-12);
+        assert!((first.travel - 0.25).abs() < 1e-10);
+        assert!((first.motor_work - 0.5).abs() < 1e-10);
+        assert!((rig.energy() - first.motor_work).abs() < 1e-10);
+        rig.command(joint, Drive::Off);
+        rig.step(5., gravity);
+        let cut = rig.reading(joint);
+        assert_eq!(cut.motor_work, first.motor_work);
+        assert_eq!(cut.effort, 0.);
+        assert!(cut.error < 1e-8 && ((cut.travel - first.travel) - 5.).abs() < 1e-8);
+        rig.release(joint);
+        rig.step(0.5, gravity);
+        assert!((rig.body(slider).velocity() - Vec3::new(1., -4.905, 0.)).len() < 1e-9);
+    }
+
+    #[test]
+    fn internal_motor_accelerates_both_bodies_without_external_torque() {
+        let mut rig = Mechanism::default();
+        let axis = Vec3::new(1., -2., 3.).normalized();
+        let block = |kg| Rigid::block(Vec3::ZERO, Vec3::new(1., 1., 1.), kg);
+        let a = rig.insert(block(6.));
+        let b = rig.insert(block(12.));
+        let id = rig.connect([a, b], JointKind::Hinge, Vec3::ZERO, axis, 4.);
+        rig.command(id, Drive::Effort(8.));
+        rig.step(1., Vec3::ZERO);
+        let motor = rig.reading(id);
+        assert!((motor.travel - 3.).abs() < 1e-8);
+        assert!((motor.motor_work - 12.).abs() < 1e-8);
+        rig.command(id, Drive::Off);
+        rig.step(3., Vec3::ZERO);
+        let output = rig.reading(id);
+        assert_eq!(output.motor_work, motor.motor_work);
+        assert!((output.travel - 21.).abs() < 1e-8);
+        assert!((rig.energy() - 12.).abs() < 1e-8);
+        let l = rig.body(a).angular_momentum() + rig.body(b).angular_momentum();
+        assert!(l.len() < 1e-8);
+    }
+
+    #[test]
+    fn passive_four_bar_closes_and_keeps_its_motion() {
+        let mut rig = Mechanism::default();
+        let d = Vec3::X * 0.6;
+        let r = (Vec3::X + Vec3::Y).normalized() * 0.4;
+        let pivot = rig.insert(Rigid::fixed(Vec3::ZERO));
+        let w = Vec3::Z * 0.5;
+        let side = |at| {
+            Rigid::block(at + r * 0.5, Vec3::new(0.4, 0.05, 0.05), 1.)
+                .rotated(Vec3::Z * (PI * 0.25))
+                .moving(w.cross(r) * 0.5, w)
+        };
+        let left = rig.insert(side(Vec3::ZERO));
+        let right = rig.insert(side(d));
+        let beam = rig.insert(
+            Rigid::block(d * 0.5 + r, Vec3::new(0.6, 0.05, 0.05), 1.)
+                .moving(w.cross(r), Vec3::ZERO),
+        );
+        let joints = [
+            ([pivot, left], Vec3::ZERO),
+            ([pivot, right], d),
+            ([left, beam], r),
+            ([right, beam], d + r),
+        ]
+        .map(|(pair, at)| rig.connect(pair, JointKind::Hinge, at, Vec3::Z, 0.));
+        let energy = rig.energy();
+        let mut gap: f64 = 0.;
+        let mut drift: f64 = 0.;
+        for _ in 0..300 {
+            rig.step(1. / 60., Vec3::ZERO);
+            for id in joints {
+                let s = rig.reading(id);
+                gap = gap.max(s.error);
+                assert_eq!(s.motor_work, 0.);
+            }
+            drift = drift.max((rig.energy() / energy - 1.).abs());
+        }
+        eprintln!(
+            "four bar gap {gap:e} drift {drift:e} angle {}",
+            rig.reading(joints[0]).travel
+        );
+        assert!(gap < 2e-4 && drift < 1e-3);
+        assert!((rig.reading(joints[0]).travel - 2.5).abs() < 0.002);
+    }
+}
