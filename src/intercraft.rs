@@ -633,6 +633,20 @@ struct Proxy {
     slot: usize,
     center: Vec3,
     radius: f64,
+    half: Vec3,
+    rotation_speed: f64,
+}
+impl Proxy {
+    // Bound translation and rotation independently along each axis.
+    // Preserve the full neighbour band for resting constraints.
+    #[inline]
+    fn overlaps(&self, other: &Self, delta: Vec3, drift: Vec3, dt: f64) -> bool {
+        let half = self.half + other.half;
+        let margin = (self.rotation_speed + other.rotation_speed) * dt + encounter::SUPPORT_BAND;
+        delta.x.abs() <= half.x + margin + drift.x.abs() * dt
+            && delta.y.abs() <= half.y + margin + drift.y.abs() * dt
+            && delta.z.abs() <= half.z + margin + drift.z.abs() * dt
+    }
 }
 
 /// A sliding rim can change its nearest face at a corner. If it is
@@ -693,7 +707,7 @@ fn first_contact(
     if relative.dot(h.normal) >= -CLOSING
         && (h.time == 0.
             || relative.len() * h.time < 0.0005
-            || encounter::support(*a, *b, 0.00012)
+            || encounter::support(*a, *b, encounter::SUPPORT_BAND)
                 .is_some_and(|(start, _)| start.normal.dot(h.normal) > 0.995))
         && let Some(last) = slide_end(a.at(dt), b.at(dt), h, relative, dt)
     {
@@ -864,12 +878,16 @@ impl Workspace {
             }
             // Tip arc length bounds the displacement of the piece center
             // from the center's tangent-free, purely translating path.
+            let speed = path.spin.cross(offset).len();
+            let radius = radius + speed * dt + 1e-7;
             self.solids.push(Proxy {
                 path,
                 feature: (index as u32) << 8 | u32::from(old.hull.damage[s.slot]),
                 slot: s.slot,
                 center: offset,
-                radius: radius + path.spin.cross(offset).len() * dt + 1e-7,
+                radius,
+                half: piece.half_extents(),
+                rotation_speed: speed + radius * path.spin.len(),
             });
         }
         self.ranges[id] = index..self.solids.len();
@@ -891,7 +909,8 @@ impl Workspace {
             for x in &self.solids[self.ranges[a].clone()] {
                 for y in &self.solids[self.ranges[b].clone()] {
                     let d = y.path.center - x.path.center + (y.center - x.center);
-                    if d.dot(d) > (x.radius + y.radius).powi(2) {
+                    if d.dot(d) > (x.radius + y.radius).powi(2) || !x.overlaps(y, d, Vec3::ZERO, 0.)
+                    {
                         continue;
                     }
                     self.stats.casts += 1;
@@ -944,18 +963,13 @@ impl Workspace {
             for x in &self.solids[self.ranges[a].clone()] {
                 for y in &self.solids[self.ranges[b].clone()] {
                     let v = y.path.velocity - x.path.velocity;
-                    if sphere_window(d + (y.center - x.center), v, x.radius + y.radius, earliest)
-                        .is_none()
+                    let delta = d + (y.center - x.center);
+                    if !x.overlaps(y, delta, v, earliest)
+                        || sphere_window(delta, v, x.radius + y.radius, earliest).is_none()
                     {
                         continue;
                     }
-                    let slow = (v.len()
-                        + x.path.spin.cross(x.center).len()
-                        + y.path.spin.cross(y.center).len()
-                        + x.radius * x.path.spin.len()
-                        + y.radius * y.path.spin.len())
-                        * dt
-                        < 0.018;
+                    let slow = (v.len() + x.rotation_speed + y.rotation_speed) * dt < 0.018;
                     self.stats.casts += 1;
                     let hit = match first_contact(
                         &x.path,
@@ -984,7 +998,7 @@ impl Workspace {
                             // recast every other feature as usual.
                             let v = dv + bv.surface(y, t.arm_b) - av.surface(x, t.arm_a);
                             let speed = -v.dot(t.normal);
-                            if speed * dt > 0.00012 {
+                            if speed * dt > encounter::SUPPORT_BAND {
                                 support_limit = support_limit.min(0.000119 / speed);
                                 continue;
                             }

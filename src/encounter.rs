@@ -99,6 +99,36 @@ impl Piece {
         (self.offset, self.size())
     }
 
+    /// Axis-aligned enclosure of the shape about its local center.
+    /// The larger cap encloses both ends of any tapered profile.
+    pub(crate) fn half_extents(self) -> Vec3 {
+        match self.form {
+            Form::Sphere(r) => Vec3::new(r, r, r),
+            Form::Box {
+                axes: [x, y, z],
+                half: h,
+            } => {
+                let extent = |i: f64, j: f64, k: f64| i.abs() * h.x + j.abs() * h.y + k.abs() * h.z;
+                Vec3::new(
+                    extent(x.x, y.x, z.x),
+                    extent(x.y, y.y, z.y),
+                    extent(x.z, y.z, z.z),
+                )
+            }
+            Form::Taper {
+                axis,
+                half,
+                base,
+                top,
+            } => {
+                let r = base.max(top);
+                let extent = |n: f64, m: f64, k: f64| half * n.abs() + r * (m * m + k * k).sqrt();
+                let Vec3 { x, y, z } = axis;
+                Vec3::new(extent(x, y, z), extent(y, x, z), extent(z, x, y))
+            }
+        }
+    }
+
     pub(crate) fn deformed(self, pose: crate::flight::PartPose) -> Self {
         let mut out = self.transform(|v| pose.direction(v));
         out.offset = pose.point(self.offset);
@@ -927,10 +957,13 @@ pub(crate) fn support(a: Path, b: Path, skin: f64) -> Option<(Touch, f64)> {
     ))
 }
 
+/// Maximum gap for prospective support, in metres.
+pub(crate) const SUPPORT_BAND: f64 = 0.00012;
+
 /// Early candidate band for slow close neighbours. The flight solver
 /// confirms contact on the end pose before accepting a resting constraint.
 pub(crate) fn neighbour(a: Path, b: Path, duration: f64) -> Sweep {
-    query(a, b, duration, 0.00012)
+    query(a, b, duration, SUPPORT_BAND)
 }
 
 /// Lower-bound the projection of every pair of material points by
