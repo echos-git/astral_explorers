@@ -1,6 +1,7 @@
 //! Rows are activation events. Part ownership is a separate question:
 //! an ignition can change thrust without shedding any hardware or fuel.
 use super::*;
+use crate::flight::Vec3;
 
 impl Craft {
     /// Row zero fires last. Infer rows from attachment points for an untouched
@@ -103,14 +104,16 @@ impl Craft {
             let mut instances = Vec::with_capacity(geometry.len());
             let mut thrust = 0.;
             let mut flow = 0.;
+            let mut axis = Vec3::ZERO;
             for mut v in geometry.iter().copied().filter(|v| layer[v.index] <= row) {
                 let s = v.part.spec();
                 if layer[v.index] == row {
                     count += 1;
                     report.mass += s.dry + s.fuel;
                     supply += s.fuel;
-                    report.size.axial = report.size.axial.max(v.bottom());
-                    report.size.overhang = report.size.overhang.max(-v.depth);
+                    let (top, bottom) = v.depth_bounds();
+                    report.size.axial = report.size.axial.max(bottom);
+                    report.size.overhang = report.size.overhang.max(-top);
                 }
                 if v.column == 0 {
                     v.exposed = v.index == tail;
@@ -119,6 +122,8 @@ impl Craft {
                 if v.firing {
                     thrust += s.thrust;
                     flow += s.thrust / s.isp;
+                    let [x, y, z] = v.direction([0., 1., 0.]);
+                    axis = axis + Vec3::new(f64::from(x), f64::from(y), f64::from(z)) * s.thrust;
                 }
                 instances.push(v);
             }
@@ -138,6 +143,11 @@ impl Craft {
                 fuel,
                 thrust,
                 isp: if flow > 0. { thrust / flow } else { 0. },
+                axis: if thrust > 0. {
+                    axis * thrust.recip()
+                } else {
+                    Vec3::ZERO
+                },
             };
             let group = Group {
                 actions,
@@ -147,7 +157,7 @@ impl Craft {
                 instances,
                 stage,
                 dv: 0.,
-                twr: stage.available_thrust() / (report.mass * VALE_G),
+                twr: stage.available_thrust() * stage.axis.y / (report.mass * VALE_G),
             };
             if row == n {
                 report.pad = Some(group);
@@ -173,7 +183,7 @@ impl Stage {
             return 0.;
         }
         *spent = Some(self.feed);
-        self.isp * G0 * (self.fuel / self.dry).ln_1p()
+        self.isp * self.axis.len() * G0 * (self.fuel / self.dry).ln_1p()
     }
 }
 

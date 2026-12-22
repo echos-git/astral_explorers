@@ -1,6 +1,5 @@
-//! KSP4 adds an activation row per assigned action and reserves six zero
-//! fields for future geometry edits. The KSP3 base record stores the central
-//! stack followed by one space-delimited record per
+//! KSP4 adds an action row and local pose per edited piece. The base
+//! KSP3 record stores the central stack and one space-delimited record per
 //! ring. Each ring stores host index, degrees, offset (cm), copies, rail flag,
 //! anchor index and side stack. A dash denotes an empty stack.
 use super::*;
@@ -58,7 +57,9 @@ impl Craft {
     pub const MAX_SAVE_BYTES: usize = 16384;
 
     pub fn encode(&self) -> String {
-        let mut text = if self.stage_count != 0 {
+        let mut text = if self.stage_count != 0
+            || (0..self.logical_len()).any(|i| self.pose(i) != Some(Pose::default()))
+        {
             format!("KSP4 {} ", self.stage_count)
         } else {
             String::from("KSP3 ")
@@ -79,8 +80,14 @@ impl Craft {
             write_stack(&mut text, &r.stack);
         }
         for i in 0..self.logical_len() {
-            if let Some(stage) = self.action_stage(i) {
-                write!(text, ";{i},{stage},0,0,0,0,0,0").unwrap();
+            let stage = self.action_stage(i);
+            let pose = self.pose(i).unwrap();
+            if stage.is_none() && pose == Pose::default() {
+                continue;
+            }
+            write!(text, ";{i},{}", stage.map_or(-1, i16::from)).unwrap();
+            for value in pose.offset.into_iter().chain(pose.rotation) {
+                write!(text, ",{value}").unwrap();
             }
         }
         text
@@ -108,14 +115,14 @@ impl Craft {
                 if action != -1 {
                     craft.set_action_stage(i, Some(action.try_into().map_err(|_| INVALID)?));
                 }
-                for _ in 0..6 {
-                    if number::<i16>(fields.next())? != 0 {
-                        return Err(INVALID);
-                    }
+                let mut pose = Pose::default();
+                for v in pose.offset.iter_mut().chain(&mut pose.rotation) {
+                    *v = number(fields.next())?;
                 }
                 if fields.next().is_some() {
                     return Err(INVALID);
                 }
+                craft.set_pose(i, pose)?;
             }
             craft
         } else if let Some(data) = text.strip_prefix("KSP3 ") {
@@ -175,6 +182,7 @@ impl Craft {
                 offset,
                 copies,
                 rail,
+                rail_pose: Pose::default(),
                 rail_stage: None,
                 anchor,
                 stack,
@@ -243,6 +251,7 @@ impl Craft {
             offset,
             copies: 2,
             rail: false,
+            rail_pose: Pose::default(),
             rail_stage: None,
             anchor: 0,
             stack: vec![Piece::new(Booster)],
@@ -302,8 +311,6 @@ mod tests {
     #[test]
     fn reject_bad_codes_missing_hosts_and_invalid_attachments() {
         for bad in [
-            "KSP4 1 Da;0,0,0,0,0,0,1,0",
-            "KSP4 1 Da;0,0,0,0,0,0,0",
             "KSP1 I",
             "KSP2 Ay",
             "KSP2 AaF",

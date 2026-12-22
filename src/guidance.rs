@@ -71,7 +71,7 @@ impl Flight {
         }
         let mass = self.mass();
         let stage = self.stages.last().unwrap();
-        let available = stage.available_thrust() / mass;
+        let available = stage.available_thrust() * stage.axis.y / mass;
         if available <= 0. {
             self.autopilot = false;
             return;

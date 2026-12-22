@@ -1,4 +1,6 @@
 use crate::{draw::*, model, spatial};
+mod gizmo;
+use gizmo::Tool;
 mod placement;
 mod stages;
 use klone::craft::{Craft, PARTS, Part, Report, Source};
@@ -114,10 +116,12 @@ fn control(g: &Canvas) -> bool {
 fn shortcut(j: usize) -> u8 {
     b'0' + ((j + 1) % 10) as u8
 }
+#[derive(Clone, Copy)]
 struct Grip {
     source: Source,
     start: Option<(f32, f32)>,
     turns: u8,
+    tilt: [i16; 3],
 }
 impl Grip {
     fn pressed(g: &Canvas, source: Source) -> Self {
@@ -125,6 +129,7 @@ impl Grip {
             source,
             start: Some((g.mx, g.my)),
             turns: 0,
+            tilt: [0; 3],
         }
     }
 }
@@ -136,6 +141,8 @@ pub struct Editor {
     grip: Option<Grip>,
     orbit: spatial::Orbit,
     tools: Tools,
+    handle: Option<gizmo::Drag>,
+    copy: usize,
     stage_scroll: usize,
     stage_drag: Option<stages::Drag>,
     undo: VecDeque<Craft>,
@@ -153,6 +160,8 @@ impl Default for Editor {
             grip: None,
             orbit: spatial::Orbit::default(),
             tools: Tools::default(),
+            handle: None,
+            copy: 0,
             stage_scroll: 0,
             stage_drag: None,
             undo: VecDeque::new(),
@@ -193,7 +202,11 @@ impl Editor {
     }
     fn changed(&mut self, report: Report, selected: Option<usize>) {
         self.report = report;
+        if self.selected != selected {
+            self.copy = 0;
+        }
         self.selected = selected;
+        self.handle = None;
         self.grip = None;
         self.stage_scroll = 0;
         self.stage_drag = None;
@@ -278,28 +291,34 @@ impl Editor {
         }
         if g.hit(27) {
             self.stage_drag = None;
-        }
-        if self.stage_drag.is_some() {
+            self.handle = None;
+            self.selected = None;
+            self.grip = None;
+            self.tools.tool = Tool::Place;
             return;
         }
-        if g.hit(b'S') {
-            self.persist()
-        }
-        if g.hit(b'L') {
-            self.restore()
+        if self.stage_drag.is_some() || self.handle.is_some() {
+            return;
         }
         if g.hit(b'C') {
             self.orbit = spatial::Orbit::default();
         }
-        if g.hit(27) {
-            self.selected = None;
-            self.grip = None;
-        }
         if let Some(grip) = &mut self.grip {
-            if g.hit(b'Q') != g.hit(b'E') {
-                grip.turns = (grip.turns + if g.hit(b'Q') { 23 } else { 1 }) % 24;
-            }
+            grip.rotate_input(g);
             return;
+        }
+        if self.tools.tool == Tool::Rotate
+            && let Some(index) = self.selected
+            && let Some((axis, sign)) = gizmo::keyboard(g)
+        {
+            self.step(g, index, axis, sign);
+            return;
+        }
+        if g.hit(b'S') {
+            self.persist();
+        }
+        if g.hit(b'L') {
+            self.restore();
         }
         if let Some(sel) = self.selected {
             if g.hit(8) || g.hit(127) {
@@ -348,6 +367,7 @@ impl Editor {
             );
             g.center(tile.cx(), tile.y + 65., 13., c, BOLD, part_label(p));
             if g.clicked(tile) {
+                self.tools.tool = Tool::Place;
                 self.grip = Some(Grip::pressed(g, Source::New(p)));
             }
             if g.over(tile) && self.grip.is_none() {
@@ -409,8 +429,16 @@ impl Editor {
         self.orbit.update_bay(
             g,
             work,
-            self.grip.is_none() && self.stage_drag.is_none() && !over_tools,
+            self.grip.is_none()
+                && self.stage_drag.is_none()
+                && self.handle.is_none()
+                && !over_tools,
         );
+        if self.handle.is_some()
+            && let Some(edit) = self.drag_handle(g, bay)
+        {
+            return Some(edit);
+        }
         let size = self.report.size;
         let inside = g.over(work) && !over_tools && self.stage_drag.is_none();
         if let Some(grip) = &mut self.grip {
@@ -428,8 +456,9 @@ impl Editor {
             let dragging = grip.start.is_none();
             if dragging && inside {
                 let camera = spatial::bay_camera(bay, &self.orbit, size);
-                let turns = grip.turns;
-                match self.drag_target(g, work, &camera, source, turns) {
+                let grip = *grip;
+                let candidate = self.drag_target(g, work, &camera, grip);
+                match candidate {
                     Ok(edit) => {
                         spatial::bay(g, bay, &self.orbit, edit.report.instances(), size);
                         let base_drop = edit.report.size.axial - size.axial - edit.lift;
@@ -461,22 +490,23 @@ impl Editor {
         }
         let size = self.report.size;
         let height = size.height();
-        let camera = spatial::bay(
-            g,
-            bay,
-            &self.orbit,
-            self.report.instances(),
-            self.report.size,
-        );
+        let camera = spatial::bay(g, bay, &self.orbit, self.report.instances(), size);
         let hover =
             if inside && self.grip.is_none() && !g.i.right_down && (!g.i.down || g.i.pressed) {
                 camera.pick(g)
             } else {
                 None
             };
-        if g.i.pressed && inside {
+        let transforming = self.tools.tool != Tool::Place && self.grip.is_none();
+        let grabbed = transforming
+            && self
+                .selected
+                .and_then(|i| self.focus_part(&self.report, i))
+                .is_some_and(|part| self.handles(g, &camera, part, inside));
+        if g.i.pressed && inside && !grabbed {
             self.selected = hover;
-            if g.i.down {
+            self.copy = hover.map_or(0, |index| self.closest_copy(g, &camera, index));
+            if g.i.down && !transforming {
                 self.grip = hover.map(|index| Grip::pressed(g, Source::Existing(index)));
             }
         }
@@ -673,7 +703,10 @@ impl Editor {
             g.center(xx, 31. - size * 0.65, size, AMBER, BOLD, text);
             self.notice = (t > g.i.dt).then_some((text, t - g.i.dt));
         }
-        let enabled = !self.craft.is_empty() && self.grip.is_none();
+        let enabled = !self.craft.is_empty()
+            && self.grip.is_none()
+            && self.handle.is_none()
+            && self.stage_drag.is_none();
         let (a, b, edge) = if !enabled {
             (0x445761ff, 0x25313aff, STEEL)
         } else if g.over(launch) {
@@ -706,7 +739,7 @@ impl Editor {
             ("Shift+Scroll", "Pan"),
             ("X", "Symmetry"),
             ("Ctrl", "Insert"),
-            ("Q / E", "Rotate"),
+            ("QWEASD", "Rotate"),
             ("Del", "Remove"),
             ("Z / Y", "Undo / redo"),
         ] {
@@ -742,7 +775,10 @@ impl Editor {
         self.keys(g);
         let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
         g.scene(0, bay, time);
-        self.tools.draw(g);
+        self.tools.draw(
+            g,
+            self.grip.is_none() && self.handle.is_none() && self.stage_drag.is_none(),
+        );
         let hover = self.catalogue(g);
         // Text is composited after all plates, so hide the ruler behind the
         // open specification panel, including its floating height label.
@@ -752,7 +788,13 @@ impl Editor {
         self.stages(g, preview.as_ref());
         // A tall stage rack can occupy the inspector's space until selection.
         // The press that opened it must not also actuate a newly exposed key.
-        if had_selection {
+        if self.tools.tool != Tool::Place
+            && let Some(i) = self.selected
+            && (had_selection || self.handle.is_some())
+        {
+            let craft = preview.as_ref().map_or(&self.craft, |edit| &edit.craft);
+            self.inspector(g, i, craft.pose(i).unwrap());
+        } else if had_selection {
             self.selection(g);
         }
         self.controls(g);
@@ -1099,5 +1141,86 @@ mod tests {
         assert_eq!(e.report.groups.len(), 3);
         press(&mut e, 1244., 521.); // reset automatic staging
         assert_eq!(e.craft, Craft::default());
+    }
+
+    #[test]
+    fn placement_keys_rotate_all_axes_without_consuming_save() {
+        let mut e = Editor::default();
+        e.replace(Craft::empty());
+        grab(&mut e, Tank);
+        let point = (670., 440.);
+        for key in b"WQASEDSEAW" {
+            let mut held = Input {
+                mx: point.0,
+                my: point.1,
+                down: true,
+                ..test_input()
+            };
+            held.hits[*key as usize] = 1;
+            draw(&mut e, held);
+            assert!(e.notice.is_none());
+        }
+        drag(&mut e, point, false, true);
+        assert_eq!(e.craft.degrees(0), 15);
+        assert_eq!(e.craft.pose(0).unwrap().rotation, [0, 0, 90]);
+        keypress(&mut e, b'G', false);
+        keypress(&mut e, b'S', false);
+        assert_eq!(e.craft.pose(0).unwrap().rotation, [-15, 0, 90]);
+        keypress(&mut e, b'Z', false);
+        assert_eq!(e.craft.pose(0).unwrap().rotation, [0, 0, 90]);
+    }
+    #[test]
+    fn axis_drag_previews_then_commits_once_and_escape_cancels_rotation() {
+        let mut e = Editor {
+            selected: Some(1),
+            ..Editor::default()
+        };
+        keypress(&mut e, b'T', false);
+        let cam = camera(&e);
+        let part = e.report.instances()[1];
+        let [x, y, z] = part.center();
+        let (cx, cy) = cam.project(x, -y, z);
+        let (u, v) = gizmo::project_axes(&cam, part)[0];
+        let at = |r: f32| (cx + u * r / u.hypot(v), cy + v * r / u.hypot(v));
+        let (mx, my) = at(65.);
+        draw(
+            &mut e,
+            Input {
+                mx,
+                my,
+                pressed: true,
+                down: true,
+                ..test_input()
+            },
+        );
+        assert!(e.handle.is_some());
+        let end = (mx + u, my + v);
+        drag(&mut e, end, false, false);
+        assert_eq!(e.craft, Craft::default());
+        drag(&mut e, end, false, true);
+        assert_eq!(e.craft.pose(1).unwrap().offset, [100, 0, 0]);
+        assert_eq!(e.undo.len(), 1);
+        keypress(&mut e, b'Z', false);
+        assert_eq!(e.craft, Craft::default());
+        e.selected = Some(1);
+        keypress(&mut e, b'G', false);
+        let axes = gizmo::project_axes(&cam, part);
+        let scale = axes.iter().map(|(u, v)| u.hypot(*v)).fold(1., f32::max);
+        let (mx, my) = (cx + 84. * u / scale, cy + 84. * v / scale);
+        draw(
+            &mut e,
+            Input {
+                mx,
+                my,
+                pressed: true,
+                down: true,
+                ..test_input()
+            },
+        );
+        assert!(e.handle.is_some());
+        drag(&mut e, (mx, my + 40.), false, false);
+        keypress(&mut e, 27, false);
+        assert_eq!(e.craft, Craft::default());
+        assert!(e.handle.is_none());
     }
 }

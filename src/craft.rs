@@ -7,6 +7,8 @@ mod sequence;
 mod staging;
 #[path = "structure.rs"]
 pub(crate) mod structure;
+mod transform;
+pub use transform::{Mount, Pose};
 pub const MAX_STAGES: usize = 32;
 use crate::flight::{G0, Stage, VALE_G};
 pub use assembly::{Placement, Source};
@@ -179,6 +181,7 @@ impl Part {
 struct Piece {
     part: Part,
     turn: u8,
+    pose: Pose,
     stage: Option<u8>,
 }
 impl Piece {
@@ -186,6 +189,7 @@ impl Piece {
         Self {
             part,
             turn: 0,
+            pose: Pose::default(),
             stage: None,
         }
     }
@@ -203,6 +207,7 @@ struct Ring {
     offset: i16,
     copies: u8,
     rail: bool,
+    rail_pose: Pose,
     rail_stage: Option<u8>,
     // Which piece is attached by its side. Empty rails expose an outward node.
     anchor: usize,
@@ -235,6 +240,7 @@ impl Default for Craft {
                 offset: 152,
                 copies: 2,
                 rail: false,
+                rail_pose: Pose::default(),
                 rail_stage: None,
                 anchor: 0,
                 stack: vec![Piece::new(Booster)],
@@ -255,20 +261,10 @@ pub struct Instance {
     pub column: usize,
     pub exposed: bool,
     pub firing: bool,
+    pub pose: Pose,
+    pub mount: Option<Mount>,
 }
 impl Instance {
-    /// Body-axis transforms shared by attachment and surface bakes.
-    pub fn direction(self, [x, y, z]: [f32; 3]) -> [f32; 3] {
-        let (s, c) = self.angle.sin_cos();
-        [c * x + s * z, y, c * z - s * x]
-    }
-    pub fn point(self, local: [f32; 3]) -> [f32; 3] {
-        let [x, y, z] = self.direction(local);
-        [self.x + x, y - self.depth, self.z + z]
-    }
-    pub fn center(self) -> [f32; 3] {
-        self.point([0., -self.part.spec().height * 0.5, 0.])
-    }
     pub fn bottom(self) -> f32 {
         self.depth + self.part.spec().height
     }
@@ -359,8 +355,16 @@ impl Craft {
                 column: 0,
                 exposed: index + 1 == self.stack.len(),
                 firing: false,
+                pose: p.pose,
+                mount: None,
             });
             depth += p.part.spec().height;
+        }
+        // The top of the central stack is its root. A transform travels
+        // through the lower joints before their side mounts are resolved.
+        for i in 1..out.len() {
+            let parent = out[i - 1];
+            out[i].follow(parent);
         }
         let mut column = 0;
         let mut first = self.stack.len();
@@ -374,10 +378,11 @@ impl Craft {
                     + f32::from(ring.degrees).to_radians()
                     + TAU * f32::from(copy) / f32::from(ring.copies);
                 let (s, c) = angle.sin_cos();
+                let mut parent = host;
                 if ring.rail {
                     column += 1;
                     let radius = skin + RAIL_DEPTH * 0.5;
-                    out.push(Instance {
+                    let mut rail = Instance {
                         index: first,
                         part: Radial,
                         x: s * radius,
@@ -387,7 +392,12 @@ impl Craft {
                         column,
                         exposed: true,
                         firing: false,
-                    });
+                        pose: ring.rail_pose,
+                        mount: None,
+                    };
+                    rail.follow(host);
+                    out.push(rail);
+                    parent = rail;
                 }
                 if ring.stack.is_empty() {
                     continue;
@@ -401,6 +411,7 @@ impl Craft {
                         .iter()
                         .map(|p| p.part.spec().height)
                         .sum::<f32>();
+                let start = out.len();
                 for (i, p) in ring.stack.iter().enumerate() {
                     out.push(Instance {
                         index: first + usize::from(ring.rail) + i,
@@ -412,9 +423,12 @@ impl Craft {
                         column,
                         exposed: i + 1 == ring.stack.len(),
                         firing: false,
+                        pose: p.pose,
+                        mount: None,
                     });
                     top += p.part.spec().height;
                 }
+                transform::mount_column(&mut out[start..], ring.anchor, parent);
             }
             first += ring.len();
         }

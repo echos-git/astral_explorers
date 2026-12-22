@@ -36,6 +36,9 @@ impl Craft {
             {
                 return Err("Invalid stage assignment");
             }
+            if !self.pose(i).is_some_and(Pose::valid) {
+                return Err("Invalid part transform");
+            }
         }
         Ok(())
     }

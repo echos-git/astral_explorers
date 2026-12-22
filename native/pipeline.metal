@@ -45,22 +45,20 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     float3 p=v.pos, n=v.normal;
     bool flame=(v.part & 0x80000000u)!=0u;
     bool deck=v.part==0x40000000u;
-    // The four Atlas hinges run radially through a common point on the
-    // vehicle axis. The baked mesh already includes the engine's twist.
+    // A mesh with moving fins starts with four unindexed hinge records,
+    // already transformed with the engine's full editor pose.
     if(s[2]==1.f && (v.part & (1u<<27))!=0u) {
         uint station=(v.part>>25)&3u;
-        float azimuth=s[18]+M_PI_F*(.25f+.5f*float(station));
-        float3 axis=float3(sin(azimuth),0.f,cos(azimuth));
-        float3 pivot=float3(0.f,1.05f-s[19],0.f);
+        float3 axis=vertices[station].normal;
+        float3 pivot=vertices[station].pos;
         float angle=s[14+station],sn=sin(angle),cs=cos(angle);
         p=pivot+rotateFin(p-pivot,axis,sn,cs);
         n=rotateFin(n,axis,sn,cs);
     }
     if(flame) {
         float flicker=1.f+.052f*sin(75.f*s[7])+.038f*sin(125.f*s[7]);
-        // Flame vertices store the local exit depth of their own nozzle
-        // in the unused normal. Side stacks needn't end at the same height.
-        p.y=(p.y+n.x)*flicker*sqrt(s[68])-n.x;
+        // n is the axial displacement from this nozzle's own exit plane.
+        p+=n*(flicker*sqrt(s[68])-1.f);
     }
     float3x3 axes=float3x3(readAxis(s,59),readAxis(s,62),readAxis(s,65));
     float3 delta=deck ? readAxis(s,71)+p : readAxis(s,56)+axes*p;

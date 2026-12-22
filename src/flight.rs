@@ -183,6 +183,8 @@ pub struct Stage {
     pub fuel: f64,
     pub(crate) feed: usize,
     pub(crate) cut_throttle: bool,
+    /// Resultant in vehicle axes per newton of rated engine thrust.
+    pub(crate) axis: Vec3,
     pub thrust: f64,
     pub isp: f64,
 }
@@ -947,7 +949,8 @@ impl Flight {
                 0.
             };
             if self.grounded()
-                && force <= mass * (VALE_G - Body::Vale.angular_speed().powi(2) * VALE_RADIUS)
+                && force * stage.axis.y
+                    <= mass * (VALE_G - Body::Vale.angular_speed().powi(2) * VALE_RADIUS)
             {
                 self.rest_on_pad(target, flow);
                 continue;
@@ -962,7 +965,7 @@ impl Flight {
             let assisted = self.sas();
             let control = self.attitude.controls(props.inertia, force, assisted);
             let burn = Burn {
-                direction: self.direction(),
+                direction: self.attitude.basis.world(stage.axis),
                 force,
                 mass,
                 flow,

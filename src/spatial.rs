@@ -6,7 +6,7 @@ use crate::{
     vehicle::{self, Mesh, Vertex},
 };
 use klone::{
-    craft::{Group, Instance, Part, StackSize},
+    craft::{Group, Instance, StackSize},
     flight::{self, Body, Flight, Gear, Status, Vec3},
 };
 use std::f32::consts::TAU;
@@ -365,15 +365,6 @@ pub fn pilot(g: &mut Canvas, area: Rect, orbit: &Orbit, group: &Group, f: &Fligh
     s[9] = f.body.radius() as f32;
     s[10] = if moon { 1. } else { 0. };
     s[14..18].copy_from_slice(&f.fin_angles());
-    if let Some(atlas) = group
-        .instances
-        .iter()
-        .find(|i| i.column == 0 && i.exposed && i.part == Part::Main)
-    {
-        s[18] = atlas.angle;
-        // Outboard columns can extend below the Atlas fin hinges.
-        s[19] = atlas.bottom();
-    }
     put(s, 35, local(other - f.pos) - cam.eye);
     s[38] = radius as f32;
     put(s, 39, local(Vec3::new(-0.62, 0.72, 0.39).normalized()));
@@ -392,7 +383,7 @@ pub fn pilot(g: &mut Canvas, area: Rect, orbit: &Orbit, group: &Group, f: &Fligh
 mod tests {
     use super::*;
     use crate::draw::rect;
-    use klone::craft::Craft;
+    use klone::craft::{Craft, Part};
 
     #[test]
     fn projected_side_nodes_round_trip_to_model_space() {

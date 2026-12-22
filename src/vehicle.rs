@@ -615,6 +615,26 @@ pub fn exhaust(out: &mut Mesh, instances: &[Instance]) {
 fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool) {
     out.vertices.clear();
     out.indices.clear();
+    // One Atlas can have moving fins. Keep four unindexed hinge records in
+    // the same buffer as the neutral blades. The vertex shader reads them
+    // by station, so a tilted engine still turns about its own bearings.
+    if !plume
+        && let Some(atlas) = instances
+            .iter()
+            .find(|v| v.part == Main && v.exposed && v.column == 0)
+    {
+        let transform = atlas.transform();
+        let pivot = transform.point([0., 1.05 - Main.spec().height, 0.]);
+        for station in 0..4 {
+            let angle = FRAC_PI_4 + station as f32 * FRAC_PI_2;
+            out.vertices.push(Vertex {
+                pos: pivot,
+                normal: transform.direction(at(angle, 0., 1.)),
+                color: 0,
+                part: atlas.index as u32,
+            });
+        }
+    }
     for instance in instances {
         if plume && !instance.firing {
             continue;
@@ -624,7 +644,7 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool)
         let mut b = Builder {
             out,
             origin: [0.; 3],
-            part: instance.index as u32 | if plume { 1 << 31 } else { 0 },
+            part: instance.index as u32 | (u32::from(plume) << 31),
             sides: 48,
         };
         let spec = part.spec();
@@ -663,18 +683,15 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool)
             Adapter => b.adapter(r, h),
             Radial => b.radial_decoupler(spec.width, h),
         }
-        let (s, c) = instance.angle.sin_cos();
-        let rotate = |[x, y, z]: V| [c * x + s * z, y, c * z - s * x];
-        let origin = [instance.x, -instance.depth, instance.z];
+        let transform = instance.transform();
         for v in &mut out.vertices[start..] {
-            v.pos = add(rotate(v.pos), origin);
-            // Emissive vertices use normal.x as the per-nozzle pivot depth
-            // for throttle and flicker in vehicleVertex.
-            v.normal = if plume {
-                [instance.depth + h, 0., 0.]
-            } else {
-                rotate(v.normal)
-            };
+            // For emissive geometry, store the axial displacement from the
+            // exit plane instead of a normal. Throttle scales this vector.
+            if plume {
+                v.normal = [0., v.pos[1] + h, 0.];
+            }
+            v.normal = transform.direction(v.normal);
+            v.pos = transform.point(v.pos);
         }
     }
 }
@@ -695,6 +712,8 @@ mod tests {
             exposed: true,
             firing: false,
             column: 1,
+            pose: Default::default(),
+            mount: None,
         };
         let mut mesh = Mesh::default();
         build(&mut mesh, &[latch], false);
@@ -718,6 +737,8 @@ mod tests {
             angle: 0.,
             exposed: true,
             column: index,
+            pose: Default::default(),
+            mount: None,
         };
         let mut mesh = Mesh::default();
         exhaust(
@@ -732,7 +753,41 @@ mod tests {
         for (id, depth) in [(0, 13.05), (1, 9.86)] {
             let mut plume = mesh.vertices.iter().filter(|v| v.part == (1 << 31 | id));
             assert!(plume.clone().any(|v| (v.pos[1] + depth).abs() < 1e-5));
-            assert!(plume.all(|v| (v.normal[0] - depth).abs() < 1e-5));
+            assert!(plume.all(|v| (v.pos[1] - v.normal[1] + depth).abs() < 1e-5));
+        }
+    }
+
+    #[test]
+    fn canted_atlas_moves_hinges_and_scales_exhaust_along_its_axis() {
+        let atlas = Instance {
+            index: 3,
+            part: Main,
+            depth: 10.,
+            x: 0.,
+            z: 0.,
+            angle: 0.,
+            exposed: true,
+            firing: true,
+            column: 0,
+            pose: klone::craft::Pose {
+                offset: [50, 10, -25],
+                rotation: [0, 90, 90],
+            },
+            mount: None,
+        };
+        let mut mesh = Mesh::default();
+        build(&mut mesh, &[atlas], false);
+        assert!(mesh.indices.iter().all(|&i| i >= 4));
+        for hinge in &mesh.vertices[..4] {
+            let [dx, dy, dz] = sub(hinge.pos, [0.475, -10.925, -0.25]);
+            assert!(dx.abs() + dy.abs() + dz.abs() < 1e-5);
+            assert!(hinge.normal[0].abs() < 1e-5);
+        }
+        exhaust(&mut mesh, &[atlas]);
+        assert!(mesh.vertices.iter().any(|v| v.normal[0] > 1.));
+        for v in &mesh.vertices {
+            assert!((v.pos[0] - v.normal[0] - 1.525).abs() < 1e-5);
+            assert!(v.normal[1].abs() + v.normal[2].abs() < 1e-5);
         }
     }
 }

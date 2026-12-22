@@ -31,7 +31,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 22 | Partial | Per-site drag, fuel flow, thrust limits, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Local camera](src/spatial.rs), Metal geometry and perspective map. Terrain patches, timing and T08 remain. |
-| 31 | Active | 3D assembly, symmetry, undo and draggable staging. Load overlay and weld preview remain. |
+| 31 | Active | 3D assembly, symmetry, draggable staging and [three-axis tools](src/editor/gizmo.rs). Load overlay and weld preview remain. |
 | 32 | Partial | Restyled [flight instruments](src/instruments.rs), attitude, SAS, [maneuver plans](src/planner.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
@@ -51,6 +51,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **13, 31 · Stage editing and separation.** `cargo test` exercises independent booster pairs, blank stages, launch cuts, dragging, undo and save. All 35 tests passed. `cargo run -- --mission` landed at 1.50 m/s. Automatic staging remains the default. General resource graphs and weld loads remain open.
 
 - **14 · Attachment loads.** `cargo test structure::tests` checks inertial relief, spin, off-axis bending, fuel change, symmetry and stage retention. Uniform acceleration gives zero internal load. A 16 N localized force on the 1 kg member of a 1 + 3 kg pair transfers 12 N. `cargo run -- --mission` still lands at 1.50 m/s. The JOINT gauge shows yield utilization separately from vehicle acceleration. Strengths are gameplay values.
+
+- **31 · Placement and poses.** `cargo test` covers keyboard and pointer input, undo, save, transformed tank hits and attachment alignment. Rotated sockets follow their parents. Fine adjustments allow clipping. T03 load visualization remains open.
 
 - **15, 20, 22 · Ground.** `cargo test flight::ground` checks a tilted 20 km/s strike against its projected footprint within 1 mm and a bare tank settling on rotating Vale. `cargo test flight::contact` checks local spin, slip, support and release. `cargo test guided_landing` still reaches Lune. The launch pad holds the craft until thrust can lift it. Terrain relief and fin deflection do not change contact shapes.
 

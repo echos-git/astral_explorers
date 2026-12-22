@@ -1,0 +1,333 @@
+//! Part geometry is authored Y-up with the top socket at the origin. The
+//! rotate tool turns a part about its own center. The offset tool uses the
+//! attachment axes, so the same edit rotates with each symmetry copy.
+use super::{Craft, Instance, Part, RAIL_DEPTH, assembly::Location};
+
+type V = [f32; 3];
+const UNIT: [V; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pose {
+    /// Centimetres along the attachment's X, Y and Z axes.
+    pub offset: [i16; 3],
+    /// Degrees about X, then Y, then Z, before the attachment yaw.
+    pub rotation: [i16; 3],
+}
+
+impl Pose {
+    pub fn valid(self) -> bool {
+        self.offset.iter().all(|v| (-1000..=1000).contains(v))
+            && self.rotation.iter().all(|v| (-180..=180).contains(v))
+    }
+}
+
+impl Craft {
+    pub fn pose(&self, index: usize) -> Option<Pose> {
+        Some(match self.locate(index)? {
+            Location::Center(i) => self.stack[i].pose,
+            Location::Rail(b) => self.rings[b].rail_pose,
+            Location::Side(b, i) => self.rings[b].stack[i].pose,
+        })
+    }
+
+    pub fn set_pose(&mut self, index: usize, pose: Pose) -> Result<(), &'static str> {
+        if !pose.valid() {
+            return Err("Part transform out of range");
+        }
+        let slot = match self.locate(index).ok_or("Missing part")? {
+            Location::Center(i) => &mut self.stack[i].pose,
+            Location::Rail(b) => &mut self.rings[b].rail_pose,
+            Location::Side(b, i) => &mut self.rings[b].stack[i].pose,
+        };
+        *slot = pose;
+        Ok(())
+    }
+}
+
+/// The attachment's axes and the inherited shift from its nominal socket.
+/// Relative shifts let a whole assembly move without rebaking its mounts.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mount {
+    axes: [V; 3],
+    shift: V,
+}
+
+fn rotate(axes: [V; 3], [x, y, z]: V) -> V {
+    std::array::from_fn(|i| axes[0][i] * x + axes[1][i] * y + axes[2][i] * z)
+}
+
+/// Part-to-vehicle transform, baked once per instance for mesh generation.
+#[derive(Clone, Copy)]
+pub struct PartTransform {
+    axes: [V; 3],
+    top: V,
+    center: V,
+}
+
+impl PartTransform {
+    pub fn direction(self, v: V) -> V {
+        rotate(self.axes, v)
+    }
+
+    pub fn point(self, local: V) -> V {
+        let d = self.direction(local);
+        std::array::from_fn(|i| self.top[i] + d[i])
+    }
+
+    pub fn center(self) -> V {
+        self.center
+    }
+}
+
+fn yaw([x, y, z]: V, (s, c): (f32, f32)) -> V {
+    [c * x + s * z, y, c * z - s * x]
+}
+
+/// Propagate each pose away from the side attachment in both directions.
+pub(super) fn mount_column(parts: &mut [Instance], anchor: usize, parent: Instance) {
+    parts[anchor].follow(parent);
+    let mut from = parts[anchor];
+    for child in parts[..anchor].iter_mut().rev() {
+        child.follow(from);
+        from = *child;
+    }
+    from = parts[anchor];
+    for child in &mut parts[anchor + 1..] {
+        child.follow(from);
+        from = *child;
+    }
+}
+
+impl Instance {
+    /// Keep the existing relative joint when the parent is edited.
+    pub(super) fn follow(&mut self, parent: Instance) {
+        if parent.mount.is_none() && parent.pose == Pose::default() {
+            return;
+        }
+        let shape = parent.transform();
+        // Measure the inherited shift at the center used by the rotate tool.
+        let center_depth = self.depth + self.part.spec().height * 0.5;
+        let local = yaw(
+            [
+                self.x - parent.x,
+                parent.depth - center_depth,
+                self.z - parent.z,
+            ],
+            (-parent.angle).sin_cos(),
+        );
+        let [x, y, z] = shape.point(local);
+        let relative = (self.angle - parent.angle).sin_cos();
+        self.mount = Some(Mount {
+            axes: UNIT.map(|v| shape.direction(yaw(v, relative))),
+            shift: [x - self.x, y + center_depth, z - self.z],
+        });
+    }
+
+    pub fn mount_direction(self, v: V) -> V {
+        match self.mount {
+            Some(m) => rotate(m.axes, v),
+            None => yaw(v, self.angle.sin_cos()),
+        }
+    }
+
+    /// Convert a vehicle-space drag to metres along the offset tool's axes.
+    pub fn local_offset(self, [x, y, z]: V) -> V {
+        match self.mount {
+            Some(m) => m.axes.map(|[a, b, c]| a * x + b * y + c * z),
+            None => yaw([x, y, z], (-self.angle).sin_cos()),
+        }
+    }
+
+    pub fn transform(self) -> PartTransform {
+        let mount = self.mount.unwrap_or_else(|| {
+            let angle = self.angle.sin_cos();
+            Mount {
+                axes: UNIT.map(|v| yaw(v, angle)),
+                shift: [0.; 3],
+            }
+        });
+        let [(sx, cx), (sy, cy), (sz, cz)] = self
+            .pose
+            .rotation
+            .map(|d| f32::from(d).to_radians().sin_cos());
+        let axes = UNIT.map(|[x, y, z]| {
+            let [x, y, z] = yaw([x, cx * y - sx * z, sx * y + cx * z], (sy, cy));
+            rotate(mount.axes, [cz * x - sz * y, sz * x + cz * y, z])
+        });
+        let moved = rotate(mount.axes, self.pose.offset.map(|cm| f32::from(cm) * 0.01));
+        let [dx, dy, dz] = std::array::from_fn(|i| mount.shift[i] + moved[i]);
+        let half = self.part.spec().height * 0.5;
+        let center = [self.x + dx, -self.depth + dy - half, self.z + dz];
+        let top = [
+            center[0] + axes[1][0] * half,
+            -self.depth + dy + (axes[1][1] - 1.) * half,
+            center[2] + axes[1][2] * half,
+        ];
+        PartTransform { axes, top, center }
+    }
+
+    pub fn point(self, local: V) -> V {
+        self.transform().point(local)
+    }
+
+    pub fn direction(self, local: V) -> V {
+        self.transform().direction(local)
+    }
+
+    pub fn center(self) -> V {
+        self.transform().center()
+    }
+
+    /// Upper and lower limits of the transformed hull, positive toward the
+    /// tail. Use the projected cylinder, or a box for the radial decoupler.
+    pub fn depth_bounds(self) -> (f32, f32) {
+        let spec = self.part.spec();
+        if self.mount.is_none() && self.pose.rotation[0] == 0 && self.pose.rotation[2] == 0 {
+            let top = self.depth - f32::from(self.pose.offset[1]) * 0.01;
+            return (top, top + spec.height);
+        }
+        let transform = self.transform();
+        let [x, y, z] = transform.axes.map(|axis| axis[1].abs());
+        let diameter = if self.part == Part::Radial {
+            x * spec.width + z * RAIL_DEPTH
+        } else {
+            x.hypot(z) * spec.width
+        };
+        let half = 0.5 * (y * spec.height + diameter);
+        let d = -transform.center[1];
+        (d - half, d + half)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(a: V, b: V) {
+        assert!(
+            a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5),
+            "{a:?} vs {b:?}"
+        );
+    }
+
+    #[test]
+    fn centered_rotation_and_offset_follow_each_copy() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Core, 0).unwrap();
+        let ring = craft.attach(Part::Booster, 0, 90, 0, 2).unwrap();
+        let pose = Pose {
+            offset: [75, 30, 125],
+            rotation: [90, 0, 0],
+        };
+        craft.set_pose(ring, pose).unwrap();
+        let boosters: Vec<_> = craft
+            .layout()
+            .into_iter()
+            .filter(|v| v.index == ring)
+            .collect();
+        assert_eq!(boosters.len(), 2);
+        for (v, sign) in boosters.iter().zip([1., -1.]) {
+            near(v.center(), [sign * 3.67, -2.60, -sign * 0.75]);
+            near(v.direction([0., 1., 0.]), [sign, 0., 0.]);
+            near(v.point([0.; 3]), [sign * 7.10, -2.60, -sign * 0.75]);
+            near(
+                v.local_offset([sign * 1.25, 0.30, -sign * 0.75]),
+                [0.75, 0.30, 1.25],
+            );
+            let (top, bottom) = v.depth_bounds();
+            assert!((top - 1.89).abs() < 1e-5 && (bottom - 3.31).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn transform_limits_are_atomic_and_rail_is_independent() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Core, 0).unwrap();
+        let rail = craft.attach(Part::Radial, 0, 0, 0, 2).unwrap();
+        let tank = craft.mount(Part::Tank, rail).unwrap();
+        let pose = Pose {
+            offset: [1000, -1000, 35],
+            rotation: [-180, 180, 35],
+        };
+        craft.set_pose(rail, pose).unwrap();
+        assert!(
+            craft
+                .set_pose(
+                    rail,
+                    Pose {
+                        offset: [0, i16::MIN, 0],
+                        ..pose
+                    }
+                )
+                .is_err()
+        );
+        assert!(
+            craft
+                .set_pose(
+                    rail,
+                    Pose {
+                        rotation: [0, 0, 181],
+                        ..pose
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(craft.pose(rail), Some(pose));
+        assert_eq!(craft.pose(tank), Some(Pose::default()));
+        assert_eq!(craft.pose(0), Some(Pose::default()));
+    }
+
+    #[test]
+    fn tilted_rail_keeps_both_ends_of_side_stack_connected() {
+        let mut craft = Craft::decode("KSP3 Fb 0,45,0,2,1,1,AaBaDb").unwrap();
+        let pose = Pose {
+            offset: [20, -30, 40],
+            rotation: [15, -30, 10],
+        };
+        craft.set_pose(0, pose).unwrap();
+        craft.set_pose(1, pose).unwrap();
+        let out = craft.layout();
+        for branch in out[1..].chunks_exact(4) {
+            let [rail, pod, tank, engine] = branch else {
+                unreachable!()
+            };
+            let socket = rail.point([0., -0.8, RAIL_DEPTH * 0.5]);
+            near(socket, tank.point([0., -1.725, -1.325]));
+            near(pod.point([0., -3.25, 0.]), tank.point([0.; 3]));
+            near(tank.point([0., -3.45, 0.]), engine.point([0.; 3]));
+            let drag = [0.7, -0.3, 0.4];
+            near(engine.mount_direction(engine.local_offset(drag)), drag);
+        }
+    }
+
+    #[test]
+    fn stack_sockets_and_transforms_survive_save_and_insertion() {
+        let mut craft = Craft::decode("KSP3 AaBaDa").unwrap();
+        let pose = Pose {
+            offset: [-125, 40, 0],
+            rotation: [-20, 35, 15],
+        };
+        craft.set_pose(1, pose).unwrap();
+        let (craft, _) = craft
+            .placed(
+                super::super::Source::New(Part::Gear),
+                super::super::Placement::Node {
+                    index: 2,
+                    top: true,
+                },
+                true,
+            )
+            .unwrap();
+        let loaded = Craft::decode(&craft.encode()).unwrap();
+        assert_eq!(craft, loaded);
+        let out = loaded.layout();
+        for i in [1, 2] {
+            near(
+                out[i].point([0., -out[i].part.spec().height, 0.]),
+                out[i + 1].point([0.; 3]),
+            );
+        }
+        assert!(Craft::decode("KSP4 0 Fa;0,-1,1001,0,0,0,0,0").is_err());
+        assert!(Craft::decode("KSP4 0 Fa;0,-1,0,0,0,181,0,0").is_err());
+    }
+}

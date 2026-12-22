@@ -302,6 +302,7 @@ impl Craft {
                             offset,
                             copies,
                             rail,
+                            rail_pose: Pose::default(),
                             rail_stage: None,
                             anchor: 0,
                             stack: if rail { vec![] } else { vec![Piece::new(part)] },
@@ -441,7 +442,7 @@ impl Craft {
         *self = next;
         Ok(())
     }
-    fn turn(&mut self, index: usize, turns: u8) -> Edit<()> {
+    pub(super) fn turn(&mut self, index: usize, turns: u8) -> Edit<()> {
         let twist = |p: &mut Piece| p.turn = (p.turn + turns % 24) % 24;
         match self.locate(index).ok_or("Missing part")? {
             Center(i) => twist(&mut self.stack[i]),
