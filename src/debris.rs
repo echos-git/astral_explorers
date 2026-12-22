@@ -38,6 +38,29 @@ fn inventory(feed: &ReleasedFeed) -> Stage {
     stage
 }
 
+impl Frame {
+    fn transient(&self) -> bool {
+        self.transmitting || self.structure.vibrating()
+    }
+
+    fn advance(&mut self, feed: &ReleasedFeed, omega: Vec3, loads: &mut [Loads], dt: f64) -> f64 {
+        let stage = inventory(feed);
+        let rows = std::slice::from_ref(&stage);
+        if !self.transient() {
+            self.stress = self.structure.update(rows, omega, loads, dt);
+            return dt;
+        }
+        let (stress, elapsed) =
+            self.structure
+                .respond(rows, omega, loads, &self.pending, dt, |_, _| {});
+        self.stress = stress;
+        if self.transmitting {
+            ground::transmit(&mut self.pending, &mut self.transmitting, loads, elapsed);
+        }
+        elapsed
+    }
+}
+
 #[derive(Debug)]
 pub struct Debris {
     pub pos: Vec3,
@@ -75,10 +98,30 @@ reuse_clone!(Debris {
     quiet,
 });
 
+// Both the piloted vehicle and a previously released branch can lose
+// fittings. They must cut in the same frame with the same physical IDs.
+struct Parent<'a> {
+    instances: &'a [Instance],
+    hull: &'a Hull,
+    structure: &'a Structure,
+    row: usize,
+    pending: &'a [Loads],
+    transmitting: bool,
+    loss: &'a [f64],
+    attitude: &'a Attitude,
+    props: Properties,
+    gear: Gear,
+    time: f64,
+    body: Body,
+    grounded: bool,
+    pos: Vec3,
+    vel: Vec3,
+}
+
 impl Debris {
     // Mask bits refer to the physical slots *before* the cut. A logical
     // part index alone would merge copies on different radial columns.
-    fn split(f: &Flight, before: Properties, mask: u64) -> Self {
+    fn split(f: &Flight, mut before: Properties, mask: u64) -> Self {
         let row = f.stages.len() - 1;
         let (parent, center) = f.geometry(before);
         let (group, source) = if f.status == Status::Pad {
@@ -88,6 +131,28 @@ impl Debris {
             (f.group(row), row)
         };
         let feed = f.layout.routing.release(source, mask, f.throttle);
+        before.center = center;
+        let parent = Parent {
+            instances: &group.instances,
+            hull: parent,
+            structure: &f.structure,
+            row: source,
+            pending: &f.ground.pending,
+            transmitting: f.ground.transmitting,
+            loss: &f.ground.loss,
+            attitude: &f.attitude,
+            props: before,
+            gear: f.gear(),
+            time: f.time,
+            body: f.body,
+            grounded: f.grounded(),
+            pos: f.pos,
+            vel: f.vel,
+        };
+        Self::assemble(&parent, mask, feed)
+    }
+
+    fn assemble(p: &Parent<'_>, mask: u64, feed: ReleasedFeed) -> Self {
         let count = mask.count_ones() as usize;
         let mut instances = Vec::with_capacity(count);
         let mut loss = Vec::with_capacity(count);
@@ -97,10 +162,10 @@ impl Debris {
             let i = slots.trailing_zeros() as usize;
             slots &= slots - 1;
             if count > 1 {
-                pending.push(f.ground.pending[i]);
+                pending.push(p.pending[i]);
             }
-            loss.push(f.ground.loss[parent.id(i)]);
-            instances.push(group.instances[i]);
+            loss.push(p.loss[p.hull.id(i)]);
+            instances.push(p.instances[i]);
         }
         let mut columns = 0_u64;
         for v in instances.iter_mut().rev() {
@@ -110,19 +175,19 @@ impl Debris {
         let mut airframe = Airframe::fragment(&instances);
         let mut hull = Hull::new(&instances);
         let frame = (count > 1).then(|| {
-            let mut structure = f.structure.component(source, mask);
+            let mut structure = p.structure.component(p.row, mask);
             let stress = structure.retained(&[inventory(&feed)]);
             Box::new(Frame {
                 structure,
                 stress,
                 pending,
-                transmitting: f.ground.transmitting,
+                transmitting: p.transmitting,
             })
         });
         let changed = if let Some(f) = &frame {
             hull.deform(f.structure.poses())
         } else {
-            hull.deform(&[f.structure.poses()[parent.id(mask.trailing_zeros() as usize)]])
+            hull.deform(&[p.structure.poses()[p.hull.id(mask.trailing_zeros() as usize)]])
         };
         if changed {
             hull.update_sites(&mut airframe, 0);
@@ -130,7 +195,7 @@ impl Debris {
         let props = airframe.moments(0, feed.masses());
         hull.apply_damage(&loss);
         let gear = if airframe.damage_gear(0, &hull.damage) {
-            f.gear()
+            p.gear
         } else {
             Gear::Missing
         };
@@ -138,23 +203,23 @@ impl Debris {
         // The old model origin stays fixed. Match the velocity field at
         // every material point, including the tangential speed of a rail.
         let mut attitude = Attitude::new(count);
-        attitude.basis = f.attitude.basis;
-        let offset = props.center - center;
-        let pos = f.pos + attitude.basis.world(offset);
-        let vel = if f.grounded() {
-            attitude.match_surface_spin(f.body, props.inertia);
-            f.body.surface_velocity(pos)
+        attitude.basis = p.attitude.basis;
+        let offset = props.center - p.props.center;
+        let pos = p.pos + attitude.basis.world(offset);
+        let vel = if p.grounded {
+            attitude.match_surface_spin(p.body, props.inertia);
+            p.body.surface_velocity(pos)
         } else {
-            attitude.momentum = f.attitude.momentum;
-            attitude.retain_rate(before.inertia, props.inertia);
-            let spin = f.attitude.omega(before.inertia);
-            f.vel + attitude.basis.world(spin.cross(offset))
+            attitude.momentum = p.attitude.momentum;
+            attitude.retain_rate(p.props.inertia, props.inertia);
+            let spin = p.attitude.omega(p.props.inertia);
+            p.vel + attitude.basis.world(spin.cross(offset))
         };
         let mut piece = Self {
             pos,
             vel,
-            time: f.time,
-            body: f.body,
+            time: p.time,
+            body: p.body,
             motion: Motion::Free(None),
             attitude,
             instances,
@@ -169,6 +234,68 @@ impl Debris {
         };
         piece.refresh_engines();
         piece
+    }
+
+    fn receive(&mut self, center: Vec3, extra: Momentum) {
+        let offset = self.props.center - center;
+        let basis = self.attitude.basis;
+        self.vel = self.vel + basis.world(extra.linear) * self.props.mass.recip();
+        self.attitude.momentum =
+            self.attitude.momentum + basis.world(extra.angular - offset.cross(extra.linear));
+    }
+
+    pub(super) fn can_split(&self) -> bool {
+        self.frame.is_some() && !self.parked()
+    }
+
+    fn failed(&self) -> bool {
+        self.frame.as_ref().is_some_and(|f| f.stress.damage >= 1.)
+    }
+
+    // Keep the first member's stable body ID. Append the other connected
+    // components only after *all* bodies have reached the same epoch.
+    fn fracture(&mut self, others: &mut Vec<Debris>) -> f64 {
+        let frame = self.frame.as_ref().unwrap();
+        let cuts = frame.structure.failed_release(0);
+        if let Some(paths) = frame.structure.feed_paths(0) {
+            self.feed.restrict(paths);
+        }
+        let p = Parent {
+            instances: &self.instances,
+            hull: &self.hull,
+            structure: &frame.structure,
+            row: 0,
+            pending: &frame.pending,
+            transmitting: frame.transmitting,
+            loss: &self.loss,
+            attitude: &self.attitude,
+            props: self.props,
+            gear: self.gear,
+            time: self.time,
+            body: self.body,
+            grounded: false,
+            pos: self.pos,
+            vel: self.vel,
+        };
+        let mut keep = u64::MAX >> (MAX_PARTS - self.instances.len());
+        let mut retained = Momentum::default();
+        let inventory = inventory(&self.feed);
+        others.reserve(cuts.components().len());
+        for &mask in cuts.components() {
+            keep &= !mask;
+            let mut piece = Self::assemble(&p, mask, self.feed.subset(mask));
+            let extra = frame
+                .structure
+                .carried(0, &inventory.loads, p.props.center, mask);
+            piece.receive(p.props.center, extra);
+            retained.linear = retained.linear - extra.linear;
+            retained.angular = retained.angular - extra.angular;
+            others.push(piece);
+        }
+        let mut survivor = Self::assemble(&p, keep, self.feed.subset(keep));
+        survivor.receive(p.props.center, retained);
+        *self = survivor;
+        cuts.energy
     }
 
     /// Immutable rest geometry plus live engine flags. Apply part_poses
@@ -278,6 +405,17 @@ impl Debris {
         self.pos = self.pos + hit.shift;
         self.vel = self.vel + hit.impulse * self.props.mass.recip();
         self.attitude.momentum = self.attitude.momentum + hit.arm.cross(hit.impulse);
+        if hit.impulse != Vec3::ZERO
+            && let Some(f) = &mut self.frame
+        {
+            let basis = self.attitude.basis;
+            let impulse = basis.local(hit.impulse);
+            let arm = self.props.center + basis.local(hit.arm) - self.hull.member(hit.slot).1;
+            let tail = &mut f.pending[hit.slot];
+            tail.force = tail.force + impulse;
+            tail.torque = tail.torque + arm.cross(impulse);
+            f.transmitting = true;
+        }
         if hit.work > 0. && self.loss[hit.slot] < 1. {
             let limit = self.instances[hit.slot].part.spec().impact;
             self.loss[hit.slot] = (self.loss[hit.slot] + hit.work / limit).min(1.);
@@ -297,16 +435,10 @@ impl Debris {
         while arc.time < target {
             let start = arc.time;
             let air = self.attitude.air(&self.airframe, self.props, self.gear);
-            let mut torque = if arc.in_air() {
-                air.torque(arc.local)
-            } else {
-                Vec3::ZERO
-            };
             let force = self.feed.thrust;
-            if force > 0. {
-                let moment = self.airframe.thrust_torque(self.props, force);
-                torque = torque + self.attitude.basis.world(moment);
-            }
+            let torque = self
+                .attitude
+                .torque(air, arc.local, arc.body, Vec3::ZERO, force, false);
             let burn = Burn {
                 air,
                 direction: self.attitude.basis.world(self.airframe.thrust_axis(0)),
@@ -322,25 +454,86 @@ impl Debris {
                 self.props.inertia,
                 Some(torque),
             );
-            let until = target.min(start + self.feed.duration.min(2.));
+            let old = arc;
+            let transient = self.frame.as_deref().is_some_and(Frame::transient);
+            let cap = if transient { CONTROL_DT } else { 2. };
+            let until = target.min(start + self.feed.duration.min(cap));
             arc.advance_to(until, burn, CONTROL_DT, &sweep, None)
                 .expect("valid detached trajectory");
-            let dt = arc.time - start;
+            let mut dt = arc.time - start;
+            // Compute loads at the same mass and pose used by the bulk
+            // step. A fracture may shorten it before any charge is spent.
+            let mut changed = false;
+            let mut seized = 0;
+            if dt > 0.
+                && let Some(frame) = &mut self.frame
+                && (transient
+                    || force > 0.
+                    || old.in_air()
+                    || self.attitude.momentum != Vec3::ZERO
+                    || frame.stress.elastic_energy > 0.)
+            {
+                let accepted = frame.advance(
+                    &self.feed,
+                    self.attitude.omega(self.props.inertia),
+                    &mut self.attitude.parts,
+                    dt,
+                );
+                changed = true;
+                seized = std::mem::take(&mut frame.stress.seized);
+                if accepted < dt {
+                    arc = old;
+                    let sweep = Sweep::new(
+                        &self.hull,
+                        self.props.center,
+                        &self.attitude,
+                        self.gear,
+                        self.props.inertia,
+                        Some(torque),
+                    );
+                    arc.advance_to(start + accepted, burn, CONTROL_DT, &sweep, None)
+                        .expect("valid shortened fragment trajectory");
+                    dt = arc.time - start;
+                }
+            }
             self.attitude.integrate(torque, self.props.inertia, dt);
+            let mut replan = false;
             if force > 0. {
-                let change = self.feed.consume(start, arc.time);
+                replan = self.feed.consume(start, arc.time);
                 let after = self.airframe.moments(0, self.feed.masses());
                 self.attitude.recenter(&mut arc.local, self.props, after);
                 self.props = after;
-                if change {
-                    self.refresh_engines();
-                    if dt == 0. {
-                        continue;
+            }
+            if changed
+                && self
+                    .hull
+                    .deform(self.frame.as_ref().unwrap().structure.poses())
+            {
+                self.hull.update_sites(&mut self.airframe, 0);
+                self.props = self.airframe.moments(0, self.feed.masses());
+                if force > 0. && !replan && seized == 0 {
+                    let mut outputs = [0.; MAX_PARTS];
+                    for (i, v) in outputs[..self.instances.len()].iter_mut().enumerate() {
+                        *v = self.feed.output(i);
                     }
+                    self.airframe.set_outputs(0, &outputs);
+                }
+            }
+            if seized != 0 {
+                self.feed.seize(seized);
+            }
+            if replan || seized != 0 {
+                self.refresh_engines();
+                if dt == 0. {
+                    continue;
                 }
             }
             debug_assert!(dt > 0.);
-            if self.contact(&mut arc, dt) {
+            let settled = self.contact(&mut arc, dt);
+            if self.failed() {
+                break;
+            }
+            if settled {
                 self.body = arc.body;
                 self.motion = Motion::Rest(Parked::new(arc, self.attitude.basis));
                 self.follow_support(target);
@@ -375,6 +568,13 @@ impl Debris {
             return false;
         }
         arc.coast = None;
+        if let Some(f) = &mut self.frame {
+            f.transmitting = true;
+            for (tail, impulse) in f.pending.iter_mut().zip(&self.attitude.parts) {
+                tail.force = tail.force + impulse.force;
+                tail.torque = tail.torque + impulse.torque;
+            }
+        }
         if hit.damaged {
             self.apply_wear();
             self.quiet = 0.;
@@ -412,6 +612,32 @@ impl Flight {
         &self.debris
     }
 
+    // No survivor may run past another body's first break. Return the
+    // earlier endpoint for a retry on the unpublished world, or commit
+    // all splits in stable body order once every clock agrees.
+    pub(super) fn advance_pieces(&mut self) -> Option<f64> {
+        let mut earliest = self.time;
+        let mut failed = false;
+        for piece in &mut self.debris {
+            piece.step_to(earliest);
+            earliest = earliest.min(piece.time);
+            failed |= piece.failed();
+        }
+        if earliest < self.time {
+            return Some(earliest);
+        }
+        if failed {
+            let mut more = Vec::new();
+            for piece in &mut self.debris {
+                if piece.failed() {
+                    self.cut_energy += piece.fracture(&mut more);
+                }
+            }
+            self.debris.append(&mut more);
+        }
+        None
+    }
+
     pub(super) fn release_debris(&mut self, cuts: &Release, before: Properties) -> Momentum {
         self.cut_energy += cuts.energy;
         self.debris.reserve(cuts.components().len());
@@ -423,14 +649,7 @@ impl Flight {
                 let extra =
                     self.structure
                         .carried(row, &self.stages[row].loads, before.center, mask);
-                let arm = piece.props.center - before.center;
-                piece.vel =
-                    piece.vel + self.attitude.basis.world(extra.linear) * piece.props.mass.recip();
-                piece.attitude.momentum = piece.attitude.momentum
-                    + self
-                        .attitude
-                        .basis
-                        .world(extra.angular - arm.cross(extra.linear));
+                piece.receive(before.center, extra);
                 // Accumulate at the *same* origin. Shift the retained
                 // share only once its new mass center has been computed.
                 retained.linear = retained.linear - extra.linear;
@@ -452,7 +671,10 @@ impl Flight {
         }
         let wreck = self.wreck.as_mut().unwrap();
         wreck.step_to(target);
-        self.time = target;
+        if wreck.failed() {
+            self.cut_energy += wreck.fracture(&mut self.debris);
+        }
+        self.time = wreck.time;
         self.pos = wreck.pos;
         self.vel = wreck.vel;
         self.body = wreck.body;

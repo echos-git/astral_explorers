@@ -131,9 +131,6 @@ impl Air<'_> {
     pub fn force(self, s: State) -> Vec3 {
         self.basis.world(self.loads(s, None).force)
     }
-    pub fn torque(self, s: State) -> Vec3 {
-        self.basis.world(self.loads(s, None).torque)
-    }
 }
 
 impl Attitude {

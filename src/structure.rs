@@ -971,14 +971,24 @@ impl Structure {
 
     /// A failed mount may still be held by extra seams. Split fuel
     /// circuits before projecting the connected components into bodies.
-    pub fn cut_feeds(&self, report: &mut Report, row: usize) {
+    /// Only the original fittings can carry propellant.
+    pub fn feed_paths(&self, row: usize) -> Option<impl Iterator<Item = (usize, usize)> + '_> {
         let stack = &self.stacks[row];
-        if stack.joints.iter().any(|j| j.id >= self.pose.len()) {
-            let paths = stack
-                .joints
-                .iter()
-                .filter(|j| j.id < self.pose.len() && self.damage[j.id] < 1.)
-                .map(|j| (stack.members[j.parent].id, stack.members[j.child].id));
+        stack
+            .joints
+            .iter()
+            .any(|j| j.id >= self.pose.len())
+            .then(|| {
+                stack
+                    .joints
+                    .iter()
+                    .filter(|j| j.id < self.pose.len() && self.damage[j.id] < 1.)
+                    .map(|j| (stack.members[j.parent].id, stack.members[j.child].id))
+            })
+    }
+
+    pub fn cut_feeds(&self, report: &mut Report, row: usize) {
+        if let Some(paths) = self.feed_paths(row) {
             report.routing.restrict(paths);
         }
     }

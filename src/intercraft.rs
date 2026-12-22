@@ -1,6 +1,6 @@
 //! One clock for the active vehicle, its wreck and every released body.
-//! Reject far intervals first. Only a possible encounter needs a trial
-//! state, per-piece transforms, or a multi-body impulse solve.
+//! Reject far intervals first. Use a reusable trial for a possible
+//! encounter or concurrent breaks. Only nearby pairs need shape casts.
 use super::{contact::Hull, rotation::Basis, *};
 use crate::{
     airframe::Properties,
@@ -833,6 +833,34 @@ impl Workspace {
         self.settle(world, mutual);
     }
 
+    fn trial(&mut self, world: &Flight, mut target: f64, warp: Option<usize>) -> Box<Flight> {
+        let mut trial = if let Some(mut trial) = self.trial.take() {
+            trial.as_mut().clone_from(world);
+            trial
+        } else {
+            Box::new(world.clone())
+        };
+        while let Some(earlier) = trial.unopposed(target, warp) {
+            assert!(earlier > world.time && earlier < target);
+            self.stats.refinements += 1;
+            trial.as_mut().clone_from(world);
+            target = earlier;
+        }
+        trial
+    }
+
+    fn forward(&mut self, world: &mut Flight, target: f64, warp: Option<usize>) {
+        if world.debris.iter().any(Debris::can_split) {
+            let mut trial = self.trial(world, target, warp);
+            std::mem::swap(world, trial.as_mut());
+            self.trial = Some(trial);
+        } else {
+            // Neither a parked body nor a singleton can interrupt the
+            // pilot. The latter always advances first, even as a wreck.
+            assert!(world.unopposed(target, warp).is_none());
+        }
+    }
+
     pub fn advance(&mut self, world: &mut Flight, target: f64, warp: Option<usize>) {
         use intercept::Screen;
         self.stats = EncounterStats::default();
@@ -872,7 +900,7 @@ impl Workspace {
                     Screen::Local => local_through = start + 0.25,
                     Screen::Limit(t) => {
                         if t > start {
-                            world.unopposed(t, warp);
+                            self.forward(world, t, warp);
                         }
                         self.stats.limited = true;
                         break;
@@ -885,7 +913,7 @@ impl Workspace {
                 self.pairs.clear();
             }
             if self.pairs.is_empty() {
-                world.unopposed(until, warp);
+                self.forward(world, until, warp);
             } else {
                 let mut max_turn = CONTROL_DT;
                 for &pair in &self.pairs {
@@ -901,13 +929,7 @@ impl Workspace {
                     break;
                 }
                 self.stats.trials += 1;
-                let mut trial = if let Some(mut trial) = self.trial.take() {
-                    trial.as_mut().clone_from(world);
-                    trial
-                } else {
-                    Box::new(world.clone())
-                };
-                trial.unopposed(until, warp);
+                let mut trial = self.trial(world, until, warp);
                 let dt = trial.time - start;
                 // A stage released at the beginning of this interval
                 // changes the pair set immediately. At an end-of-step
@@ -936,7 +958,12 @@ impl Workspace {
                             if t >= dt {
                                 std::mem::swap(world, trial.as_mut());
                             } else if start + t > start {
-                                world.unopposed(start + t, warp);
+                                self.trial = Some(trial);
+                                self.forward(world, start + t, warp);
+                                trial = self.trial.take().unwrap();
+                                if world.time < start + t {
+                                    self.contacts.clear();
+                                }
                             }
                             if !self.contacts.is_empty() && world.debris.len() == count {
                                 self.resolve(world);
@@ -1025,7 +1052,7 @@ mod tests {
         assert!((f.time - (100. - 2.65) / 20_000.).abs() < 1e-8);
         assert_eq!(event.parts, [Part::Tank; 2]);
         assert!((event.closing_speed - 20_000.).abs() < 1e-4);
-        before.unopposed(f.time, None);
+        assert!(before.unopposed(f.time, None).is_none());
         let (p, l, e) = conserved(&before, origin);
         let (q, k, after) = conserved(&f, origin);
         assert!((p - q).len() < 1e-6 && (l - k).len() < 1e-5);
@@ -1050,6 +1077,10 @@ mod tests {
         b.vel = g.vel;
         g.debris.push(b);
         g.pos.z += 10_000.;
+        let mass: f64 = g.debris.iter().map(Debris::mass).sum();
+        let supply = g.debris[0].propellants(1).unwrap();
+        let origin = g.debris[1].pos;
+        let (_, _, energy) = conserved(&g, origin);
         let mut solo = g.clone();
         solo.debris.clear();
         solo.step(CONTROL_DT);
@@ -1058,11 +1089,22 @@ mod tests {
         assert_eq!(g.time, CONTROL_DT);
         assert_eq!(g.pos, solo.pos);
         assert_eq!(g.vel, solo.vel);
-        assert!(
-            g.debris
-                .iter()
-                .all(|piece| piece.impact_damage()[1] > 0 && piece.time == g.time)
-        );
+        assert_eq!(g.debris.len(), 4);
+        assert_eq!(g.debris.iter().map(Debris::mass).sum::<f64>(), mass);
+        assert!(conserved(&g, origin).2 < energy);
+        assert!(g.cut_energy > 0.);
+        for (i, piece) in g.debris.iter().enumerate() {
+            assert_eq!(piece.time, g.time);
+            assert_eq!(piece.instances().len(), 1);
+            if i < 2 {
+                assert_eq!(piece.instances()[0].part, Part::Split);
+                // A freed fitting may itself be struck during the tick.
+            } else {
+                assert_eq!(piece.instances()[0].part, Part::Tank);
+                assert_eq!(piece.impact_damage(), [100]);
+                assert_eq!(piece.propellants(0).unwrap(), supply);
+            }
+        }
     }
 
     #[test]

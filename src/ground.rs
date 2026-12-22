@@ -76,6 +76,28 @@ reuse_clone!(Ground {
     transmitting,
 });
 
+pub(super) fn transmit(
+    pending: &mut [Loads],
+    transmitting: &mut bool,
+    parts: &mut [Loads],
+    dt: f64,
+) -> Vec3 {
+    let fraction = -(-dt / crate::craft::structure::PULSE_TIME).exp_m1();
+    let rate = fraction / dt;
+    *transmitting = false;
+    let mut force = Vec3::ZERO;
+    for (load, tail) in parts.iter_mut().zip(pending) {
+        let f = tail.force * rate;
+        force = force + f;
+        load.force = load.force + f;
+        load.torque = load.torque + tail.torque * rate;
+        tail.force = tail.force * (1. - fraction);
+        tail.torque = tail.torque * (1. - fraction);
+        *transmitting |= tail.force.dot(tail.force) + tail.torque.dot(tail.torque) > 1e-18;
+    }
+    force
+}
+
 impl Ground {
     pub(super) fn stationary(&self) -> Option<Parked> {
         if let Support::Parked(p) = self.support {
@@ -124,20 +146,7 @@ impl Ground {
         if !self.transmitting || dt <= 0. {
             return Vec3::ZERO;
         }
-        let fraction = -(-dt / crate::craft::structure::PULSE_TIME).exp_m1();
-        let rate = fraction / dt;
-        self.transmitting = false;
-        let mut force = Vec3::ZERO;
-        for (load, tail) in parts.iter_mut().zip(&mut self.pending) {
-            let f = tail.force * rate;
-            force = force + f;
-            load.force = load.force + f;
-            load.torque = load.torque + tail.torque * rate;
-            tail.force = tail.force * (1. - fraction);
-            tail.torque = tail.torque * (1. - fraction);
-            self.transmitting |= tail.force.dot(tail.force) + tail.torque.dot(tail.torque) > 1e-18;
-        }
-        force
+        transmit(&mut self.pending, &mut self.transmitting, parts, dt)
     }
 
     pub fn new(report: &Report, structure: &Structure) -> Self {

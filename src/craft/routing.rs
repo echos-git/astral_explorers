@@ -128,7 +128,63 @@ reuse_clone!(ReleasedFeed {
     duration,
 });
 
+// Recompute connected sets at topology changes only. Preexisting
+// circuit IDs keep closed valves closed across a newly selected tree.
+fn circuits(
+    count: usize,
+    network: impl Fn(usize) -> usize,
+    paths: impl Iterator<Item = (usize, usize)>,
+) -> [usize; MAX_PARTS] {
+    let mut groups: [usize; MAX_PARTS] = std::array::from_fn(|i| i);
+    for (a, b) in paths {
+        if network(a) != network(b) {
+            continue;
+        }
+        let x = groups[a];
+        let y = groups[b];
+        if x != y {
+            for group in &mut groups[..count] {
+                if *group == y {
+                    *group = x;
+                }
+            }
+        }
+    }
+    groups
+}
+
 impl ReleasedFeed {
+    pub fn subset(&self, mut slots: u64) -> Self {
+        let mut lines = Vec::with_capacity(slots.count_ones() as usize);
+        while slots != 0 {
+            lines.push(self.lines[slots.trailing_zeros() as usize]);
+            slots &= slots - 1;
+        }
+        Self {
+            lines,
+            thrust: 0.,
+            flow: 0.,
+            duration: f64::INFINITY,
+        }
+    }
+
+    pub fn restrict(&mut self, paths: impl Iterator<Item = (usize, usize)>) {
+        let groups = circuits(self.lines.len(), |i| self.lines[i].site.network, paths);
+        for (line, group) in self.lines.iter_mut().zip(groups) {
+            line.site.network = group;
+        }
+    }
+
+    pub fn seize(&mut self, mut ids: u64) {
+        while ids != 0 {
+            let site = &mut self.lines[ids.trailing_zeros() as usize].site;
+            if !site.solid {
+                site.thrust = 0.;
+            }
+            ids &= ids - 1;
+        }
+    }
+
     pub fn plan(&mut self, damage: &[u8]) -> [f64; MAX_PARTS] {
         debug_assert_eq!(damage.len(), self.lines.len());
         for (line, &loss) in self.lines.iter_mut().zip(damage) {
@@ -261,21 +317,7 @@ impl Routing {
     /// supplies the surviving original attachments in physical pad IDs.
     /// A reinforcing seam never creates a pipe or opens a closed valve.
     pub(crate) fn restrict(&mut self, paths: impl Iterator<Item = (usize, usize)>) {
-        let mut groups: [usize; MAX_PARTS] = std::array::from_fn(|i| i);
-        for (a, b) in paths {
-            if self.sites[a].network != self.sites[b].network {
-                continue;
-            }
-            let x = groups[a];
-            let y = groups[b];
-            if x != y {
-                for group in &mut groups[..self.sites.len()] {
-                    if *group == y {
-                        *group = x;
-                    }
-                }
-            }
-        }
+        let groups = circuits(self.sites.len(), |i| self.sites[i].network, paths);
         for (site, group) in self.sites.iter_mut().zip(groups) {
             site.network = group;
         }

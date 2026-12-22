@@ -1297,15 +1297,13 @@ impl Flight {
 
     /// The caller has either excluded a meeting on this interval or is
     /// constructing an unpublished trial. Stop at a change of topology.
-    fn unopposed(&mut self, target: f64, warp_band: Option<usize>) {
+    fn unopposed(&mut self, target: f64, warp_band: Option<usize>) -> Option<f64> {
         if self.status == Status::Crashed {
             self.advance_wreck(target);
         } else {
             self.advance_vehicle(target, warp_band);
         }
-        for piece in &mut self.debris {
-            piece.step_to(self.time);
-        }
+        self.advance_pieces()
     }
     fn advance_vehicle(&mut self, target: f64, warp_band: Option<usize>) {
         let bodies = self.debris.len();
