@@ -49,7 +49,7 @@ fn replay(f: &mut Flight, samples: usize, now: impl Fn() -> u64) -> Run {
 }
 
 fn stack(n: usize) -> Craft {
-    Craft::decode(&format!("KSP6 0 Aa{}Da", "Ba".repeat(n - 2))).unwrap()
+    Craft::decode(&format!("KSP7 0 Aa{}Da", "Ba".repeat(n - 2))).unwrap()
 }
 
 fn main() -> Result<(), &'static str> {

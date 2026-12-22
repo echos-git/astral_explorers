@@ -605,7 +605,7 @@ mod tests {
 
     #[test]
     fn duplicate_follows_side_nodes_away_from_the_mount_in_both_directions() {
-        let c = Craft::decode("KSP6 0 Fa 0,0,0,2,0,2,AaBaBaBaDa")
+        let c = Craft::decode("KSP7 0 Fa 0,0,0,2,0,2,AaBaBaBaDa")
             .unwrap()
             .insert_stage(0)
             .unwrap();
@@ -713,7 +713,7 @@ mod tests {
 
     #[test]
     fn duplicates_share_the_limit_and_validate_positions() {
-        let c = Craft::decode(&format!("KSP6 0 {}", "Ba".repeat(MAX_PARTS / 2))).unwrap();
+        let c = Craft::decode(&format!("KSP7 0 {}", "Ba".repeat(MAX_PARTS / 2))).unwrap();
         assert!(c.duplicated(usize::MAX, [0; 3]).is_err());
         assert!(c.duplicated(0, [i32::MIN; 3]).is_err());
         let (p, id) = c.duplicated(0, [500, 500, 500]).unwrap();
@@ -857,14 +857,14 @@ mod tests {
     #[test]
     fn detached_records_require_a_valid_root_and_share_the_part_limit() {
         for line in [
-            "1,2,3,1,0,KSP6 0 -",
-            "1,2,3,1,9,KSP6 0 Fa",
-            "1,2,3,5,0,KSP6 0 Ba",
-            "1,2,3,1,18446744073709551615,KSP6 0 Fa",
+            "1,2,3,1,0,KSP7 0 -",
+            "1,2,3,1,9,KSP7 0 Fa",
+            "1,2,3,5,0,KSP7 0 Ba",
+            "1,2,3,1,18446744073709551615,KSP7 0 Fa",
         ] {
-            assert!(Craft::decode(&format!("KSP6 0 -\n{line}")).is_err());
+            assert!(Craft::decode(&format!("KSP7 0 -\n{line}")).is_err());
         }
-        let too_many = format!("KSP6 0 Aa{}", "\n1,2,3,8,0,KSP6 0 Ba".repeat(8));
+        let too_many = format!("KSP7 0 Aa{}", "\n1,2,3,8,0,KSP7 0 Ba".repeat(8));
         assert!(Craft::decode(&too_many).is_err());
     }
 }

@@ -1,10 +1,10 @@
 //! Immutable part definitions. Only the dense, one-based handle travels with a
 //! craft. Save codes are resolved at the file boundary, never during physics.
-use std::num::NonZeroU8;
+use std::num::NonZeroU16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(transparent)]
-pub struct Part(NonZeroU8);
+pub struct Part(NonZeroU16);
 
 /// Reusable socket and geometry templates shared by contact and both renderers.
 #[derive(Clone, Copy, Debug)]
@@ -33,7 +33,7 @@ pub struct Spec {
     pub width: f32,
     pub profile: Profile,
     pub wall_offset_cm: i16,
-    pub code: u8,
+    pub code: u16,
     stageable: bool,
     pub solid: bool,
     pub fins: bool,
@@ -165,18 +165,18 @@ macro_rules! catalog {
 include!(concat!(env!("OUT_DIR"), "/parts.rs"));
 
 pub static PARTS: [Part; SPECS.len()] = {
-    assert!(SPECS.len() <= u8::MAX as usize);
-    let mut parts = [Part(NonZeroU8::MIN); SPECS.len()];
+    assert!(SPECS.len() <= u16::MAX as usize);
+    let mut parts = [Part(NonZeroU16::MIN); SPECS.len()];
     let mut i = 0;
     while i < parts.len() {
-        parts[i] = Part(NonZeroU8::new((i + 1) as u8).unwrap());
+        parts[i] = Part(NonZeroU16::new((i + 1) as u16).unwrap());
         i += 1;
     }
     parts
 };
 
-static BY_CODE: [Option<Part>; 256] = {
-    let mut slots = [None; 256];
+static BY_CODE: [Option<Part>; 65536] = {
+    let mut slots = [None; 65536];
     let mut i = 0;
     while i < SPECS.len() {
         let code = SPECS[i].code as usize;
@@ -188,7 +188,7 @@ static BY_CODE: [Option<Part>; 256] = {
 };
 
 impl Part {
-    pub const fn from_code(code: u8) -> Option<Self> {
+    pub const fn from_code(code: u16) -> Option<Self> {
         BY_CODE[code as usize]
     }
 
@@ -257,15 +257,15 @@ mod tests {
 
     #[test]
     fn handles_stay_compact_and_save_codes_round_trip() {
-        assert_eq!(size_of::<Part>(), 1);
-        assert_eq!(size_of::<Option<Part>>(), 1);
+        assert_eq!(size_of::<Part>(), 2);
+        assert_eq!(size_of::<Option<Part>>(), 2);
         for &part in &PARTS {
             assert_eq!(Part::from_code(part.spec().code), Some(part));
         }
         // The stock wire codes predate the catalogue. Tile order may change.
         assert_eq!(
             Craft::default().encode(),
-            "KSP6 0 AaBaCaDaEaIaFaHa 6,90,152,2,0,0,Ga"
+            "KSP7 0 AaBaCaDaEaIaFaHa 6,90,152,2,0,0,Ga"
         );
     }
 
@@ -276,7 +276,7 @@ mod tests {
         craft.insert(Engine, 1).unwrap();
         let rail = craft.attach(TestRail, 0, 90, 0, 2).unwrap();
         craft.mount(TestTank, rail).unwrap();
-        let text = "KSP6 0 ~FEaDa 0,90,0,2,~FF,0,~FEa";
+        let text = "KSP7 0 ~00FEaDa 0,90,0,2,~00FF,0,~00FEa";
         assert_eq!(craft.encode(), text);
         assert_eq!(Craft::decode(text), Ok(craft.clone()));
         let report = craft.check();

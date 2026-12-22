@@ -230,7 +230,7 @@ fn rendezvous_passes_follow_node_edits_and_expire_on_contact() {
     use astral_explorers::{craft::Craft, flight::Approach};
     let mut f = Flight::try_new(&Craft::decode(include_str!("../examples/vernier.craft")).unwrap())
         .unwrap();
-    f.rendezvous_test(&Craft::decode("KSP6 0 AaBaDa").unwrap(), Approach::Closing)
+    f.rendezvous_test(&Craft::decode("KSP7 0 AaBaDa").unwrap(), Approach::Closing)
         .unwrap();
     let mut chart = Chart::default();
     let mut output = Frame::default();

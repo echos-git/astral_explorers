@@ -6,7 +6,7 @@ use std::time::Instant;
 const R: f64 = 1_800_000.;
 
 fn fleet(n: usize, ring: bool, polar: bool) -> Flight {
-    let craft = Craft::decode("KSP6 0 BaEa").unwrap();
+    let craft = Craft::decode("KSP7 0 BaEa").unwrap();
     let mut f = Flight::try_new(&craft).unwrap();
     f.orbit_test();
     f.set_sas(false);
@@ -397,7 +397,7 @@ fn t02_long_coasts_keep_future_hits_and_patch_changes() {
 #[test]
 fn t02_mixed_coast_preserves_spin_cooling_and_accepted_time() {
     let mut f = fleet(3, false, true);
-    let mut stage = Flight::try_new(&Craft::decode("KSP6 0 BaEa").unwrap()).unwrap();
+    let mut stage = Flight::try_new(&Craft::decode("KSP7 0 BaEa").unwrap()).unwrap();
     stage.orbit_test();
     stage.thermal.seed(
         1,

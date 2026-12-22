@@ -1504,7 +1504,7 @@ mod tests {
 
     #[test]
     fn a_weld_carries_load_after_the_wall_fitting_and_feed_line_break() {
-        let mut craft = Craft::decode("KSP6 0 BaBaDa 0,90,0,1,0,0,BaBa|1,4").unwrap();
+        let mut craft = Craft::decode("KSP7 0 BaBaDa 0,90,0,1,0,0,BaBa|1,4").unwrap();
         for i in 0..2 {
             let mut config = craft.config(i).unwrap();
             config.fuel = 0;
@@ -1624,7 +1624,7 @@ mod tests {
 
     #[test]
     fn contact_pulses_cannot_spend_more_than_their_resolved_energy() {
-        let craft = Craft::decode("KSP6 0 BaDaEaFaHa").unwrap();
+        let craft = Craft::decode("KSP7 0 BaDaEaFaHa").unwrap();
         let report = craft.check();
         let stages = report.stages().unwrap();
         for budget in [0., 0.01, 500.] {
@@ -1658,7 +1658,7 @@ mod tests {
 
     #[test]
     fn a_tilted_stage_keeps_its_attitude_while_unloaded() {
-        let craft = Craft::decode("KSP6 0 BaDaEaFaHa").unwrap();
+        let craft = Craft::decode("KSP7 0 BaDaEaFaHa").unwrap();
         let report = craft.check();
         let mut stages = report.stages().unwrap();
         let mut frame = Structure::new(&craft, &report);

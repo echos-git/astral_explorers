@@ -41,17 +41,17 @@ struct Definition {
 #[serde(untagged)]
 enum Code {
     Character(String),
-    Byte(u8),
+    Number(u16),
 }
 
 impl Code {
-    fn byte(&self) -> Option<u8> {
+    fn number(&self) -> Option<u16> {
         match self {
             Self::Character(s) => match s.as_bytes() {
-                [b] if b.is_ascii() => Some(*b),
+                [b] if b.is_ascii() => Some(u16::from(*b)),
                 _ => None,
             },
-            Self::Byte(b) => Some(*b),
+            Self::Number(b) => Some(*b),
         }
     }
 }
@@ -96,7 +96,7 @@ impl Profile {
 }
 
 impl Definition {
-    fn emit(&self, out: &mut String, code: u8) -> Result<(), String> {
+    fn emit(&self, out: &mut String, code: u16) -> Result<(), String> {
         if let Profile::Adapter { top_width } = self.profile
             && !top_width.is_finite()
         {
@@ -158,9 +158,10 @@ impl Definition {
 
 pub fn compile(source: &str, output: &Path) -> Result<(), Box<dyn Error>> {
     let catalogue: Catalogue = toml::from_str(&fs::read_to_string(source)?)?;
-    if catalogue.parts.is_empty() || catalogue.parts.len() + catalogue.test_parts.len() > 255 {
+    if catalogue.parts.is_empty() || catalogue.parts.len() + catalogue.test_parts.len() > 65535 {
         return Err(
-            "expected 1–255 parts, including test fixtures, with at least one playable part".into(),
+            "expected 1–65535 parts, including test fixtures, with at least one playable part"
+                .into(),
         );
     }
     let mut seen_names = HashSet::new();
@@ -185,8 +186,8 @@ pub fn compile(source: &str, output: &Path) -> Result<(), Box<dyn Error>> {
         if !seen_names.insert(name) {
             return Err(format!("duplicate part name {name}").into());
         }
-        let code = part.code.byte().ok_or_else(|| {
-            format!("{name}: code must be a single ASCII character or a byte (0–255)")
+        let code = part.code.number().ok_or_else(|| {
+            format!("{name}: code must be a single ASCII character or an integer (0–65535)")
         })?;
         if !seen_codes.insert(code) {
             return Err(format!("{name}: duplicate part code 0x{code:02X}").into());

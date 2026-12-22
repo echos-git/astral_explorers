@@ -839,7 +839,7 @@ mod tests {
 
     #[test]
     fn hot_rigid_capsule_reuses_the_cold_mesh() {
-        let mut f = Flight::try_new(&Craft::decode("KSP6 0 Aa").unwrap()).unwrap();
+        let mut f = Flight::try_new(&Craft::decode("KSP7 0 Aa").unwrap()).unwrap();
         f.launch();
         f.set_throttle(0.);
         f.pos = Vec3::Y * (flight::VALE_RADIUS + 65_000.);

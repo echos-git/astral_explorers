@@ -456,7 +456,7 @@ mod tests {
         use astral_explorers::flight::Approach;
         let pilot = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
         let mut f = Flight::try_new(&pilot).unwrap();
-        f.rendezvous_test(&Craft::decode("KSP6 0 AaBaDa").unwrap(), Approach::Closing)
+        f.rendezvous_test(&Craft::decode("KSP7 0 AaBaDa").unwrap(), Approach::Closing)
             .unwrap();
         let input = test_input();
         let mut output = Frame::default();

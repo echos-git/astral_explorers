@@ -325,7 +325,7 @@ mod tests {
 
     #[test]
     fn skid_crosses_from_concrete_onto_grass_then_ruptures_gradually() {
-        let mut f = Flight::try_new(&Craft::decode("KSP6 0 AaBa").unwrap()).unwrap();
+        let mut f = Flight::try_new(&Craft::decode("KSP7 0 AaBa").unwrap()).unwrap();
         f.launch();
         f.set_autopilot(false);
         f.set_throttle(0.);
@@ -438,7 +438,7 @@ mod tests {
         f.set_throttle(1.);
         assert!(hear(10., &f).engine.gain() > 0.3);
 
-        let ship = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let ship = Craft::decode("KSP7 0 AaBaDa").unwrap();
         let mut pair = Flight::try_new(&ship).unwrap();
         pair.rendezvous_test(&ship, Approach::Closing).unwrap();
         pair.time_warp_to(60., 10.);

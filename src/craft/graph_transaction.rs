@@ -159,7 +159,7 @@ fn t09_bad_inputs_and_an_unrelated_writer_cannot_publish() {
 
 #[test]
 fn t09_pad_graph_keeps_secondary_welds_and_individual_wet_masses() {
-    let craft = Craft::decode("KSP6 0 BaBaDa 0,90,0,2,0,0,BaBa|1,4 1,6").unwrap();
+    let craft = Craft::decode("KSP7 0 BaBaDa 0,90,0,2,0,0,BaBa|1,4 1,6").unwrap();
     let mut graph = Graph::from_craft(&craft).unwrap();
     let base = graph.snapshot();
     assert_eq!(base.members().len(), 7);

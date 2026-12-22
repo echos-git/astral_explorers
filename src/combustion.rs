@@ -108,7 +108,7 @@ mod tests {
     use super::*;
 
     fn tank() -> Craft {
-        Craft::decode("KSP6 0 Ba").unwrap()
+        Craft::decode("KSP7 0 Ba").unwrap()
     }
 
     fn damage(f: &mut Flight, fraction: f64) {

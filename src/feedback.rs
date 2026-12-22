@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn leak_origin_follows_the_mounted_shell() {
-        let mut tank = Craft::decode("KSP6 0 Ba").unwrap();
+        let mut tank = Craft::decode("KSP7 0 Ba").unwrap();
         tank.tilt(0, [0, 0, 30]).unwrap();
         let mut f = Flight::try_new(&tank).unwrap();
         f.orbit_test();
@@ -372,7 +372,7 @@ mod tests {
 
     #[test]
     fn gentle_orbital_contact_is_a_single_conducted_impact() {
-        let ship = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let ship = Craft::decode("KSP7 0 AaBaDa").unwrap();
         let mut f = Flight::try_new(&ship).unwrap();
         f.rendezvous_test(&ship, Approach::Closing).unwrap();
         f.time_warp_to(60., 10.);

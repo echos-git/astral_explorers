@@ -2605,7 +2605,7 @@ mod tests {
     #[test]
     fn t05_floor_strike_precedes_a_rebound_into_a_second_tank() {
         // Keep the rebound isolated from a fuel pulse at floor impact.
-        let mut tank = Craft::decode("KSP6 0 Ba").unwrap();
+        let mut tank = Craft::decode("KSP7 0 Ba").unwrap();
         tank.set_config(
             0,
             crate::craft::Config {

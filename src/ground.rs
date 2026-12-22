@@ -1211,7 +1211,7 @@ mod tests {
 
     #[test]
     fn gear_holds_an_overload_until_thrust_assists_or_the_drive_reverses() {
-        let craft = Craft::decode(&format!("KSP6 0 Aa{}CaDa", "Ba".repeat(5))).unwrap();
+        let craft = Craft::decode(&format!("KSP7 0 Aa{}CaDa", "Ba".repeat(5))).unwrap();
         let mut f = Flight::try_new(&craft).unwrap();
         f.toggle_gear();
         let mut free = Debris::unfired(&f, f.attitude.basis);

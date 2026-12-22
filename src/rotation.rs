@@ -424,7 +424,7 @@ mod tests {
 
     #[test]
     fn t02_precessing_tank_keeps_phase_at_warp() {
-        let mut start = Flight::try_new(&Craft::decode("KSP6 0 Ba").unwrap()).unwrap();
+        let mut start = Flight::try_new(&Craft::decode("KSP7 0 Ba").unwrap()).unwrap();
         start.orbit_test();
         start.set_sas(false);
         // Symmetric top. The nose describes a cone about the fixed

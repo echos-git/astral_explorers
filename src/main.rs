@@ -308,9 +308,9 @@ fn main() -> Result<(), &'static str> {
             let drop_test = matches!(mode.as_str(), "crash" | "scrape");
             if drop_test || matches!(mode.as_str(), "entry" | "splash") {
                 let craft = astral_explorers::craft::Craft::decode(if drop_test {
-                    "KSP6 0 AaBa"
+                    "KSP7 0 AaBa"
                 } else {
-                    "KSP6 0 Aa"
+                    "KSP7 0 Aa"
                 })?;
                 game.editor.report = craft.check();
                 game.editor.craft = craft;

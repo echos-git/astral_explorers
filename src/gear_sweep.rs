@@ -165,7 +165,7 @@ fn t02_tank_in_the_middle_of_the_swing_clears_after_staging() {
     // A tank on a radial separator. The closest wall is 3.465 m
     // from the axis. Both the stowed shoe and the deployed shoe
     // (outer edge at 3.18 m) clear it. The sweep reaches the top face.
-    let mut c = Craft::decode("KSP6 0 AaCaBaDa 2,45,0,1,1,0,Ba").unwrap();
+    let mut c = Craft::decode("KSP7 0 AaCaBaDa 2,45,0,1,1,0,Ba").unwrap();
     let moved = |z| Pose {
         offset: [0, 0, z],
         ..Pose::default()

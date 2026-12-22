@@ -123,9 +123,9 @@ mod tests {
     #[test]
     fn fixed_ignition_loads_reach_the_predicted_latch_or_break_first() {
         for (design, expected, seconds) in [
-            ("KSP6 0 AaFaFaFaHa 2,90,0,1,0,0,FaHa", Loss::Break, 1.9312),
+            ("KSP7 0 AaFaFaFaHa 2,90,0,1,0,0,FaHa", Loss::Break, 1.9312),
             (
-                "KSP6 0 AaFaFaFaFaFaFaFaFaFaCaFaHa 11,90,0,6,0,0,Ga",
+                "KSP7 0 AaFaFaFaFaFaFaFaFaFaCaFaHa 11,90,0,6,0,0,Ga",
                 Loss::Jam,
                 9.2225,
             ),

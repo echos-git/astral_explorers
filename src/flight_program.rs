@@ -352,7 +352,7 @@ mod tests {
 
     #[test]
     fn t06_program_revision_expires_at_separation_without_cutting_loose_motors() {
-        let mut run = orbit("KSP6 0 AaEaBaDa");
+        let mut run = orbit("KSP7 0 AaEaBaDa");
         let revision = run.sim.topology_revision();
         load(&mut run, "throttle = 0.6");
         run.tick();

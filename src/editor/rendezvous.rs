@@ -12,7 +12,7 @@ pub(super) fn button() -> Rect {
 }
 
 fn station() -> Craft {
-    Craft::decode("KSP6 0 AaBaDa").expect("rendezvous target")
+    Craft::decode("KSP7 0 AaBaDa").expect("rendezvous target")
 }
 
 pub(super) struct Setup {

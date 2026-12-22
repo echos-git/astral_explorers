@@ -705,7 +705,7 @@ fn rcs_flight_deck_releases_keys_and_never_maps_a_held_jet_to_throttle() {
         flight::{VALE_RADIUS, Vec3},
     };
     let mut game = crate::Game::default();
-    let mut craft = Craft::decode("KSP6 0 AaEaBaDa").unwrap();
+    let mut craft = Craft::decode("KSP7 0 AaEaBaDa").unwrap();
     let mut engine = craft.config(3).unwrap();
     engine.role = EngineRole::Reaction;
     craft.set_config(3, engine).unwrap();

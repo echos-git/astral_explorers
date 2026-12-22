@@ -172,12 +172,12 @@ mod tests {
     use super::*;
 
     fn lander() -> Flight {
-        Flight::try_new(&Craft::decode("KSP6 0 AaBaDa").unwrap()).unwrap()
+        Flight::try_new(&Craft::decode("KSP7 0 AaBaDa").unwrap()).unwrap()
     }
 
     #[test]
     fn centered_loss_preserves_the_original_coast_across_warp() {
-        let mut f = Flight::try_new(&Craft::decode("KSP6 0 Ba").unwrap()).unwrap();
+        let mut f = Flight::try_new(&Craft::decode("KSP7 0 Ba").unwrap()).unwrap();
         f.orbit_test();
         f.step(1.);
         let epoch = f.coast_epoch().unwrap();

@@ -345,7 +345,7 @@ fn main() {
     }
     let dir = Path::new(&dir);
     fs::create_dir_all(dir).unwrap();
-    let yard = || Craft::decode("KSP6 0 AaBaDa").unwrap();
+    let yard = || Craft::decode("KSP7 0 AaBaDa").unwrap();
     let record = |name, start, dir| record(name, start, dir, cpu);
     let cases = [
         record("lune", Start::Pad, dir),

@@ -2372,7 +2372,7 @@ mod tests {
 
     #[test]
     fn orbit_test_places_first_row_cuts_in_free_flight() {
-        let craft = Craft::decode("KSP6 1 AaEaBaDa;1,0,0,0,0,0,0,0;3,0,0,0,0,0,0,0").unwrap();
+        let craft = Craft::decode("KSP7 1 AaEaBaDa;1,0,0,0,0,0,0,0;3,0,0,0,0,0,0,0").unwrap();
         let mut f = Flight::try_new(&craft).unwrap();
         let mass = f.mass();
         f.orbit_test();
@@ -2470,7 +2470,7 @@ mod tests {
     #[test]
     fn t07_entry_history_converges_and_respects_the_drag_budget() {
         fn sample(steps: usize, horizontal: f64, vertical: f64) -> ([f64; 6], f64) {
-            let mut f = Flight::try_new(&Craft::decode("KSP6 0 Aa").unwrap()).unwrap();
+            let mut f = Flight::try_new(&Craft::decode("KSP7 0 Aa").unwrap()).unwrap();
             f.launch();
             f.set_throttle(0.);
             f.ground.release();
@@ -2529,7 +2529,7 @@ mod tests {
 
     #[test]
     fn thermal_cutoff_spends_only_the_hot_motors_remaining_time() {
-        let c = Craft::decode("KSP6 0 BaDaEaFaHa").unwrap();
+        let c = Craft::decode("KSP7 0 BaDaEaFaHa").unwrap();
         let mut f = Flight::try_new(&c).unwrap();
         f.launch();
         f.ground.release();
@@ -2640,7 +2640,7 @@ mod tests {
 
     #[test]
     fn isolated_hot_tank_burns_while_the_intact_tank_feeds_the_engine() {
-        let craft = Craft::decode("KSP6 0 AaBaBaDa").unwrap();
+        let craft = Craft::decode("KSP7 0 AaBaBaDa").unwrap();
         let mut f = Flight::try_new(&craft).unwrap();
         f.launch();
         f.ground.release();
@@ -2676,7 +2676,7 @@ mod tests {
 
     #[test]
     fn hot_stage_keeps_its_own_damage_and_cools_separately() {
-        let c = Craft::decode("KSP6 0 BaDaEaFaHa").unwrap();
+        let c = Craft::decode("KSP7 0 BaDaEaFaHa").unwrap();
         let mut f = Flight::try_new(&c).unwrap();
         f.launch();
         f.ground.release();
@@ -2709,7 +2709,7 @@ mod tests {
 
     #[test]
     fn a_loaded_cut_converts_local_flex_rates_once_and_preserves_both_momenta() {
-        let c = Craft::decode("KSP6 0 BaDaEaFaHa").unwrap();
+        let c = Craft::decode("KSP7 0 BaDaEaFaHa").unwrap();
         let mut f = Flight::try_new(&c).unwrap();
         f.launch();
         f.ground.release();

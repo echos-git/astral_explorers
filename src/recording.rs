@@ -1,4 +1,4 @@
-//! KMR v1. Reconstruct a flight from the two designs, launch conditions
+//! KMR v2. Reconstruct a flight from the two designs, launch conditions
 //! and the exact commands consumed by the 60 Hz writer. A tick can span a
 //! fractional stop or a long warp. There is no presentation clock here.
 //!
@@ -16,7 +16,7 @@ mod command;
 #[cfg(test)]
 mod tests;
 
-const TAG: &[u8; 4] = b"KMR\x01";
+const TAG: &[u8; 4] = b"KMR\x02";
 const UNITS: &[u8; 12] = b"m |kg|s |rad";
 const RATE: u32 = 60;
 // Increment when control or simulation semantics change incompatibly.

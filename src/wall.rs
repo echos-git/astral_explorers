@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn t03_tank_walls_only_carry_compression_across_a_closed_gap() {
-        let craft = Craft::decode("KSP6 0 BaBaDa 0,90,0,1,0,0,BaBa").unwrap();
+        let craft = Craft::decode("KSP7 0 BaBaDa 0,90,0,1,0,0,BaBa").unwrap();
         let mut report = craft.check();
         let mut frame = Structure::new(&craft, &report);
         let stages = report.stages().unwrap();

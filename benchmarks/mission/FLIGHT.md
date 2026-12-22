@@ -22,7 +22,7 @@ update. File I/O, validation, replay and starting a replacement writer
 run on the storage thread. The main thread polls one private receiver
 and replaces the entire mission together at a frame boundary.
 
-- The [KMR v1 recording](FORMAT.md) stores both launch designs, the
+- The [KMR v2 recording](FORMAT.md) stores both launch designs, the
   departure, the complete prefix of control ticks, commands, terrain
   edits and program source. Replaying this prefix also reconstructs
   state such as the solver history and a sleeping pilot program.
@@ -45,10 +45,10 @@ the boundary and decodes the display. A fresh process replays from the
 start and can report progress every 64 control ticks. Cold load time
 therefore depends on flight duration and complexity.
 
-## KFS v1 layout and limits
+## KFS v2 layout and limits
 
 A [KMS v1 slot](../../src/checkpoint.rs) wraps the four bytes `KFS` and
-version byte 1, followed by three length-prefixed blobs in the order
+version byte 2, followed by three length-prefixed blobs in the order
 above. The lengths are little-endian u32. KMR is bounded at 64 MiB and
 24 hours of 60 Hz control ticks. The checked state can occupy at most
 1 MiB. The display can occupy 256 KiB with up to 1,024 trail samples

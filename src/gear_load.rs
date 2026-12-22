@@ -231,8 +231,8 @@ mod tests {
     use super::*;
 
     fn pushing(opposed: bool) -> (Flight, Vec3) {
-        let pilot = Craft::decode("KSP6 0 AaBaBaBaBaCaBaBaBaBa").unwrap();
-        let tank = Craft::decode("KSP6 0 BaBaBaBaBaBaBaBaBa").unwrap();
+        let pilot = Craft::decode("KSP7 0 AaBaBaBaBaCaBaBaBaBa").unwrap();
+        let tank = Craft::decode("KSP7 0 BaBaBaBaBaBaBaBaBa").unwrap();
         let mut f = Flight::try_new(&pilot).unwrap();
         f.gear = Gear::Stowed.reverse().after(0.85);
         let mut other = if opposed {

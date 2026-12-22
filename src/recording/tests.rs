@@ -12,7 +12,7 @@ fn vernier() -> Craft {
 }
 
 fn target() -> Craft {
-    Craft::decode("KSP6 0 AaBaDa").unwrap()
+    Craft::decode("KSP7 0 AaBaDa").unwrap()
 }
 
 fn ground() -> Terrain {

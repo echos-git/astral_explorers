@@ -446,7 +446,7 @@ mod tests {
     #[test]
     fn closest_pass_distinguishes_holding_closing_and_avoidance_burns() {
         let pilot = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
-        let lab = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let lab = Craft::decode("KSP7 0 AaBaDa").unwrap();
         let mut base = Forecast::default();
         let mut second = Forecast::default();
         let mut plan = Forecast::default();

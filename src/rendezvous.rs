@@ -106,8 +106,8 @@ mod tests {
 
     #[test]
     fn rendezvous_retains_the_assembled_target_across_pilot_staging() {
-        let pilot = Craft::decode("KSP6 0 AaEaBaDa").unwrap();
-        let cut = Craft::decode("KSP6 1 AaEaBaDa;1,0,0,0,0,0,0,0;3,0,0,0,0,0,0,0").unwrap();
+        let pilot = Craft::decode("KSP7 0 AaEaBaDa").unwrap();
+        let cut = Craft::decode("KSP7 1 AaEaBaDa;1,0,0,0,0,0,0,0;3,0,0,0,0,0,0,0").unwrap();
         let yard = Craft::decode(include_str!("../examples/weld-yard.craft")).unwrap();
         let welded = yard
             .with_welds(
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn t04_pressure_survives_the_first_wave_down_a_long_stack() {
-        let ship = Craft::decode(&format!("KSP6 0 Aa{}Da", "Ba".repeat(14))).unwrap();
+        let ship = Craft::decode(&format!("KSP7 0 Aa{}Da", "Ba".repeat(14))).unwrap();
         let mut f = Flight::try_new(&ship).unwrap();
         f.rendezvous_test(&ship, Approach::Closing).unwrap();
         f.time_warp_to(60., 10.);
@@ -230,8 +230,8 @@ mod tests {
 
     #[test]
     fn t04_offset_contact_with_stabilization() {
-        let ship = Craft::decode(&format!("KSP6 0 Aa{}Da", "Ba".repeat(62))).unwrap();
-        let target = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let ship = Craft::decode(&format!("KSP7 0 Aa{}Da", "Ba".repeat(62))).unwrap();
+        let target = Craft::decode("KSP7 0 AaBaDa").unwrap();
         let mut scene = Flight::try_new(&ship).unwrap();
         scene.rendezvous_test(&target, Approach::Closing).unwrap();
         // Over the full approach the caps drift a quarter metre apart.
@@ -268,7 +268,7 @@ mod tests {
     fn t23_cloned_coast_reaches_the_exact_same_first_contact() {
         use crate::pilot::{Command, Run, WarpMode};
         let pilot = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
-        let target = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let target = Craft::decode("KSP7 0 AaBaDa").unwrap();
         let mut flight = Flight::try_new(&pilot).unwrap();
         flight.set_autopilot(true);
         flight.rendezvous_test(&target, Approach::Closing).unwrap();
@@ -300,7 +300,7 @@ mod tests {
 
     #[test]
     fn t04_live_compression_and_interruption() {
-        let target = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let target = Craft::decode("KSP7 0 AaBaDa").unwrap();
         let mut f = Flight::try_new(&target).unwrap();
         f.rendezvous_test(&target, Approach::Closing).unwrap();
         f.set_sas(false);
@@ -360,7 +360,7 @@ mod tests {
         assert_eq!(f.collision_count, 1);
         assert_eq!(f.pending_work(), 0.);
         assert_eq!(f.debris[0].pending_work(), 0.);
-        let pilot = Craft::decode("KSP6 0 AaEaBaDa").unwrap();
+        let pilot = Craft::decode("KSP7 0 AaEaBaDa").unwrap();
         let mut cut = Flight::try_new(&pilot).unwrap();
         cut.rendezvous_test(&target, Approach::Closing).unwrap();
         cut.time_warp_to(60., 10.);
@@ -383,7 +383,7 @@ mod tests {
     #[test]
     fn rendezvous_contacts_advance_both_frames() {
         let pilot = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
-        let target = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let target = Craft::decode("KSP7 0 AaBaDa").unwrap();
         for mode in [Approach::Closing, Approach::Impact] {
             let mut f = Flight::try_new(&pilot).unwrap();
             f.rendezvous_test(&target, mode).unwrap();

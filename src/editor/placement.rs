@@ -375,7 +375,7 @@ mod tests {
 
     #[test]
     fn wall_hit_is_local_to_the_translated_and_rotated_tank() {
-        let mut craft = Craft::decode("KSP6 0 Fb").unwrap();
+        let mut craft = Craft::decode("KSP7 0 Fb").unwrap();
         let pose = astral_explorers::craft::Pose {
             offset: [120, 35, -70],
             rotation: [-8, 5, 18],

@@ -1,5 +1,5 @@
 //! Edited pieces store a stage, pose and optional propellant and engine settings, followed by
-//! detached groups on separate lines. The KSP6 record stores a stage count, the central
+//! detached groups on separate lines. The KSP7 record stores a stage count, the central
 //! stack and one space-delimited record per ring. A final optional list
 //! after | holds physical slot pairs for the accepted mechanical seams.
 //! Each ring stores a logical host in the stack or an earlier ring, local
@@ -13,26 +13,28 @@ const LIMIT: &str = "Design exceeds part limit";
 const INVALID: &str = "Invalid attachment record";
 
 // Preserve the historical letters and "1" rail. Escaping other codes keeps
-// the whole byte range available without colliding with record separators.
+// the whole code range available without colliding with record separators.
 fn write_code(text: &mut String, part: Part) {
     let code = part.spec().code;
-    if code.is_ascii_alphabetic() || code == b'1' {
-        text.push(code as char);
+    if let Ok(c) = u8::try_from(code)
+        && (c.is_ascii_alphabetic() || c == b'1')
+    {
+        text.push(c as char);
     } else {
-        write!(text, "~{code:02X}").unwrap();
+        write!(text, "~{code:04X}").unwrap();
     }
 }
 
 fn read_code(data: &mut &[u8]) -> Result<Part, &'static str> {
     let code = match *data {
-        [b'~', a, b, rest @ ..] => {
+        [b'~', a, b, c, d, rest @ ..] => {
             *data = rest;
             let digit = |c: u8| (c as char).to_digit(16).ok_or(INVALID);
-            (digit(*a)? * 16 + digit(*b)?) as u8
+            (digit(*a)? << 12 | digit(*b)? << 8 | digit(*c)? << 4 | digit(*d)?) as u16
         }
         [c, rest @ ..] if c.is_ascii_alphabetic() || *c == b'1' => {
             *data = rest;
-            *c
+            u16::from(*c)
         }
         _ => return Err(INVALID),
     };
@@ -95,7 +97,7 @@ impl Craft {
     }
 
     pub(super) fn encode_attached(&self) -> String {
-        let mut text = format!("KSP6 {} ", self.stage_count);
+        let mut text = format!("KSP7 {} ", self.stage_count);
         write_stack(&mut text, &self.stack);
         for r in &self.rings {
             write!(text, " {},{},{},{},", r.host, r.degrees, r.offset, r.copies).unwrap();
@@ -159,7 +161,7 @@ impl Craft {
         }
     }
     pub(super) fn decode_attached(text: &str) -> Result<Self, &'static str> {
-        let data = text.strip_prefix("KSP6 ").ok_or("Unknown design version")?;
+        let data = text.strip_prefix("KSP7 ").ok_or("Unknown design version")?;
         let (data, welds) = data
             .split_once('|')
             .map_or((data, None), |(base, list)| (base, Some(list)));
@@ -291,7 +293,7 @@ mod tests {
 
     #[test]
     fn side_stacks_empty_rails_and_rotations_round_trip() {
-        let design = "KSP6 0 FbHa 0,271,-41,4,1,1,AaBkDb 0,315,15,1,1,0,-";
+        let design = "KSP7 0 FbHa 0,271,-41,4,1,1,AaBkDb 0,315,15,1,1,0,-";
         let craft = Craft::decode(design).unwrap();
         assert_eq!(craft.encode(), design);
         assert_eq!(craft.count(), 19);
@@ -303,27 +305,27 @@ mod tests {
     #[test]
     fn reject_bad_codes_missing_hosts_and_invalid_attachments() {
         for bad in [
-            "KSP5 0 Aa",
-            "KSP6 0 Ay",
-            "KSP6 0 AaF",
-            "KSP6 0 Ga",
-            "KSP6 0 ~",
-            "KSP6 0 ~A",
-            "KSP6 0 ~Z0a",
-            "KSP6 0 ~FFa",
-            "KSP6 0 ~FEa 0,0,0,1,B,0,-",
-            "KSP6 0 ~FEa 0,0,0,1,~FFR,0,-",
-            "KSP6 0 Fa 0,90,0,2,1,0,",
-            "KSP6 0 Fa 1,90,0,2,1,0,-",
-            "KSP6 0 Fa 0,90,0,2,0,0,Ba 1,0,0,1,1,0,Ga",
-            "KSP6 0 Fa 2,90,0,2,0,0,Ba 1,0,0,2,0,0,Ba",
-            "KSP6 0 Fa 0,360,0,2,1,0,-",
-            "KSP6 0 Fa 0,90,-286,2,1,0,-",
-            "KSP6 0 Fa 0,90,0,0,1,0,-",
-            "KSP6 0 Fa 0,90,0,2,2,0,Ga",
-            "KSP6 0 Fa 0,90,0,2,1,1,Ga",
-            "KSP6 0 Fa 0,90,0,2,1,0,Ga,extra",
-            "KSP6 0 Fa 0,90,0,2,0,0,Ga 0,90,0,2,0,0,Ga",
+            "KSP6 0 Aa",
+            "KSP7 0 Ay",
+            "KSP7 0 AaF",
+            "KSP7 0 Ga",
+            "KSP7 0 ~",
+            "KSP7 0 ~A",
+            "KSP7 0 ~Z0a",
+            "KSP7 0 ~00FFa",
+            "KSP7 0 ~00FEa 0,0,0,1,B,0,-",
+            "KSP7 0 ~00FEa 0,0,0,1,~00FFR,0,-",
+            "KSP7 0 Fa 0,90,0,2,1,0,",
+            "KSP7 0 Fa 1,90,0,2,1,0,-",
+            "KSP7 0 Fa 0,90,0,2,0,0,Ba 1,0,0,1,1,0,Ga",
+            "KSP7 0 Fa 2,90,0,2,0,0,Ba 1,0,0,2,0,0,Ba",
+            "KSP7 0 Fa 0,360,0,2,1,0,-",
+            "KSP7 0 Fa 0,90,-286,2,1,0,-",
+            "KSP7 0 Fa 0,90,0,0,1,0,-",
+            "KSP7 0 Fa 0,90,0,2,2,0,Ga",
+            "KSP7 0 Fa 0,90,0,2,1,1,Ga",
+            "KSP7 0 Fa 0,90,0,2,1,0,Ga,extra",
+            "KSP7 0 Fa 0,90,0,2,0,0,Ga 0,90,0,2,0,0,Ga",
         ] {
             assert!(Craft::decode(bad).is_err(), "{bad}");
         }
@@ -331,11 +333,11 @@ mod tests {
 
     #[test]
     fn limits_cover_file_bytes_and_symmetry_expansion() {
-        let oversized = format!("KSP6 0 -{}", "\n".repeat(Craft::MAX_SAVE_BYTES));
+        let oversized = format!("KSP7 0 -{}", "\n".repeat(Craft::MAX_SAVE_BYTES));
         assert!(Craft::decode(&oversized).is_err());
-        let max = format!("KSP6 0 {}", "Ba".repeat(MAX_PARTS));
+        let max = format!("KSP7 0 {}", "Ba".repeat(MAX_PARTS));
         assert_eq!(Craft::decode(&max).unwrap().count(), MAX_PARTS);
-        let excess = format!("KSP6 0 Fa 0,0,0,8,1,0,{}", "Ba".repeat(MAX_PARTS / 8 - 1));
+        let excess = format!("KSP7 0 Fa 0,0,0,8,1,0,{}", "Ba".repeat(MAX_PARTS / 8 - 1));
         assert_eq!(Craft::decode(&excess), Err(LIMIT));
     }
 }

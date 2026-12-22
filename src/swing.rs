@@ -373,7 +373,7 @@ mod tests {
 
     #[test]
     fn t05_turning_caps_only_clear_when_the_whole_motion_is_shallow() {
-        let tank = Craft::decode("KSP6 0 Ba").unwrap();
+        let tank = Craft::decode("KSP7 0 Ba").unwrap();
         let mut f = Flight::try_new(&tank).unwrap();
         f.rendezvous_test(&tank, Approach::Formation).unwrap();
         let mut w = Workspace::default();
@@ -500,7 +500,7 @@ mod tests {
 
     #[test]
     fn t02_both_moving_links_stop_at_the_ground_limit() {
-        let craft = Craft::decode("KSP6 0 AaBaBaBaBaBaCaDa").unwrap();
+        let craft = Craft::decode("KSP7 0 AaBaBaBaBaBaCaDa").unwrap();
         let mut end = Flight::try_new(&craft).unwrap();
         end.launch();
         end.set_throttle(0.);
@@ -542,8 +542,8 @@ mod tests {
 
     #[test]
     fn t02_thrust_reverses_a_rocket_between_clear_endpoints() {
-        let target = Craft::decode("KSP6 0 Ba").unwrap();
-        let rocket = Craft::decode("KSP6 0 BaDa").unwrap();
+        let target = Craft::decode("KSP7 0 Ba").unwrap();
+        let rocket = Craft::decode("KSP7 0 BaDa").unwrap();
         let mut launch = Flight::try_new(&rocket).unwrap();
         launch
             .rendezvous_test(&target, Approach::Formation)
@@ -611,7 +611,7 @@ mod tests {
 
     #[test]
     fn t02_precession_grazes_a_second_tank() {
-        let tank = Craft::decode("KSP6 0 Ba").unwrap();
+        let tank = Craft::decode("KSP7 0 Ba").unwrap();
         let mut f = Flight::try_new(&tank).unwrap();
         f.rendezvous_test(&tank, Approach::Formation).unwrap();
         f.set_sas(false);
@@ -689,7 +689,7 @@ mod tests {
 
     #[test]
     fn t02_reversing_spin_reaches_a_second_tank_between_equal_poses() {
-        let tank = Craft::decode("KSP6 0 Ba").unwrap();
+        let tank = Craft::decode("KSP7 0 Ba").unwrap();
         // Equal and opposite initial and final rates under constant
         // pitch torque. The two cylinders return to parallel at dt.
         let mut f = Flight::try_new(&tank).unwrap();
@@ -762,7 +762,7 @@ mod tests {
     fn t02_moving_target_clears_both_ends_but_touches_as_the_gear_stops() {
         let ship = Craft::decode(include_str!("../examples/gear-fit.craft")).unwrap();
         let mut f = Flight::try_new(&ship).unwrap();
-        f.rendezvous_test(&Craft::decode("KSP6 0 Ba").unwrap(), Approach::Formation)
+        f.rendezvous_test(&Craft::decode("KSP7 0 Ba").unwrap(), Approach::Formation)
             .unwrap();
         f.toggle_gear();
         let dt = CONTROL_DT;
@@ -802,8 +802,8 @@ mod tests {
 
     #[test]
     fn t02_moving_sole_grazes_a_tank_between_clear_endpoints() {
-        let ship = Craft::decode("KSP6 0 AaCa").unwrap();
-        let tank = Craft::decode("KSP6 0 Ba").unwrap();
+        let ship = Craft::decode("KSP7 0 AaCa").unwrap();
+        let tank = Craft::decode("KSP7 0 Ba").unwrap();
         let mut origin = Flight::try_new(&ship).unwrap();
         origin.rendezvous_test(&tank, Approach::Formation).unwrap();
         let (a, b) = (origin.collider(0), origin.collider(1));

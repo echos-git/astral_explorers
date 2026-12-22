@@ -1,4 +1,4 @@
-# KMR v1 flight recordings
+# KMR v2 flight recordings
 
 A recording holds the initial designs and the command stream consumed
 by one 60 Hz [pilot](../../src/pilot.rs). It contains no camera, display
@@ -19,12 +19,12 @@ padding. The whole file is limited to 64 MiB.
 
 | Field | Type | Content |
 |---|---|---|
-| Magic and version | 4 bytes | ASCII KMR followed by byte 1 |
+| Magic and version | 4 bytes | ASCII KMR followed by byte 2 |
 | Units | 12 bytes | ASCII `m \|kg\|s \|rad` |
 | Rate, model | 2 × u32 | 60 and 1 |
 | Part catalogue | u32 | IEEE CRC-32 of the exact bytes of `content/parts.toml` |
 | Ticks | u32 | Number of running control ticks, at most 5,184,000 |
-| Pilot, target | 2 blobs | UTF-8 KSP6 designs, each at most 512 KiB. Empty target for solo flight |
+| Pilot, target | 2 blobs | UTF-8 KSP7 designs, each at most 512 KiB. Empty target for solo flight |
 | Start | u8 | 0 pad, 1 orbit, 2 splash, 3 formation, 4 closing, 5 impact |
 | Edges | blob | At most 63 MiB less 64 bytes. See below |
 | Checksum | u32 | IEEE CRC-32 over all preceding bytes |
