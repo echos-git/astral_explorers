@@ -150,6 +150,12 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     uint part=v.part & 255u;
     float selectAmount=s[2]!=0.f ? 0.f : (float(part)==s[11]) ? .56f :
                        (float(part)==s[69]) ? .42f : (float(part)==s[70] ? .18f : 0.f);
+    // The VAB appends blocked hardware after the opaque craft. Reserve a
+    // band of reversed depth for it so even coincident faces stay visible.
+    if(s[2]==0.f && part==254u) {
+        clip.z=.45f*depth+.5f*clip.z;
+        selectAmount=-1.f;
+    }
     float material=flame?1.f:(floating?-1.f:(track?-2.f:0.f));
     return {clip,normal,-delta,decodeColor(v.color),float4(material,selectAmount,heat)};
 }
@@ -211,6 +217,11 @@ fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[b
         return float4(surface*(1.f-shadow),1.f);
     }
     float3 c=in.color.rgb*lighting+.34f*highlight+float3(.15f,.22f,.33f)*edge;
+    if(in.light.y<0.f) {
+        float shade=dot(saturate(c),float3(.21f,.72f,.07f));
+        float3 red=float3(.77f+.32f*shade,.025f+.11f*shade,.04f+.07f*shade);
+        return float4(red+float3(.22f,.12f,.08f)*edge,.56f+.34f*edge);
+    }
     if(in.light.x<-.5f) {
         float grey=dot(saturate(c),float3(.21f,.72f,.07f));
         c=float3(.86f,.91f,.98f)*(.13f+.43f*grey+.15f*edge);

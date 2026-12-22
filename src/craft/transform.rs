@@ -33,6 +33,17 @@ impl Craft {
         })
     }
 
+    pub fn tilt(&mut self, index: usize, tilt: [i16; 3]) -> Result<(), &'static str> {
+        if tilt == [0; 3] {
+            return Ok(());
+        }
+        let mut pose = self.pose(index).ok_or("Missing part")?;
+        for (angle, delta) in pose.rotation.iter_mut().zip(tilt) {
+            *angle = ((i32::from(*angle) + i32::from(delta) + 180).rem_euclid(360) - 180) as i16;
+        }
+        self.set_pose(index, pose)
+    }
+
     pub fn set_pose(&mut self, index: usize, pose: Pose) -> Result<(), &'static str> {
         if !pose.valid() {
             return Err("Part transform out of range");

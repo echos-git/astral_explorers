@@ -8,7 +8,7 @@ use gizmo::Tool;
 mod placement;
 mod stages;
 mod weld;
-use klone::craft::{Craft, PARTS, Part, Profile, Report, Source};
+use klone::craft::{Craft, PARTS, Part, PlacementError, Profile, Report, Source};
 use placement::{Candidate, Tools};
 use std::collections::VecDeque;
 use std::{fs, io, path::PathBuf};
@@ -20,6 +20,9 @@ const FOOT: f32 = 44.;
 const SHORTCUTS: &[u8] = b"1234567890-=";
 const PAGE_SIZE: usize = SHORTCUTS.len();
 const TILE_PITCH: f32 = 76.;
+// Reserved mesh ID shared with vehicleVertex. Attached and parked IDs
+// together occupy only 0..128, leaving this outside the pickable range.
+const BLOCKED: usize = 254;
 const STEEL: Color = 0xa6b3beff;
 const AMBER: Color = 0xffb440ff;
 const MINT: Color = 0x9df4adff;
@@ -569,20 +572,21 @@ impl Editor {
         }
         let inside = g.over(work) && !over_tools && self.stage_drag.is_none();
         if let Some(grip) = &self.grip {
-            let size = self
-                .lifted()
-                .map_or(self.report.size, |edit| edit.report.size);
+            let (craft, report) = self.lifted().map_or((&self.craft, &self.report), |edit| {
+                (&edit.craft, &edit.report)
+            });
+            let size = report.size;
+            let mut ghost = Vec::new();
             if inside {
                 let camera = spatial::bay_camera(bay, &self.orbit, size);
-                let candidate: Result<_, &str> = self
-                    .placement_target(g, work, &camera, grip)
-                    .or_else(|error| {
-                        let lifted = grip.lifted.as_deref().ok_or(error)?;
-                        let mut edit = Self::park_candidate(g, &camera, lifted, grip.turns)
-                            .map_err(|_| error)?;
-                        grip.orient(&mut edit.craft, edit.index, false)?;
-                        Ok(edit)
-                    });
+                let target = self.placement_target(g, work, &camera, grip);
+                let candidate = match (target, self.lifted()) {
+                    (Err(PlacementError::Invalid(reason)), Some(lifted)) => {
+                        Self::park_candidate(g, &camera, lifted, grip)
+                            .map_err(|_| PlacementError::Invalid(reason))
+                    }
+                    (result, _) => result,
+                };
                 match candidate {
                     Ok(edit) => {
                         let parked = edit.craft.is_floating(edit.index);
@@ -618,26 +622,37 @@ impl Editor {
                         }
                         return Some(edit);
                     }
-                    Err(reason) => {
+                    Err(error) => {
+                        let (reason, color) = match error {
+                            PlacementError::Overlap(parts) => {
+                                ghost = parts;
+                                ("Parts overlap", RED)
+                            }
+                            PlacementError::Invalid(message) => (message, AMBER),
+                        };
                         let y = work.y + 87.;
                         g.rounded(rect(work.cx() - 163., y - 13., 326., 26.), 6., 0x1b1715ec);
-                        g.center(work.cx(), y - 8., 13., AMBER, BOLD, reason);
+                        g.center(work.cx(), y - 8., 13., color, BOLD, reason);
                     }
                 }
             }
-            // No target, including over the part selector. The lifted group
-            // follows the cursor and must not reappear at its old socket.
+            // Keep the lifted group off its old socket, including over the
+            // catalog. Draw any blocked copies last for translucent blending.
+            let mut visible = craft.floating_instances(size.axial);
             if let Some(edit) = self.lifted() {
-                let mut visible = edit.craft.floating_instances(size.axial);
                 visible.retain(|v| v.index != edit.index);
-                visible.extend_from_slice(edit.report.instances());
-                let camera = spatial::bay(g, bay, &self.orbit, &visible, size);
-                self.balance.markers(g, &camera, &edit.report, 0.);
-            } else {
-                let camera =
-                    floating::draw_bay(g, bay, &self.orbit, &self.craft, &self.report, size, 0.);
-                self.balance.markers(g, &camera, &self.report, 0.);
             }
+            visible.extend_from_slice(report.instances());
+            for v in &mut ghost {
+                v.index = BLOCKED;
+            }
+            let blocked = !ghost.is_empty();
+            visible.extend(ghost);
+            let camera = spatial::bay(g, bay, &self.orbit, &visible, size);
+            if blocked {
+                spatial::preview(g, BLOCKED, 0., 0.);
+            }
+            self.balance.markers(g, &camera, report, 0.);
             return None;
         }
         let size = self.report.size;
@@ -1044,6 +1059,7 @@ impl Editor {
         if let Some(grip) = &self.grip
             && g.over(bay)
             && preview.is_none()
+            && g.f.scene[11] != BLOCKED as f32
         {
             let p = match grip.source {
                 Source::New(p) => p,
@@ -1487,6 +1503,52 @@ mod tests {
         assert_eq!(e.craft.count(), 1);
         keypress(&mut e, b'Z', false);
         assert_eq!(e.craft.count(), 13);
+    }
+
+    #[test]
+    fn blocked_ring_draws_red_hardware_and_stays_held_for_a_valid_retry() {
+        let mut e = Editor::default();
+        let mut c = Craft::empty();
+        c.insert(Core, 0).unwrap();
+        e.replace(c.clone());
+        e.orbit.yaw = 0.;
+        e.tools.grab_ring(8);
+        let at = camera(&e).project(0., Core.spec().height * 0.5, Core.spec().width * 0.5);
+        grab(&mut e, Core);
+        let history = e.undo.len();
+        for click in [false, true] {
+            let f = place(&mut e, at, false, click);
+            assert_eq!(f.scene[11], BLOCKED as f32);
+            assert!(
+                f.texts
+                    .iter()
+                    .any(|t| t.text == "Parts overlap" && t.color == RED)
+            );
+            assert!(
+                f.model
+                    .mesh
+                    .vertices
+                    .iter()
+                    .any(|v| v.part & 255 == BLOCKED as u32)
+            );
+            assert!(e.grip.is_some());
+            assert_eq!(e.craft, c);
+            assert_eq!(e.undo.len(), history);
+        }
+        keypress(&mut e, b'X', false);
+        let f = place(&mut e, at, false, false);
+        assert_eq!(f.scene[11], 1.);
+        assert!(
+            !f.model
+                .mesh
+                .vertices
+                .iter()
+                .any(|v| v.part & 255 == BLOCKED as u32)
+        );
+        place(&mut e, at, false, true);
+        assert_eq!(e.craft.count(), 2);
+        assert_eq!(e.undo.len(), history + 1);
+        assert!(e.grip.is_none());
     }
 
     #[test]

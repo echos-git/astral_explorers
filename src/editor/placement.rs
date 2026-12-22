@@ -352,7 +352,7 @@ impl Editor {
         work: Rect,
         camera: &Camera,
         grip: &Grip,
-    ) -> Result<Candidate, &'static str> {
+    ) -> Result<Candidate, PlacementError> {
         use Placement::*;
         let (craft, report, source) = match grip.lifted.as_deref() {
             Some(edit) => (&edit.craft, &edit.report, Source::Existing(edit.index)),
@@ -438,7 +438,7 @@ impl Editor {
                 let hot = (g.mx - x).hypot(g.my - y) < 64.;
                 marker(g, x, y, MINT, hot);
                 if !hot {
-                    return Err("Click the center node to start");
+                    return Err("Click the center node to start".into());
                 }
             }
             First
@@ -448,16 +448,19 @@ impl Editor {
         } else if let Some((_, point)) = surface {
             point
         } else {
-            return Err(match (nodes, radial) {
+            return Err(PlacementError::Invalid(match (nodes, radial) {
                 (true, true) => "Aim at a node or hull wall",
                 (false, true) if p.rail() => "Aim at a tank or booster wall",
                 (false, true) => "Aim at a hull wall or blue rail",
                 _ if p.inline() && !ctrl => "Aim at a free node or hold Ctrl to insert",
                 _ => "Aim at a compatible node",
-            });
+            }));
         };
-        let (mut next, index) = craft.placed_rotated(source, target, ctrl, grip.turns)?;
-        grip.orient(&mut next, index, matches!(target, Rail(_) | UnderRing(_)))?;
+        let mut tilt = grip.tilt;
+        if matches!(target, Rail(_) | UnderRing(_)) {
+            tilt[1] += i16::from(grip.turns) * 15;
+        }
+        let (next, index) = craft.preview_placement(source, target, ctrl, grip.turns, tilt)?;
         // Keep the target joint in place when a whole column is added above it.
         let old_height = report.size.axial;
         let report = next.check();

@@ -1,5 +1,5 @@
 //! Resolve an edit against the current design. Only a complete, validated
-//! design can replace it, whether the edit came from a drag or a shortcut.
+//! design can replace it, whether the edit came from a click or a shortcut.
 use super::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +23,19 @@ pub enum Placement {
     Rail(usize),
     /// Fit radial decouplers between an existing ring and its host.
     UnderRing(usize),
+}
+
+/// An obstructed placement exposes only the proposed hardware for drawing.
+/// It cannot become a launchable craft or an entry in the undo history.
+#[derive(Debug)]
+pub enum PlacementError {
+    Invalid(&'static str),
+    Overlap(Vec<Instance>),
+}
+impl From<&'static str> for PlacementError {
+    fn from(message: &'static str) -> Self {
+        Self::Invalid(message)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -174,6 +187,11 @@ impl Craft {
     }
 
     pub(super) fn validate(&self) -> Edit<()> {
+        self.validate_attachments()?;
+        Self::clearance(&self.layout())
+    }
+
+    pub(super) fn validate_attachments(&self) -> Edit<()> {
         if self.count() + self.floating_count() > MAX_PARTS {
             return Err("Part limit reached");
         }
@@ -222,9 +240,12 @@ impl Craft {
                 return Err("Incompatible side stack");
             }
         }
+        Ok(())
+    }
+
+    fn clearance(layout: &[Instance]) -> Edit<()> {
         // Cylindrical envelopes for the load-bearing hulls. Decorative fins
         // and folded gear remain outside this coarse clearance check.
-        let layout = self.layout();
         for (i, a) in layout.iter().enumerate() {
             for b in &layout[..i] {
                 if a.column == b.column
@@ -304,10 +325,45 @@ impl Craft {
         ctrl: bool,
         turns: u8,
     ) -> Edit<(Self, usize)> {
+        self.preview_placement(source, target, ctrl, turns, [0; 3])
+            .map_err(|error| match error {
+                PlacementError::Invalid(message) => message,
+                PlacementError::Overlap(_) => "Parts overlap",
+            })
+    }
+
+    pub fn preview_placement(
+        &self,
+        source: Source,
+        target: Placement,
+        ctrl: bool,
+        turns: u8,
+        tilt: [i16; 3],
+    ) -> Result<(Self, usize), PlacementError> {
+        let (mut next, selected, held) = self.placement_draft(source, target, ctrl, turns)?;
+        next.tilt(selected, tilt)?;
+        let mut layout = next.layout();
+        if Self::clearance(&layout).is_err() {
+            layout.retain(|v| held & (1 << v.index) != 0);
+            return Err(PlacementError::Overlap(layout));
+        }
+        Ok((next, selected))
+    }
+
+    // Check the attachment graph before computing any geometry. Defer
+    // clearance until a lifted branch has all of its descendants in place.
+    // The mask uses logical IDs so it includes every physical symmetry copy.
+    pub(super) fn placement_draft(
+        &self,
+        source: Source,
+        target: Placement,
+        ctrl: bool,
+        turns: u8,
+    ) -> Edit<(Self, usize, u64)> {
         if let Source::Existing(i) = source
             && self.is_floating(i)
         {
-            return self.reattach(i, target, ctrl, turns);
+            return self.reattach_draft(i, target, ctrl, turns);
         }
         let mut next = self.clone();
         next.begin_geometry_edit();
@@ -462,9 +518,9 @@ impl Craft {
         if turns != 0 && !matches!(target, Placement::Rail(_) | Placement::UnderRing(_)) {
             next.turn(selected, turns)?;
         }
-        next.validate()?;
+        next.validate_attachments()?;
         next.finish_geometry_edit();
-        Ok((next, selected))
+        Ok((next, selected, 1 << selected))
     }
 
     /// Programmatic construction by explicit stack index.
@@ -694,6 +750,33 @@ mod tests {
         assert!(c.mount(Core, rail).is_err());
         assert!(c.open_rail(rail));
         assert!(c.attach(Radial, 0, 15, 0, 1).is_err());
+    }
+
+    #[test]
+    fn overlap_keeps_only_the_held_subtree_and_all_its_copies_for_rendering() {
+        let mut c = Craft::empty();
+        c.insert(Core, 0).unwrap();
+        let side = c.attach(Tank, 0, 90, 0, 2).unwrap();
+        c.attach(Booster, side, 0, 0, 2).unwrap();
+        let (draft, id) = c.duplicated(side, [0; 3]).unwrap();
+        let target = Surface {
+            host: 0,
+            degrees: 90,
+            offset: 0,
+            copies: 2,
+        };
+        let err = draft
+            .preview_placement(Existing(id), target, false, 0, [15, 0, 0])
+            .unwrap_err();
+        let PlacementError::Overlap(ghost) = err else {
+            panic!("expected a blocked copy")
+        };
+        assert_eq!(ghost.len(), 4);
+        assert!(ghost.iter().all(|v| v.index > side + 1));
+        assert_eq!(ghost[0].pose.rotation[0], 15);
+        assert_eq!(ghost[3].part, Booster);
+        assert_eq!(draft.reattach(id, target, false, 0), Err("Parts overlap"));
+        assert_eq!(draft.discard_floating(id).unwrap(), c);
     }
 
     #[test]

@@ -99,7 +99,7 @@ impl Editor {
         g: &Canvas,
         camera: &Camera,
         lifted: &Candidate,
-        turns: u8,
+        grip: &Grip,
     ) -> Result<Candidate, &'static str> {
         let size = lifted.report.size;
         let (origin, ray) = camera.ray(g.mx, g.my);
@@ -116,7 +116,8 @@ impl Editor {
         {
             return Err("Move into clear space to detach");
         }
-        let (mut craft, index) = lifted.craft.parked(lifted.index, [0; 3], turns)?;
+        let (mut craft, index) = lifted.craft.parked(lifted.index, [0; 3], grip.turns)?;
+        craft.tilt(index, grip.tilt)?;
         let point = camera.bay_point(g.mx, g.my, size.height() * 0.5);
         let origin = craft
             .floating_instances(0.)

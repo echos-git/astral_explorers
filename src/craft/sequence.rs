@@ -170,7 +170,7 @@ impl Craft {
             group.degrees =
                 (group.degrees + u16::from(copy) * 360 / u16::from(original.copies)) % 360;
             next.rings.push(group);
-            next.copy_branches(&source, map);
+            next.copy_branches(&source, &mut map);
             for ring in &mut next.rings[start..] {
                 ring.keep_weld_group(copy, groups);
             }

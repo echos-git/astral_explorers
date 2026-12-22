@@ -47,25 +47,6 @@ impl Grip {
             }
         }
     }
-    pub(super) fn orient(
-        &self,
-        craft: &mut Craft,
-        index: usize,
-        on_rail: bool,
-    ) -> Result<(), &'static str> {
-        let mut tilt = self.tilt;
-        if on_rail {
-            tilt[1] += i16::from(self.turns) * 15;
-        }
-        if tilt == [0; 3] {
-            return Ok(());
-        }
-        let mut pose = craft.pose(index).ok_or("Missing part")?;
-        for (angle, delta) in pose.rotation.iter_mut().zip(tilt) {
-            *angle = wrap(i32::from(*angle + delta));
-        }
-        craft.set_pose(index, pose)
-    }
 }
 
 fn center(camera: &Camera, part: Instance) -> Point {

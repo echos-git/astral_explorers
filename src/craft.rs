@@ -19,7 +19,7 @@ pub use transform::{Mount, Pose};
 pub use weld::WeldSite;
 pub const MAX_STAGES: usize = 32;
 use crate::flight::{G0, Stage, VALE_G};
-pub use assembly::{Placement, Source};
+pub use assembly::{Placement, PlacementError, Source};
 use std::f32::consts::TAU;
 
 pub use catalog::{PARTS, Part, Profile, Spec, stock};

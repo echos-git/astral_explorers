@@ -190,7 +190,7 @@ impl Craft {
 
     /// Copy every descendant of an already copied set of pieces. Hosts come
     /// before their children, so each new ring extends the same index map.
-    pub(super) fn copy_branches(&mut self, original: &Craft, mut map: [Option<usize>; MAX_PARTS]) {
+    pub(super) fn copy_branches(&mut self, original: &Craft, map: &mut [Option<usize>; MAX_PARTS]) {
         let mut old = original.stack.len();
         let mut new = self.logical_len();
         for r in &original.rings {
@@ -282,7 +282,7 @@ impl Craft {
         for i in detached.first()..detached.local.logical_len() {
             map[index + i - root] = Some(i);
         }
-        detached.local.copy_branches(self, map);
+        detached.local.copy_branches(self, &mut map);
         Ok(detached)
     }
 
@@ -353,11 +353,22 @@ impl Craft {
         ctrl: bool,
         turns: u8,
     ) -> Edit<(Self, usize)> {
+        self.floating_slot(index)?;
+        self.placed_rotated(Source::Existing(index), target, ctrl, turns)
+    }
+
+    pub(super) fn reattach_draft(
+        &self,
+        index: usize,
+        target: Placement,
+        ctrl: bool,
+        turns: u8,
+    ) -> Edit<(Self, usize, u64)> {
         let mut base = self.clone();
         let f = base.floating.remove(self.floating_slot(index)?);
         let first = f.first();
         let part = f.local.part(f.root).ok_or(INVALID)?;
-        let (mut next, id) = base.placed_rotated(Source::New(part), target, ctrl, turns)?;
+        let (mut next, id, _) = base.placement_draft(Source::New(part), target, ctrl, turns)?;
         next.begin_geometry_edit();
         let mut local = f.local;
         // A stage may have been removed while the hardware was detached.
@@ -419,10 +430,14 @@ impl Craft {
         for j in 0..stack.len() + usize::from(part.rail()) {
             map[first + j] = Some(id + j);
         }
-        next.copy_branches(&local, map);
-        next.validate()?;
+        next.copy_branches(&local, &mut map);
+        next.validate_attachments()?;
         next.finish_geometry_edit();
-        Ok((next, selected))
+        let held = map
+            .into_iter()
+            .flatten()
+            .fold(0u64, |bits, i| bits | (1 << i));
+        Ok((next, selected, held))
     }
 
     pub(super) fn validate_floating(&self) -> Edit<()> {
