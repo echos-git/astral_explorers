@@ -225,6 +225,28 @@ pub(crate) fn vale_bounds(fixed: Vec3, reach: f64) -> (f64, f64) {
     (rate * weight + shore, 0.1 + 5. * weight)
 }
 
+/// Test the five sampling paths separately when a corner is near the
+/// footprint. The central height and each of the four slope samples
+/// have to be smooth. A crease between samples cannot kink the normal.
+pub(crate) fn smooth_stencil(mid: Vec3, travel: f64) -> bool {
+    // Near a pole the tangent basis may switch during this step.
+    // Fall back to the bounds covering the full swept footprint.
+    if mid.z.abs() >= 0.89 || travel > 2. {
+        return false;
+    }
+    let radius = Body::Vale.radius();
+    let east = mid.clockwise().normalized();
+    let north = mid.cross(east);
+    let p = mid * radius;
+    // Radial projection changes a one-metre offset by at most 6 mm
+    // over Vale's 3 km relief. Reserve extra room for transport of
+    // the east/north basis and for the projection of the central path.
+    let reach = 1.02 * travel + 0.02;
+    [p, p + east, p - east, p + north, p - north]
+        .into_iter()
+        .all(|point| vale_bounds(point.normalized(), reach).0 == 0.)
+}
+
 fn vale(p: Vec3, spacing: f64) -> Surface {
     let site = (p - Vec3::Y * Body::Vale.radius()).len();
     let mut coast = coastline(p);

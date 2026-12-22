@@ -308,7 +308,7 @@ impl<'a> Sweep<'a> {
             // leave no time for support impulses or a subsequent release.
             return Ok((end, (b < 0.).then_some(Boundary::Ground)));
         }
-        let envelope = self.envelope(start, end);
+        let envelope = self.envelope(start, end, a.min(b.abs()) < contact::SKIN);
         if b < 0. && self.torque.is_some() && self.hull.rechecking(start.time, a) {
             // The previous rigid prediction arrived before the flexing
             // member. Bound the loss of clearance by the initial slope
@@ -336,7 +336,7 @@ impl<'a> Sweep<'a> {
         }
     }
 
-    fn envelope(&self, start: Arc, end: Arc) -> Envelope {
+    fn envelope(&self, start: Arc, end: Arc, near: bool) -> Envelope {
         let dt = end.time - start.time;
         let body = start.body;
         let up = start.local.r.normalized();
@@ -383,7 +383,6 @@ impl<'a> Sweep<'a> {
                 return envelope;
             }
             let (corners, bend) = crate::terrain::vale_bounds(fixed, run + 2.);
-            envelope.rate += corners * scale * across;
             // Curve of the terrain itself plus acceleration along
             // the slope, in rotating body coordinates.
             let turn = body.angular_speed();
@@ -391,6 +390,18 @@ impl<'a> Sweep<'a> {
                 + 2. * travel * turn
                 + body.radius() * turn * turn
                 + 2. * travel * travel / body.radius();
+            // The wide stencil bound includes creases that none of
+            // the five sampled points can reach. Cover each point
+            // about the middle of its chord, allowing for curvature.
+            let mut rate = corners;
+            if near && rate > 0. && run < 4. {
+                let last = body.rotation().carry(end.local.r.normalized(), -end.time);
+                let half = 0.5 * run + 0.25 * dt * dt * accel;
+                if crate::terrain::smooth_stencil((fixed + last).normalized(), half) {
+                    rate = 0.;
+                }
+            }
+            envelope.rate += rate * scale * across;
             envelope.curvature +=
                 scale * (bend * (across + spin).powi(2) + terrain_slope(body) * accel);
             return envelope;
@@ -1267,6 +1278,43 @@ mod tests {
                 assert!(hit.is_none() && at.time == end.time);
             }
         }
+    }
+
+    #[test]
+    fn t07_shallow_pass_between_terrain_creases() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Tank, 0).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        let sweep = f.sweep(f.airframe.properties(&f.stages), None);
+        // The broad footprint includes a crease, but the five actual
+        // samples of this eastbound pass never cross it.
+        let dt = 0.00237;
+        let mut a = f.arc();
+        let mut b = a;
+        b.time += dt;
+        for (arc, x, h) in [(&mut a, 880.598, 0.15e-6), (&mut b, 880.908, -2.2e-6)] {
+            let up = Vec3::new(x, VALE_RADIUS, 2.282).normalized();
+            let up = arc.body.rotation().carry(up, arc.time);
+            arc.local.r = up * VALE_RADIUS;
+            for _ in 0..3 {
+                arc.local.r = arc.local.r + up * (h - sweep.gap(*arc, arc.time));
+            }
+        }
+        a.local.v = (b.local.r - a.local.r) * dt.recip();
+        b.local.v = a.local.v;
+        assert!(sweep.envelope(a, b, false).rate > 0.);
+        assert_eq!(sweep.envelope(a, b, true).rate, 0.);
+        let (at, hit) = sweep
+            .advance(a, b, |t| {
+                let mut arc = a;
+                arc.time = t;
+                arc.local.r = a.local.r + a.local.v * t;
+                Ok(arc)
+            })
+            .unwrap();
+        assert_eq!(hit, Some(Boundary::Ground));
+        assert!(at.time > 0. && at.time < dt && sweep.gap(at, at.time).abs() < 2e-9);
     }
 
     #[test]
