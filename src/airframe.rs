@@ -104,12 +104,9 @@ impl Airframe {
         frame
     }
 
-    /// An unpowered fragment has fixed mass. Bake just its surviving
-    /// columns, including faces that used to be covered by the parent.
-    pub fn fragment(parts: &[Instance], fuel: &[f64]) -> (Self, Properties) {
-        let frame = Self::bake(std::iter::once(parts));
-        let props = frame.moments(0, fuel);
-        (frame, props)
+    /// Include faces that used to be covered by the parent.
+    pub fn fragment(parts: &[Instance]) -> Self {
+        Self::bake(std::iter::once(parts))
     }
 
     fn bake<'a>(groups: impl ExactSizeIterator<Item = &'a [Instance]>) -> Self {
@@ -187,14 +184,14 @@ impl Airframe {
 
     pub fn properties(&self, stages: &[Stage]) -> Properties {
         let stack = stages.len() - 1;
-        self.moments(stack, &stages[stack].loads)
+        self.moments(stack, stages[stack].loads.iter().copied())
     }
 
-    fn moments(&self, stack: usize, fuel: &[f64]) -> Properties {
+    pub fn moments(&self, stack: usize, fuel: impl Iterator<Item = f64>) -> Properties {
         let mut mass = 0.;
         let mut first = Vec3::ZERO;
         let mut diagonal = Vec3::ZERO;
-        for (site, &load) in self.stacks[stack].sites.iter().zip(fuel) {
+        for (site, load) in self.stacks[stack].sites.iter().zip(fuel) {
             let kg = site.dry + load;
             mass += kg;
             first = first + site.center * kg;

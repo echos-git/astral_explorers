@@ -6,7 +6,7 @@ use crate::flight::Vec3;
 const EMPTY: f64 = 1e-8;
 type Tanks = [[f64; 3]; MAX_PARTS];
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Site {
     dry: f64,
     network: usize,
@@ -85,15 +85,84 @@ pub(crate) struct Pulse {
 impl Pulse {
     fn debit(&self, tanks: &mut Tanks, dt: f64) {
         for (tank, rates) in tanks.iter_mut().zip(&self.rates) {
-            for (level, rate) in tank.iter_mut().zip(rates) {
-                if *rate > 0. {
-                    *level -= rate * dt;
-                    if *level <= EMPTY {
-                        *level = 0.;
-                    }
-                }
+            draw(tank, rates, dt);
+        }
+    }
+}
+
+fn draw(tank: &mut [f64; 3], rates: &[f64; 3], dt: f64) {
+    for (level, &rate) in tank.iter_mut().zip(rates) {
+        if rate > 0. {
+            *level -= rate * dt;
+            if *level <= EMPTY {
+                *level = 0.;
             }
         }
+    }
+}
+
+/// Keep only the physical slots in this body, with draw rates valid
+/// until an impact changes a nozzle or a source runs dry.
+#[derive(Debug)]
+struct Line {
+    site: Site,
+    tank: [f64; 3],
+    rates: [f64; 3],
+    output: f64,
+}
+
+#[derive(Debug)]
+pub(crate) struct ReleasedFeed {
+    lines: Vec<Line>,
+    pub thrust: f64,
+    pub axis: Vec3,
+    pub flow: f64,
+    pub duration: f64,
+}
+
+impl ReleasedFeed {
+    pub fn plan(&mut self, damage: &[u8]) -> [f64; MAX_PARTS] {
+        debug_assert_eq!(damage.len(), self.lines.len());
+        for (line, &loss) in self.lines.iter_mut().zip(damage) {
+            line.site.loss = loss;
+        }
+        let connected = self
+            .lines
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (i, &p.site, &p.tank));
+        let burn = Routing::schedule(0, 1., connected);
+        self.thrust = burn.thrust;
+        self.axis = burn.axis;
+        self.flow = burn.flow;
+        self.duration = burn.duration;
+        for (i, line) in self.lines.iter_mut().enumerate() {
+            line.output = burn.outputs[i];
+            line.rates = burn.rates[i];
+        }
+        burn.outputs
+    }
+
+    pub fn masses(&self) -> impl Iterator<Item = f64> + '_ {
+        self.lines.iter().map(|p| p.tank.iter().sum())
+    }
+    pub fn amounts(&self, slot: usize) -> Option<[f64; 3]> {
+        self.lines.get(slot).map(|p| p.tank)
+    }
+    pub fn output(&self, slot: usize) -> f64 {
+        self.lines.get(slot).map_or(0., |p| p.output)
+    }
+
+    /// Use the exact final interval even when adding it to the mission
+    /// clock loses a fraction of a tick. Return true at a source change.
+    pub fn consume(&mut self, start: f64, end: f64) -> bool {
+        let change = end >= start + self.duration;
+        let dt = if change { self.duration } else { end - start };
+        for line in &mut self.lines {
+            draw(&mut line.tank, &line.rates, dt);
+        }
+        self.duration -= dt;
+        change
     }
 }
 
@@ -186,18 +255,58 @@ impl Routing {
             site.loss = loss;
         }
     }
-    fn connected(&self, row: usize) -> impl Iterator<Item = (usize, &Site)> {
+    fn connected(&self, row: usize) -> impl Iterator<Item = (usize, &Site)> + Clone {
         self.sites
             .iter()
             .enumerate()
             .filter(move |(_, p)| p.cut <= row)
     }
 
+    /// Capture the engine commands before the next row ignites or the
+    /// pilot throttle changes. Each result has its own supplies even
+    /// where a severed crossfeed used to connect them.
+    pub(crate) fn release(&self, row: usize, slots: u64, throttle: f64) -> ReleasedFeed {
+        let mut lines = Vec::with_capacity(slots.count_ones() as usize);
+        for (slot, (id, site)) in self.connected(row).enumerate() {
+            if slots & (1 << slot) == 0 {
+                continue;
+            }
+            let mut site = site.clone();
+            site.ignition = site.ignition.filter(|&event| event >= row);
+            if !site.solid {
+                site.thrust *= throttle;
+            }
+            lines.push(Line {
+                site,
+                tank: self.tanks[id],
+                rates: [0.; 3],
+                output: 0.,
+            });
+        }
+        debug_assert_eq!(lines.len(), slots.count_ones() as usize);
+        ReleasedFeed {
+            lines,
+            thrust: 0.,
+            axis: Vec3::ZERO,
+            flow: 0.,
+            duration: f64::INFINITY,
+        }
+    }
+
     fn calculate(&self, row: usize, tanks: &Tanks, throttle: f64) -> Pulse {
+        let connected = self.connected(row).map(|(id, site)| (id, site, &tanks[id]));
+        Self::schedule(row, throttle, connected)
+    }
+
+    fn schedule<'a>(
+        row: usize,
+        throttle: f64,
+        connected: impl Iterator<Item = (usize, &'a Site, &'a [f64; 3])> + Clone,
+    ) -> Pulse {
         let mut circuits = [Circuit::default(); MAX_PARTS];
-        for (id, p) in self.connected(row) {
+        for (_, p, tank) in connected.clone() {
             for (k, pool) in circuits[p.network].pools.iter_mut().enumerate() {
-                pool.add(p.rank, tanks[id][k]);
+                pool.add(p.rank, tank[k]);
             }
         }
         let mut burn = Pulse {
@@ -209,16 +318,12 @@ impl Routing {
             duration: f64::INFINITY,
             usable: 0.,
         };
-        for (i, (id, p)) in self.connected(row).enumerate() {
+        for (i, (id, p, tank)) in connected.clone().enumerate() {
             if p.ignition.is_none_or(|at| at < row) {
                 continue;
             }
             let circuit = &mut circuits[p.network];
-            let available = if p.solid {
-                tanks[id][2]
-            } else {
-                circuit.usable()
-            };
+            let available = if p.solid { tank[2] } else { circuit.usable() };
             if available <= EMPTY {
                 continue;
             }
@@ -246,15 +351,15 @@ impl Routing {
         if burn.thrust > 0. {
             burn.axis = burn.axis * burn.thrust.recip();
         }
-        for (id, p) in self.connected(row) {
+        for (id, p, tank) in connected {
             let circuit = &circuits[p.network];
             if circuit.demand == 0. {
                 continue;
             }
             for (k, pool) in circuit.pools.iter().enumerate() {
-                if pool.rank == Some(p.rank) && tanks[id][k] > EMPTY {
+                if pool.rank == Some(p.rank) && tank[k] > EMPTY {
                     let rate = circuit.demand * MIX[k];
-                    burn.rates[id][k] = rate * (tanks[id][k] / pool.amount);
+                    burn.rates[id][k] = rate * (tank[k] / pool.amount);
                     burn.duration = burn.duration.min(pool.amount / rate);
                 }
             }
@@ -450,6 +555,69 @@ mod tests {
         assert_eq!(f.stages()[2].engine_output(9, 1.), 0.);
     }
     #[test]
+    fn powered_release_keeps_separate_cutoffs_and_coasts_after_burnout() {
+        let mut c = Craft::default();
+        set(&mut c, 6, |s| {
+            s.fuel = 1;
+            s.oxidizer = 1;
+        });
+        set(&mut c, 7, |s| s.limit = 80);
+        set(&mut c, 8, |s| s.fuel = 1);
+        let mut f = launch(&c);
+        f.pos = Vec3::Y * 690_000.;
+        f.vel = Vec3::X * 2260.;
+        f.set_throttle(0.5);
+        f.step(0.25);
+        let start_mass = f.mass();
+        assert!(f.stage());
+        close(f.throttle, 0.);
+        let lower = &f.debris()[0];
+        close(lower.mass() + f.mass(), start_mass);
+        close(lower.engine_output(3), 144_000.);
+        let initial_v = lower.vel;
+        let ve = 335. * G0;
+        let dry = lower.mass() - (235. - 404_000. * 0.25 / ve);
+        f.set_throttle(1.);
+        f.step_to(1.);
+        let lower = &f.debris()[0];
+        close(lower.engine_output(4), 130_000.);
+        close(lower.engine_output(5), 130_000.);
+        close(lower.propellants(4).unwrap()[2], 45. - 130_000. / ve);
+        close(lower.mass(), dry + 235. - 404_000. / ve);
+        assert!(lower.vel.y > initial_v.y + 50.);
+        f.set_throttle(0.);
+        f.step_to(1.5);
+        let lower = &f.debris()[0];
+        close(lower.engine_output(3), 144_000.);
+        close(lower.engine_output(4), 0.);
+        close(lower.engine_output(5), 0.);
+        close(lower.mass(), dry + 145. - 144_000. * 1.5 / ve);
+        f.step_to(40.);
+        let lower = &f.debris()[0];
+        close(lower.engine_output(3), 0.);
+        close(lower.mass(), dry);
+        assert!(lower.instances().iter().all(|v| !v.firing));
+    }
+
+    #[test]
+    fn supported_lower_stage_burns_down_to_liftoff_mass() {
+        let mut f = launch(&stack(&[Capsule, Tank, Engine, Split, Core, Main]));
+        f.set_throttle(0.42);
+        assert!(f.stage());
+        let wet = f.debris()[0].mass();
+        f.step(5.);
+        let lower = &f.debris()[0];
+        assert!(lower.pos.len() - crate::flight::VALE_RADIUS < 6.);
+        assert!(!lower.parked());
+        close(lower.mass(), wet - 151_200. * 5. / (335. * G0));
+        f.step(25.);
+        let lower = &f.debris()[0];
+        assert!(f.grounded());
+        assert!(lower.pos.len() - crate::flight::VALE_RADIUS > 12.);
+        close(lower.engine_output(2), 151_200.);
+    }
+
+    #[test]
     fn lighting_on_the_release_row_strands_the_booster_charge() {
         let (c, _) = Craft::default()
             .placed(Source::New(Radial), Placement::UnderRing(8), true)
@@ -464,6 +632,10 @@ mod tests {
         assert!(f.stage());
         assert_eq!(f.propellants(6), retained);
         assert_eq!(f.propellants(9), None);
+        for d in f.debris() {
+            assert_eq!(d.propellants(1), Some([0., 0., 4500.]));
+            assert_eq!(d.engine_output(1), 0.);
+        }
         set(&mut late, 9, |s| s.solid = false);
         close(late.check().dv, stranded);
         set(&mut late, 8, |s| s.crossfeed = true);
@@ -501,6 +673,13 @@ mod tests {
         close(f.propellants(3).unwrap()[0], 990. - 0.45 * drawn);
         assert!(f.stage());
         close(f.stages()[0].fuel, 2200. - drawn);
+        // The lower stage has plenty of liquid fuel but lost its
+        // only oxidizer source at separation.
+        close(f.debris()[0].engine_output(2), 0.);
+        close(
+            f.debris()[0].propellants(1).unwrap()[0],
+            990. - 0.45 * drawn,
+        );
         close(
             f.delta_v(),
             330. * G0 * (f.mass() / (f.mass() - 2200. + drawn)).ln(),

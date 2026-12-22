@@ -1,10 +1,10 @@
-//! Motion after a real cut. A connected branch stays one passive body.
+//! Motion after a real cut. A connected branch stays one independent body.
 //! With no body-to-body contacts its trajectory depends only on its own
 //! release state, so the active ship never needs to substep for a fragment.
 use super::{contact::Hull, ground::Parked, *};
 use crate::{
     airframe::Properties,
-    craft::{Instance, structure::Release},
+    craft::{Instance, routing::ReleasedFeed, structure::Release},
 };
 
 #[derive(Debug)]
@@ -24,6 +24,7 @@ pub struct Debris {
     instances: Vec<Instance>,
     props: Properties,
     airframe: Airframe,
+    feed: ReleasedFeed,
     hull: Hull,
     gear: Gear,
     loss: Vec<f64>,
@@ -36,30 +37,29 @@ impl Debris {
     fn split(f: &Flight, before: Properties, mut mask: u64) -> Self {
         let row = f.stages.len() - 1;
         let (parent, center) = f.geometry(before);
-        let (group, stage) = if f.status == Status::Pad {
+        let (group, source) = if f.status == Status::Pad {
             let pad = f.layout.pad.as_ref().expect("release on first ignition");
-            (pad, &pad.stage)
+            (pad, f.stages.len())
         } else {
-            (f.group(row), &f.stages[row])
+            (f.group(row), row)
         };
+        let feed = f.layout.routing.release(source, mask, f.throttle);
         let count = mask.count_ones() as usize;
         let mut instances = Vec::with_capacity(count);
         let mut loss = Vec::with_capacity(count);
-        let mut fuel = [0.; MAX_PARTS];
         while mask != 0 {
             let i = mask.trailing_zeros() as usize;
             mask &= mask - 1;
-            fuel[instances.len()] = stage.propellant_mass(i);
             loss.push(f.ground.loss[parent.id(i)]);
             instances.push(group.instances[i]);
         }
         let mut columns = 0_u64;
         for v in instances.iter_mut().rev() {
-            v.firing = false;
             v.exposed = columns & (1 << v.column) == 0;
             columns |= 1 << v.column;
         }
-        let (mut airframe, props) = Airframe::fragment(&instances, &fuel[..count]);
+        let mut airframe = Airframe::fragment(&instances);
+        let props = airframe.moments(0, feed.masses());
         let mut hull = Hull::new(&instances);
         hull.apply_damage(&loss);
         let gear = if airframe.damage_gear(0, &hull.damage) {
@@ -83,7 +83,7 @@ impl Debris {
             let spin = f.attitude.omega(before.inertia);
             f.vel + attitude.basis.world(spin.cross(offset))
         };
-        Self {
+        let mut piece = Self {
             pos,
             vel,
             time: f.time,
@@ -93,11 +93,14 @@ impl Debris {
             instances,
             props,
             airframe,
+            feed,
             hull,
             gear,
             loss,
             quiet: 0.,
-        }
+        };
+        piece.refresh_engines();
+        piece
     }
 
     pub fn instances(&self) -> &[Instance] {
@@ -114,6 +117,20 @@ impl Debris {
     }
     pub fn mass(&self) -> f64 {
         self.props.mass
+    }
+    pub fn propellants(&self, slot: usize) -> Option<[f64; 3]> {
+        self.feed.amounts(slot)
+    }
+    /// Live thrust in newtons, with the command at separation already applied.
+    pub fn engine_output(&self, slot: usize) -> f64 {
+        self.feed.output(slot)
+    }
+    fn refresh_engines(&mut self) {
+        let outputs = self.feed.plan(&self.hull.damage);
+        self.airframe.set_outputs(0, &outputs);
+        for (v, &force) in self.instances.iter_mut().zip(&outputs) {
+            v.firing = force > 0.;
+        }
     }
     pub fn radius(&self) -> f64 {
         self.hull.radius(self.props.center)
@@ -141,17 +158,22 @@ impl Debris {
         while arc.time < target {
             let start = arc.time;
             let air = self.attitude.air(&self.airframe, self.props, self.gear);
-            let torque = if arc.in_air() {
+            let mut torque = if arc.in_air() {
                 air.torque(arc.local)
             } else {
                 Vec3::ZERO
             };
+            let force = self.feed.thrust;
+            if force > 0. {
+                let moment = self.airframe.thrust_torque(self.props, force);
+                torque = torque + self.attitude.basis.world(moment);
+            }
             let burn = Burn {
                 air,
-                direction: Vec3::ZERO,
-                force: 0.,
+                direction: self.attitude.basis.world(self.feed.axis),
+                force,
                 mass: self.props.mass,
-                flow: 0.,
+                flow: self.feed.flow,
             };
             let sweep = Sweep::new(
                 &self.hull,
@@ -161,11 +183,24 @@ impl Debris {
                 self.props.inertia,
                 Some(torque),
             );
-            arc.advance_to(target.min(start + 2.), burn, CONTROL_DT, &sweep)
+            let until = target.min(start + self.feed.duration.min(2.));
+            arc.advance_to(until, burn, CONTROL_DT, &sweep)
                 .expect("valid detached trajectory");
             let dt = arc.time - start;
-            debug_assert!(dt > 0.);
             self.attitude.integrate(torque, self.props.inertia, dt);
+            if force > 0. {
+                let change = self.feed.consume(start, arc.time);
+                let after = self.airframe.moments(0, self.feed.masses());
+                self.attitude.recenter(&mut arc.local, self.props, after);
+                self.props = after;
+                if change {
+                    self.refresh_engines();
+                    if dt == 0. {
+                        continue;
+                    }
+                }
+            }
+            debug_assert!(dt > 0.);
             if self.contact(&mut arc, dt) {
                 self.body = arc.body;
                 self.motion = Motion::Rest(Parked::new(arc, self.attitude.basis));
@@ -203,6 +238,7 @@ impl Debris {
         arc.coast = None;
         if hit.damaged {
             self.hull.apply_damage(&self.loss);
+            self.refresh_engines();
             if !self.airframe.damage_gear(0, &self.hull.damage) {
                 self.gear = Gear::Missing;
             }
@@ -211,7 +247,8 @@ impl Debris {
         }
         let speed = (arc.local.v - arc.body.surface_velocity(arc.local.r)).len();
         let spin = self.attitude.damp_rolling(arc.body, self.props.inertia, dt);
-        if speed >= 0.025 || spin >= 0.01 {
+        // A supported rocket can still burn down to its liftoff mass.
+        if self.feed.thrust > 0. || speed >= 0.025 || spin >= 0.01 {
             self.quiet = 0.;
             return false;
         }

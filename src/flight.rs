@@ -1184,16 +1184,8 @@ impl Flight {
                 / (mass * G0);
             self.attitude.integrate(torque, props.inertia, elapsed);
             if force > 0. {
-                // The fuel removed at this step carries its local velocity.
-                // Shift the reference to the remaining mass without moving
-                // the rigid hull through a launch pad or an approaching foot.
                 let after = self.airframe.properties(&self.stages);
-                let shift = after.center - props.center;
-                let basis = self.attitude.basis;
-                arc.local.r = arc.local.r + basis.world(shift);
-                arc.local.v =
-                    arc.local.v + basis.world(self.attitude.omega(props.inertia).cross(shift));
-                self.attitude.retain_rate(props.inertia, after.inertia);
+                self.attitude.recenter(&mut arc.local, props, after);
             }
             self.crew.advance(self.stress.cabin_g, elapsed);
             if self.blacked_out() {

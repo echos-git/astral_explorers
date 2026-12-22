@@ -143,6 +143,15 @@ impl Attitude {
             self.momentum = self.basis.world(diag(new, self.omega(old)));
         }
     }
+
+    /// Fuel leaving during an accepted burn carries its local velocity.
+    /// Move the reference to the remaining mass without moving the hull.
+    pub fn recenter(&mut self, state: &mut State, before: Properties, after: Properties) {
+        let shift = after.center - before.center;
+        state.r = state.r + self.basis.world(shift);
+        state.v = state.v + self.basis.world(self.omega(before.inertia).cross(shift));
+        self.retain_rate(before.inertia, after.inertia);
+    }
     /// A rate-limited pointing servo brakes before reaching its target.
     /// Wheel capacity is fixed. Differential engine steering adds authority
     /// proportional to thrust. The fin actuators also command body torques.
