@@ -563,16 +563,23 @@ impl Tags {
     }
 }
 
+fn map_panel(width: f32) -> Rect {
+    rect(width - 205., 100., 191., 327.)
+}
+
+fn apsis_row(width: f32, i: usize) -> Rect {
+    let panel = map_panel(width);
+    rect(panel.x + 11., panel.y + 77. + i as f32 * 30., 169., 30.)
+}
+
 impl Chart {
     fn panel(&mut self, g: &mut Canvas, f: &Flight, scale: f64) {
-        let r = rect(g.w - 205., 100., 191., 430.);
+        let r = map_panel(g.w);
         let (x, y) = (r.x + 11., r.y);
         let local = if f.body == Body::Vale { "VALE" } else { "LUNE" };
-        panel(g, r);
-        for x in [r.x + 14., r.right() - 14.] {
-            screw(g, x, y + 17.);
-        }
-        g.center(r.cx(), y + 10., 13., WHITE, BOLD, "ORBITAL MAP");
+        g.rounded(r, 5., 0x171d22e8);
+        g.txt(x + 5., y + 10., 12., WHITE, BOLD, "ORBITAL MAP");
+        g.right(x + 164., y + 10., 12., MUTED, MONO, local);
         for (i, (focus, label)) in [
             (Focus::Path, "PATH"),
             (Focus::Body, local),
@@ -593,75 +600,66 @@ impl Chart {
             }
         }
         let elements = f.orbit();
-        well(g, rect(x, y + 75., 169., 182.));
-        g.txt(
-            x + 10.,
-            y + 84.,
-            12.,
-            GOLD,
-            MONO,
-            format_args!("PRIMARY     {local}"),
-        );
-        for (i, (label, altitude)) in [
-            ("APOAPSIS", elements.apoapsis),
-            ("PERIAPSIS", Some(elements.periapsis)),
-        ]
-        .into_iter()
-        .enumerate()
+        well(g, rect(x, y + 74., 169., 126.));
+        for (i, (label, altitude)) in [("Ap", elements.apoapsis), ("Pe", Some(elements.periapsis))]
+            .into_iter()
+            .enumerate()
         {
-            let a = y + 108. + i as f32 * 50.;
-            g.txt(x + 10., a, 11., MUTED, BOLD, label);
+            let row = apsis_row(g.w, i);
+            if g.over(row) {
+                g.fill(row, 0x6fd6ff19);
+            }
             let color = if altitude.is_some_and(|h| h < 0.) {
                 RED
             } else {
                 ORBIT
             };
-            let pos = (x + 158., a + 14.);
-            match altitude {
-                Some(h) if h.abs() < 1000. => {
-                    g.right(pos.0, pos.1, 18., color, MONO, format_args!("{h:.0} m"))
-                }
-                Some(h) => g.right(
-                    pos.0,
-                    pos.1,
-                    18.,
+            let top = row.y + 6.;
+            g.txt(x + 10., top, 13., color, BOLD, label);
+            if let Some(h) = altitude {
+                let (value, unit) = distance_units(h.abs());
+                let sign = if h < 0. { "-" } else { "" };
+                g.right(
+                    x + 159.,
+                    top,
+                    14.,
                     color,
                     MONO,
-                    format_args!("{:.1} km", h / 1000.),
-                ),
-                None => g.right(pos.0, pos.1, 17., color, MONO, "Unbound"),
+                    format_args!("{sign}{value:.2} {unit}"),
+                );
+            } else {
+                g.right(x + 159., top, 14., color, MONO, "Unbound");
             }
         }
-        g.txt(x + 10., y + 208., 11., MUTED, BOLD, "INCLINATION");
+        g.txt(x + 10., y + 144., 11., MUTED, BOLD, "INC");
         g.right(
-            x + 158.,
-            y + 222.,
-            18.,
-            ORBIT,
+            x + 159.,
+            y + 142.,
+            14.,
+            WHITE,
             MONO,
             format_args!("{:.2} deg", elements.inclination),
         );
         let (caption, seconds, color) = if let Some(s) = self.coast.data.impact
             && !f.grounded()
         {
-            ("IMPACT IN", Some((s.time - f.time).ceil()), RED)
+            ("IMPACT", Some((s.time - f.time).ceil()), RED)
         } else {
-            ("ORBIT PERIOD", elements.period, ORBIT)
+            ("PERIOD", elements.period, WHITE)
         };
-        well(g, rect(x, y + 263., 169., 52.));
-        g.txt(x + 10., y + 270., 11., MUTED, BOLD, caption);
+        g.txt(x + 10., y + 174., 11., MUTED, BOLD, caption);
         if let Some(seconds) = seconds {
             let t = seconds.round() as u64;
             g.right(
-                x + 158.,
-                y + 285.,
-                18.,
+                x + 159.,
+                y + 172.,
+                14.,
                 color,
                 MONO,
                 format_args!("{:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
             );
         } else {
-            g.right(x + 158., y + 285., 18., color, MONO, "--");
+            g.right(x + 159., y + 172., 14., MUTED, MONO, "--");
         }
         for (i, (color, name)) in [
             (ORBIT, "Coast prediction"),
@@ -672,7 +670,7 @@ impl Chart {
         .into_iter()
         .enumerate()
         {
-            let line_y = y + 325. + 17. * i as f32;
+            let line_y = y + 215. + 18. * i as f32;
             if color == PLAN {
                 for offset in [5., 14., 23.] {
                     g.line((x + offset, line_y), (x + offset + 6., line_y), 1.6, color);
@@ -685,15 +683,15 @@ impl Chart {
                     color,
                 );
             }
-            g.txt(x + 40., line_y - 8., 13., WHITE, NORMAL, name);
+            g.txt(x + 40., line_y - 7., 12., MUTED, NORMAL, name);
         }
-        if key(g, rect(x, y + 388., 33., 30.), "-", false) {
+        if key(g, rect(x, y + 285., 33., 30.), "-", false) {
             self.camera.magnify(1. / 1.8);
         }
-        if key(g, rect(x + 136., y + 388., 33., 30.), "+", false) {
+        if key(g, rect(x + 136., y + 285., 33., 30.), "+", false) {
             self.camera.magnify(1.8);
         }
-        if key(g, rect(x + 37., y + 388., 95., 30.), "RESET   C", false) {
+        if key(g, rect(x + 37., y + 285., 95., 30.), "RESET   C", false) {
             self.focus = Focus::Path;
             self.camera = MapCamera::default();
         }

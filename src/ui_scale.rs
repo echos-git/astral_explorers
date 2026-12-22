@@ -12,7 +12,7 @@ impl Default for UiScale {
 }
 
 impl UiScale {
-    const MIN: Self = Self(70);
+    pub const MIN: Self = Self(70);
     pub const MAX: Self = Self(120);
 
     // Reserve the 1340 x 850 layout for the largest setting. Even there,
