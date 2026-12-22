@@ -6,8 +6,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-1. **22, 42** · Improve aerodynamic loads and heating, including Mach effects, stall, shielding, reentry and detached hardware.
-2. **13, 14, 20, 21, 40** · Extend the working frame and collision models to moving mechanisms, refine active contact and compare coupled cuts. Recheck structure as the other systems introduce loads.
+1. **13, 14, 20, 21, 40** · Build powered joints, suspension and a rolling vehicle. Verify clearance, motor work and support changes. Feed reactions into the structure.
+2. **15, 22, 41** · Add water entry, buoyancy and drag, mixed shoreline support and stable parking. Continue checking the mission between changes.
 3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
 **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -37,7 +37,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
 | 41 | Partial | Rotating support, parked warp, wake on thrust, gear change and staging. Buoyancy, drag, support edits and shoreline T07 remain. |
-| 42 | Partial | Face shielding, drag, fins, heating, conduction and radiation. Altitude-dependent [air data](src/atmosphere.rs), local Mach and transverse loading in [flight and prediction](src/airframe.rs). [Trapezoid fin strips](src/strips.rs) handle lift, pressure drag, local spin, stall and control throw. Live [axial overlap and shoulder moments](src/exposure.rs) follow the deformed geometry. Short directional wakes shift transverse loads. Reentry accounts for local drag work, density, radius and skin temperature. Changed columns outside the cached bounds use a direct wake query. Multi-obstacle occlusion, enclosures and external data comparison remain. |
+| 42 | Partial | Face shielding, drag, fins, heating, conduction and radiation. Altitude-dependent [air data](src/atmosphere.rs), local Mach and transverse loading in [flight and prediction](src/airframe.rs). [Trapezoid fin strips](src/strips.rs) handle lift, pressure drag, local spin, stall and control throw. Live [axial overlap and shoulder moments](src/exposure.rs) follow the deformed geometry. Short directional wakes shift transverse loads. Reentry accounts for local drag work, density, radius and skin temperature. Changed columns outside the cached bounds use a direct wake query. [Projected unions](src/wake.rs) combine overlapping blockers. Enclosures and external data comparison remain. |
 | 43 | Open | Programmable controllers with budgets, leases and faults T06. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Open | Shared-clock multiplayer, docking and impaired-link T10. |
@@ -260,3 +260,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **30, 32, 42 · Thermal feedback.** `cargo test hot_rigid_capsule` checks that a rigid hot pod reuses the cold mesh and carries heat alongside an identity transform. Metal captures from `target/debug/klone --capture target/entry-hot.png entry 52` and `target/debug/klone --capture target/entry-cool.png entry 125 --camera free 1.55` showed an orange 1,463 K pod cooling to 997 K. Attached and detached parts share the shader. Incandescence and permanent scorching are per part. There is no local burn-through or plasma rendering.
 
 - **22, 42 · T07 exposure invalidation.** `cargo test --lib t07_refresh` moves a second column from 20 to 2 m and back. Previously only the angle shortcut switched off, leaving stale nearby candidates and 226,512 N of drag instead of 113,463 N. After the fix all 720 spinning poses agree exactly with a new bake in net load, each force and couple and deposited power. `cargo run --release --example physics_perf` took 231 µs per 60 ascent ticks. Large displacements fall back to testing all other columns.
+
+- **22, 42 · Combined shielding.** `cargo test --lib exposure::` checks two adjacent half-height blockers, reversed flow, wake overlap with different strengths, a repeated blocker and 720 moving poses against a fresh rebuild. The release reference touchdown was 1.50 m/s, peak 4.69 g, fuel 48%. `cargo run --release --example physics_perf` measured ~245 µs per 60 ascent ticks and ~205 µs for the welded example. A single pair uses direct overlap. Larger unions use a bounded sweep without heap allocation. This is a short, projected sidewall model. Flow inside payload bays and aft recirculation remain outside it.

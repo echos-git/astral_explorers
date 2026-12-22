@@ -223,16 +223,15 @@ pub(super) struct Shadow {
     pub centroid: Vec3,
 }
 
-fn interval(center: f64, half: f64, wall: f64) -> (f64, f64) {
-    let lo = (center - half).max(-wall);
-    let hi = (center + half).min(wall);
-    ((hi - lo).max(0.), 0.5 * (hi + lo))
+#[path = "wake.rs"]
+mod wake;
+
+fn interval(center: f64, half: f64, wall: f64) -> [f64; 2] {
+    [(center - half).max(-wall), (center + half).min(wall)]
 }
 
-/// A short wake follows the local incident direction. Intersect the
-/// projected axial and transverse intervals of neighbouring cylinders.
-/// Use the largest silhouette per site, preventing double subtraction
-/// through a row of coincident blockers. No long-range wake modelling.
+/// Project nearby columns in the local incident direction. Each covered
+/// region weakens with depth and relative tilt before taking the union.
 pub(super) fn shadow(
     stack: &super::Stack,
     i: usize,
@@ -260,45 +259,52 @@ pub(super) fn shadow(
     let wind = cross * speed.recip();
     let across = p.axis.cross(wind);
     let slope = along / speed;
-    let mut best = Shadow {
-        fraction: 0.,
-        centroid: Vec3::ZERO,
-    };
-    while mask != 0 {
-        let j = mask.trailing_zeros() as usize;
-        mask &= mask - 1;
-        let delta = sites[j].center - p.center;
-        let depth = wind.dot(delta);
-        let other = sides[j];
-        let width = target.radius + other.radius;
-        if depth <= 0. || depth >= 3. * width {
-            continue;
+    let patches = std::iter::from_fn(|| {
+        while mask != 0 {
+            let j = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let delta = sites[j].center - p.center;
+            let depth = wind.dot(delta);
+            let other = sides[j];
+            let width = target.radius + other.radius;
+            if depth <= 0. || depth >= 3. * width {
+                continue;
+            }
+            // Define wake reach in current geometry in both paths. This
+            // also excludes remote parts aligned with nearly axial flow.
+            let reach = target.half + other.half + 3.2 * width;
+            if delta.dot(delta) >= reach * reach {
+                continue;
+            }
+            let height = p.axis.dot(delta) - depth * slope;
+            if height.abs() >= target.half + other.half {
+                continue;
+            }
+            let x = across.dot(delta);
+            if x.abs() >= width {
+                continue;
+            }
+            let alignment = p.axis.dot(sites[j].axis).clamp(-1., 1.);
+            let wake = 1. - ((depth - width) / (2. * width)).clamp(0., 1.);
+            let opacity = wake * alignment * alignment;
+            if opacity > 0. {
+                return Some(wake::Patch {
+                    x: interval(x, other.radius, target.radius),
+                    y: interval(height, other.half, target.half),
+                    opacity,
+                });
+            }
         }
-        // Define wake reach in current geometry in both paths. This
-        // also excludes remote parts aligned with nearly axial flow.
-        let reach = target.half + other.half + 3.2 * width;
-        if delta.dot(delta) >= reach * reach {
-            continue;
-        }
-        let height = p.axis.dot(delta) - depth * slope;
-        if height.abs() >= target.half + other.half {
-            continue;
-        }
-        let x = across.dot(delta);
-        if x.abs() >= width {
-            continue;
-        }
-        let (dx, cx) = interval(x, other.radius, target.radius);
-        let (dy, cy) = interval(height, other.half, target.half);
-        let alignment = p.axis.dot(sites[j].axis).clamp(-1., 1.);
-        let wake = 1. - ((depth - width) / (2. * width)).clamp(0., 1.);
-        let fraction = dx * dy / (4. * target.half * target.radius) * wake * alignment * alignment;
-        if fraction > best.fraction {
-            best.fraction = fraction.min(1.);
-            best.centroid = across * cx + p.axis * cy;
-        }
+        None
+    });
+    let shadow = wake::union(patches)?;
+    if shadow.area <= 0. {
+        return None;
     }
-    (best.fraction > 0.).then_some(best)
+    Some(Shadow {
+        fraction: (shadow.area / (4. * target.half * target.radius)).min(1.),
+        centroid: (across * shadow.x + p.axis * shadow.y) * shadow.area.recip(),
+    })
 }
 
 #[cfg(test)]
@@ -364,6 +370,18 @@ mod tests {
         let (loads, watts) = sample(&a, Vec3::X);
         assert_eq!(watts, [0.5 * face, face]);
         assert_eq!(loads[0].torque, Vec3::Z * (-0.25 * face));
+        // Two half-height shadows meet on the middle line.
+        // Removing either one restores exactly half the exposed load.
+        let mut lower = pair[1];
+        lower.depth = 1.;
+        let mut upper = pair[1];
+        upper.depth = -1.;
+        let trio = Airframe::fragment(&[pair[0], lower, upper]);
+        let t = &trio.stacks[0];
+        let union = shadow(t, 0, Vec3::X, 1., 0.).unwrap();
+        assert_eq!(union.fraction, 1.);
+        assert_eq!(union.centroid, Vec3::ZERO);
+
         // Separation bakes a new mask, removing the former neighbour.
         let solo = Airframe::fragment(&pair[..1]);
         assert_eq!(sample(&solo, Vec3::X).1, [face, 0.]);
