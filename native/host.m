@@ -52,7 +52,7 @@ typedef struct {
     FrameSample *rows;
     NSUInteger count,next;
     dispatch_group_t pending;
-    BOOL present, uncapped;
+    BOOL present, uncapped, mapSweep;
 }
 -(BOOL)report;
 @end
@@ -74,6 +74,8 @@ typedef struct {
     if(!rows)return nil;
     pending=dispatch_group_create();
     const char *mode=getenv("KLONE_PRESENT");
+    const char *sweep=getenv("KLONE_MAP_SWEEP");
+    mapSweep=sweep && !strcmp(sweep,"1");
     uncapped=mode && !strcmp(mode,"uncapped");
     present=uncapped || (mode && !strcmp(mode,"1"));
     return self;
@@ -441,6 +443,11 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         }
         float dt=profile->uncapped?input.dt:1.f/60.f;
         input=(Input){.w=PanelWidth/2.,.h=PanelHeight/2.,.dt=dt,.x=-1,.y=-1};
+        if(profile->mapSweep && profile->next>=Warmup){
+            // Repeated wheel gestures include the cost of crossing mesh levels.
+            input.x=864; input.y=518;
+            input.scroll=(profile->next-Warmup)%30<15?3:-3;
+        }
         sample=&profile->rows[profile->next++];
         sample->callback=CACurrentMediaTime();
         if(!drawable)sample->begin=sample->callback;

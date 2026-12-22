@@ -33,10 +33,33 @@ struct Tile {
 }
 
 impl Tile {
+    fn size(self) -> f64 {
+        2. / (1u32 << self.level) as f64
+    }
+    fn parent(self) -> Self {
+        Self {
+            face: self.face,
+            level: self.level - 1,
+            x: self.x / 2,
+            y: self.y / 2,
+        }
+    }
+    fn offset(self) -> usize {
+        ((self.y as usize % 2) * ROW + self.x as usize % 2) * (N / 2)
+    }
+    fn children(self) -> [Self; 4] {
+        std::array::from_fn(|i| Self {
+            face: self.face,
+            level: self.level + 1,
+            x: self.x * 2 + (i as u32 & 1),
+            y: self.y * 2 + (i as u32 >> 1),
+        })
+    }
+
     // All free axes increase in the same direction across cube faces.
     // Dyadic coordinates give identical samples on both sides of an edge.
     fn cube(self, x: f64, y: f64) -> Vec3 {
-        let size = 2. / (1u32 << self.level) as f64;
+        let size = self.size();
         let u = (self.x as f64 + x) * size - 1.;
         let v = (self.y as f64 + y) * size - 1.;
         let sign = if self.face & 1 == 0 { 1. } else { -1. };
@@ -128,6 +151,16 @@ pub struct Landscape {
     cache: [HashMap<Tile, Patch>; 2],
     terrain: Terrain,
     frame: u64,
+    map: MapStream,
+}
+
+// Both bodies share the allowance for newly sampled grids.
+const MAP_GRIDS: usize = 112;
+#[derive(Default)]
+struct MapStream {
+    remaining: Option<usize>,
+    level: Vec<Tile>,
+    next: Vec<Tile>,
 }
 
 pub struct View {
@@ -147,6 +180,7 @@ struct Observer<'a> {
     eye: Vec3,
     lod_eye: Vec3,
     projection: f64,
+    min_facing: f64,
     altitude: f64,
     horizon: f64,
     tan: [f64; 2],
@@ -154,6 +188,10 @@ struct Observer<'a> {
 }
 
 impl Landscape {
+    pub fn stream_map(&mut self) {
+        self.map.remaining = Some(MAP_GRIDS);
+    }
+
     pub fn begin(&mut self) {
         self.vertices.clear();
         self.trees.models.clear();
@@ -162,9 +200,11 @@ impl Landscape {
         for cache in &mut self.cache {
             // Keep a small working set through camera motion and LOD changes.
             if cache.len() > 1200 {
-                cache.retain(|_, p| p.used + 1 >= self.frame);
+                let keep = if self.map.remaining.is_some() { 8 } else { 1 };
+                cache.retain(|_, p| p.used + keep >= self.frame);
             }
         }
+        self.map.remaining = None;
     }
 
     fn sync(&mut self, terrain: &Terrain) {
@@ -216,6 +256,12 @@ impl Landscape {
             lod_eye: up * (1. + altitude / r),
             projection,
             angle: view.angle,
+            // Bound the derivative of the grazing correction for edge morphing.
+            min_facing: if view.map {
+                (5. * projection * (1. + altitude / r)).max(1. / 25.)
+            } else {
+                1.
+            },
             altitude: altitude / r,
             horizon: (range * range - inner * inner).max(0.).sqrt() + (4. * r * MAX_HEIGHT).sqrt(),
             tan: view.size.map(|s| s * 0.5 / view.focal),
@@ -226,15 +272,27 @@ impl Landscape {
             return;
         }
         let cache = &mut self.cache[usize::from(body == Body::Lune)];
-        for face in 0..6 {
-            let tile = Tile {
-                face,
-                level: 0,
-                x: 0,
-                y: 0,
-            };
+        let roots: [Tile; 6] = std::array::from_fn(|face| Tile {
+            face: face as u8,
+            level: 0,
+            x: 0,
+            y: 0,
+        });
+        let max_level = if view.map && self.map.remaining.is_some() {
+            observer.prepare_map(cache, self.frame, &roots, &mut self.map)
+        } else {
+            u8::MAX
+        };
+        for tile in roots {
             let trees = (body == Body::Vale && !view.map).then_some(&mut self.trees);
-            observer.visit(cache, self.frame, tile, &mut self.vertices, trees);
+            observer.visit(
+                cache,
+                self.frame,
+                tile,
+                max_level,
+                &mut self.vertices,
+                trees,
+            );
         }
     }
 }
@@ -243,11 +301,19 @@ impl Observer<'_> {
     fn lod(&self, cube: Vec3) -> f64 {
         // Angular span is proportional to interval / eye distance. Use
         // the same reference surface at every level, even at a face seam.
-        let distance = (cube.normalized() - self.lod_eye).len();
+        let n = cube.normalized();
+        let distance = (n - self.lod_eye).len();
         // The apparent area of a patch contracts at a shallow angle.
         // Use the square root for a linear span, keeping a lower bound
         // for silhouettes. Limit its gradient to preserve edge morphs.
-        let grazing = (distance / self.altitude).clamp(1., 6.25).sqrt();
+        let mut area = (distance / self.altitude).clamp(1., 6.25);
+        if self.min_facing < 1. {
+            // Altitude / distance overestimates the projected area at the
+            // curved limb. Use the cosine against the local surface normal.
+            let facing = (n.dot(self.lod_eye) - 1.) / distance;
+            area = area.max(1. / facing.max(self.min_facing));
+        }
+        let grazing = area.sqrt();
         let lod = distance * (self.projection * grazing).min(0.65);
         // Keep Lune's largest impact basins even at system scale. Level
         // three has a 6.25 km grid, four samples across the largest bowls.
@@ -269,32 +335,79 @@ impl Observer<'_> {
             })
     }
 
+    fn visible_tile(&self, cache: &HashMap<Tile, Patch>, tile: Tile) -> bool {
+        // The parent samples its children's centres. Allow for relief,
+        // curvature and edge vertices moving during the LOD transition.
+        if tile.level == 0 {
+            return true;
+        }
+        let mid = cache[&tile.parent()].points[tile.offset() + (ROW + 1) * (N / 4)].pos;
+        self.visible(mid - self.eye, 1.1 * self.body.radius() * tile.size())
+    }
+
+    fn splits(&self, tile: Tile) -> bool {
+        let size = tile.size();
+        self.body.radius() * size > N as f64 * 1.5 && self.lod(tile.cube(0.5, 0.5)) < 2.65 * size
+    }
+
+    // Only expose complete levels. Falling back on a per-tile basis would
+    // break the shared-edge morph when just one neighbour misses the cache.
+    fn prepare_map(
+        &self,
+        cache: &mut HashMap<Tile, Patch>,
+        frame: u64,
+        roots: &[Tile],
+        stream: &mut MapStream,
+    ) -> u8 {
+        let remaining = stream.remaining.as_mut().unwrap();
+        stream.level.clear();
+        stream.level.extend_from_slice(roots);
+        while !stream.level.is_empty() {
+            stream.next.clear();
+            for &tile in &stream.level {
+                if !self.visible_tile(cache, tile) {
+                    continue;
+                }
+                let patch = match cache.entry(tile) {
+                    std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(e) => {
+                        // Always admit the six roots, even on the second body.
+                        if *remaining == 0 && tile.level > 0 {
+                            return tile.level - 1;
+                        }
+                        *remaining = remaining.saturating_sub(1);
+                        e.insert(Patch::generate(
+                            self.terrain,
+                            self.body,
+                            tile,
+                            self.body.radius() * tile.size(),
+                        ))
+                    }
+                };
+                patch.used = frame;
+                if self.splits(tile) {
+                    stream.next.extend(tile.children());
+                }
+            }
+            std::mem::swap(&mut stream.level, &mut stream.next);
+        }
+        u8::MAX
+    }
+
     fn visit(
         &self,
         cache: &mut HashMap<Tile, Patch>,
         frame: u64,
         tile: Tile,
+        max_level: u8,
         out: &mut Vec<Vertex>,
         mut trees: Option<&mut Instances>,
     ) {
-        let size = 2. / (1u32 << tile.level) as f64;
-        let width = self.body.radius() * size;
-        let center = tile.cube(0.5, 0.5);
-        let offset = ((tile.y as usize % 2) * ROW + tile.x as usize % 2) * (N / 2);
-        let parent = (tile.level > 0).then(|| Tile {
-            face: tile.face,
-            level: tile.level - 1,
-            x: tile.x / 2,
-            y: tile.y / 2,
-        });
-        // The parent already has a sample at this tile's centre. Include
-        // room for curvature, unresolved relief and moving edge vertices.
-        if let Some(key) = parent {
-            let mid = cache[&key].points[offset + (ROW + 1) * (N / 4)].pos;
-            if !self.visible(mid - self.eye, 1.1 * width) {
-                return;
-            }
+        if !self.visible_tile(cache, tile) {
+            return;
         }
+        let size = tile.size();
+        let width = self.body.radius() * size;
         let patch = cache
             .entry(tile)
             .or_insert_with(|| Patch::generate(self.terrain, self.body, tile, width));
@@ -313,17 +426,9 @@ impl Observer<'_> {
             }
         }
 
-        if self.lod(center) < 2.65 * size && width > N as f64 * 1.5 {
-            for y in 0..2 {
-                for x in 0..2 {
-                    let child = Tile {
-                        face: tile.face,
-                        level: tile.level + 1,
-                        x: tile.x * 2 + x,
-                        y: tile.y * 2 + y,
-                    };
-                    self.visit(cache, frame, child, out, trees.as_deref_mut());
-                }
+        if tile.level < max_level && self.splits(tile) {
+            for child in tile.children() {
+                self.visit(cache, frame, child, max_level, out, trees.as_deref_mut());
             }
             return;
         }
@@ -332,7 +437,8 @@ impl Observer<'_> {
             return;
         }
         let patch = &cache[&tile];
-        let parent = parent.map(|key| &cache[&key]);
+        let offset = tile.offset();
+        let parent = (tile.level > 0).then(|| &cache[&tile.parent()]);
         let view = |v: Vec3| self.axes.map(|axis| v.dot(axis) as f32);
         out.reserve(COUNT);
         for (i, &point) in patch.points.iter().enumerate() {
@@ -373,6 +479,80 @@ mod tests {
             map: false,
             time: 0.,
         }
+    }
+
+    // Project the two triangles of each grid cell relative to a test ray.
+    // Degenerate triangles at a morph boundary count as no coverage.
+    fn covers(vertices: &[Vertex], ray: [f32; 2]) -> bool {
+        vertices.chunks_exact(COUNT).any(|tile| {
+            let point = |i: usize| {
+                let [x, y, z] = tile[i].view;
+                [x - ray[0] * z, y - ray[1] * z]
+            };
+            let triangle = |i: usize, j: usize, k: usize| {
+                if [i, j, k].into_iter().any(|v| tile[v].view[2] <= 0.) {
+                    return false;
+                }
+                let edge = |a: [f32; 2], b: [f32; 2]| a[0] * b[1] - a[1] * b[0];
+                let (a, b, c) = (point(i), point(j), point(k));
+                let (u, v, w) = (edge(a, b), edge(b, c), edge(c, a));
+                let lo = u.min(v).min(w);
+                let hi = u.max(v).max(w);
+                lo >= 0. && hi > 0. || hi <= 0. && lo < 0.
+            };
+            (0..N * N).any(|cell| {
+                let i = cell + cell / N;
+                triangle(i, i + 1, i + ROW + 1) || triangle(i, i + ROW + 1, i + ROW)
+            })
+        })
+    }
+
+    #[test]
+    fn streamed_map_covers_lower_edge_and_converges_to_capture() {
+        use crate::{
+            Game, mission,
+            platform::{Frame, test_input},
+        };
+
+        let mut game = Game::default();
+        game.launch();
+        let m = game.mission();
+        m.run.sim.launch();
+        m.advance(90.);
+        m.view = mission::View::Map;
+        m.chart.camera.set_view(0., 20.62648, 48.);
+
+        // Pause at this instant. A zero-delta capture requests full detail.
+        let mut input = test_input();
+        input.dt = 0.;
+        input.hits[b'P' as usize] = 1;
+        let mut capture = Frame::default();
+        game.render(&input, &mut capture);
+        let total = capture.terrain.cache[0].len();
+        assert!(total > MAP_GRIDS);
+        let s = &capture.scene;
+        // The map pivot is above centre. A symmetric half-height frustum
+        // incorrectly culls the strip visible below the instruments.
+        let rays =
+            [0.1, 0.5, 0.9].map(|x| [(x * s[0] - s[16]) / s[18], (s[17] - 0.99 * s[1]) / s[18]]);
+        let mut live = Frame::default();
+        for step in 1..=total.div_ceil(MAP_GRIDS) {
+            let before = live.terrain.cache[0].len();
+            live.vertices.clear();
+            game.render(&test_input(), &mut live);
+            let added = live.terrain.cache[0].len() - before;
+            assert!(
+                (1..=MAP_GRIDS).contains(&added),
+                "step {step} added {added} tiles"
+            );
+            for ray in rays {
+                assert!(
+                    covers(&live.terrain.vertices, ray),
+                    "step {step} missed {ray:?}"
+                );
+            }
+        }
+        assert!(live.terrain.vertices == capture.terrain.vertices);
     }
 
     #[test]

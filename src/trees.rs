@@ -224,6 +224,7 @@ mod tests {
             eye: pos + Vec3::Z * 80.,
             lod_eye: Vec3::Y,
             projection: 0.,
+            min_facing: 1.,
             altitude: 0.,
             horizon: 5000.,
             tan: [1.; 2],

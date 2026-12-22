@@ -309,12 +309,21 @@ impl Projection {
         let time = flight.time;
         let view = crate::landscape::View {
             axes: [self.right, self.up, self.forward],
-            size: [g.w.into(), g.h.into()],
+            // The chart pivot leaves room for the instruments. Include the
+            // longer side of each axis in the symmetric culling frustum.
+            size: [
+                2. * f64::from(self.center.0.max(g.w - self.center.0)),
+                2. * f64::from(self.center.1.max(g.h - self.center.1)),
+            ],
             focal: self.focal,
             map: true,
             angle: g.f.terrain_quality.radians() / self.lens,
             time,
         };
+        // A one-shot capture has no later frame to finish streaming.
+        if g.i.dt > 0. {
+            g.f.terrain.stream_map();
+        }
         g.f.terrain
             .draw(flight.terrain(), Body::Vale, self.eye - frame.vale, &view);
         g.f.terrain

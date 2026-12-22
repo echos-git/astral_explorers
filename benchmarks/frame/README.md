@@ -39,3 +39,24 @@ For a repeatable offscreen run, use the same scene arguments in the serial comma
 | `map 540` | 0.98 ms | 1.68 ms | 1.71 ms |
 
 A longer serial launch with `KLONE_CLOUDS=balanced KLONE_PROFILE=10000 target/release/klone --capture target/launch.png flight 0 >target/launch.csv` had p99 GPU time of 3.75 ms, readiness of 5.42 ms and end-to-end time of 5.73 ms. One frame took 19.14 ms through the CPU wait. Its GPU work finished at 11.00 ms. No serial frame exceeded 33.33 ms. The serial results used the render paths at 0d3b972 and the deterministic capture clock. The live simulation worker, competing GPU loads and larger craft need separate timing.
+
+## Upper-atmosphere map zoom
+
+A fixed lens after warmup misses the cost of changing terrain levels. Run a release build with the default 0.5° terrain setting and Balanced clouds.
+
+```sh
+for t in 85 100; do
+    KLONE_MAP_SWEEP=1 KLONE_PROFILE=120 target/release/klone --capture "target/zoom$t.png" map "$t" 0 21 1 >"target/zoom$t.csv"
+done
+```
+
+After the usual 30 warmup frames, the test puts the cursor over the map and repeats 15 frames at +3 wheel units and 15 at −3. It reaches the 48× lens four times. For the baseline, apply just the sweep instrumentation in `native/host.m` to `150fd31`. These are paired pilot runs on that revision with and without the terrain changes on M3 Max at 3456 × 2234 with 4× MSAA. All times are in ms. Offscreen elapsed time includes CPU work, submission and the GPU wait. The in-game HUD instead measures time between callbacks.
+
+| Start | Map terrain | CPU callback p95 | GPU p95 | Elapsed p95 | Elapsed p99 | Max patches |
+|---|---|---:|---:|---:|---:|---:|
+| 85 s | Original | 81.54 | 11.20 | 91.19 | 159.32 | 8,390 |
+| 85 s | Streamed | 6.68 | 5.83 | 12.84 | 14.85 | 1,207 |
+| 100 s | Original | 77.77 | 11.17 | 87.72 | 148.73 | 7,399 |
+| 100 s | Streamed | 6.99 | 2.84 | 10.44 | 10.98 | 1,154 |
+
+The lens used to request fine grids across the foreshortened limb and generate every missing patch immediately. The map now estimates projected area using the local normal and builds up to 112 new grids per frame across both bodies, always allowing the six roots per visible body. Levels become visible together to keep shared edges closed. During a fast camera move the terrain can briefly look coarser. One-shot captures render the settled mesh. Run `cargo test --bin klone streamed_map` to check lower-edge coverage throughout refinement and exact convergence in a paused 48× view.
