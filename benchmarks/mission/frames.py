@@ -1,0 +1,146 @@
+"""Replay the same controls through serial and paced full-panel Metal frames."""
+import argparse
+import csv
+import gzip
+import math
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+
+# The starting tick is the last completed step before measured frame 0.
+# Each measured frame advances once, including during long time warp.
+WINDOWS = {
+    "launch": ("lune", 0, 360),
+    "ascent": ("lune", 2670, 360),
+    "atmosphere": ("lune", 17670, 360),
+    "stage1": ("lune", 21322, 360),
+    "stage2": ("lune", 65538, 360),
+    "entry": ("lune", 994124, 360),
+    "descent": ("lune", 1287352, 360),
+    "landing": ("lune", 1288876, 360),
+    "map": ("lune", 994124, 360),
+    "formation": ("formation", 0, 145),
+    "closing": ("closing", 0, 92),
+    "impact": ("impact", 0, 68),
+    "avoid": ("avoid", 0, 234),
+}
+PERIOD = 1000 / 60
+CLOCK = ["tick", "seconds", "body", "status", "stages", "parts", "debris",
+         "revision", "contacts", "starts", "patches"]
+
+
+def collect(binary, folder, case, mode):
+    name, start, count = WINDOWS[case]
+    tape = Path(__file__).with_name(name + ".kmr")
+    output = folder / (mode + ".png")
+    record = folder / (mode + ".kfr")
+    steps = folder / (mode + ".csv")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ASTRAL_EXPLORERS_")}
+    env.update(ASTRAL_EXPLORERS_PROFILE=str(count), ASTRAL_EXPLORERS_PROFILE_CPU="1",
+               ASTRAL_EXPLORERS_RECORD_FRAME=str(record))
+    if mode == "paced":
+        env["ASTRAL_EXPLORERS_PRESENT"] = "1"
+    command = [binary, "--capture", output, "timeline", tape, str(start), steps]
+    if case == "map":
+        command.append("--map")
+    result = subprocess.run(command, env=env, check=True, text=True, stdout=subprocess.PIPE)
+    frames = list(csv.DictReader(result.stdout.splitlines()))
+    with steps.open() as f:
+        clock = list(csv.DictReader(f))
+    if len(clock) != count + 30 or len(frames) != count:
+        raise RuntimeError(f"Incomplete profile for {case} {mode}")
+    rows = []
+    for index, (t, f) in enumerate(zip(clock[30:], frames, strict=True)):
+        if int(t["frame"]) != index or t["frame"] != f["frame"] or int(t["tick"]) != start + index + 1:
+            raise ValueError("Frame and control clocks diverged")
+        if not 0 <= float(t["step_ns"]) * 1e-6 <= float(f["callback_ms"]) + 1e-6:
+            raise ValueError("Control work must be included in the callback")
+        rows.append(dict(case=case, mode=mode, **t) | f)
+    return rows, record.read_bytes()
+
+
+def run(args):
+    with gzip.open(args.series, "xt", newline="") as out:
+        writer = None
+        for case in args.case or WINDOWS:
+            with TemporaryDirectory() as name:
+                folder = Path(name)
+                serial, record = collect(args.run, folder, case, "serial")
+                paced, presented = collect(args.run, folder, case, "paced")
+                for a, b in zip(serial, paced, strict=True):
+                    for field in CLOCK:
+                        if a[field] != b[field]:
+                            raise ValueError(f"{case} {a['frame']} {field} differs")
+                if record != presented:
+                    raise ValueError(f"{case} final render record differs")
+                if writer is None:
+                    writer = csv.DictWriter(out, list(serial[0]))
+                    writer.writeheader()
+                writer.writerows(serial + paced)
+
+
+def percentile(values, p):
+    if not values:
+        return math.nan
+    return sorted(values)[math.ceil(p * len(values)) - 1]
+
+
+def debt(costs):
+    current = peak = 0.
+    for cost in costs:
+        current = max(0., current + cost - PERIOD)
+        peak = max(peak, current)
+    return peak, current
+
+
+def report(path):
+    scenes = {}
+    with gzip.open(path, "rt") as f:
+        for row in csv.DictReader(f):
+            scenes.setdefault((row["case"], row["mode"]), []).append(row)
+    for (case, mode), rows in scenes.items():
+        paced = mode == "paced"
+
+        def column(key):
+            return [float(r[key]) for r in rows]
+
+        physics = [n * 1e-6 for n in column("step_ns")]
+        rest = [c + s - p for c, s, p in zip(column("callback_ms"), column("submit_ms"), physics)]
+        gpu = column("gpu_ms")
+        ready = column("ready_ms")
+        times = column("interval_ms" if paced else "end_to_end_ms")
+        # A drawable with no presentation time has no cadence sample. Count it
+        # separately. The next displayed frame retains the whole elapsed gap.
+        observed = [t for t in times if t > 0] if paced else times
+        missing = sum(t == 0 for t in column("presented_ms")) if paced else 0
+        limit = 1.5 * PERIOD if paced else PERIOD
+        missed = sum(t > limit for t in observed)
+
+        def p95(values):
+            return percentile(values, 0.95)
+
+        def p99(values):
+            return percentile(values, 0.99)
+
+        print(f"{case} {mode} n={len(rows)} physics_ms={p95(physics):.3f}/{p99(physics):.3f}/{max(physics):.3f}"
+              f" cpu_total_ms={sum(column('step_cpu_ns'))*1e-6:.3f} other_p95={p95(rest):.3f}"
+              f" gpu={p95(gpu):.3f}/{p99(gpu):.3f} ready_p99={p99(ready):.3f}"
+              f" cadence_or_elapsed={p95(observed):.3f}/{p99(observed):.3f}/{max(observed, default=math.nan):.3f}"
+              f" missed={missed} missing={missing} hitches={sum(t > 33.33 for t in observed)}"
+              f" in_flight={int(max(column('in_flight')))} step_debt={debt(physics)[0]:.3f}"
+              + ("" if paced else f" serial_debt={debt(times)[0]:.3f}/{debt(times)[1]:.3f}"))
+        for row, t in zip(rows, times):
+            if t > 33.33:
+                print(f"  {case} {mode} frame {row['frame']} tick {row['tick']} {t:.3f} ms")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("series", type=Path)
+    parser.add_argument("--run", type=Path)
+    parser.add_argument("--case", choices=WINDOWS, action="append")
+    args = parser.parse_args()
+    if args.run:
+        run(args)
+    report(args.series)

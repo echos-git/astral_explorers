@@ -90,6 +90,7 @@ pub struct Mission {
     pub(crate) chart: Chart,
     burn_vector: Option<Vec3>,
     pending_ticks: f64,
+    replaying: bool,
     hud: instruments::Instruments,
 }
 impl Mission {
@@ -159,7 +160,20 @@ impl Mission {
             chart: Chart::default(),
             burn_vector: None,
             pending_ticks: 0.,
+            replaying: false,
             hud: Default::default(),
+        }
+    }
+
+    /// Replay profiles publish one complete boundary at a time. Never
+    /// advance it again from the drawable's clock.
+    pub(crate) fn publish_replay(&mut self, run: &Run) {
+        debug_assert!(self.worker.is_none());
+        self.replaying = true;
+        let flying = self.run.sim.status == Status::Flying;
+        self.run.clone_from(run);
+        if flying {
+            self.chart.record(&run.sim);
         }
     }
 
@@ -433,6 +447,7 @@ impl Mission {
         // A click can cancel or edit the target. Let the controls handle it
         // before a high-warp frame could advance past the requested stop.
         if self.worker.is_none()
+            && !self.replaying
             && !((g.i.pressed || g.i.right_pressed) && matches!(self.run.warp(), Warp::ToNode(_)))
         {
             self.advance_with_stats(g.i.dt.clamp(0., 0.1) as f64, frame_stats.as_mut());

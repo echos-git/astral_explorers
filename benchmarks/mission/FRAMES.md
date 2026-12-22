@@ -1,0 +1,121 @@
+# Frame timing through recorded flight events
+
+The original 3,779 offscreen frames all finished inside 16.67 ms. Metal
+reported **1,178 of the matching paced drawables as undisplayed**. A
+second pass through the five affected windows missed 715 of 1,800. Every
+recorded simulation step including publication fit the budget in both
+runs. These measurements leave sustained 60 Hz presentation unverified.
+
+## Reproduce
+
+From the repository root, use Python 3.10 or later and the macOS release
+build. Choose new output paths. The paced tests open temporary windows
+on the main display.
+
+```sh
+RUSTC_WRAPPER= cargo build --release --frozen --bin astral-explorers
+bin=target/release/astral-explorers
+python3 benchmarks/mission/frames.py target/frames.csv.gz --run "$bin"
+python3 benchmarks/mission/frames.py target/confirm.csv.gz --run "$bin" \
+  --case launch --case ascent --case descent --case landing --case map
+```
+
+Read the [first pass](frames.csv.gz) and [repeat](confirm.csv.gz)
+without opening a window or compiling the game.
+
+```sh
+python3 benchmarks/mission/frames.py benchmarks/mission/frames.csv.gz
+python3 benchmarks/mission/frames.py benchmarks/mission/confirm.csv.gz
+```
+
+The [driver](frames.py) runs each window twice in separate processes,
+first offscreen waiting for each command buffer, then paced at a requested
+60 Hz. Both use the full 3456 × 2234 panel, scene and depth buffers with
+4× MSAA. The reference machine was an M3 Max with 36 GiB on macOS
+27.2.1 (26B131), Rust 1.95.0. The built-in Retina display was awake at
+1728 × 1117 points, 2× scale, up to 120 Hz. Low power mode was off.
+The host reported thermal state 0 throughout the first pass and for both
+launch processes in the repeat, then 1 for the remaining eight processes.
+
+## What the clocks measure
+
+`--capture OUT.png timeline FILE.kmr TICK TRACE.csv [--map]` takes the last
+completed tick before measured frame zero. Set `ASTRAL_EXPLORERS_PROFILE`
+to the number of measured frames. The [timeline](../../src/mission_profile.rs)
+replays the prefix before timing, then spends the 30 warmup frames on
+the preceding 30 ticks. Shorter prefixes hold the initial shot for the
+extra warmup frames. This keeps the impacts on ticks 8 and 32 in view.
+
+Each measured frame advances one recorded 60 Hz control tick, including
+its warp commands, irrespective of the display interval. The step timer
+covers playback, simulation, copying the display snapshot and updating
+the trail. This runs synchronously inside the render callback. It measures
+the cost of doing both jobs on one thread. Live play uses a separate
+writer and can overlap them. The trace is buffered until rendering ends.
+
+The driver checks the tick, simulation time, primary, status, stage and
+part counts, debris, topology revision, contact counters and terrain
+patch count across each pair. It also compares the final KFR render
+record byte for byte. All 13 pairs and all five repeats matched. The
+repeated windows also matched their original trace fields on every tick.
+
+- Serial elapsed time ends after the GPU wait. Ready time ends at the
+  GPU completion timestamp. Both start at the beginning of the frame.
+- Debt starts at zero in each window. Add the elapsed cost, subtract
+  1000/60 ms and clamp to zero each frame. The report gives peak step
+  debt and peak and final serial frame debt.
+- Paced intervals use successive nonzero Metal presentation timestamps.
+  Missing timestamps count separately. An interval across a gap retains
+  the entire gap. Missing frames at the end have no subsequent interval.
+  The report counts intervals over 25 ms and flags hitches over 33.33 ms.
+  Percentiles use nearest rank, so a sparsely displayed window can have
+  a low interval p99 even when most of its drawables went undisplayed.
+
+## Results
+
+All times below are milliseconds. N is frames per mode. The step, ready
+and interval columns are from the paced pass. The last five rows repeat
+only the affected windows, in the same order.
+
+| Window | N | Serial p99 | Serial max | Step max | Ready p99 | Interval p99 | Interval max | Undisplayed |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| launch | 360 | 5.923 | 6.427 | 0.073 | 11.954 | 33.333 | 408.331 | 205 |
+| ascent | 360 | 10.933 | 12.315 | 0.061 | 16.445 | 30.934 | 345.828 | 2 |
+| atmosphere | 360 | 12.047 | 12.305 | 0.106 | 14.248 | 16.672 | 25.000 | 0 |
+| stage1 | 360 | 6.101 | 7.878 | 0.035 | 13.879 | 16.673 | 54.166 | 0 |
+| stage2 | 360 | 7.126 | 14.662 | 0.192 | 10.150 | 25.000 | 37.500 | 0 |
+| entry | 360 | 1.891 | 2.146 | 0.123 | 5.274 | 16.673 | 33.333 | 0 |
+| descent | 360 | 6.578 | 11.410 | 8.699 | 11.250 | 16.668 | 16.668 | 335 |
+| landing | 360 | 7.035 | 7.346 | 0.494 | 15.100 | 5498.603 | 5498.603 | 308 |
+| map | 360 | 3.101 | 3.136 | 0.063 | 4.307 | 25.000 | 25.000 | 328 |
+| formation | 145 | 5.865 | 7.280 | 0.047 | 9.757 | 16.672 | 16.672 | 0 |
+| closing | 92 | 5.637 | 5.637 | 1.516 | 10.373 | 16.672 | 16.672 | 0 |
+| impact | 68 | 5.147 | 5.147 | 0.253 | 9.915 | 16.672 | 16.672 | 0 |
+| avoid | 234 | 4.561 | 4.816 | 0.078 | 9.553 | 16.671 | 16.672 | 0 |
+| launch (repeat) | 360 | 7.993 | 9.534 | 0.102 | 10.841 | 16.667 | 16.667 | 317 |
+| ascent (repeat) | 360 | 7.549 | 7.751 | 0.159 | 11.718 | 29.166 | 29.166 | 324 |
+| descent (repeat) | 360 | 8.517 | 10.960 | 7.166 | 15.640 | 37.499 | 1531.231 | 74 |
+| landing (repeat) | 360 | 26.904 | 33.752 | 0.288 | 11.597 | 16.672 | 25.000 | 0 |
+| map (repeat) | 360 | 3.357 | 3.480 | 0.029 | 3.886 | 16.671 | 25.003 | 0 |
+
+The stage1 window spans main engine cutoff at tick 21,502. The stage2
+window spans separation at 65,718, when the active part count falls
+from ten to four. Entry and map cover the same switch to Lune at 994,304.
+The landing window ends on touchdown at 1,289,236.
+
+The first pass had 18 intervals over 25 ms, including 12 hitches. The
+repeat had 12 and six respectively. The slowest step took 8.699 ms on
+tick 1,287,537 as the seventh debris contact started. The largest gap
+between displayed frames was 5,498.603 ms during landing. On the repeat,
+all landing frames were displayed, but 21 serial landing frames exceeded
+budget, with 41.047 ms peak debt and zero at the end. Two exceeded
+33.33 ms. At tick 1,289,043 the callback took 29.904 ms elapsed and
+9.005 ms thread CPU. At tick 1,289,092 the GPU finished at 12.465 ms
+and the serial wait returned at 33.669 ms.
+
+The traces localize the outliers without establishing their cause.
+For example, the first launch at tick 160 took 1.816 ms in the callback
+and 6.270 ms executing on the GPU, yet reached GPU completion after
+1,037.755 ms with no presentation timestamp. The offscreen timings alone
+cannot predict the display result. These short fixed-input runs leave
+live worker scheduling, long sessions and larger fleets unmeasured.

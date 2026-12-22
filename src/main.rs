@@ -7,6 +7,7 @@ mod editor;
 mod frame_stats;
 mod landscape;
 mod mission;
+mod mission_profile;
 mod model;
 mod platform;
 mod spatial;
@@ -211,6 +212,9 @@ fn main() -> Result<(), &'static str> {
             let path = args.next().ok_or("--capture requires a PNG path")?;
             let mode = args.next().unwrap_or_default();
             let mut args = args.collect::<Vec<_>>().into_iter();
+            if mode == "timeline" {
+                return mission_profile::capture(game, &path, args);
+            }
             if mode == "track" {
                 return drive::capture(
                     &path,
@@ -236,7 +240,7 @@ fn main() -> Result<(), &'static str> {
                     | "program"
             ) {
                 return Err(
-                    "Unknown view. Use bay, pad, flight, entry, splash, jets, rendezvous, slide, program, track, map, recording or saved-flight",
+                    "Unknown view. Use bay, pad, flight, entry, splash, jets, rendezvous, slide, program, track, map, recording, timeline or saved-flight",
                 );
             }
             if mode == "bay"
@@ -543,7 +547,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|timeline FILE TICK TRACE.csv [--map]|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

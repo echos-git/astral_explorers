@@ -94,5 +94,6 @@ positive remainder after subtracting 1/60 s per tick. An earlier
 elapsed-only run concurrent with a development build showed a 21.020 ms
 outlier at tick 515,488 and 4.354 ms of debt, retired on the next tick.
 There is no matching CPU sample for that outlier. These runs measure
-simulation only. Frame presentation, coordinate-invariance tests and a
-parallel solve within one encounter are separate checks.
+simulation only. [Frame timing through recorded flight events](FRAMES.md)
+covers rendering and presentation. Coordinate-invariance tests and a
+parallel solve within one encounter remain separate checks.
