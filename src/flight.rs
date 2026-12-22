@@ -1829,17 +1829,53 @@ impl Flight {
         if !target.is_finite() || target <= self.time {
             return;
         }
-        let start = self.time;
-        if self.debris.is_empty() {
-            self.advance_vehicle(target, warp_band);
+        // Resolve a new rupture where it happened, before the pieces
+        // move apart. Only an already burning store accrues elapsed time.
+        while self.time < target {
+            let start = self.time;
+            let active = self.rupture_count();
+            let impacts = self.collision_count;
+            let status = self.status;
+            let end = if active > 0 && target - start > CONTROL_DT + 1e-9 {
+                start + CONTROL_DT
+            } else {
+                target
+            };
+            let long = warp_band.is_some() || end - start > CONTROL_DT + 1e-9;
+            let alone = self.debris.is_empty();
+            let leaking = self.begin_leaks();
+            if alone {
+                self.advance_vehicle(end, warp_band);
+            }
+            if !self.debris.is_empty()
+                && self.time < end
+                && (!alone || self.rupture_count() == active)
+            {
+                let mut work = std::mem::take(&mut self.contacts);
+                work.advance(self, end, warp_band, active);
+                self.contacts = work;
+            }
+            let elapsed = self.time - start;
+            let current = self.rupture_count();
+            let opened = current > active;
+            if leaking {
+                self.leak(elapsed);
+            }
+            if current > 0 {
+                self.combust(if active > 0 { elapsed } else { 0. });
+            }
+            let impact = self.collision_count != impacts;
+            if self.encounters.limited
+                || status != self.status
+                || warp_band.is_some_and(|band| {
+                    impact || opened || TIME_WARP_RATES[band] > self.time_warp_limit().0
+                })
+                || (self.time < end && !opened && !(long && impact))
+                || (elapsed == 0. && !opened)
+            {
+                break;
+            }
         }
-        if !self.debris.is_empty() && self.time < target {
-            let mut work = std::mem::take(&mut self.contacts);
-            work.advance(self, target, warp_band);
-            self.contacts = work;
-        }
-        self.leak(self.time - start);
-        self.combust(self.time - start);
         self.collect_feedback();
     }
 
@@ -1873,6 +1909,7 @@ impl Flight {
         contact: Option<&intercraft::ContactLoad>,
     ) {
         let bodies = self.debris.len();
+        let burning = self.layout.routing.ruptures(self.stages.len() - 1).count();
         if self.ground.stationary().is_some() {
             self.crew.advance(self.load_g, target - self.time);
             self.follow_support(target);
@@ -2124,6 +2161,9 @@ impl Flight {
                 break;
             }
             if bodies != self.debris.len()
+                || (self.time < target
+                    && (burned != 0 || self.ground.transmitting)
+                    && self.layout.routing.ruptures(self.stages.len() - 1).count() > burning)
                 || matches!(boundary, Some(Boundary::Radial(Shell::WarpAltitude(_))))
                 || warp_band.is_some_and(|band| TIME_WARP_RATES[band] > self.time_warp_limit().0)
             {

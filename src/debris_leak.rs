@@ -1,6 +1,10 @@
 use super::*;
 
 impl Debris {
+    pub(in crate::flight) fn incoming_leak(&mut self, slot: usize) -> &mut f64 {
+        self.feed.incoming_leak(slot)
+    }
+
     pub(in crate::flight) fn ruptures(&self) -> impl Iterator<Item = (usize, bool, [f64; 3])> + '_ {
         self.feed.ruptures()
     }

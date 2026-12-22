@@ -11,10 +11,10 @@ impl Flight {
         }
     }
 
-    /// Kilograms per second and remaining liquid mass. As with collisions,
+    /// Kilograms per second. As with collisions,
     /// body zero is the pilot or wreck. A fully failed shell is accounted
     /// for by its rupture alone, including when heat was the cause.
-    fn partial_leak(&self, body: usize, slot: usize) -> Option<(f64, f64)> {
+    fn partial_leak(&self, body: usize, slot: usize) -> Option<f64> {
         let (part, impact, heat) = if body == 0 {
             let impact = *self.impact_damage().get(slot)?;
             (
@@ -43,18 +43,42 @@ impl Flight {
         // a minute. Both liquids vent in their actual remaining ratio.
         let rate = part.spec().fuel * damage * damage / 15.;
         let liquid = fuel + oxidizer;
-        (liquid > 0.).then_some((rate, liquid))
+        (liquid > 0.).then_some(rate)
     }
 
     /// Partial liquid leak in kg/s at one physical slot of one body.
     pub fn leak_rate(&self, body: usize, slot: usize) -> f64 {
-        self.partial_leak(body, slot).map_or(0., |(rate, _)| rate)
+        self.partial_leak(body, slot).unwrap_or(0.)
     }
 
     pub fn leaking(&self) -> bool {
         (0..=self.debris.len()).any(|body| {
             (0..self.slot_count(body)).any(|slot| self.partial_leak(body, slot).is_some())
         })
+    }
+
+    fn incoming_leak(&mut self, body: usize, slot: usize) -> &mut f64 {
+        if body == 0 {
+            let id = self.ground.hulls[self.stages.len() - 1].id(slot);
+            self.layout.routing.incoming_leak(id)
+        } else {
+            self.debris[body - 1].incoming_leak(slot)
+        }
+    }
+
+    /// A coast can end on first contact. Snapshot the incoming rate with
+    /// the inventory, as a cut can change both body and slot before debit.
+    pub(super) fn begin_leaks(&mut self) -> bool {
+        let mut any = false;
+        for body in 0..=self.debris.len() {
+            for slot in 0..self.slot_count(body) {
+                if let Some(rate) = self.partial_leak(body, slot) {
+                    *self.incoming_leak(body, slot) = rate;
+                    any = true;
+                }
+            }
+        }
+        any
     }
 
     fn debit(&mut self, body: usize, slot: usize, fraction: f64) -> [f64; 3] {
@@ -113,14 +137,23 @@ impl Flight {
     /// Debit the accepted interval only. Refresh once per affected assembly
     /// even when several tanks have been punctured on the same craft.
     pub(super) fn leak(&mut self, dt: f64) {
-        if dt <= 0. {
-            return;
-        }
         let vent = (self.time * 10.).floor() > ((self.time - dt) * 10.).floor();
         for body in 0..=self.debris.len() {
             let mut changed = false;
             for slot in 0..self.slot_count(body) {
-                if let Some((rate, mass)) = self.partial_leak(body, slot) {
+                let rate = std::mem::take(self.incoming_leak(body, slot));
+                if rate == 0. || dt <= 0. {
+                    continue;
+                }
+                // Running engines may already have spent some of the supply.
+                let [fuel, oxidizer, _] = if body == 0 {
+                    self.propellants(slot)
+                } else {
+                    self.debris[body - 1].propellants(slot)
+                }
+                .unwrap();
+                let mass = fuel + oxidizer;
+                if mass > 0. {
                     if vent {
                         self.vent(body, slot, rate);
                     }
@@ -187,6 +220,7 @@ mod tests {
             },
         );
         assert!(f.leaking());
+        assert!(f.begin_leaks());
         f.leak(15.);
         assert_eq!(f.propellants(1), Some(wet.map(|v| 0.75 * v)));
         assert!((mass - f.mass() - 550.).abs() < 1e-8);
@@ -223,6 +257,34 @@ mod tests {
     }
 
     #[test]
+    fn an_incoming_leak_stays_with_its_store_across_a_cut() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.orbit_test();
+        let slot = f
+            .display_group()
+            .instances
+            .iter()
+            .rposition(|v| v.part.tank())
+            .unwrap();
+        let tank = f.display_group().instances[slot].part;
+        f.strike(intercraft::Strike {
+            slot,
+            arm: Vec3::ZERO,
+            impulse: Vec3::ZERO,
+            joules: 0.,
+            work: tank.spec().impact * 0.5,
+        });
+        let rate = f.leak_rate(0, slot);
+        assert!(rate > 0. && f.begin_leaks());
+        assert!(f.stage());
+        let pilot = f.mass();
+        let released = f.debris[0].mass();
+        f.leak(2.);
+        assert_eq!(f.mass(), pilot);
+        assert!((released - f.debris[0].mass() - rate * 2.).abs() < 1e-8);
+    }
+
+    #[test]
     fn a_punctured_drop_loses_liquids_and_cuts_its_own_engine_only() {
         let mut f = Flight::try_new(&Craft::default()).unwrap();
         f.orbit_test();
@@ -243,6 +305,7 @@ mod tests {
             });
         }
         assert!(f.leak_rate(1, 2) > 0. && f.leak_rate(1, 4) == 0.);
+        assert!(f.begin_leaks());
         f.leak(90.);
         let lower = &f.debris[0];
         assert_eq!(lower.propellants(2), Some([0.; 3]));

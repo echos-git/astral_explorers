@@ -36,6 +36,8 @@ struct Site {
     loss: u8,
     loaded: bool,
     outlet: Outlet,
+    // Follows this inventory through any cuts during an accepted drift.
+    incoming_leak: f64,
 }
 
 /// One commanded valve fraction per physical slot. Main-only engines
@@ -254,6 +256,10 @@ fn circuits(
 }
 
 impl ReleasedFeed {
+    pub fn incoming_leak(&mut self, slot: usize) -> &mut f64 {
+        &mut self.lines[slot].site.incoming_leak
+    }
+
     pub fn subset(&self, mut slots: u64) -> Self {
         let mut lines = Vec::with_capacity(slots.count_ones() as usize);
         while slots != 0 {
@@ -418,6 +424,7 @@ impl Routing {
                 isp: s.isp,
                 axis: Vec3::new(x.into(), y.into(), z.into()),
                 loss: 0,
+                incoming_leak: 0.,
                 outlet: Outlet::Open,
                 loaded: amounts.iter().any(|a| *a > 0.),
             });
@@ -476,6 +483,10 @@ impl Routing {
     }
 
     /// Use the hull's persistent pad ordinal even after a stack cut.
+    pub(crate) fn incoming_leak(&mut self, id: usize) -> &mut f64 {
+        &mut self.sites[id].incoming_leak
+    }
+
     pub(crate) fn drain(&mut self, id: usize, fraction: f64) -> [f64; 3] {
         drain(&mut self.tanks[id], fraction)
     }

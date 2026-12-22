@@ -230,8 +230,9 @@ mod tests {
         let mut vented = 0.;
         for tick in 1..=48 * 60 {
             let start = f.time;
+            let rate = f.leak_rate(0, 0);
             f.step_to(34. + f64::from(tick) / 60.);
-            vented += f.leak_rate(0, 0) * (f.time - start);
+            vented += rate * (f.time - start);
         }
         assert_eq!(f.time, 82.);
         for slot in [3, 5] {

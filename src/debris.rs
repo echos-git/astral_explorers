@@ -274,7 +274,15 @@ impl Debris {
     }
 
     pub(super) fn can_split(&self) -> bool {
-        self.frame.is_some() && !self.parked()
+        // A certified clear coast excludes ground impact, but a hot
+        // singleton can still rupture before the end of the interval.
+        !self.parked()
+            && (self.frame.is_some()
+                || self.thermal.active() && self.instances[0].part.spec().fuel > 0.)
+    }
+
+    pub(super) fn can_interrupt(&self) -> bool {
+        !self.parked() && (self.frame.is_some() || self.feed.masses().any(|kg| kg > 0.))
     }
 
     /// No transient or stored elastic response can move these pieces
@@ -673,6 +681,7 @@ impl Debris {
             return;
         };
         let mut arc = Arc::new(self.body, self.time, self.pos, self.vel, coast);
+        let burning = self.ruptures().count();
         while arc.time < target {
             let start = arc.time;
             let air = self.attitude.air(&self.airframe, self.props, self.gear);
@@ -864,7 +873,7 @@ impl Debris {
                 self.hull.probed(start, arc.time);
             }
             let settled = self.contact(&mut arc, dt, terrain, applied, measured);
-            if self.failed() {
+            if self.failed() || (arc.time < target && self.ruptures().count() > burning) {
                 break;
             }
             if settled {

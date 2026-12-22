@@ -2342,23 +2342,37 @@ impl Workspace {
     }
 
     fn forward(&mut self, world: &mut Flight, target: f64, warp: Option<usize>) {
-        if world.debris.iter().any(Debris::can_split) {
+        if world.debris.iter().any(Debris::can_interrupt) {
             let mut trial = self.trial(world, target, warp);
             std::mem::swap(world, trial.as_mut());
             self.trial = Some(trial);
         } else {
-            // Neither a parked body nor a singleton can interrupt the
-            // pilot. The latter always advances first, even as a wreck.
+            // Parked bodies and inert singletons cannot interrupt the pilot.
             assert!(world.unopposed(target, warp).is_none());
         }
     }
 
-    pub fn advance(&mut self, world: &mut Flight, target: f64, warp: Option<usize>) {
+    pub fn advance(
+        &mut self,
+        world: &mut Flight,
+        target: f64,
+        warp: Option<usize>,
+        burning: usize,
+    ) {
         use intercept::Screen;
-        self.stats = EncounterStats::default();
+        // Several tank pulses can divide one requested interval. Preserve
+        // the accepted contacts and charge them to the same warp budget.
+        self.stats = world.encounters;
+        let began = world.time;
+        let initial_hits = world.collision_count;
+        let long = target - world.time > CONTROL_DT + 1e-9;
         self.interrupted = None;
         self.loaded.clear();
-        let mut budget = if warp.is_some() { 4096 } else { usize::MAX };
+        let mut budget = if warp.is_some() {
+            4096usize.saturating_sub(self.stats.curved_intervals)
+        } else {
+            usize::MAX
+        };
         let mut limit = 2_f64;
         #[derive(Clone, Copy, PartialEq)]
         enum Phase {
@@ -2369,6 +2383,14 @@ impl Workspace {
         let mut phase = Phase::Free;
         let mut local_through = world.time;
         while world.time < target && world.status != Status::Pad {
+            // Only accepted common epochs reach this point. Return before
+            // another sweep can carry a new source past its neighbours.
+            if (world.time != began || world.collision_count != initial_hits)
+                && (world.rupture_count() > burning
+                    || (long && world.time > began && world.collision_count != initial_hits))
+            {
+                break;
+            }
             if let Some(pulse) = world.compression.take() {
                 phase = Phase::Free;
                 if self.compress(world, pulse, target) {
@@ -2582,7 +2604,17 @@ mod tests {
 
     #[test]
     fn t05_floor_strike_precedes_a_rebound_into_a_second_tank() {
-        let tank = Craft::decode("KSP6 0 Ba").unwrap();
+        // Keep the rebound isolated from a fuel pulse at floor impact.
+        let mut tank = Craft::decode("KSP6 0 Ba").unwrap();
+        tank.set_config(
+            0,
+            crate::craft::Config {
+                fuel: 0,
+                oxidizer: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         let mut f = Flight::try_new(&tank).unwrap();
         f.rendezvous_test(&tank, Approach::Formation).unwrap();
         f.set_sas(false);
@@ -3029,7 +3061,15 @@ mod tests {
         solo.debris.clear();
         solo.step(CONTROL_DT);
         g.step(CONTROL_DT);
-        assert_eq!(g.last_collision.unwrap().bodies, [1, 2]);
+        // A freed fitting can be hit in the remainder of the same step.
+        assert_eq!(g.collision_starts()[0].bodies, [1, 2]);
+        assert!(
+            g.events()
+                .iter()
+                .any(|e| matches!(e.cue, Cue::Explosion { .. })
+                    && e.time == g.collision_starts()[0].time
+                    && e.time < g.time)
+        );
         assert_eq!(g.time, CONTROL_DT);
         assert_eq!(g.pos, solo.pos);
         assert_eq!(g.vel, solo.vel);

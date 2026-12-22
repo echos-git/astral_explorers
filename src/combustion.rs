@@ -20,6 +20,12 @@ impl Flight {
         self.ruptures().next().is_some()
     }
 
+    /// Remains unchanged by staging and fracture. Before any inventory
+    /// is vented a rise means the current solver pass opened a new shell.
+    pub(super) fn rupture_count(&self) -> usize {
+        self.ruptures().count()
+    }
+
     fn source(&self, body: usize, slot: usize) -> (Part, Event) {
         let view = self.collider(body);
         let (part, center) = view.hull.member(slot);
@@ -58,7 +64,7 @@ impl Flight {
         }
         // One dose per already burning tank. A full shell empties in 1.2 s.
         // Inert leftovers also escape but contribute no impulse or fire.
-        let burning: Vec<_> = self.ruptures().filter(|r| !r.2).collect();
+        let burning: Vec<_> = self.ruptures().filter(|r| dt > 0. && !r.2).collect();
         for (body, slot, _, amounts) in burning {
             let (part, e) = self.source(body, slot);
             let mass = amounts.iter().sum::<f64>();
@@ -113,6 +119,71 @@ mod tests {
             joules: 0.,
             work: Part::Tank.spec().impact * fraction,
         });
+    }
+
+    fn approach(speed: f64) -> Flight {
+        let mut f = Flight::try_new(&tank()).unwrap();
+        f.rendezvous_test(&tank(), Approach::Formation).unwrap();
+        f.pos = Vec3::Y * 1_265_000.;
+        f.vel = Vec3::Y * speed;
+        f.debris[0].pos = f.pos + Vec3::Y * (5. * speed + 2.65);
+        f.debris[0].vel = Vec3::ZERO;
+        f
+    }
+
+    #[test]
+    fn warp_hit_only_spends_the_preexisting_leak_before_contact() {
+        let mut first = approach(12.);
+        first.time_warp_to(8., 1000.);
+        assert!(first.leaking() && !first.rupturing());
+        assert_eq!(first.mass(), Part::Tank.spec().dry + Part::Tank.spec().fuel);
+        assert_eq!(first.debris[0].mass(), first.mass());
+        let mut intact = approach(48.);
+        intact.time_warp_to(8., 1000.);
+        assert_eq!(
+            intact
+                .events()
+                .iter()
+                .filter(|e| matches!(e.cue, Cue::Explosion { .. }))
+                .count(),
+            2
+        );
+        let mut f = approach(48.);
+        damage(&mut f, 0.5);
+        let rate = f.leak_rate(0, 0);
+        f.time_warp_to(8., 1000.);
+        assert!((4.99..5.01).contains(&f.time));
+        assert_eq!(f.collision_starts()[0].time, f.time);
+        assert!(f.rupturing());
+        let expected = Part::Tank.spec().fuel - rate * f.time;
+        let remaining = f.propellants(0).unwrap().iter().sum::<f64>();
+        assert!(
+            (remaining - expected).abs() < 1e-7,
+            "{remaining} {expected}"
+        );
+        f.step(CONTROL_DT);
+        let later = f.propellants(0).unwrap().iter().sum::<f64>();
+        assert!((remaining - later - Part::Tank.spec().fuel * CONTROL_DT / 1.2).abs() < 1e-7);
+    }
+
+    #[test]
+    fn a_long_step_contains_separate_burn_pulses() {
+        let mut f = Flight::try_new(&tank()).unwrap();
+        f.orbit_test();
+        damage(&mut f, 0.6);
+        damage(&mut f, 0.5);
+        let mut reference = f.clone();
+        f.step(0.4);
+        for _ in 0..24 {
+            reference.step(CONTROL_DT);
+        }
+        assert!((f.mass() - reference.mass()).abs() < 1e-8);
+        let fires = f
+            .events()
+            .iter()
+            .filter(|v| matches!(v.cue, Cue::Fire { .. }))
+            .collect::<Vec<_>>();
+        assert!(fires.len() >= 3 && fires[0].time < 0.12);
     }
 
     #[test]
