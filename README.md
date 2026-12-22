@@ -6,9 +6,22 @@
 
 Run `cargo run --release` on macOS with Rust and the Apple command-line development tools. To build a double-clickable application, run `make app` and open `target/Klone Space Program.app`.
 
-**Launch** takes the demonstration vehicle Kestrel to the pad. Leave **Pilot** on and press **Space**. In orbit, choose **1000×** in the upper left for faster coasts. The clock shows the effective rate, which drops automatically for burns and landing. Press **M** to watch the 90 km parking orbit, departure burn and transfer. Choose **Menu → Return to assembly** to return to your design.
+**Launch** takes the demonstration vehicle Kestrel to the pad. Leave **Pilot** on and press **Space**. In the 90 km parking orbit, choose **50×** in the upper left for faster coasts. The clock shows the effective rate, which drops automatically for burns and landing. Press **M** to watch the orbit, departure burn and transfer. Choose **Menu → Return to assembly** to return to your design.
 
 Physics warp is the default in atmosphere, with **1×, 2×, 4×, 8× and 16×**. In vacuum, time warp offers **1×, 5×, 10×, 50×, 100×, 1000×, 10,000× and 100,000×**. Hold **Option** while pressing **.** to increase physics warp in space, including during a burn. **,** decreases the selected mode. Time warp runs at **1×** during thrust or manual steering and ends on atmosphere entry. Active attitude control and terrain proximity can also limit the effective rate.
+
+In flight, time warp slows as the craft descends through the minimum altitudes below. Vale and Lune use the classic KSP1 altitude bands, measured above the current primary body's reference radius. [KSP1 warp altitude tables](https://gaming.stackexchange.com/questions/263528/what-are-the-minimum-altitudes-for-each-warp-level/263625)
+
+| Time warp | Vale minimum | Lune minimum |
+|---|---:|---:|
+| 1× | Any | Any |
+| 5× | 70 km | 5 km |
+| 10× | 70 km | 5 km |
+| 50× | 70 km | 10 km |
+| 100× | 120 km | 25 km |
+| 1,000× | 240 km | 50 km |
+| 10,000× | 480 km | 100 km |
+| 100,000× | 600 km | 200 km |
 
 | Action | Controls |
 |---|---|
@@ -102,7 +115,7 @@ The altimeter measures clearance to the lowest part or foot. The map propagates 
 
 A hard landing can bounce, crush an engine bell or collapse a set of legs. A damaged engine loses thrust in proportion to the damage. At 100% it stops firing. Each physical copy has its own condition, which persists through staging. Damaged hardware retains its mass until a mount breaks or the stage separates. The loss of the last command pod, destruction of all hardware or thermal failure can still end flight. Reset is always manual.
 
-**After touchdown**, the craft stays fixed to the rotating ground while time and cooling continue. Physics warp is available on Vale and time warp is available on Lune. The **Vehicle damage** panel shows the latest broken mount and up to three damaged parts, including lost thrust and collapsed gear. Press **Shift** or drag the throttle to ease back into flight. Click **Full Thrust** or press **Z** to command full power on surviving engines. **G** changes the landing gear and **Space** advances any remaining stages. These actions resume physics at 1×. A heavy vehicle can burn fuel without lifting off. Retracting its legs can drop it onto the hull.
+**After touchdown**, the craft stays fixed to the rotating ground while time and cooling continue. On Vale, physics warp remains available. On Lune, a landed craft can use time warp up to **100,000×**. The **Vehicle damage** panel shows the latest broken mount and up to three damaged parts, including lost thrust and collapsed gear. Press **Shift** or drag the throttle to ease back into flight. Click **Full Thrust** or press **Z** to command full power on surviving engines. **G** changes the landing gear and **Space** advances any remaining stages. These actions resume physics at 1×. A heavy vehicle can burn fuel without lifting off. Retracting its legs can drop it onto the hull.
 
 Vale has oceans, coastal plains, hills and snowy highlands. Craters of different sizes cover Lune, with raised rims and lower floors. Flight and map views share the same rotating terrain. The renderer generates and caches patches on demand, sampling distant terrain more coarsely and skipping features smaller than the grid can resolve.
 

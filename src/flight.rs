@@ -32,6 +32,7 @@ pub const LUNE_G: f64 = LUNE_MU / (LUNE_RADIUS * LUNE_RADIUS);
 pub const LUNE_ORBIT: f64 = 12_000_000.;
 pub const LUNE_SOI: f64 = 2_429_559.;
 pub const ATMOSPHERE: f64 = 70_000.;
+pub const TIME_WARP_RATES: [f64; 8] = [1., 5., 10., 50., 100., 1000., 10_000., 100_000.];
 pub const LAND_VERTICAL: f64 = 6.;
 pub const LAND_HORIZONTAL: f64 = 4.;
 pub const SAFE_G: f64 = 5.5;
@@ -131,6 +132,18 @@ pub enum Body {
     Lune,
 }
 impl Body {
+    fn time_warp_altitudes(self) -> [f64; TIME_WARP_RATES.len()] {
+        // Classic KSP vessel-altitude limits, in metres above the reference radius.
+        match self {
+            Self::Vale => [
+                0., ATMOSPHERE, ATMOSPHERE, ATMOSPHERE, 120_000., 240_000., 480_000., 600_000.,
+            ],
+            Self::Lune => [
+                0., 5000., 5000., 10_000., 25_000., 50_000., 100_000., 200_000.,
+            ],
+        }
+    }
+
     pub fn radius(self) -> f64 {
         match self {
             Self::Vale => VALE_RADIUS,
@@ -404,6 +417,7 @@ enum Boundary {
     Ground,
     Sphere,
     Air,
+    WarpAltitude(f64),
 }
 #[derive(Debug)]
 struct InvalidCoast;
@@ -440,6 +454,11 @@ impl Arc {
                 Body::Lune => LUNE_SOI - self.local.r.len(),
             },
             Boundary::Air => self.local.r.len() - VALE_RADIUS - ATMOSPHERE,
+            // Commit just inside the slower band so a round trip through
+            // world coordinates cannot put a lunar crossing back on the limit.
+            Boundary::WarpAltitude(altitude) => {
+                self.local.r.len() - self.body.radius() - altitude + 1e-6
+            }
         }
     }
     fn in_air(self) -> bool {
@@ -457,6 +476,7 @@ impl Arc {
         burn: Burn<'_>,
         step_cap: f64,
         sweep: &Sweep<'_>,
+        warp_floor: Option<f64>,
     ) -> Result<Option<Boundary>, InvalidCoast> {
         let start = *self;
         let air = start.in_air();
@@ -489,7 +509,16 @@ impl Arc {
         };
         let mut end = sample(until)?;
         let mut boundary = None;
-        for kind in [Boundary::Ground, Boundary::Sphere, Boundary::Air] {
+        let warp_boundary = warp_floor
+            .filter(|&floor| start.body != Body::Vale || floor > ATMOSPHERE)
+            .map(Boundary::WarpAltitude);
+        let boundaries = [
+            Some(Boundary::Ground),
+            Some(Boundary::Sphere),
+            Some(Boundary::Air),
+            warp_boundary,
+        ];
+        for kind in boundaries.into_iter().flatten() {
             if kind == Boundary::Air && start.body != Body::Vale {
                 continue;
             }
@@ -506,10 +535,22 @@ impl Arc {
                 }
             };
             if gap(end) >= 0. {
-                if kind != Boundary::Ground {
-                    continue;
-                }
-                let Some(inside) = sweep.interior(start, end, sample)? else {
+                let inside = match kind {
+                    Boundary::Ground => sweep.interior(start, end, sample)?,
+                    Boundary::Air | Boundary::WarpAltitude(_)
+                        if warp_floor.is_some()
+                            && !air
+                            && start.local.r.dot(start.local.v) < 0.
+                            && end.local.r.dot(end.local.v) > 0. =>
+                    {
+                        // Both endpoints may be clear on a brief pass through the shell.
+                        let periapsis =
+                            start.crossing(end, sample, |arc| -arc.local.r.dot(arc.local.v))?;
+                        (gap(periapsis) < 0.).then_some(periapsis)
+                    }
+                    _ => None,
+                };
+                let Some(inside) = inside else {
                     continue;
                 };
                 end = inside;
@@ -520,20 +561,7 @@ impl Arc {
                 boundary = Some(kind);
                 continue;
             }
-            let (mut lo, mut hi) = (start.time, end.time);
-            for _ in 0..36 {
-                let mid = (lo + hi) * 0.5;
-                if mid == lo || mid == hi {
-                    break;
-                }
-                let s = sample(mid)?;
-                if gap(s) <= 0. {
-                    hi = mid;
-                    end = s;
-                } else {
-                    lo = mid;
-                }
-            }
+            end = start.crossing(end, sample, gap)?;
             boundary = Some(kind);
         }
         if boundary == Some(Boundary::Sphere) {
@@ -547,6 +575,28 @@ impl Arc {
         }
         *self = end;
         Ok(boundary)
+    }
+
+    fn crossing(
+        self,
+        mut end: Self,
+        sample: impl Fn(f64) -> Result<Self, InvalidCoast>,
+        gap: impl Fn(Self) -> f64,
+    ) -> Result<Self, InvalidCoast> {
+        let mut lo = self.time;
+        for _ in 0..36 {
+            let mid = (lo + end.time) * 0.5;
+            if mid == lo || mid == end.time {
+                break;
+            }
+            let s = sample(mid)?;
+            if gap(s) <= 0. {
+                end = s;
+            } else {
+                lo = mid;
+            }
+        }
+        Ok(end)
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -1053,7 +1103,7 @@ impl Flight {
             return (1., "Under thrust");
         }
         if self.status == Status::Landed {
-            return (100_000., "");
+            return (TIME_WARP_RATES[TIME_WARP_RATES.len() - 1], "");
         }
         if self.status != Status::Flying {
             return (1., "Vehicle inactive");
@@ -1061,22 +1111,25 @@ impl Flight {
         if self.attitude.axes != Vec3::ZERO {
             return (1., "Manual steering");
         }
-        let arc = self.arc();
-        let h = arc.ground_bound(30_000.);
-        if h < 30_000.
-            && (arc.local.r.dot(arc.local.v) < 0. || h < crate::terrain::MAX_HEIGHT)
-            && self.orbit_bounds().is_none()
-        {
-            return (1., "Approaching terrain");
-        }
         if self.autopilot && self.near_burn() {
             return (1., "Piloting near a burn");
         }
+        let altitude = self.center_altitude();
+        let bands = self.body.time_warp_altitudes();
+        let index = bands[1..].partition_point(|&floor| altitude >= floor);
+        let rate = TIME_WARP_RATES[index];
         // Active pointing can require an attitude solve on each control tick.
-        if self.hold != Hold::Inertial || self.sas() && self.attitude.momentum != Vec3::ZERO {
+        if rate > 1000.
+            && (self.hold != Hold::Inertial || self.sas() && self.attitude.momentum != Vec3::ZERO)
+        {
             return (1000., "Active flight control");
         }
-        (100_000., "")
+        let reason = if index + 1 < TIME_WARP_RATES.len() {
+            "Altitude limit"
+        } else {
+            ""
+        };
+        (rate, reason)
     }
     pub fn guidance(&self) -> &'static str {
         match self.status {
@@ -1123,23 +1176,24 @@ impl Flight {
     /// Stop at an exact absolute mission time, including fractional maneuver
     /// epochs. Touchdown or loss of the vehicle can stop the step early.
     pub fn step_to(&mut self, target: f64) {
-        self.advance_to(target, false);
+        self.advance_to(target, None);
     }
-    /// Advance a time-warp slice only while the vehicle can coast in vacuum.
-    pub fn time_warp_to(&mut self, target: f64) {
-        self.advance_to(target, true);
-    }
-    fn advance_to(&mut self, target: f64, time_warp: bool) {
-        if !target.is_finite() || target <= self.time {
-            return;
+    /// Advance a slice only while its time-warp rate is permitted.
+    pub fn time_warp_to(&mut self, target: f64, rate: f64) {
+        if rate <= self.time_warp_limit().0
+            && let Some(band) = TIME_WARP_RATES.iter().position(|&entry| entry == rate)
+        {
+            self.advance_to(target, Some(band));
         }
-        if time_warp && self.time_warp_limit().0 == 1. {
+    }
+    fn advance_to(&mut self, target: f64, warp_band: Option<usize>) {
+        if !target.is_finite() || target <= self.time {
             return;
         }
         if self.status == Status::Crashed && !self.debris.is_empty() {
             self.advance_wreck(target);
         } else {
-            self.advance_vehicle(target, time_warp);
+            self.advance_vehicle(target, warp_band);
         }
         // No mutual impulses yet. Advance each piece once to the accepted
         // epoch, even if the pilot cut a stage midway through this call.
@@ -1147,16 +1201,13 @@ impl Flight {
             piece.step_to(self.time);
         }
     }
-    fn advance_vehicle(&mut self, target: f64, time_warp: bool) {
+    fn advance_vehicle(&mut self, target: f64, warp_band: Option<usize>) {
         if self.status == Status::Landed {
             self.crew.advance(self.load_g, target - self.time);
             self.follow_support(target);
             return;
         }
         while self.time < target && self.status == Status::Flying {
-            if time_warp && self.time_warp_limit().0 == 1. {
-                break;
-            }
             self.attitude.aim = None;
             if self.autopilot {
                 self.guide();
@@ -1166,7 +1217,7 @@ impl Flight {
             let row = self.stages.len() - 1;
             let pulse = self.layout.routing.pulse(row, self.throttle);
             let force = pulse.thrust;
-            if time_warp && force > 0. {
+            if warp_band.is_some() && force > 0. {
                 break;
             }
             let mass = self.mass();
@@ -1206,12 +1257,16 @@ impl Flight {
                 } else {
                     2.
                 };
+            let warp_floor = warp_band
+                .map(|index| old.body.time_warp_altitudes()[index])
+                .filter(|&altitude| altitude > 0.);
             let boundary = arc
                 .advance_to(
                     target.min(self.time + until_empty.min(coast_step)),
                     burn,
                     CONTROL_DT,
                     &self.sweep(props, Some(torque)),
+                    warp_floor,
                 )
                 .expect("valid live flight trajectory");
             let elapsed = arc.time - self.time;
@@ -1294,6 +1349,11 @@ impl Flight {
             if self.status != Status::Flying {
                 self.throttle = 0.;
                 self.autopilot = false;
+            }
+            if matches!(boundary, Some(Boundary::WarpAltitude(_)))
+                || warp_band.is_some_and(|band| TIME_WARP_RATES[band] > self.time_warp_limit().0)
+            {
+                break;
             }
         }
     }
@@ -1513,8 +1573,9 @@ mod tests {
         let mut f = throttleable();
         f.launch();
         f.set_throttle(0.);
-        f.pos = Vec3::Y * 700_000.;
-        f.vel = Vec3::X * (VALE_MU / 700_000.).sqrt();
+        let radius = 1_210_000.;
+        f.pos = Vec3::Y * radius;
+        f.vel = Vec3::X * (VALE_MU / radius).sqrt();
         f.steer(1., 0., 0.);
         assert_eq!(f.direction(), Vec3::Y);
         assert_eq!(f.time_warp_limit().0, 1.);
@@ -1525,7 +1586,7 @@ mod tests {
         assert!(f.angular_velocity().len() > 0.1);
         assert_eq!(f.time_warp_limit().0, 100_000.);
         let direction = f.direction();
-        f.time_warp_to(f.time + 1000. / 60.);
+        f.time_warp_to(f.time + 1000. / 60., 1000.);
         assert_eq!(f.angular_momentum(), l);
         assert!(f.direction().dot(direction) < 0.99);
         let rate = f.angular_velocity();
@@ -1542,11 +1603,110 @@ mod tests {
         assert!(f.angular_velocity().len() < 1e-8);
         f.set_hold(Hold::Prograde);
         assert_eq!(f.time_warp_limit().0, 1000.);
-        f.time_warp_to(f.time + 1000. / 60.);
+        f.time_warp_to(f.time + 1000. / 60., 1000.);
         assert!(f.direction().dot(f.vel.normalized()) > 0.999);
         assert_eq!(f.coast.unwrap().epoch, cut);
         f.set_throttle(1.);
         assert_eq!(f.time_warp_limit(), (1., "Under thrust"));
+    }
+
+    #[test]
+    fn time_warp_matches_stock_altitude_bands() {
+        let mut f = throttleable();
+        f.launch();
+        f.set_throttle(0.);
+        for (body, bands) in [
+            (
+                Body::Vale,
+                &[
+                    (70_000., 1., 50.),
+                    (120_000., 50., 100.),
+                    (240_000., 100., 1000.),
+                    (480_000., 1000., 10_000.),
+                    (600_000., 10_000., 100_000.),
+                ][..],
+            ),
+            (
+                Body::Lune,
+                &[
+                    (5000., 1., 10.),
+                    (10_000., 10., 50.),
+                    (25_000., 50., 100.),
+                    (50_000., 100., 1000.),
+                    (100_000., 1000., 10_000.),
+                    (200_000., 10_000., 100_000.),
+                ][..],
+            ),
+        ] {
+            f.body = body;
+            let center = body.center(f.time);
+            f.vel = center.v;
+            for &(altitude, below, at) in bands {
+                f.pos = center.r + Vec3::Z * (body.radius() + altitude - 1.);
+                assert_eq!(f.time_warp_limit().0, below);
+                f.pos = center.r + Vec3::Z * (body.radius() + altitude);
+                assert_eq!(f.time_warp_limit().0, at);
+            }
+        }
+    }
+
+    #[test]
+    fn time_warp_stops_at_descending_altitude_threshold() {
+        for (body, altitude, rate, next) in [
+            (Body::Vale, 600_000., 100_000., 10_000.),
+            (Body::Lune, 5000., 10., 1.),
+        ] {
+            let mut f = throttleable();
+            f.launch();
+            f.set_throttle(0.);
+            f.body = body;
+            let center = body.center(f.time);
+            f.pos = center.r + Vec3::Z * (body.radius() + altitude + 20.);
+            f.vel = center.v - Vec3::Z * 400.;
+            let target = rate / 60.;
+            f.time_warp_to(target, rate);
+            assert!((f.time - 0.05).abs() < 1e-4);
+            assert!((f.center_altitude() - altitude).abs() < 1e-4);
+            assert_eq!(f.time_warp_limit().0, next);
+            let stop = f.time;
+            f.time_warp_to(target, rate);
+            assert_eq!(f.time, stop);
+        }
+    }
+
+    #[test]
+    fn time_warp_detects_a_brief_pass_inside_an_altitude_threshold() {
+        for (altitude, rate, next) in [(70_000., 50., 1.), (120_000., 100., 50.)] {
+            let mut f = throttleable();
+            f.launch();
+            f.set_throttle(0.);
+            let radius = VALE_RADIUS + altitude - 0.05;
+            let periapsis = Coast {
+                epoch: 0.,
+                mu: VALE_MU,
+                initial: State {
+                    r: Vec3::Y * radius,
+                    v: Vec3::X * (VALE_MU * 1.8 / radius).sqrt(),
+                },
+            };
+            // Reflect around periapsis to start on the inbound half of the orbit.
+            let target = rate / 60.;
+            let periapsis_time = target * 0.5;
+            let outbound = periapsis.at(periapsis_time).unwrap();
+            f.pos = Vec3::new(-outbound.r.x, outbound.r.y, 0.);
+            f.vel = Vec3::new(outbound.v.x, -outbound.v.y, 0.);
+            let coast = Coast {
+                initial: State { r: f.pos, v: f.vel },
+                ..periapsis
+            };
+            f.coast = Some(coast);
+            assert!(coast.at(target).unwrap().r.len() - VALE_RADIUS > altitude);
+            assert_eq!(f.time_warp_limit().0, rate);
+            f.time_warp_to(target, rate);
+            assert!(f.time > 0. && f.time < periapsis_time);
+            assert_eq!(f.time_warp_limit().0, next);
+            assert_eq!(f.coast_epoch(), Some(coast.epoch));
+        }
     }
 
     #[test]
@@ -1607,7 +1767,7 @@ mod tests {
         while f.status == Status::Flying && f.time < 60_000. {
             let coast_limit = f.time_warp_limit().0;
             if coast_limit > 1. {
-                f.time_warp_to(f.time + coast_limit / 60.);
+                f.time_warp_to(f.time + coast_limit / 60., coast_limit);
             } else {
                 f.step(f.physics_warp_limit().0 / 60.);
             }

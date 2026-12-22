@@ -205,7 +205,7 @@ impl Debris {
                 Some(torque),
             );
             let until = target.min(start + self.feed.duration.min(2.));
-            arc.advance_to(until, burn, CONTROL_DT, &sweep)
+            arc.advance_to(until, burn, CONTROL_DT, &sweep, None)
                 .expect("valid detached trajectory");
             let dt = arc.time - start;
             self.attitude.integrate(torque, self.props.inertia, dt);

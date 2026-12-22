@@ -5,7 +5,7 @@ use crate::{
     platform,
     spatial::{self, FlightCamera},
 };
-use klone::flight::{Flight, Status};
+use klone::flight::{Flight, Status, TIME_WARP_RATES};
 use std::time::Instant;
 #[path = "instruments.rs"]
 mod instruments;
@@ -36,7 +36,7 @@ impl WarpMode {
     fn rates(self) -> &'static [f64] {
         match self {
             Self::Physics => &[1., 2., 4., 8., 16.],
-            Self::Time => &[1., 5., 10., 50., 100., 1000., 10_000., 100_000.],
+            Self::Time => &TIME_WARP_RATES,
         }
     }
     fn limit(self, flight: &Flight) -> (f64, &'static str) {
@@ -215,7 +215,7 @@ impl Mission {
             };
             let start = stats.as_ref().map(|_| Instant::now());
             if mode == WarpMode::Time && rate > 1. {
-                f.time_warp_to(stop);
+                f.time_warp_to(stop, rate);
             } else {
                 f.step_to(stop);
             }
@@ -435,15 +435,21 @@ fn warp_fixture() -> Mission {
 
 #[test]
 fn warp_keys_follow_atmosphere_and_option_with_distinct_ladders() {
+    use klone::flight::{ATMOSPHERE, VALE_G, VALE_RADIUS, Vec3};
+
     let mut mission = warp_fixture();
-    let orbit = mission.sim.pos;
-    mission.sim.pos =
-        orbit.normalized() * (klone::flight::VALE_RADIUS + klone::flight::ATMOSPHERE - 10.);
+    // Invalidate the parking coast before prescribing a new orbit.
+    mission.sim.set_throttle(1.);
+    mission.sim.step(1. / 60.);
+    mission.sim.set_throttle(0.);
+    mission.sim.pos = Vec3::Y * (VALE_RADIUS + ATMOSPHERE - 10.);
     for rate in [2., 4., 8., 16., 16.] {
         press_warp(&mut mission, b'.', false);
         assert_eq!(mission.warp_rate(), rate);
     }
-    mission.sim.pos = orbit;
+    let radius = VALE_RADIUS + 610_000.;
+    mission.sim.pos = Vec3::Y * radius;
+    mission.sim.vel = Vec3::X * (VALE_G * VALE_RADIUS.powi(2) / radius).sqrt();
     for rate in [5., 10., 50., 100., 1000., 10_000., 100_000., 100_000.] {
         press_warp(&mut mission, b'.', false);
         assert_eq!(mission.warp_rate(), rate);
@@ -468,7 +474,7 @@ fn warp_thrust_interlock_allows_powered_physics_warp() {
     mission.sim.set_throttle(1.);
     assert!(mission.sim.under_thrust());
     press_warp(&mut mission, b'.', false);
-    mission.select_warp(WarpMode::Time, 7);
+    mission.select_warp(WarpMode::Time, 3);
     assert_eq!(mission.warp, Warp::REALTIME);
     press_warp(&mut mission, b'.', true);
     assert_eq!(mission.warp_rate(), 2.);
@@ -495,7 +501,7 @@ fn warp_stops_time_warp_at_atmosphere_entry() {
     mission.sim.set_throttle(0.);
     mission.sim.pos = Vec3::Y * (VALE_RADIUS + ATMOSPHERE + 50.);
     mission.sim.vel = Vec3::Y * -500.;
-    mission.select_warp(WarpMode::Time, 7);
+    mission.select_warp(WarpMode::Time, 3);
     let start = mission.sim.time;
     mission.advance(1. / 60.);
     assert!((mission.sim.time - start - 0.1).abs() < 0.001);
@@ -528,6 +534,7 @@ fn node_warp_holds_exact_epoch_and_discards_unused_ticks() {
     let mass = mission.sim.mass();
     let stop = mission.sim.time + 75.123;
     mission.map_action(MapAction::Warp(stop));
+    assert_eq!(mission.warp_rate(), 50.);
     mission.advance(0.023);
     assert!(mission.sim.time < stop);
     mission.map_action(MapAction::Cancel);
@@ -537,7 +544,9 @@ fn node_warp_holds_exact_epoch_and_discards_unused_ticks() {
     mission.map_action(MapAction::Warp(stop));
     mission.advance(0.018);
     mission.advance(0.093);
-    mission.advance(0.1);
+    for _ in 0..20 {
+        mission.advance(0.1);
+    }
     assert_eq!(mission.sim.time, stop);
     assert!(mission.paused());
     mission.space();

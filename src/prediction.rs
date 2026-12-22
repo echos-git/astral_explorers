@@ -351,7 +351,8 @@ impl Flight {
                 } else {
                     start.preview_coast_step(clear)
                 };
-                let Ok(boundary) = arc.advance_to(end.min(start.time + step), idle, step, &sweep)
+                let Ok(boundary) =
+                    arc.advance_to(end.min(start.time + step), idle, step, &sweep, None)
                 else {
                     break;
                 };
