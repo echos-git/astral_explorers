@@ -35,10 +35,15 @@ typedef struct {
     uint32_t flexStart, flexCount;
 } DebrisDraw;
 typedef struct {
+    float position[3],normal[3];
+    uint32_t color,part;
+} HullVertex;
+_Static_assert(sizeof(HullVertex)==32 && offsetof(HullVertex,part)==28,"Hull layout mismatch");
+typedef struct {
     const void *shapes; size_t shapeCount;
     const void *letters; size_t letterCount;
     float scene[92];
-    const void *model;
+    const HullVertex *model;
     const uint32_t *indices;
     size_t modelCount,indexCount,activeCount;
     uint64_t revision;
@@ -294,7 +299,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     float _adv[384];
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _pipelines[8];
+    id<MTLRenderPipelineState> _pipelines[9];
     id<MTLBuffer> _grid;
     id<MTLTexture> _trees, _ground;
     id<MTLComputePipelineState> _sky;
@@ -302,6 +307,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     id<MTLDepthStencilState> _depth, _background, _overlay;
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
+    size_t _courseFirst, _courseEnd;
     id<MTLTexture> _atlas;
     id<MTLBuffer> _buffers[3];
     dispatch_semaphore_t _slots[3];
@@ -390,10 +396,11 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     }
     _grid=[device newBufferWithBytes:grid length:sizeof(grid) options:MTLResourceStorageModeShared];
     if(!_grid)return NO;
-    NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav",@"terrain",@"tree",@"billboard"];
+    NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav",@"terrain",@"tree",@"billboard",@"course"];
     for(NSUInteger j=0;j<prefix.count;j++){
         MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
-        pd.vertexFunction=[library newFunctionWithName:[prefix[j] stringByAppendingString:@"Vertex"]];
+        NSString *vertex=j==8?@"vehicle":prefix[j];
+        pd.vertexFunction=[library newFunctionWithName:[vertex stringByAppendingString:@"Vertex"]];
         pd.fragmentFunction=[library newFunctionWithName:[prefix[j] stringByAppendingString:@"Fragment"]];
         pd.rasterSampleCount=_samples;
         pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
@@ -486,9 +493,19 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     // without waiting for previous frames to leave the GPU.
     BOOL showModel=p.scene[34]>0 && p.activeCount>0;
     if(showModel && p.revision!=_revision){
-        _model=[_device newBufferWithBytes:p.model length:32*p.modelCount options:MTLResourceStorageModeShared];
+        _model=[_device newBufferWithBytes:p.model length:sizeof(HullVertex)*p.modelCount options:MTLResourceStorageModeShared];
         _indices=[_device newBufferWithBytes:p.indices length:4*p.indexCount options:MTLResourceStorageModeShared];
         if(!_model||!_indices)return NO;
+        // The static pavement is last in the first draw on the track.
+        // Keep it opaque so early depth testing can reject covered samples.
+        _courseEnd=_courseFirst=p.activeCount;
+        while(_courseFirst>=3){
+            const uint32_t *tri=p.indices+_courseFirst-3;
+            if(p.model[tri[0]].part!=0x40000001u ||
+               p.model[tri[1]].part!=0x40000001u ||
+               p.model[tri[2]].part!=0x40000001u)break;
+            _courseFirst-=3;
+        }
         _revision=p.revision;
     }
     size_t bytes=p.shapeCount*12, split=(bytes+255)&~(size_t)255, total=split+20*p.letterCount;
@@ -558,8 +575,17 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
             [enc setVertexBytes:straight length:sizeof(straight) atIndex:3];
         }
         [enc setVertexBytes:p.scene length:sizeof(p.scene) atIndex:2];
-        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:p.activeCount indexType:MTLIndexTypeUInt32
-                       indexBuffer:_indices indexBufferOffset:0];
+        size_t hull=p.activeCount==_courseEnd?_courseFirst:p.activeCount;
+        if(hull){
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:hull indexType:MTLIndexTypeUInt32
+                           indexBuffer:_indices indexBufferOffset:0];
+        }
+        if(hull<p.activeCount){
+            [enc setRenderPipelineState:_pipelines[8]];
+            [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:p.activeCount-hull indexType:MTLIndexTypeUInt32
+                           indexBuffer:_indices indexBufferOffset:sizeof(uint32_t)*hull];
+            [enc setRenderPipelineState:_pipelines[3]];
+        }
         // setVertexBytes copies each pose immediately. Keep the original
         // camera uniforms intact for the navball and subsequent passes.
         if(p.debrisCount){

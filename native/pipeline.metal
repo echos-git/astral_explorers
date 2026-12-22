@@ -178,8 +178,7 @@ inline float roverShadow(float3 r, float2 heading, float2 slope, uint mask) {
     return max(frame*.52f,max(tires*.76f,ao*.72f));
 }
 
-fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[buffer(0)]]) {
-    if(in.light.x>.5f)return in.color;
+inline float4 shadeHull(HullRaster in,constant float* s,bool course) {
     float3 n=normalize(in.normal),v=normalize(in.eye);
     float3 sun=readAxis(s,39);
     float diffuse=saturate(dot(n,sun));
@@ -189,7 +188,7 @@ fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[b
     float3 lighting=ambient+bounce+float3(.83f,.77f,.68f)*diffuse;
     float highlight=pow(saturate(dot(n,normalize(sun+v))),42.f);
     float edge=pow(1.f-saturate(abs(dot(v,n))),3.f);
-    if(in.light.x < -1.5f) {
+    if(course || in.light.x < -1.5f) {
         // Project the frame and ball on the actual receiving surface.
         // Use the same camera-relative coordinate system as the rigid draws.
         float2 p=-in.eye.xz-readAxis(s,71).xz;
@@ -243,6 +242,19 @@ fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[b
     float highlightMask=in.light.x<-.5f ? .12f+1.8f*edge : 1.f+.95f*edge;
     c=mix(c,tint,saturate(in.light.y*highlightMask));
     return float4(c,in.color.a);
+}
+
+fragment float4 courseFragment(HullRaster in [[stage_in]],constant float* s [[buffer(0)]]) {
+    return shadeHull(in,s,true);
+}
+
+fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[buffer(0)]]) {
+    if(in.light.x>.5f){
+        // An invisible plume tip must not write depth over later hardware.
+        if(in.color.a<=0.f)discard_fragment();
+        return in.color;
+    }
+    return shadeHull(in,s,false);
 }
 
 vertex Raster navVertex(uint id [[vertex_id]], constant float *s [[buffer(2)]]) {

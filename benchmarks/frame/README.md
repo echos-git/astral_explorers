@@ -153,3 +153,44 @@ faster. This keeps correlated frames together. Use the
 [performance criteria](../../design/validation.md#when-to-adopt-a-faster-path)
 on representative and stress traces. Offscreen measurements exclude
 physical presentation and the live simulation worker.
+
+## Repeated vehicle draws
+
+The [readback check](FORMAT.md#repeated-readback) exposed occasional changes
+in vehicle shading at 4× MSAA on the M3 Max. The same ascent frame had up to
+12 levels of variation in a channel on one run. With the model hidden, 400
+repeats matched. With a single sample, 500 repeats matched. These controls
+narrow the problem but do not identify a hardware cause.
+
+The vehicle shader now rejects fully transparent plume fragments before
+they can write depth. The ground at the end of the course's primary draw
+uses its own opaque pipeline. It can skip hidden fragments without running
+the vehicle shader. The host finds this range once per mesh revision and
+keeps each triangle in its original order. All secondary draws use the
+vehicle pipeline.
+
+This changes rasterized colors at some edges. Comparing one full-panel
+readback to the earlier shader on the same input, 2,346 pixels changed at
+`flight 45`, 1,971 at `flight 295` and 494 at `track 8.6 pair`, out of
+7,720,704 each. The largest per-channel changes were 59, 21 and 16.
+Repeatability comparisons use the same shader for every frame.
+
+With Metal API validation on, every BGRA byte matched frame zero of its
+sequence. The four profiled inputs used `KLONE_PROFILE=360` to record the
+last frame. Other recordings used `KLONE_PANEL=1` and a single capture.
+
+| Recording | Repeats including frame zero |
+|---|---:|
+| Profiled `flight 45` | 1,000 |
+| Profiled `flight 295` | 500 |
+| Profiled `track 8.6 pair` | 1,200 |
+| Profiled `map 540` | 160 |
+| `bay` | 600 |
+| `entry 52` | 250 |
+| `jets 1` | 250 |
+
+Without validation, a pilot with four fresh 360-frame replay processes
+per build measured GPU p95 at 6.55 and 5.05 ms on the paired track, 4.07
+and 4.06 ms at 45 s, and 3.61 and 3.72 ms at 295 s, old shader first.
+The pilot checks cost during a correctness fix. It is too short to
+establish a performance improvement.
