@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-1. **11, 20, 23** · Profile repeated surface sweeps on disassembly ticks. Compare accepted states across 151,200 replay ticks, preserve debris fracture times and time the heaviest cases.
+1. **11, 20, 23** · Handle accelerating translations during moving contact, including an approach that reverses before the end of a tick. Check grazing contacts, convergence and crash replay costs.
 2. **Active · 04, 22, 23, 32, 33** · Measure reuse of fixed airframe geometry. Compile replacement shaders and textures off the frame thread. Verify full replay across schedules. Restore a paused flight and map.
 3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
@@ -692,3 +692,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **15, 20, 23 · Launch apron.** [Thread CPU over 168 release and scale replays](benchmarks/encounters/README.md#contact-on-the-launch-apron) fell from 26.87 to 21.50 s on M3 Max. The worst step fell from 16.78 to 9.94 ms. The T07 check compares rotating levels and normals with the full field and exercises a cut centered just outside the apron. All 392 active tests, strict Clippy and the Lune mission passed.
 
 - **23 · Compare individual crash ticks.** The optional [trace mode](benchmarks/encounters/README.md#comparing-crash-histories) wrote 151,200 rows for the release and scale replays. The repeated scale pass and overlap between sweeps matched. Steering and throttle diverged on their commanded ticks. The timing modes and strict example Clippy still pass.
+
+- **15, 20, 23 · Repeated contact samples.** [Exact point reuse](benchmarks/encounters/README.md#exact-terrain-samples-during-retries) preserved all 151,200 tick digests and reduced the 168-scenario CPU total from 21.50 to 20.51 s on M3 Max. The test covers unfiltered sampling across branches, reloads and bodies. All 401 active tests, strict Clippy and the Lune landing passed.

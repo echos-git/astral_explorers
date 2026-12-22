@@ -184,3 +184,11 @@ cargo run --locked --release --example wreck_perf -- --trace --scale 60 > target
 Compare each CSV with its counterpart from the other build. The first four columns select the scene. Tick zero is the first completed step. Use the first differing line to isolate a regression. The [per-tick digest](../../examples/common/crash_trace.rs) covers positions, velocities, attitudes, angular momenta, fuel, impact and heat damage, selected structural readings and new contact events. It omits working buffers and search statistics so the search can change independently. It is a 64-bit diagnostic fingerprint of selected fields. Matching hashes cannot prove complete state equality. The standard library can change the hash between Rust versions.
 
 At `22c5e10` with this probe, 144 release-time runs and 24 scale runs produced 151,200 rows. The four common runs with two boosters released at tick 60 matched on all 3,600 ticks. A second scale pass matched all 21,600 rows. In that pass the six layouts first split by steering on tick 30, then by throttle on tick 60 as commanded.
+
+## Exact terrain samples during retries
+
+Run `cargo test --locked --lib t07_reloaded_cuts` and compare crash histories as above. During the heaviest eight-booster tick, temporary instrumentation counted 7,353 ground patch queries. Of these, 2,166 were off the flat apron. A stencil can sample the same body-fixed points during a trial, on an accepted interval and when resolving terrain support.
+
+The [point sampler](../../src/terrain.rs) keeps 32 unfiltered samples per thread and checks the full direction and body on every lookup. Terrain edits are applied after lookup. Even snapshots with the same revision and different excavation histories can share these samples. The mesh sampler bypasses the table. The test compares both bodies and three snapshots at closely spaced directions with interleaved mesh queries.
+
+On M3 Max, all 151,200 tick digests matched the baseline at `dac2d27`. In a separate timing pass thread CPU across the 168 scenarios fell from 21.50 to 20.51 s. Highest scenario p95 / p99 fell from 2.24 / 3.84 to 2.09 / 3.47 ms. The largest single step fell from 9.94 to 9.23 ms. Six scenes still had a tick above 5 ms. Individual extrema vary with machine load.

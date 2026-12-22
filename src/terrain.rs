@@ -69,7 +69,7 @@ impl Terrain {
                 floor: 0.,
             };
         }
-        let s = self.sample(body, fixed, 0.);
+        let s = self.point(body, fixed);
         Levels {
             height: s.height,
             floor: s.floor(body),
@@ -116,6 +116,44 @@ impl Terrain {
         let slope = |dir| (sample(ground + dir) - sample(ground - dir)) * 0.5;
         (up - east * slope(east) - north * slope(north)).normalized()
     }
+}
+
+// A sweep asks about both endpoints repeatedly, including each
+// endpoint's four normal samples. Cache the exact unedited field in
+// body coordinates. Filtering and edits must never enter this table.
+fn point(body: Body, unit: Vec3) -> Surface {
+    use std::cell::Cell;
+    #[derive(Clone, Copy)]
+    struct Entry {
+        body: Body,
+        unit: Vec3,
+        surface: Surface,
+    }
+    const N: usize = 32;
+    thread_local! {
+        static SAMPLES: [Cell<Option<Entry>>; N] = const { [const { Cell::new(None) }; N] };
+    }
+    // Mix mantissa bits to keep adjacent positions in different slots.
+    // The index never substitutes for the comparison of the full key.
+    let bits =
+        unit.x.to_bits() ^ unit.y.to_bits().rotate_left(22) ^ unit.z.to_bits().rotate_left(43);
+    let i = (bits ^ (bits >> 24) ^ (bits >> 48)) as usize & (N - 1);
+    SAMPLES.with(|entries| {
+        let slot = &entries[i];
+        if let Some(entry) = slot.get()
+            && entry.body == body
+            && entry.unit == unit
+        {
+            return entry.surface;
+        }
+        let surface = sample(body, unit, 0.);
+        slot.set(Some(Entry {
+            body,
+            unit,
+            surface,
+        }));
+        surface
+    })
 }
 
 pub fn sample(body: Body, unit: Vec3, spacing: f64) -> Surface {

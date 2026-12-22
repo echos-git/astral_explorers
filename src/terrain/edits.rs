@@ -248,6 +248,14 @@ impl Terrain {
 
     pub fn sample(&self, body: Body, unit: Vec3, spacing: f64) -> Surface {
         let base = super::sample(body, unit, spacing);
+        self.edited(body, unit, spacing, base)
+    }
+
+    pub(super) fn point(&self, body: Body, unit: Vec3) -> Surface {
+        self.edited(body, unit, 0., super::point(body, unit))
+    }
+
+    fn edited(&self, body: Body, unit: Vec3, spacing: f64, base: Surface) -> Surface {
         let Some(journal) = &self.0 else {
             return base;
         };
@@ -315,7 +323,7 @@ impl Terrain {
     }
 
     pub fn surface(&self, body: Body, up: Vec3, time: f64) -> Surface {
-        self.sample(body, body.rotation().carry(up, -time), 0.)
+        self.point(body, body.rotation().carry(up, -time))
     }
 
     pub fn encode(&self) -> Vec<u8> {
@@ -419,6 +427,21 @@ mod tests {
         let center = |t: &Terrain| t.sample(body, seam, 0.).height;
         assert!((center(&old) - center(&loaded) - 0.125).abs() < 1e-10);
         assert_eq!(center(&old), center(&branch));
+        // Reuse one exact direction across snapshot branches, different
+        // bodies and a lower-resolution mesh request. Force slot evictions.
+        for i in 0..80 {
+            let dir = (seam + Vec3::Z * (f64::from(i) * 1e-9)).normalized();
+            for b in [body, Body::Vale, body] {
+                for t in [&loaded, &branch, &old, &loaded] {
+                    let expected = t.sample(b, dir, 0.);
+                    let _mesh = t.mesh_sample(b, dir, 1024.);
+                    let actual = t.point(b, dir);
+                    assert_eq!(actual.height, expected.height);
+                    assert_eq!(actual.material, expected.material);
+                    assert_eq!(actual.biome, expected.biome);
+                }
+            }
+        }
         assert!(Terrain::decode(&bytes[..89]).is_err());
         let mut corrupt = bytes;
         corrupt[9..17].copy_from_slice(&f64::NAN.to_le_bytes());
