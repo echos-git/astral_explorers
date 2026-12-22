@@ -351,9 +351,57 @@ impl Projection {
         let v = self.view_point(p);
         (v.z >= self.near).then(|| self.screen(v))
     }
-    /// Test the finite segment to the eye, not the rest of the ray. A
-    /// far-side arc remains legible but is drawn under the foreground arc.
-    pub(super) fn occluded(&self, mid: Vec3, bodies: &[(Vec3, f64); 2]) -> bool {
+    /// Split a chord at each apparent limb before classifying its pieces.
+    /// A single long chord can cross a distant moon with both ends in view.
+    pub(super) fn orbit_segment(
+        &self,
+        g: &mut Canvas,
+        bodies: &[(Vec3, f64); 2],
+        from: Vec3,
+        to: Vec3,
+        mut draw: impl FnMut(&mut Canvas, Point, Point, bool),
+    ) {
+        let delta = to - from;
+        let mut cuts = [1.; 5]; // two tangencies per body and the end
+        let mut n = 0;
+        for &(center, radius) in bodies {
+            let r2 = radius * radius;
+            let plane = center.dot(center) - r2;
+            if plane <= 0. || from.dot(center).max(to.dot(center)) <= plane {
+                continue;
+            }
+            // A ray through p = from + t * delta is tangent when
+            // |p x center|^2 = radius^2 |p|^2. Solve in camera-space f64.
+            let u = from.cross(center);
+            let v = delta.cross(center);
+            let a = v.dot(v) - r2 * delta.dot(delta);
+            let b = u.dot(v) - r2 * from.dot(delta);
+            let c = u.dot(u) - r2 * from.dot(from);
+            let disc = b * b - a * c;
+            if disc <= 0. {
+                continue;
+            }
+            let q = -b - disc.sqrt().copysign(b);
+            for t in [q / a, c / q] {
+                if t > 0. && t < 1. {
+                    cuts[n] = t;
+                    n += 1;
+                }
+            }
+        }
+        cuts[..n].sort_unstable_by(f64::total_cmp);
+        let mut start = from;
+        for &t in &cuts[..=n] {
+            let end = if t == 1. { to } else { from + delta * t };
+            if let Some((a, b)) = self.segment(g, start, end) {
+                draw(g, a, b, self.occluded((start + end) * 0.5, bodies));
+            }
+            start = end;
+        }
+    }
+
+    /// Limit the sight line to the distance between the eye and the arc.
+    fn occluded(&self, mid: Vec3, bodies: &[(Vec3, f64); 2]) -> bool {
         let length2 = mid.dot(mid);
         bodies.iter().any(|&(center, r)| {
             let t = mid.dot(center);
@@ -492,23 +540,19 @@ mod tests {
         let f = Flight::try_new(&Craft::default()).unwrap();
         let frame = Reference::new(&f, Focus::Body);
         let mut camera = MapCamera::default();
-        camera.set_view(0., 0., 1.);
-        let m = camera.view(
-            rect(210., 105., 925., 500.),
-            Focus::Body,
-            frame,
-            &f,
-            &[],
-            false,
-        );
-        let disks = [
-            (m.view_point(frame.vale), VALE_RADIUS),
-            (m.view_point(frame.lune), LUNE_RADIUS),
-        ];
-        let hidden = |p| m.occluded(m.view_point(p), &disks);
-        assert!(hidden(Vec3::new(0., 0., -690_000.)));
-        assert!(!hidden(Vec3::new(0., 0., 690_000.)));
-        assert!(!hidden(Vec3::new(1_000_000., 0., -690_000.)));
+        let area = rect(210., 105., 925., 500.);
+        for (tilt, far, near) in [(0., -1., 1.), (145., 1., -1.)] {
+            camera.set_view(0., tilt, 1.);
+            let m = camera.view(area, Focus::Body, frame, &f, &[], false);
+            let disks = [
+                (m.view_point(frame.vale), VALE_RADIUS),
+                (m.view_point(frame.lune), LUNE_RADIUS),
+            ];
+            let hidden = |p| m.occluded(m.view_point(p), &disks);
+            assert!(hidden(Vec3::Z * (far * 690_000.)));
+            assert!(!hidden(Vec3::Z * (near * 690_000.)));
+            assert!(!hidden(Vec3::new(1_000_000., 0., far * 690_000.)));
+        }
     }
 
     #[test]

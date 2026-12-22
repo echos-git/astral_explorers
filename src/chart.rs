@@ -27,6 +27,15 @@ const TRAIL: Color = 0xa1bdd69c;
 const DARK: Color = 0x071019ee;
 type Point = (f32, f32);
 
+// Preserve time shading on both sides of the limb, including faint trails.
+fn orbit_color(color: Color, hidden: bool) -> Color {
+    if hidden {
+        alpha(color, (color as u8) / 5)
+    } else {
+        color
+    }
+}
+
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Focus {
     #[default]
@@ -269,15 +278,10 @@ impl Chart {
             let radial = frame.lune - frame.vale;
             let axes = [map.view_vector(radial), map.view_vector(radial.clockwise())];
             map.circle(viewport, disks[0].0, axes, None, |from, to| {
-                if let Some((a, b)) = map.segment(g, from.p, to.p) {
-                    let behind = map.occluded((from.p + to.p) * 0.5, &disks);
-                    let fade = if behind {
-                        45
-                    } else {
-                        (190. - 128. * to.t / std::f64::consts::TAU) as u8
-                    };
-                    g.line(a, b, 1.15, alpha(0xabc5e8ff, fade));
-                }
+                let fade = (190. - 128. * to.t / std::f64::consts::TAU) as u8;
+                map.orbit_segment(g, &disks, from.p, to.p, |g, a, b, hidden| {
+                    g.line(a, b, 1.15, orbit_color(alpha(0xabc5e8ff, fade), hidden));
+                });
             });
         }
         // The future disc and transition outline can differ between plans.
@@ -337,10 +341,9 @@ impl Chart {
                     }
                 },
                 |a, b| {
-                    if let Some((u, v)) = map.segment(g, a.p, b.p) {
-                        let hidden = map.occluded((a.p + b.p) * 0.5, &disks);
-                        g.line(u, v, 0.95, if hidden { alpha(TRAIL, 95) } else { TRAIL });
-                    }
+                    map.orbit_segment(g, &disks, a.p, b.p, |g, u, v, hidden| {
+                        g.line(u, v, 0.95, orbit_color(TRAIL, hidden));
+                    });
                 },
             );
             last = previous;

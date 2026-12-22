@@ -267,7 +267,7 @@ pub(super) struct View<'a> {
 fn shade(color: Color, progress: f32, behind: bool) -> Color {
     let dim = if color == PLAN { 0.34 } else { 0.61 };
     let tint = mix(color, 0x081a32ff, progress * dim);
-    if behind { alpha(tint, 172) } else { tint }
+    orbit_color(tint, behind)
 }
 
 #[test]
@@ -277,7 +277,7 @@ fn forecast_fades_without_losing_the_far_side() {
         assert!(rgb(0.) > rgb(0.5) && rgb(0.5) > rgb(1.));
         assert_eq!(shade(line, 0., false), line);
         let hidden = shade(line, 1., true);
-        assert!((128..255).contains(&(hidden & 255)));
+        assert_eq!(hidden & 255, 51);
         assert_eq!(hidden >> 8, rgb(1.));
     }
 }
@@ -292,24 +292,23 @@ impl View<'_> {
         progress: f32,
         phase: &mut f32,
     ) {
-        let Some((a, b)) = self.map.segment(g, from, to) else {
-            return;
-        };
-        let behind = self.map.occluded((from + to) * 0.5, &self.disks);
-        let tint = shade(color, progress, behind);
-        if color == PLAN {
-            dashed(g, a, b, tint, phase);
-        } else {
-            if !behind {
-                g.line(a, b, 6., alpha(tint, 28));
-            }
-            g.line(a, b, 3.45, 0x020916ac);
-            g.line(a, b, if behind { 1.3 } else { 2.1 - progress * 0.55 }, tint);
-        }
+        self.map
+            .orbit_segment(g, &self.disks, from, to, |g, a, b, hidden| {
+                let tint = shade(color, progress, hidden);
+                if color == PLAN {
+                    dashed(g, a, b, tint, phase, hidden);
+                } else if hidden {
+                    g.line(a, b, 1.3, tint);
+                } else {
+                    g.line(a, b, 6., alpha(tint, 28));
+                    g.line(a, b, 3.45, 0x020916ac);
+                    g.line(a, b, 2.1 - progress * 0.55, tint);
+                }
+            });
     }
 }
 
-fn dashed(g: &mut Canvas, a: Point, b: Point, color: Color, phase: &mut f32) {
+fn dashed(g: &mut Canvas, a: Point, b: Point, color: Color, phase: &mut f32, hidden: bool) {
     const PERIOD: f32 = 11.;
     let length = distance_sq(a, b).sqrt();
     if length < 1e-5 {
@@ -327,7 +326,9 @@ fn dashed(g: &mut Canvas, a: Point, b: Point, color: Color, phase: &mut f32) {
         if end > 0. {
             let p = point(d.max(0.));
             let q = point(end);
-            g.line(p, q, 3., 0x100f09a0);
+            if !hidden {
+                g.line(p, q, 3., 0x100f09a0);
+            }
             g.line(p, q, 1.65, color);
         }
         d += PERIOD;
@@ -340,6 +341,59 @@ mod tests {
     use super::*;
     use crate::platform::{Frame, test_input};
     use klone::{craft::Craft, flight::VALE_G};
+
+    #[test]
+    fn only_the_hidden_section_of_each_orbit_stroke_is_faint() {
+        let f = Flight::try_new(&Craft::default()).unwrap();
+        let frame = Reference::new(&f, Focus::Body);
+        let area = rect(210., 105., 925., 500.);
+        let input = test_input();
+        let mut output = Frame::default();
+        let mut g = Canvas::new(&mut output, &input);
+        let mut camera = MapCamera::default();
+        let map = camera.view(area, Focus::Body, frame, &f, &[], false);
+        for body in [0, 1] {
+            let radius = [VALE_RADIUS, LUNE_RADIUS][body];
+            let mut disks = [(Vec3::X * 1e8, 1.); 2];
+            disks[body] = (Vec3::Z * (radius * 5.), radius);
+            let view = View {
+                map: &map,
+                disks,
+                ship: f.sample(),
+                closed: false,
+            };
+            // Identical projections. Only the more distant chord crosses
+            // the body's silhouette. Both of its endpoints are visible.
+            let half_width = map.screen(Vec3::new(1., 0., 24_f64.sqrt())).0 - area.cx();
+            for (depth, behind) in [(3., false), (8., true)] {
+                let at = |x| Vec3::new(x, 0., 1.) * (depth * radius);
+                for line in [ORBIT, PATCH, PLAN] {
+                    g.f.vertices.clear();
+                    let mut phase = 0.;
+                    view.stroke(&mut g, at(-0.4), at(0.4), line, 0., &mut phase);
+                    let mut faint = false;
+                    let mut bright = false;
+                    for quad in g.f.vertices.chunks_exact(6) {
+                        let distance = ((quad[0].x + quad[1].x) * 0.5 - area.cx()).abs();
+                        let opacity = quad[0].color & 255;
+                        if behind && distance < half_width {
+                            // No opaque edging or glow behind the body.
+                            assert_eq!(opacity, 51);
+                            faint = true;
+                        } else {
+                            assert_ne!(opacity, 51);
+                            bright |= opacity == 255;
+                        }
+                    }
+                    assert!(bright && faint == behind);
+                    if line == PLAN {
+                        let length = map.screen(at(0.4)).0 - map.screen(at(-0.4)).0;
+                        assert!((phase - length % 11.).abs() < 0.001);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn zoomed_orbit_and_cached_seam_follow_the_conic_and_pick_the_right_pass() {
