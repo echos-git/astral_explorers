@@ -1,0 +1,217 @@
+//! Static topography in rotating body coordinates. The contact query always
+//! uses the full field. A renderer can omit bands smaller than its sample grid.
+use crate::flight::{Body, Vec3};
+
+pub const MAX_HEIGHT: f64 = 3000.;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Surface {
+    pub height: f64,
+    /// Signed elevation before filling the oceans, or lunar rock brightness.
+    pub material: f64,
+    pub moisture: f64,
+}
+
+pub fn height(body: Body, up: Vec3, time: f64) -> f64 {
+    let fixed = up.rotated(Vec3::Z, body.angular_speed() * time);
+    sample(body, fixed, 0.).height
+}
+
+pub fn sample(body: Body, unit: Vec3, spacing: f64) -> Surface {
+    let p = unit * body.radius();
+    match body {
+        Body::Vale => vale(p, spacing),
+        Body::Lune => lune(p, unit, spacing),
+    }
+}
+
+fn smooth(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0., 1.);
+    t * t * (3. - 2. * t)
+}
+
+fn hash(x: i32, y: i32, z: i32, seed: u32) -> u32 {
+    let mut n = (x as u32).wrapping_mul(0x8da6_b343)
+        ^ (y as u32).wrapping_mul(0xd816_3841)
+        ^ (z as u32).wrapping_mul(0xcb1a_b31f)
+        ^ seed;
+    n = (n ^ (n >> 16)).wrapping_mul(0x7feb_352d);
+    n = (n ^ (n >> 15)).wrapping_mul(0x846c_a68b);
+    n ^ (n >> 16)
+}
+
+// Sample in 3D so both poles and every edge of the cube share a single field.
+fn noise(p: Vec3, scale: f64, seed: u32) -> f64 {
+    let p = p * scale.recip();
+    let (x, y, z) = (p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32);
+    let u = smooth(0., 1., p.x - x as f64);
+    let v = smooth(0., 1., p.y - y as f64);
+    let w = smooth(0., 1., p.z - z as f64);
+    let row = |y, z| {
+        let a = hash(x, y, z, seed) as f64;
+        a + (hash(x + 1, y, z, seed) as f64 - a) * u
+    };
+    let layer = |z| row(y, z) * (1. - v) + row(y + 1, z) * v;
+    (layer(z) * (1. - w) + layer(z + 1) * w) * (2. / u32::MAX as f64) - 1.
+}
+
+fn vale(p: Vec3, spacing: f64) -> Surface {
+    let site = (p - Vec3::Y * Body::Vale.radius()).len();
+    let mut coast =
+        noise(p, 215000., 42) + 0.48 * noise(p, 87000., 38) + 0.24 * noise(p, 35000., 91) - 0.14;
+    // Keep the spaceport on a coastal plain with a level concrete apron.
+    coast = coast.max(0.42 - site / 68000.);
+    let mut hills = 0.;
+    for (scale, amplitude, seed) in [
+        (15000., 320., 75),
+        (5200., 169., 17),
+        (1750., 87., 11),
+        (540., 27., 64),
+        (160., 6., 81),
+        (41., 0.95, 47),
+    ] {
+        if spacing >= scale {
+            break;
+        }
+        let n = noise(p, scale, seed);
+        let weight = 1. - smooth(0.33 * scale, scale, spacing);
+        coast += weight * n * (scale / 120000.);
+        hills += weight * amplitude * (0.44 - n.abs());
+    }
+    let ridges = 1. - noise(p, 39000., 16).abs();
+    let relief = (440. + hills * 2.1 + 1470. * ridges.powi(4)).max(55.);
+    let land = smooth(0., 0.68, coast);
+    let plateau = smooth(300., 5700., site);
+    let height = (land * relief * plateau).min(MAX_HEIGHT);
+    Surface {
+        height,
+        material: if coast < 0. {
+            coast * 1600.
+        } else {
+            height + 32.
+        },
+        moisture: noise(p, 74000., 59) * 0.5 + 0.5,
+    }
+}
+
+// Jitter sites in space and project those near the shell onto it. A crater
+// reaches at most 0.34 cells sideways and 0.52 radially. With jitter below
+// 0.28 only the eight corners enclosing the sample can possibly contribute.
+fn craters(p: Vec3, up: Vec3, scale: f64, seed: u32) -> (f64, f64) {
+    let q = p * scale.recip();
+    let (x, y, z) = (q.x.floor() as i32, q.y.floor() as i32, q.z.floor() as i32);
+    let mut depth = 0.;
+    let mut albedo = 0.;
+    for i in x..=x + 1 {
+        for j in y..=y + 1 {
+            for k in z..=z + 1 {
+                let bits = hash(i, j, k, seed);
+                let jitter = |shift: u32| ((bits >> shift) & 255) as f64 * (0.55 / 255.) - 0.275;
+                let d = Vec3::new(
+                    i as f64 + jitter(0),
+                    j as f64 + jitter(8),
+                    k as f64 + jitter(16),
+                ) - q;
+                if d.dot(d) > 0.39 {
+                    continue;
+                }
+                let radial = d.dot(up);
+                let r = 0.056 + 0.184 * (((bits >> 24) as f64) / 255.).powi(2);
+                let v = d - up * radial;
+                if v.dot(v) >= (1.4 * r).powi(2) {
+                    continue;
+                }
+                let t = v.len() / r;
+                let bowl = 1. - smooth(0.16, 1., t);
+                let rim = smooth(0.74, 1., t) * (1. - smooth(1., 1.4, t));
+                let strength = 1. - smooth(0.23, 0.52, radial.abs());
+                depth += r * strength * (0.049 * rim - 0.19 * bowl);
+                albedo += strength * (0.24 * rim - 0.13 * bowl);
+            }
+        }
+    }
+    (depth * scale, albedo)
+}
+
+fn lune(p: Vec3, up: Vec3, spacing: f64) -> Surface {
+    let rock = noise(p, 53000., 102) + 0.48 * noise(p, 21000., 9);
+    let mut height = 670. + 430. * rock;
+    let mut material = 0.51 + 0.22 * rock;
+    for (scale, seed) in [
+        (59000., 139),
+        (14000., 43),
+        (3150., 83),
+        (675., 67),
+        (155., 23),
+    ] {
+        if spacing >= scale * 0.35 {
+            break;
+        }
+        let (h, shade) = craters(p, up, scale, seed);
+        let weight = 1. - smooth(0.0625 * scale, 0.35 * scale, spacing);
+        height += weight * h;
+        material += weight * shade;
+    }
+    for (scale, seed) in [(6500., 16), (1450., 57), (330., 114), (85., 31), (21., 19)] {
+        if spacing >= scale {
+            break;
+        }
+        let n = noise(p, scale, seed) * (1. - smooth(0.33 * scale, scale, spacing));
+        height += scale * 0.021 * n;
+        material += 0.056 * n;
+    }
+    Surface {
+        height: height.min(MAX_HEIGHT),
+        material,
+        moisture: 0.,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relief_rotates_with_the_body_and_the_pad_stays_level() {
+        for body in [Body::Vale, Body::Lune] {
+            for p in [
+                Vec3::X,
+                Vec3::Y,
+                Vec3::Z,
+                Vec3::new(1., 1., 1.).normalized(),
+            ] {
+                let time = 21000.;
+                let moved = p.rotated(Vec3::Z, -body.angular_speed() * time);
+                assert!((height(body, p, 0.) - height(body, moved, time)).abs() < 1e-7);
+                assert_eq!(sample(body, p, 0.).height, sample(body, p, 1.).height);
+            }
+        }
+        let near = (Vec3::Y * Body::Vale.radius() + Vec3::X * 250.).normalized();
+        assert_eq!(height(Body::Vale, near, 0.), 0.);
+    }
+
+    #[test]
+    fn oceans_highlands_and_craters_span_both_hemispheres() {
+        for sign in [-1., 1.] {
+            let mut sea = 0;
+            let mut hills = 0;
+            let mut pits = 0;
+            let mut rims = 0;
+            for i in 0..4096 {
+                let z = sign * (i as f64 + 0.5) / 4096.;
+                let (x, y) = (i as f64 * 2.39996323).sin_cos();
+                let r = (1. - z * z).sqrt();
+                let up = Vec3::new(x * r, y * r, z);
+                let vale = sample(Body::Vale, up, 0.);
+                assert!((0. ..=MAX_HEIGHT).contains(&vale.height));
+                sea += usize::from(vale.material < 0.);
+                hills += usize::from(vale.height > 600.);
+                let (h, _) = craters(up * Body::Lune.radius(), up, 59000., 139);
+                pits += usize::from(h < -100.);
+                rims += usize::from(h > 50.);
+            }
+            assert!(sea > 800 && hills > 60, "{sea} sea, {hills} hills");
+            assert!(pits > 40 && rims > 20, "{pits} pits, {rims} rims");
+        }
+    }
+}

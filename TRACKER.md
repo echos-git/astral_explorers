@@ -6,6 +6,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
+**Active · 15, 30, 51** · Replace horizon scenery with body-fixed terrain, scattered lunar craters and distance-based sampling. Check landing and Metal views.
+
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 3. **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -24,12 +26,12 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
 | 13 | Partial | [Build-time TOML part definitions](content/parts.toml), [explicit stage actions](src/craft/staging.rs) and [per-part propellant routing](src/craft/routing.rs) with separate radial releases. Complete general weld and resource graphs T03–04. |
 | 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts, including local detachment. Full frame, permanent deformation and transient oracle T03 remain. |
-| 15 | Partial | Rotating surface velocity and angular support on both bodies. Terrain, ridges and revision checks T07 remain. |
+| 15 | Active | Adding body-fixed terrain to rotating support. Ridge and revision checks T07 remain. |
 | 20 | Partial | [Profile and foot contact](src/contact.rs), friction and [event timing](src/ground.rs). Grazing refinement, localized impact wear, collapsed legs and crushed nozzles. Certified sweeps, convex pairs, persistent manifolds and mechanisms T05 remain. |
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware through staging and fracture. Verify simultaneous loaded cuts and fragment accounting T04. |
 | 22 | Partial | Part-specific drag, impact and heat limits, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
-| 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Terrain patches, timing and T08 remain. |
+| 30 | Active | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Adding terrain LOD. Timing and T08 remain. |
 | 31 | Partial | Paged catalogue, 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, crew strain and recovery, manual reset menu, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
@@ -44,6 +46,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **15, 30 · Terrain field.** `cargo test --lib terrain` passed both checks for the [body-fixed sampler](src/terrain.rs). The launch apron is level, rotating samples match, and 4,096 directions per hemisphere find ocean, highlands, crater bowls and raised rims. Mesh LOD, terrain contact and T07 remain.
 
 - **14, 21 · Pad bounce.** `cargo test pad_bounce` reproduces the 0.75 s liquid-engine hop. Around 9 m/s the Atlas mount fails. The tank contacts the pad, the upper stage stays fueled, and staging and relaunch work. Manual probes at 30, 60, 120 and 240 Hz all settled. The first failing attachment limits the load interval. Detached branches leave the simulation and separation occurs at the end of the physics step. T04 fragment accounting remains open.
 
