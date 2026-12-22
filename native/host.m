@@ -376,8 +376,11 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
         MTLRenderPipelineColorAttachmentDescriptor *color=pd.colorAttachments[0];
         color.pixelFormat=MTLPixelFormatBGRA8Unorm;
-        color.blendingEnabled=j>0 && j<5;
+        color.blendingEnabled=(j>0 && j<5) || (j==7 && _samples==1);
+        // Tree opacity controls sample coverage. Covered samples belong
+        // to the opaque scene, including when resolving to a PNG.
         pd.alphaToCoverageEnabled=j==7 && _samples>1;
+        pd.alphaToOneEnabled=pd.alphaToCoverageEnabled;
         color.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;
         color.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
         color.sourceAlphaBlendFactor=MTLBlendFactorOne;

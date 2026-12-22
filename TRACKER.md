@@ -53,6 +53,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Verification log
 
+- **30, 51 · Distant tree edges.** `cargo run --release -- --capture target/trees.png pad --camera free 0.043` at 4× MSAA. Counting nonopaque pixels in the 1440 × 900 PNG went from 30,517 to zero with coverage kept separate from scene opacity. The same check passed at the pad and during ascent. Single-sample fallback is unmeasured.
+
 - **30, 51 · Trees.** `cargo test --bin klone landscape` passed seven checks including stable tree positions, excavation, angular transitions and the map using only canopy color. `cargo run --release -- --capture target/grove.png pad --camera free 0.52` and `--capture target/ascent.png flight 12 --camera orbital 0.3` show clustered trees and open ground around the pad. Trees are visual. Repeating ground patches during ascent and full T08 remain.
 
 - **30, 51 · Vale biomes.** `cargo test --lib terrain` passed five checks. Samples across both hemispheres find all six land biomes and glaciers at both poles. The level launch site stays on the equator in plains. `KLONE_CLOUDS=off cargo run --release -- --capture target/biomes.png map 540 65 65 1.33` shows dry belts, forest, highlands and polar ice. Ice over ocean is visual. T08 and individual trees remain.
