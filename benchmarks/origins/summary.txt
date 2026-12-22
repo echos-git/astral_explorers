@@ -1,0 +1,24 @@
+split
+Medians in ns per 1000 points. Paired difference in percent relative to f64, with IQR and paired bootstrap 95% CI for median.
+points per origin pair 1 f64 4391.36
+   checked 6980.15 paired % 66.84 IQR 52.76 97.77 CI 58.25 75.24
+   bounded 5638.2 paired % 36.13 IQR 19.2 63.13 CI 23.48 50.03
+points per origin pair 50 f64 1579.1
+   checked 1650.27 paired % 8.53 IQR -4.59 27.88 CI 0.34 18.83
+   bounded 1615.85 paired % 0.04 IQR -14.29 19.66 CI -7.34 14.0
+points per origin pair 500 f64 1140.1
+   checked 971.76 paired % -10.73 IQR -21.14 12.66 CI -17.57 3.78
+   bounded 1217.06 paired % -1.64 IQR -11.38 15.83 CI -7.55 8.49
+
+fused
+Medians in ns per 1000 points. Paired difference in percent relative to f64, with IQR and paired bootstrap 95% CI for median.
+points per origin pair 1 f64 3245.83
+   checked 6312.42 paired % 79.12 IQR 67.64 108.23 CI 71.31 98.99
+   bounded 4819.1 paired % 47.47 IQR 26.84 60.13 CI 34.8 54.59
+points per origin pair 50 f64 1417.59
+   checked 934.49 paired % -34.0 IQR -43.24 -22.19 CI -39.78 -26.2
+   bounded 1085.04 paired % -24.84 IQR -34.24 -11.82 CI -29.24 -18.17
+points per origin pair 500 f64 1171.03
+   checked 823.42 paired % -25.98 IQR -34.12 -18.32 CI -29.41 -22.17
+   bounded 806.35 paired % -27.37 IQR -39.0 -20.05 CI -33.39 -23.99
+

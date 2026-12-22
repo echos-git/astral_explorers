@@ -1,0 +1,294 @@
+//! Small profile icons used only in the catalogue and drag cursor.
+use crate::draw::*;
+use klone::craft::Part::{self, *};
+const SHELL: Color = 0xe2e5e3ff;
+const PAINT: Color = 0xf4a429ff;
+const DARK: Color = 0x465464ff;
+const STEEL: Color = 0xa3b0beff;
+const JOINT: Color = 0x182333ff;
+const STOPS: [(f32, f32); 10] = [
+    (0., 0.51),
+    (0.035, 0.76),
+    (0.13, 0.94),
+    (0.24, 1.05),
+    (0.36, 1.12),
+    (0.43, 1.01),
+    (0.63, 0.95),
+    (0.82, 0.80),
+    (0.96, 0.52),
+    (1., 0.65),
+];
+
+fn shade(c: Color, k: f32) -> Color {
+    if k > 1. {
+        mix(c, 0xffffffff, (k - 1.) * 2.5)
+    } else {
+        mix(0x0c172aff, c, k)
+    }
+}
+fn shell(g: &mut Canvas, x: f32, y: f32, a: f32, b: f32, h: f32, color: Color) {
+    let pos = |k: f32, w: f32| x + (k - 0.5) * w;
+    for slice in STOPS.windows(2) {
+        let [(l, t), (r, u)] = [slice[0], slice[1]];
+        let c = shade(color, t);
+        let d = shade(color, u);
+        g.quad(
+            [
+                (pos(l, a), y),
+                (pos(r, a), y),
+                (pos(r, b), y + h),
+                (pos(l, b), y + h),
+            ],
+            [c, d, d, c],
+        );
+    }
+}
+fn band(g: &mut Canvas, x: f32, y: f32, w: f32, h: f32, c: Color) {
+    shell(g, x, y, w, w, h, c)
+}
+fn clamp(g: &mut Canvas, y: f32, w: f32) {
+    band(g, 0., y, w + 0.05, 0.11, JOINT);
+    band(g, 0., y + 0.015, w + 0.09, 0.049, STEEL);
+    for j in -4..=4 {
+        g.circle(w * j as f32 / 9.5, y + 0.061, 0.019, INK);
+    }
+}
+fn pipe(g: &mut Canvas, x: f32, y: f32, h: f32, w: f32) {
+    g.fill(rect(x - w * 0.45, y + 0.03, w * 1.4, h), 0x131c284d);
+    band(g, x, y, w, h, STEEL);
+    for j in 0..=3 {
+        g.fill(
+            rect(x - w * 0.65, y + (h - 0.05) * j as f32 / 3., w * 1.3, 0.05),
+            DARK,
+        );
+    }
+}
+fn logo(g: &mut Canvas, x: f32, y: f32, h: f32, c: Color) {
+    g.triangle(
+        (x, y - h * 0.6),
+        (x - 0.37 * h, y + h * 0.42),
+        (x, y + h * 0.14),
+        c,
+    );
+    g.triangle(
+        (x, y - h * 0.6),
+        (x + 0.37 * h, y + h * 0.42),
+        (x + 0.14 * h, y + 0.3 * h),
+        c,
+    );
+}
+fn bell(g: &mut Canvas, x: f32, y: f32, w: f32, h: f32) {
+    shell(g, x, y, w * 0.45, w * 0.36, h * 0.23, DARK);
+    shell(g, x, y + h * 0.22, w * 0.36, w * 0.63, h * 0.33, JOINT);
+    shell(g, x, y + h * 0.55, w * 0.63, w, h * 0.45, DARK);
+    for i in 0..4 {
+        band(
+            g,
+            x,
+            y + h * (0.52 + i as f32 * 0.119),
+            w * (0.64 + i as f32 * 0.099),
+            0.035,
+            STEEL,
+        );
+    }
+    band(g, x, y + h - 0.08, w + 0.04, 0.09, JOINT);
+    g.ellipse(x, y + h, w * 0.5, 0.06, 0x080e1aff);
+}
+fn leg_pair(g: &mut Canvas, y: f32) {
+    for sign in [-1., 1.] {
+        let a = (sign * 1.24, y + 0.25);
+        let knee = (sign * 1.5, y - 1.24);
+        let toe = (sign * 1.57, y - 2.82);
+        let jack = (sign * 1.16, y - 1.4);
+        for (p, q, w, c) in [
+            (jack, knee, 0.115, STEEL),
+            (a, toe, 0.18, DARK),
+            (a, knee, 0.12, PAINT),
+        ] {
+            g.line(p, q, w + 0.07, JOINT);
+            g.line(p, q, w, c);
+        }
+        g.circle(a.0, a.1, 0.16, JOINT);
+        g.circle(a.0, a.1, 0.085, STEEL);
+        g.line((toe.0 - 0.27, toe.1), (toe.0 + 0.27, toe.1), 0.14, JOINT);
+    }
+}
+fn booster(g: &mut Canvas, y: f32) {
+    shell(g, 0., y, 0.11, 0.55, 0.44, JOINT);
+    shell(g, 0., y + 0.44, 0.55, 1.42, 1.06, SHELL);
+    band(g, 0., y + 1.47, 1.43, 4.16, SHELL);
+    for (dy, h, c) in [
+        (1.47, 0.1, DARK),
+        (1.6, 0.42, PAINT),
+        (2.04, 0.045, JOINT),
+        (4.24, 0.044, STEEL),
+        (5.05, 0.41, JOINT),
+        (5.55, 0.18, DARK),
+    ] {
+        band(g, 0., y + dy, 1.45, h, c);
+    }
+    logo(g, 0., y + 3.1, 0.69, JOINT);
+    shell(g, 0., y + 5.68, 1.43, 1.12, 0.36, STEEL);
+    bell(g, 0., y + 6., 1.02, 0.86);
+    for s in [-1., 1.] {
+        g.quad(
+            [
+                (0.59 * s, y + 4.04),
+                (1.07 * s, y + 5.48),
+                (1.07 * s, y + 6.02),
+                (0.59 * s, y + 5.74),
+            ],
+            [DARK, STEEL, DARK, JOINT],
+        );
+    }
+}
+fn part(g: &mut Canvas, p: Part, y: f32) {
+    let w = p.spec().width;
+    let h = p.spec().height;
+    match p {
+        Capsule => {
+            band(g, 0., y, 0.62, 0.13, DARK);
+            band(g, 0., y + 0.13, 0.78, 0.18, STEEL);
+            shell(g, 0., y + 0.3, 0.79, 0.94, 0.24, JOINT);
+            shell(g, 0., y + 0.54, 0.94, 2.6, 2.22, SHELL);
+            shell(g, 0., y + 0.56, 0.96, 1.11, 0.23, PAINT);
+            shell(g, 0., y + 1.43, 1.62, 2.02, 0.53, JOINT);
+            for s in [-1., 1.] {
+                let x = 0.36 * s;
+                g.quad(
+                    [
+                        (x - 0.23, y + 1.5),
+                        (x + 0.23, y + 1.5),
+                        (x + 0.29, y + 1.84),
+                        (x - 0.29, y + 1.84),
+                    ],
+                    [0x81c6e2ff, 0x34536aff, 0x122638ff, 0x224059ff],
+                );
+                g.line((x - 0.17, y + 1.53), (x + 0.2, y + 1.53), 0.038, 0xb7effaff);
+                g.line(
+                    (s * 0.89, y + 2.05),
+                    (s * 1.07, y + 2.65),
+                    0.035,
+                    0x5563709f,
+                );
+            }
+            logo(g, 0., y + 2.36, 0.46, JOINT);
+            band(g, 0., y + 2.75, 2.65, 0.44, DARK);
+            band(g, 0., y + 2.8, 2.66, 0.1, PAINT);
+            clamp(g, y + h - 0.11, w);
+        }
+        Tank | Core => {
+            band(g, 0., y, w, h, SHELL);
+            for a in [0.25, h * 0.39, h * 0.66, h - 0.32] {
+                band(g, 0., y + a, w, 0.027, STEEL);
+            }
+            if p == Core {
+                band(g, 0., y + 0.35, w, 0.81, PAINT);
+                band(g, 0., y + 1.14, w, 0.095, JOINT);
+                band(g, 0., y + h - 1.16, w, 0.82, DARK);
+                for j in -3..=3 {
+                    let x = j as f32 * 0.46;
+                    g.fill(
+                        rect(x - 0.11, y + h - 1.16, 0.22, 0.8),
+                        if j % 2 == 0 { SHELL } else { JOINT },
+                    );
+                }
+                logo(g, 0., y + 2.89, 1.48, JOINT);
+                g.line((-0.45, y + 3.66), (0.45, y + 3.66), 0.09, PAINT);
+                pipe(g, 1.28, y + 0.19, h - 0.38, 0.16);
+                pipe(g, -1.4, y + 0.23, h - 0.46, 0.08);
+            } else {
+                band(g, 0., y + 0.3, w, 0.18, JOINT);
+                band(g, 0., y + 0.48, w, 0.12, PAINT);
+                for s in [-1., 1.] {
+                    pipe(g, s * 0.94, y + 0.16, h - 0.32, 0.095);
+                    for j in 0..5 {
+                        g.fill(
+                            rect(s * 0.48 - 0.17, y + 1.14 + 0.088 * j as f32, 0.34, 0.04),
+                            DARK,
+                        );
+                    }
+                }
+                g.fill(rect(-0.56, y + 2.32, 1.12, 0.18), PAINT);
+                for j in 0..5 {
+                    g.fill(rect(-0.49 + 0.18 * j as f32, y + 2.62, 0.05, 0.11), JOINT);
+                }
+            }
+            clamp(g, y, w);
+            clamp(g, y + h - 0.11, w);
+        }
+        Gear => {
+            band(g, 0., y, w, h, JOINT);
+            band(g, 0., y + 0.13, w + 0.12, 0.31, PAINT);
+            leg_pair(g, y);
+        }
+        Split => {
+            band(g, 0., y, w, h, STEEL);
+            band(g, 0., y + 0.065, w, h - 0.13, PAINT);
+            for i in -5..=5 {
+                let x = i as f32 * 0.23;
+                g.line((x + 0.06, y + 0.07), (x - 0.06, y + h - 0.07), 0.11, JOINT);
+            }
+            g.ellipse(0., y, w * 0.5, 0.15, SHELL);
+            g.ellipse(0., y, w * 0.45, 0.10, DARK);
+        }
+        Adapter => {
+            let top = Tank.spec().width;
+            shell(g, 0., y + 0.08, top, w, h - 0.17, SHELL);
+            for i in -3..=3 {
+                let t = i as f32 * 0.145;
+                g.line((top * t, y + 0.08), (w * t, y + h - 0.09), 0.06, STEEL);
+            }
+            band(g, 0., y, top, 0.10, DARK);
+            clamp(g, y + h - 0.11, w);
+        }
+        Radial => {
+            g.fill(rect(-w * 0.5, y, w, h), DARK);
+            g.fill(rect(-0.21, y + 0.40, 0.42, 0.80), JOINT);
+            for i in 0..3 {
+                let d = y + 0.51 + i as f32 * 0.20;
+                g.line((-0.21, d), (0.21, d + 0.15), 0.11, PAINT);
+            }
+            for d in [0.24, h - 0.24] {
+                g.fill(rect(-w * 0.5, y + d - 0.16, w, 0.32), PAINT);
+                g.gradient(rect(-0.22, y + d - 0.19, 0.44, 0.38), SHELL, STEEL);
+                g.fill(rect(-0.165, y + d - 0.045, 0.33, 0.09), JOINT);
+            }
+        }
+        Engine | Main => {
+            let n = if p == Main { 3 } else { 1 };
+            shell(g, 0., y, w, w * 0.83, 0.56, DARK);
+            band(g, 0., y + 0.12, w, 0.14, PAINT);
+            for j in 0..n {
+                let x = (j as f32 - (n - 1) as f32 / 2.) * 1.03;
+                bell(g, x, y + 0.52, if n == 1 { 1.56 } else { 0.96 }, h - 0.52);
+            }
+        }
+        Booster => booster(g, y),
+    }
+}
+pub fn icon(g: &mut Canvas, p: Part, x: f32, y: f32, size: f32) {
+    let spec = p.spec();
+    // Include fins and folded legs in the icon bounds.
+    let (top, bottom, width) = match p {
+        Booster => (0., spec.height, 2.14),
+        Gear => (-2.89, spec.height, 3.82),
+        _ => (0., spec.height, spec.width),
+    };
+    let scale = size
+        / width
+            .max(bottom - top)
+            .max(if p == Radial { 1.8 } else { 2.92 });
+    if size > 40. {
+        g.ellipse(
+            x + 1.,
+            y + (bottom - top) * 0.5 * scale + 1.,
+            width * scale * 0.43,
+            2.4,
+            0x070c1477,
+        );
+    }
+    g.tr = Transform::new(x, y - (bottom + top) * scale * 0.5, 0., scale);
+    part(g, p, 0.);
+    g.tr = Transform::ID;
+}

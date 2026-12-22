@@ -1,0 +1,144 @@
+# Klone Space Program · Prototype architecture
+
+**Decision record 3 · 21 December 2026**  
+[Requirements](README.md) · [Positions](design/coordinates.md) · [Simulation rules](design/simulation.md) · [Acceptance tests](design/validation.md) · [Implementation plan](WORK_PLAN.md)
+
+The current **Rust** MVP targets one launch vehicle and a landing on Lune. The assembly bay feeds a headless simulation with simplified drag and stress. The macOS client uses Metal. The MVP omits other craft, intercraft interaction, multiplayer and Vulkan. See [the playable route](README.md) for current scope.
+
+The remaining sections describe the expanded prototype design. Its intercept index, coupled structural solver, full graphics architecture, hot reload and networking are future work.
+
+The first complete prototype targets **60 fps at the MacBook Pro panel's full 3456 × 2234 resolution** while a large craft is active. The reference Mac reports an M3 Max. There are no game timings yet.
+
+## What was decided
+
+| Decision | Why this starting point | Scope and checks |
+|---|---|---|
+| Stable Rust, Cargo workspace, one primary runtime language | Ownership checks help separate concurrent readers from writers. Contiguous storage, explicit allocations and native interfaces fit the work. Generated edits still need semantic tests for stale IDs, units and invalidation. | Keep Rust as the implementation language. Isolate platform-specific code and measure any proposed external library on a real workload. |
+| Own the simulation and editor semantics. No general engine | Flight, intercept search, graph cuts and reload all need the same time, identity and event rules. | Adopt a library if it fills a specific gap, preserves those rules and meets the measured cost target. |
+| [CPU `f64` origins and bulk velocities, local `f32`](design/coordinates.md) | Shared double-precision state fits orbital propagation and frame transforms. Local arrays stay compact and the GPU needs no doubles. | Subtract positions and velocities before narrowing. Check both error bounds. Refine sensitive contacts and structural results on the CPU. Measure full-frame costs. |
+| Native Metal and MSL for the MVP | One target matches the full-panel performance requirement. Frame data and resource descriptions stay portable. | Add a native Vulkan consumer later if needed. No second backend or shared shader toolchain is required for the prototype. |
+| One unforced coast evaluator and a shared path for active dynamics | Analytic translation is required on unchanged orbits. Air, water, contact, articulation and thrust can overlap. | Add sleep, reduced models or dedicated paths only after testing correctness at transitions and the cost of entering and leaving them. |
+| One authoritative clock, local or hosted | Staging, waking, collision and docking each happen once. Private forecasts can run ahead. | Independent committed timelines are a later feature, subject to causal isolation and a clear multiplayer benefit. |
+| Live assets and shaders, checkpoint restart for all physics, optional development-only library swaps | Most changes can be tested from the same saved instant. Physics reload can be restricted to replaceable batches with clear ownership. | Keep only restart for a batch that cannot be drained, validated or swapped profitably. Use direct calls in release. |
+
+The [language synthesis](research/L-INDEX.md) and [independent audit](research/checks/L-INDEX-by-W1.md) establish a shortlist. They found no matched Astra/Sol success rate or native performance winner. Rust is the selected language. The [acceptance tests](design/validation.md) measure its implementation on the actual game workloads.
+
+## Runtime boundaries
+
+```text
+Part sources ──► offline baker ──► versioned content ─────────────────┐
+Builder / pilot / VM / remote player ──► dated commands ──────────────┤
+                                                                      ▼
+                   ┌────────────── Simulation host ───────────────────────┐
+                   │ accepted inputs + committed state at time T          │
+                   │   ├─ flight + shared intercept index                │
+                   │   ├─ environment + physical terrain                 │
+                   │   └─ structures + mechanisms + contact              │
+                   │       proposals and bounds → resolve → commit once  │
+                   └────────────┬───────────────────────┬────────────────┘
+                                ▼                       ▼
+                    checkpoint + event log        immutable snapshots
+                     replay / server join         ├─ map / forecasts
+                                                  └─ frame builder
+                                                      ├─ Metal (MVP)
+                                                      └─ Vulkan (future option)
+```
+
+**The simulation host is the only writer of the shared world.** Offline play runs it in-process. A multiplayer server runs the same code without a window, audio or GPU. A worker may solve an isolated trial in scratch memory. It cannot publish an event, advance time, modify another worker's inputs or change a player-visible resource. A preview uses a private revision and may be discarded without undoing any physics.
+
+### Proposed source boundaries
+
+Use modules inside a small number of crates initially. The names below specify ownership. They need no corresponding shared libraries.
+
+| Boundary | Owns and exports | Must remain independent of |
+|---|---|---|
+| `core_types` | SI quantities, frame IDs, `f64` origins and bulk velocities, `f32` offsets and relative velocities, epoch math, generational IDs, versioned data descriptions, commands, events and diagnostics | Device APIs, game globals |
+| `content` and `bake` | Original part generators, materials, mesh detail levels, surface patches, validated physical definitions and dependency manifests | Live vehicle state |
+| `sim/world` | Clock, entity storage, resource totals, checkpoint codecs, input order, commit and recovery | Renderer and transport |
+| `sim/flight` | Body ephemerides, conic evaluation, patch search, common-time intercept windows and trajectory queries | Mutating the world or reading camera state |
+| `sim/craft` | Typed topology, mass properties, actuators, bounded control programs, material and function states | Editor selection tree and network connections |
+| `sim/mechanics` | Local rigid motion, signed loads, deformation, geometric contact, persistent constraints, joint and split proposals | Final authority over IDs, time or inventory |
+| `sim/environment` | Planet-fixed terrain, air, water, shadowing, heat and surface motion at a given time and revision | Mesh streaming policy and visual waves |
+| `session` | Local and server commands, control leases, snapshots, bounded prediction, warp requests and replay | Solver-private pointers and GPU resources |
+| `client` and `render` | Original builder, flight and map UI, camera, immutable draw data, visibility, passes and native backends | Writing physics state |
+| `tools` | Headless scenes, independent references, trace inspection, bake diagnostics and reload supervisor | Production simulation policy |
+
+Dependencies point toward data and pure calculations. The host orchestrates calls between simulation modules. Keep the editor, transport and renderer outside the simulation dependency graph. The headless build must link and run without a graphics SDK.
+
+### Runtime contracts
+
+| Operation | Input → result | Rule |
+|---|---|---|
+| `evaluate` | Track, exact epoch, requested frame → center-of-mass position, velocity, error bounds and status | Read-only. An identical epoch and unchanged inputs use the same path in map and flight. |
+| `intercepts` | Track revisions, radius envelopes, time interval → ordered possible windows, certified clear prefix, or unresolved range | Only the complete rejection of an interval permits a skip. A candidate never implies a hit. |
+| `trial` | Immutable revision, input slice, proposed interval → endpoint, swept bounds, loads, crossing brackets, residuals | Disposable. Can be shortened and evaluated again. |
+| `resolve` | Earliest validated group and left-limit state → state deltas and signed event accounting | Uses a common frame, contact set and generation. No external publication. |
+| `commit` | Expected revision and prepared changes → next revision, event cursor and changed dependency keys | Reserve storage first. Publish all changes together or leave the old revision intact. |
+| `extract` | Two committed snapshots and display epoch → draw records and diagnostics | Sample coast translation at display time and query attitude separately. No linear coast interpolation or blending across a patch, split, teleport or identity change. |
+
+### Storage and parallel execution
+
+Separate persistent identity from packed array index. An editor part has a stable logical ID. A live handle has a slot and generation. A job carries a world lineage and the specific topology, motion, geometry, mass, material, surface and control revisions it used. An unrelated camera or paint edit cannot invalidate the orbit index. An undo, redo or restore never makes a stale handle valid.
+
+Store each moving group's origin and bulk velocity as two `f64` vectors in its reference frame. Compute the transform into a nearby working frame once per group at a given epoch and revision. Reuse it across local `f32` part arrays. A sampled coast pose is disposable. The original epoch and state remain authoritative. See the [coordinate rules](design/coordinates.md) for frame changes, precision limits and recovery.
+
+Store frequently scanned position, velocity, extent and activity columns contiguously. Keep cold authoring records and immutable assets by ID. Use local blocks of vectors or matrices for tightly coupled solves. Do not clone the world for each trial. Reuse bounded scratch, copy changed chunks and publish immutable snapshots through a small ring. A slow renderer may drop a presentation snapshot. Reliable events and committed time cannot be dropped.
+
+Begin with a single-thread reference. Add a bounded persistent pool, fixed logical blocks, disjoint outputs and private scratch. Derive result slots and reduction leaves from canonical IDs independent of worker count. Merge in fixed order. Run independent interaction groups concurrently. A giant welded assembly needs work partitioning inside its solve, with residual and failure-order checks. Never assume that more jobs fix a serial dependence. GPU work starts with presentation. Any physics offload must survive precision, overflow, readback and simultaneous terrain-load tests.
+
+### Dependencies for the first build
+
+| Use | Initial choice | Limit |
+|---|---|---|
+| Platform | SDL3 for input, window and native surface creation | No ownership of simulation time. Keep platform code behind a narrow adapter. |
+| Graphics | `objc2-metal` and the Apple layer bindings inside the macOS renderer | Isolate unsafe code, native objects and queue completion. No Vulkan SDK or second rendering API in the MVP build. |
+| Shaders | Handwritten Metal Shading Language (MSL) | Specify buffer offsets, vertex formats, binding roles and conventions in testable data. No mandatory runtime compiler in release. |
+| Runtime math, scheduling, content, controls | Owned baseline using Rust standard facilities, analytic shapes and compact command programs | CSPICE and the independent 256-bit orbit solver are offline references. Eigen is an optional comparison for a suitable matrix class. Jolt is a scoped comparator for shape queries or local contact. |
+| Tools and networking | Cargo tests, owned traces and timers, in-process simulated links. First live transport candidate is GameNetworkingSockets behind a message interface. | Qualify transport before real network play. Consider cgltf for offline import, Tracy for diagnosis and a debug-only UI library only when a specific need appears. Defer Lua, a second scheduler and general engines. |
+
+Before adoption, lock exact versions, native headers and build recipes. Check supported features, distribution terms, license notices, allocation behavior and replaceability. Compare against the simplest owned path at equal quality. See [L2](research/reports/L2.md), [L3](research/reports/L3.md), [L5 B1–B13](research/reports/L5.md) and [L6](research/reports/L6.md). No library was installed or benchmarked by this design.
+
+## Rendering at full panel resolution
+
+Extract one immutable frame description with resource IDs, local transforms, instance ranges and pass inputs. Start with CPU frustum and horizon rejection, opaque instancing by mesh and material, separate transparent ordering, and explicit resource lifetimes. For each pass declare reads, writes, attachment formats and the next consumer. The Metal renderer owns encoders, pipelines, native handles and synchronization. Use two frames in flight initially. Never reuse a buffer slice before completion. An unavailable drawable, minimized window or surface change must leave simulation time alone.
+
+**Vulkan extension point.** Record and replay the frame description without Apple types. Specify units, handedness, matrix order, clip depth, viewport orientation, color space and byte layout. A future native Vulkan backend can read it, bind its own shaders and choose its own synchronization and presentation strategy. Keep Metal-specific optimizations inside the renderer. Defer Vulkan bindings, shader translation decisions and driver qualification until that backend is scheduled.
+
+1. Subtract the camera from each group origin in a common frame on the CPU in `f64`. Pack the relative translation and local geometry as `f32` for the GPU. Use local vertex coordinates and floating reversed depth. Render distant bodies with camera-relative transforms and consistent angular sizes. Keep camera cuts and origin changes out of the event log.
+2. Stream cube-sphere terrain patches by projected geometric error with shared edge samples and stitched or morphed boundaries. Retain a coarser resident parent until children are complete. The CPU's planet-fixed height function, bounded hierarchy and sparse edit history own physical shape. A visual parent tile cannot stand in for missing contact data.
+3. Establish an analytic horizon, original star field, sun and eclipse geometry, a single-scattering reference and controlled exposure. Add atmosphere-profile transmittance and multiple-scattering tables, then view-dependent sky and aerial perspective. Refine near the limb only if measured error warrants it. Stabilize exposure separately from sky radiance. Invalidate history on cuts, major profile edits and discontinuous viewpoint changes.
+4. Compare direct instancing with Metal indirect command buffers only after measuring submission cost. A full command buffer must trigger complete fallback. Count stale commands, missing objects, update bytes and GPU waits. Preserve full-resolution scene and output for the acceptance run. Reduced-resolution scattering tables are allowed. Upscaling a smaller main scene is a separate quality setting.
+
+The gameplay UI has three views. The builder previews welds, moving clearances, stage groups and load paths. Flight shows requested versus delivered control, attitude, thermal warnings, structural strain and the cause of any warp limit. The map marks current and predicted patches, burns and closest approaches. Selecting an intercept shows whether it is a forecast, a possible contact needing refinement or a committed event. Use original assets and layouts throughout.
+
+## Saves, networking and warp
+
+A checkpoint is a versioned, length-delimited, explicitly ordered data stream. Record schema and units, build and physics-content revisions, body model, exact time, frame identities and revisions, `f64` origins and bulk velocities, local state and any integration corrections needed for replay, next sequence numbers, original trajectory epochs and states, orientations, mass and inventory, active constraint state, weld rest changes, heat and status, programs, leases, due commands, terrain edits, deterministic random streams and event cursor. Persist any warm-start state that changes replay, or reset it at the same checkpoint boundary in live and restored runs. Rebuild disposable indexes and render caches. Never save pointers, native callbacks, GPU handles or running jobs.
+
+Write a new checkpoint to temporary storage, validate its contents and atomically replace the active checkpoint while retaining the previous valid generation. Load into private state, run explicit migrations, then swap. Preserve logical identity and replay order while renewing process-local generations. Keep the accepted command log separate from the event log. Replay applies commands and compares regenerated outcomes. Snapshot catch-up consumes authoritative deltas after the cursor. Applying both paths to the same interval would double events.
+
+- **Two to four players.** The server owns one monotone clock. It validates each command's session, target generation, control lease, sequence and effective time. Deduplicate retries. Apply late commands only at a newly acknowledged valid future time or reject them. Record wall-triggered lease expiry, neutralization and warp changes at their accepted simulation epochs for replay. Use the same rules locally.
+- **Warp.** Each active pilot requests a rate ceiling and optional stop time. Use the minimum consented rate and stop at the earliest relevant physical or scheduled boundary. Any pilot can reduce the rate. Display the limiting player or event. Permit high warp on clear tracks and verified stable support. Limit acceleration during burns and in air to work that fits the simulation budget. Private future views never commit.
+- **Docking and loss of control.** Check consent, port alignment, relative motion and generations at the actual contact. Decide capture before rebound. Conserve combined linear and angular momentum and account for capture losses. Revalidate after simultaneous damage. Consume one pair of ports once. Create a fresh assembly revision and one delegated lease. Undock atomically and issue new leases. A disconnected pilot loses command authority at the server deadline. Neutralize pending actuation under that lease while preserving passive motion.
+- **Delivery.** Commands, acknowledgements, topology events and joins use reliable ordered delivery. Identify the frame and epoch of every pose. Preserve full `f64` origin and velocity in authoritative state transfers. New pose snapshots can supersede old ones for the same generation. Start with 20 Hz pose delivery at 1× plus immediate material changes. During high warp send track revisions and clock anchors. Bound client prediction by 250 ms wall time, 30 active steps and a 2 ms replay budget per frame, whichever expires first. Resync from snapshot plus cursor on overflow, lineage mismatch or rejoin. Same-build replay uses identical accepted inputs. Cross-machine clients converge to authority within numerical tolerances.
+
+See [P3d](research/reports/P3.md), [P5b](research/reports/P5.md) and [P6](research/reports/P6.md). Independent timelines remain deferred.
+
+## Hot reload and recovery
+
+The editor retains the current selection, camera and checkpoint location outside the simulation process. Every physics change starts from a recoverable committed instant. Keep the previous binary and corresponding content to reproduce a failed migration.
+
+| Change | Publication boundary | Recovery |
+|---|---|---|
+| Texture, cosmetic mesh or sound | Validate new generation asynchronously, switch resident handles at a frame boundary | Keep old resources through their last submitted use. Discard or rerecord stale unsubmitted commands. |
+| Shader or binding layout | Compile a replacement pipeline off the frame path. Validate reflection, offsets, stride, formats and diagnostic output. Replace all dependent bindings together. | Keep the whole old pipeline on failure. Wait for every referencing queue before retiring it. |
+| Geometry, material, collider, port, atmosphere or physical terrain | Bake and validate a coherent replacement. At a simulation boundary recheck affected craft, support, mass, exposure, contacts and intercept envelopes. Publish visuals and physics against the same revision. | Keep old revision or reject incompatible live edits. Require an explicit migration for changed mass or inventory. Never silently add momentum or rebase a coast. |
+| Physics implementation or schema | Default to a new process restoring a checkpoint and input prefix. Compare first correct frame with an optional compatible batch swap. | Failed migration leaves the old generation intact. A stale checkpoint must catch up or be retaken before switching. |
+
+**Optional development code swap.** Start with isolated air-load or thermal batches, then qualify other pure batches independently. Keep the clock, commit path, job system, callbacks, memory ownership and GPU in resident code. Build a trusted, uniquely named `cdylib` with one versioned C entry point returning a function table. Validate calling convention, architecture, alignment, field types and meanings, units, state version and every required symbol. Pass host-owned spans and scratch per batch, explicit lengths and status codes. No Rust containers, unwinding, persistent pointers, module-owned destructors or saved thread-local state cross this boundary.
+
+Probe the candidate in a disposable process. At a safe tick, stop admitting old jobs, drain or cancel and resubmit exactly once, validate shadow state, and publish data and dispatch together. An active callback or timeout aborts the swap. If safe reclamation cannot be proved, retain the image and restart after four retained generations or 256 MiB of retained images, whichever comes first. After a fault, restart and replay from the last valid checkpoint. No live physics replacement in a public multiplayer session. Release links ordinary crates directly and excludes the watcher, loader and development dispatch path. [L4 and its peer response](research/reports/L4.md) explain why a successful symbol lookup cannot guarantee safe replacement.
+
+## Decision boundaries
+
+The [physics synthesis](research/P-INDEX.md) and its [peer check](research/checks/P-INDEX-by-W1.md) support the fixture choices, not shipping readiness. The contact and deformation approximation, high-Mach aerodynamics, performance at full resolution, and library integration require measurement. Gameplay weapons and energetic effects are requested but outside the supplied survey's evaluated scope. Their proposed interfaces and acceptance tests are labeled separately. Future trials can revise these decisions without changing the confirmed gameplay requirements.

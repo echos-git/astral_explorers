@@ -1,0 +1,432 @@
+//! Passive trajectory forecasts and instantaneous planning impulses.
+//! Times are absolute mission seconds. Every position is Vale-inertial.
+use super::*;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Sample {
+    pub pos: Vec3,
+    pub time: f64,
+    pub body: Body,
+}
+/// First radial turning points within this patch. A missing apsis may be
+/// outside the arc of interest or undefined.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Apsides {
+    pub apo: Option<Sample>,
+    pub peri: Option<Sample>,
+}
+impl Apsides {
+    fn locate(&mut self, start: Arc, end: Arc, air: bool, idle: Burn<'_>) -> Option<Sample> {
+        // Bracket the zero of d(|r|²)/dt, not a maximum of sampled radii.
+        // At an SOI crossing both derivatives must use the outgoing primary.
+        let body = start.body;
+        let last = if end.body == body {
+            end.local
+        } else {
+            let world = end.world();
+            let center = body.center(end.time);
+            State {
+                r: world.r - center.r,
+                v: world.v - center.v,
+            }
+        };
+        // A tangential impulse often places an apsis exactly at a patch
+        // endpoint. Suppress roundoff in the dot product there or the pin
+        // could miss the patch altogether, or be timed one orbit late.
+        let radial = |s: State| {
+            let d = s.r.dot(s.v);
+            if !air && d * d <= 1e-26 * s.r.dot(s.r) * s.v.dot(s.v).max(1e6) {
+                0.
+            } else {
+                d
+            }
+        };
+        let left = radial(start.local);
+        let right = radial(last);
+        let (apo, slot, other) = if left >= 0. && right <= 0. {
+            (true, &mut self.apo, self.peri)
+        } else if left <= 0. && right >= 0. {
+            (false, &mut self.peri, self.apo)
+        } else {
+            return None;
+        };
+        if slot.is_some() || left == right || start.time == end.time {
+            return None;
+        }
+        let coast = start.coast.unwrap_or(Coast {
+            epoch: start.time,
+            initial: start.local,
+            mu: body.mu(),
+        });
+        let at = |time: f64| {
+            if air {
+                Some(idle.integrate(body, start.local, time - start.time))
+            } else {
+                coast.at(time)
+            }
+        };
+        let e = coast.initial.eccentricity(coast.mu);
+        let eccentricity = e.len();
+        // A circle has no preferred apsidal direction. Roundoff in radial
+        // velocity alone would otherwise produce a pair of arbitrary pins.
+        if !air && eccentricity < 1e-9 {
+            return None;
+        }
+        let (mut lo, mut hi) = (start.time, end.time);
+        if left == 0. {
+            hi = lo;
+        } else if right == 0. {
+            lo = hi;
+        }
+        for _ in 0..40 {
+            let mid = (lo + hi) * 0.5;
+            if mid == lo || mid == hi {
+                break;
+            }
+            let s = at(mid)?;
+            if (s.r.dot(s.v) > 0.) == apo {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let time = (lo + hi) * 0.5;
+        let local = if air {
+            at(time)?.r
+        } else {
+            // Pin the position to the immutable conic's eccentricity vector.
+            // This stays fixed even as the display resamples a near-circle.
+            let h = coast.initial.r.cross(coast.initial.v);
+            let rp = h.dot(h) / (coast.mu * (1. + eccentricity));
+            let signed_radius = if apo {
+                let inverse_a = coast.initial.inverse_axis(coast.mu);
+                if inverse_a <= 0. {
+                    return None;
+                }
+                rp - 2. / inverse_a
+            } else {
+                rp
+            };
+            e * (signed_radius / eccentricity)
+        };
+        if local.len() <= body.radius() {
+            return None;
+        }
+        // Drag may create a new conic before a second extremum. Do not
+        // pair two unrelated turning points as an axis of the same ellipse.
+        if let Some(first) = other {
+            let a = first.pos - body.center(first.time).r;
+            if (a.normalized() + local.normalized()).len() > 1e-9 {
+                return None;
+            }
+        }
+        let point = Sample {
+            pos: body.center(time).r + local,
+            time,
+            body,
+        };
+        *slot = Some(point);
+        Some(point)
+    }
+}
+
+/// A velocity change (m/s) in the orbital frame *before* the impulse.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Maneuver {
+    pub time: f64,
+    pub prograde: f64,
+    pub normal: f64,
+    pub radial: f64,
+}
+impl Maneuver {
+    pub fn magnitude(self) -> f64 {
+        (self.prograde.powi(2) + self.normal.powi(2) + self.radial.powi(2)).sqrt()
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NodeState {
+    pub sample: Sample,
+    pub prograde: Vec3,
+    pub normal: Vec3,
+    pub radial: Vec3,
+}
+impl NodeState {
+    fn new(sample: Sample, state: State) -> Self {
+        let up = state.r.normalized();
+        let east = || {
+            let e = up.clockwise();
+            if e.dot(e) < 1e-22 {
+                Vec3::X
+            } else {
+                e.normalized()
+            }
+        };
+        let prograde = if state.v.dot(state.v) < 1e-18 {
+            east()
+        } else {
+            state.v.normalized()
+        };
+        let h = up.cross(prograde);
+        // Purely radial motion has no unique normal. Complete the basis
+        // with local east so a transverse impulse still works.
+        let normal = if h.dot(h) < 1e-22 {
+            east().cross(prograde)
+        } else {
+            h
+        }
+        .normalized();
+        Self {
+            sample,
+            prograde,
+            normal,
+            radial: prograde.cross(normal),
+        }
+    }
+    pub fn delta_v(self, m: Maneuver) -> Vec3 {
+        self.prograde * m.prograde + self.normal * m.normal + self.radial * m.radial
+    }
+}
+
+/// Each range includes both endpoints in one primary's frame. Neighbouring
+/// ranges join at the same world position and time, including SOI changes.
+#[derive(Debug)]
+pub struct Patch {
+    pub samples: std::ops::Range<usize>,
+    pub apsides: Apsides,
+    pub burns: usize,
+}
+
+#[derive(Debug, Default)]
+pub struct Forecast {
+    pub samples: Vec<Sample>,
+    pub patches: Vec<Patch>,
+    /// The reachable prefix of the requested sequence.
+    pub nodes: Vec<NodeState>,
+}
+
+impl Arc {
+    fn preview_shape(self) -> (f64, bool) {
+        let state = self.coast.map_or(self.local, |c| c.initial);
+        let mu = self.body.mu();
+        let inv_a = state.inverse_axis(mu);
+        // Draw one revolution. Bound near-parabolic and escaping forecasts.
+        let span = if inv_a > 0. {
+            (TAU / (mu * inv_a.powi(3)).sqrt()).min(7. * 86_400.)
+        } else {
+            35_000.
+        };
+        // A periapsis above the atmosphere (or lunar surface) rules out
+        // crossing that boundary. Low parking orbits can use longer chords.
+        let floor = match self.body {
+            Body::Vale => VALE_RADIUS + ATMOSPHERE,
+            Body::Lune => LUNE_RADIUS,
+        };
+        let h = state.r.cross(state.v);
+        let clear = h.dot(h) > floor * mu * (1. + state.eccentricity(mu).len());
+        (span, clear)
+    }
+    fn preview_air_step(self, idle: Burn<'_>) -> f64 {
+        // A planning impulse can put even a bare, lightweight part into
+        // hypersonic motion at sea level. Limit the fractional speed change
+        // from drag to keep the explicit integrator stable in dense air.
+        let velocity = self.local.v - self.body.surface_velocity(self.local.r);
+        let drag = idle.air.force(self.local) * (1. / idle.mass);
+        let speed_sq = velocity.dot(velocity).max(1.);
+        let accel_sq = drag.dot(drag);
+        if accel_sq > speed_sq {
+            0.25 * (speed_sq / accel_sq).sqrt()
+        } else {
+            0.25
+        }
+    }
+
+    fn preview_coast_step(self, clear: bool) -> f64 {
+        let r = self.local.r.len();
+        let speed = self.local.v.len().max(1.);
+        // Limit both the chord length and the gravitational deflection
+        // near a slow turning point. Approach boundaries with shorter steps.
+        let mut step = (0.033 * r / speed).min(0.08 * r * (r / self.body.mu()).sqrt());
+        let approach = self.gap(Boundary::Sphere) / (speed + mean_motion() * LUNE_ORBIT);
+        step = step.min((0.8 * approach).max(2.));
+        if !clear {
+            let floor = if self.body == Body::Vale {
+                Boundary::Air
+            } else {
+                Boundary::Ground
+            };
+            step = step.min((0.8 * self.gap(floor) / speed).max(2.));
+        }
+        step
+    }
+}
+
+impl Flight {
+    /// Propagate the same conics, transitions and unpowered drag as live
+    /// flight. Impulses modify only this local arc, never the ship or fuel.
+    /// Supply future maneuvers in chronological order.
+    pub fn forecast_into(&self, out: &mut Forecast, nodes: &[Maneuver]) {
+        out.samples.clear();
+        out.patches.clear();
+        out.nodes.clear();
+        let mut arc = self.arc();
+        let idle = Burn {
+            air: self.attitude.air(
+                &self.airframe,
+                self.airframe.properties(&self.stages),
+                self.gear,
+            ),
+            force: 0.,
+            direction: Vec3::ZERO,
+            mass: self.mass(),
+            flow: 0.,
+        };
+        // Hard work limits for grazing, atmospheric and multi-encounter paths.
+        let mut steps = if self.status == Status::Flying && !self.grounded() {
+            16_384
+        } else {
+            0
+        };
+        let mut crossings = 0;
+        loop {
+            let first = out.samples.len();
+            out.samples.push(Sample {
+                pos: arc.world().r,
+                time: arc.time,
+                body: arc.body,
+            });
+            let mut apsides = Apsides::default();
+            let (span, clear) = arc.preview_shape();
+            let node = nodes
+                .get(out.nodes.len())
+                .copied()
+                .filter(|m| m.time >= arc.time && m.time.is_finite() && m.magnitude().is_finite());
+            let end = node.map_or(arc.time + span, |m| m.time);
+            let mut event = None;
+            while arc.time < end && steps > 0 {
+                steps -= 1;
+                let start = arc;
+                let air = start.in_air();
+                let step = if air {
+                    start.preview_air_step(idle)
+                } else {
+                    start.preview_coast_step(clear)
+                };
+                let Ok(boundary) = arc.advance_to(end.min(start.time + step), idle, step) else {
+                    break;
+                };
+                if arc.time <= start.time || !arc.local.v.dot(arc.local.v).is_finite() {
+                    steps = 0;
+                    break;
+                }
+                event = boundary;
+                if let Some(point) = apsides.locate(start, arc, air, idle)
+                    && point.time > out.samples.last().unwrap().time
+                    && point.time < arc.time
+                {
+                    out.samples.push(point);
+                }
+                if !air
+                    || step < 0.25
+                    || event.is_some()
+                    || arc.time >= end
+                    || arc.time - out.samples.last().unwrap().time >= 2.
+                {
+                    out.samples.push(Sample {
+                        pos: arc.world().r,
+                        time: arc.time,
+                        body: start.body,
+                    });
+                }
+                if matches!(event, Some(Boundary::Ground | Boundary::Sphere)) {
+                    break;
+                }
+            }
+            out.patches.push(Patch {
+                samples: first..out.samples.len(),
+                apsides,
+                burns: out.nodes.len(),
+            });
+            if steps == 0 || event == Some(Boundary::Ground) {
+                break;
+            }
+            if event == Some(Boundary::Sphere) {
+                crossings += 1;
+                if crossings >= 4 {
+                    break;
+                }
+                continue;
+            }
+            let Some(m) = node else { break };
+            if arc.time != m.time {
+                break;
+            }
+            let state = NodeState::new(*out.samples.last().unwrap(), arc.local);
+            let delta = state.delta_v(m);
+            if delta != Vec3::ZERO {
+                arc.local.v = arc.local.v + delta;
+                arc.coast = None;
+            }
+            out.nodes.push(state);
+        }
+    }
+
+    /// Single-path compatibility view. The map retains a Forecast instead to
+    /// reuse patch and node storage and expose apsides on every segment.
+    pub fn preview_into(&self, out: &mut Vec<Sample>) -> Apsides {
+        let mut forecast = Forecast {
+            samples: std::mem::take(out),
+            ..Default::default()
+        };
+        self.forecast_into(&mut forecast, &[]);
+        *out = forecast.samples;
+        forecast.patches[0].apsides
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn planned_transfer_and_lunar_capture() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.pos = Vec3::Y * 690_000.;
+        f.vel = Vec3::X * (VALE_MU / 690_000.).sqrt();
+        let ship = (f.time, f.pos, f.vel, f.mass());
+        let mut path = Forecast::default();
+        let injection = Maneuver {
+            time: 930.,
+            prograde: 850.,
+            ..Default::default()
+        };
+        f.forecast_into(&mut path, &[injection]);
+        let flyby = path.patches[2].apsides.peri.unwrap();
+        assert_eq!(flyby.body, Body::Lune);
+        assert!(path.patches[2].apsides.apo.is_none());
+
+        let capture = Maneuver {
+            time: flyby.time,
+            prograde: -230.,
+            ..Default::default()
+        };
+        f.forecast_into(&mut path, &[injection, capture]);
+        assert_eq!(ship, (f.time, f.pos, f.vel, f.mass()));
+        assert_eq!(path.nodes[1].sample.time, flyby.time);
+        assert!((path.nodes[1].sample.pos - flyby.pos).len() < 1e-4);
+        for pair in path.patches.windows(2) {
+            let a = path.samples[pair[0].samples.end - 1];
+            let b = path.samples[pair[1].samples.start];
+            assert_eq!((a.time, a.pos), (b.time, b.pos));
+        }
+        let lunar = path.patches.last().unwrap();
+        assert_eq!(lunar.burns, 2);
+        let local = |p: Sample| p.pos - lune_pos(p.time);
+        let apo = local(lunar.apsides.apo.unwrap());
+        let peri = local(lunar.apsides.peri.unwrap());
+        assert!(apo.len() < LUNE_SOI && apo.len() > peri.len() && peri.len() > LUNE_RADIUS);
+        assert!((apo.normalized() + peri.normalized()).len() < 1e-9);
+    }
+}

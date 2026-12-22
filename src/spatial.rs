@@ -1,0 +1,438 @@
+//! One perspective camera for the editor, flight scene, mesh and picking.
+//! Coordinates in this module are metres relative to a nearby surface point
+//! in the bay, or the craft's base in flight. Only local transforms reach Metal.
+use crate::{
+    draw::{Canvas, Rect},
+    vehicle::{self, Mesh, Vertex},
+};
+use klone::{
+    craft::{Group, Instance, Part, StackSize},
+    flight::{self, Body, Flight, Gear, Status, Vec3},
+};
+use std::f32::consts::TAU;
+
+#[derive(Default)]
+pub struct Model {
+    pub mesh: Mesh,
+    plume: Mesh,
+    pub opaque_count: usize,
+    pub revision: u64,
+    instances: Vec<Instance>,
+    pick_count: usize,
+    deployed: bool,
+    deck: bool,
+    last_pick: Option<(Vec3, Vec3, Option<usize>)>,
+}
+impl Model {
+    fn update(&mut self, instances: &[Instance], deployed: bool, deck: bool) {
+        if self.revision != 0
+            && self.instances == instances
+            && self.deployed == deployed
+            && self.deck == deck
+        {
+            return;
+        }
+        self.instances.clear();
+        self.instances.extend_from_slice(instances);
+        self.deployed = deployed;
+        self.deck = deck;
+        self.last_pick = None;
+        self.revision += 1;
+        vehicle::build(&mut self.mesh, instances, deployed);
+        // Pick only physical hardware. The deck and exhaust aren't editable.
+        self.pick_count = self.mesh.indices.len();
+        if deck {
+            platform(&mut self.mesh);
+        }
+        self.opaque_count = self.mesh.indices.len();
+        vehicle::exhaust(&mut self.plume, instances);
+        let offset = self.mesh.vertices.len() as u32;
+        self.mesh.vertices.extend_from_slice(&self.plume.vertices);
+        self.mesh
+            .indices
+            .extend(self.plume.indices.iter().map(|i| i + offset));
+    }
+    fn hit(&mut self, o: Vec3, d: Vec3) -> Option<usize> {
+        if let Some((last, ray, hit)) = self.last_pick
+            && last == o
+            && ray == d
+        {
+            return hit;
+        }
+        let mut best = f64::INFINITY;
+        let mut hit = None;
+        let v = &self.mesh.vertices;
+        let point = |i: u32| {
+            let [x, y, z] = v[i as usize].pos;
+            Vec3::new(x as f64, y as f64, z as f64)
+        };
+        // Two-sided Möller–Trumbore. Keep the nearest positive intersection.
+        for tri in self.mesh.indices[..self.pick_count].chunks_exact(3) {
+            let a = point(tri[0]);
+            let b = point(tri[1]) - a;
+            let c = point(tri[2]) - a;
+            let h = d.cross(c);
+            let det = b.dot(h);
+            if det.abs() < 1e-10 {
+                continue;
+            }
+            let to = o - a;
+            let u = to.dot(h) / det;
+            if !(0. ..=1.).contains(&u) {
+                continue;
+            }
+            let q = to.cross(b);
+            let w = d.dot(q) / det;
+            if w < 0. || u + w > 1. {
+                continue;
+            }
+            let distance = c.dot(q) / det;
+            if distance > 0.1 && distance < best {
+                best = distance;
+                // Mask the per-fin animation tag. All copies of a part
+                // carry the same logical index for whole-ring edits.
+                hit = Some((v[tri[0] as usize].part & !0x0e00_0000) as usize);
+            }
+        }
+        self.last_pick = Some((o, d, hit));
+        hit
+    }
+}
+
+// Segmented launch turntable with an open flame trench.
+fn platform(mesh: &mut Mesh) {
+    for j in 0..96 {
+        let mut band = |r: f32, h: f32, r2: f32, h2: f32, color: u32| {
+            let n = mesh.vertices.len() as u32;
+            let k = (h2 - h).hypot(r2 - r).recip();
+            for i in [j, j + 1] {
+                let (s, c) = (i as f32 * TAU / 96.).sin_cos();
+                let normal = [(h - h2) * s * k, (r2 - r) * k, (h - h2) * c * k];
+                for (radius, y) in [(r, h), (r2, h2)] {
+                    mesh.vertices.push(Vertex {
+                        pos: [s * radius, y, c * radius],
+                        normal,
+                        color,
+                        part: 1 << 30,
+                    });
+                }
+            }
+            mesh.indices
+                .extend_from_slice(&[n, n + 2, n + 1, n + 1, n + 2, n + 3]);
+        };
+        band(0., -0.97, 1.53, -0.97, 0x101622ff);
+        band(1.53, -0.97, 1.53, 0., 0x293341ff);
+        band(1.53, 0., 1.72, 0., 0x8192a5ff);
+        band(
+            1.72,
+            0.,
+            4.2,
+            0.,
+            if j % 8 == 0 { 0x273341ff } else { 0x434e5dff },
+        );
+        band(4.2, 0., 4.29, 0., 0xe8b344ff);
+        band(4.29, 0., 5., 0., 0x344352ff);
+        band(
+            5.,
+            0.,
+            5.25,
+            -0.2,
+            if j % 4 < 2 { 0xfeac27ff } else { 0x1f2833ff },
+        );
+        band(
+            5.25,
+            -0.2,
+            5.25,
+            -0.72,
+            if j % 8 == 0 { 0x7c94a7ff } else { 0x242e3aff },
+        );
+        band(5.25, -0.72, 5.48, -1., 0x5a687bff);
+    }
+}
+#[derive(Clone, Copy)]
+pub struct Orbit {
+    pub yaw: f64,
+    pub elevation: f64,
+    pub zoom: f32,
+    lift: f64,
+    drag: Option<(f32, f32, bool)>,
+}
+impl Default for Orbit {
+    fn default() -> Self {
+        Self {
+            yaw: 0.39,
+            elevation: 0.16,
+            zoom: 1.,
+            lift: 0.,
+            drag: None,
+        }
+    }
+}
+impl Orbit {
+    pub fn update_bay(&mut self, g: &Canvas, area: Rect, allow_left_drag: bool) {
+        if g.over(area) && g.i.keys[crate::platform::SHIFT] != 0 {
+            self.lift =
+                (self.lift + f64::from(g.i.scroll) * 0.026 / f64::from(self.zoom)).clamp(-0.5, 0.5);
+            self.navigate(g, area, allow_left_drag, (self.zoom, self.zoom));
+        } else {
+            self.update(g, area, allow_left_drag);
+        }
+    }
+    pub fn update(&mut self, g: &Canvas, area: Rect, allow_left_drag: bool) {
+        self.navigate(g, area, allow_left_drag, (0.4, 3.))
+    }
+    fn navigate(&mut self, g: &Canvas, area: Rect, allow_left_drag: bool, zoom: (f32, f32)) {
+        let i = g.i;
+        if g.over(area) {
+            self.zoom = (self.zoom * (i.scroll * 0.048).exp()).clamp(zoom.0, zoom.1);
+            if i.right_pressed || i.pressed && allow_left_drag {
+                self.drag = Some((g.mx, g.my, i.right_pressed));
+            }
+        }
+        if let Some((x, y, right)) = self.drag {
+            if if right {
+                i.right_down
+            } else {
+                i.down && allow_left_drag
+            } {
+                self.yaw -= f64::from(g.mx - x) * 0.008;
+                self.elevation = (self.elevation + f64::from(g.my - y) * 0.007).clamp(-1.48, 1.48);
+                self.drag = Some((g.mx, g.my, right));
+            } else {
+                self.drag = None;
+            }
+        }
+    }
+}
+pub struct Camera {
+    eye: Vec3,
+    forward: Vec3,
+    right: Vec3,
+    up: Vec3,
+    center: (f32, f32),
+    focal: f64,
+    tip: Vec3,
+}
+impl Camera {
+    fn new(orbit: &Orbit, rect: Rect, target: Vec3, tip: Vec3, span: f64, ground: f64) -> Self {
+        let focal = 1.38 * f64::from(rect.h);
+        let distance = span * 1.38 / f64::from(orbit.zoom);
+        let min_el = ((ground + 0.55 - target.y) / distance)
+            .clamp(-1., 1.)
+            .asin();
+        let (s, c) = orbit.elevation.max(min_el).sin_cos();
+        let (a, b) = orbit.yaw.sin_cos();
+        let forward = Vec3::new(-a * c, -s, -b * c);
+        let right = Vec3::new(b, 0., -a);
+        let up = right.cross(forward);
+        let eye = target - forward * distance;
+        Self {
+            eye,
+            forward,
+            right,
+            up,
+            center: (rect.cx(), rect.cy()),
+            focal,
+            tip,
+        }
+    }
+    pub fn socket(&self, depth: f32) -> (f32, f32) {
+        self.project(0., depth, 0.)
+    }
+    /// Local positions use the builder's positive nose-to-tail depth.
+    pub fn project(&self, x: f32, depth: f32, z: f32) -> (f32, f32) {
+        let d = self.tip + Vec3::new(f64::from(x), -f64::from(depth), f64::from(z)) - self.eye;
+        let k = self.focal / d.dot(self.forward).max(0.1);
+        (
+            self.center.0 + (k * d.dot(self.right)) as f32,
+            self.center.1 - (k * d.dot(self.up)) as f32,
+        )
+    }
+    /// Model-local, Y-up ray. Its parameter is depth along the view axis.
+    pub fn ray(&self, mx: f32, my: f32) -> (Vec3, Vec3) {
+        let x = f64::from(mx - self.center.0) / self.focal;
+        let y = f64::from(self.center.1 - my) / self.focal;
+        let d = self.forward + self.right * x + self.up * y;
+        (self.eye - self.tip, d)
+    }
+    pub fn pick(&self, g: &mut Canvas) -> Option<usize> {
+        let (o, d) = self.ray(g.mx, g.my);
+        g.f.model.hit(o, d)
+    }
+    fn submit(&self, s: &mut [f32; 84], right: Vec3, nose: Vec3, deck: Vec3) {
+        put(s, 20, self.eye);
+        put(s, 23, self.forward);
+        put(s, 26, self.right);
+        put(s, 29, self.up);
+        s[32..35].copy_from_slice(&[self.center.0, self.center.1, self.focal as f32]);
+        put(s, 56, self.tip - self.eye);
+        put(s, 59, right);
+        put(s, 62, nose);
+        put(s, 65, right.cross(nose));
+        s[11] = -1.;
+        s[69] = -1.;
+        s[70] = -1.;
+        put(s, 71, deck - self.eye);
+    }
+}
+fn put(s: &mut [f32; 84], i: usize, v: Vec3) {
+    s[i..i + 3].copy_from_slice(&[v.x as f32, v.y as f32, v.z as f32]);
+}
+pub fn highlight(g: &mut Canvas, selected: Option<usize>, hovered: Option<usize>) {
+    g.f.scene[69] = selected.map_or(-1., |n| n as f32);
+    g.f.scene[70] = hovered.map_or(-1., |n| n as f32);
+}
+/// Keep the target joint under the pointer as the tentative stack grows.
+/// A new nose lifts the tip relative to the camera. A deeper base lifts
+/// both the eye and the vehicle, keeping the deck beneath the new tail.
+pub fn preview(g: &mut Canvas, index: usize, tip_lift: f32, base_drop: f32) {
+    let s = &mut g.f.scene;
+    s[11] = index as f32;
+    s[57] += tip_lift;
+    s[21] += base_drop;
+    s[72] -= base_drop;
+    s[42] += tip_lift + base_drop;
+}
+
+pub fn bay_camera(bay: Rect, orbit: &Orbit, size: StackSize) -> Camera {
+    let h = f64::from(size.height());
+    let target = Vec3::Y * (h * (0.5 + orbit.lift) + 1.);
+    Camera::new(
+        orbit,
+        bay,
+        target,
+        Vec3::Y * (f64::from(size.axial) + 1.),
+        (h + 1.).max(11.) / 0.72,
+        0.,
+    )
+}
+pub fn bay(
+    g: &mut Canvas,
+    bay: Rect,
+    orbit: &Orbit,
+    instances: &[Instance],
+    size: StackSize,
+) -> Camera {
+    let cam = bay_camera(bay, orbit, size);
+    g.f.model.update(instances, false, true);
+    let s = &mut g.f.scene;
+    s[42] = size.axial;
+    put(s, 39, Vec3::new(-0.43, 0.72, 0.62).normalized());
+    cam.submit(s, Vec3::X, Vec3::Y, Vec3::Y);
+    cam
+}
+
+/// Transform the inertial pose once per display frame into a local tangent frame.
+/// The graphics origin follows the vehicle and leaves the conic epoch untouched.
+pub fn pilot(g: &mut Canvas, area: Rect, orbit: &Orbit, group: &Group, f: &Flight) {
+    let height = group.size.axial;
+    let h = f64::from(group.size.height());
+    let deployed = f.gear() == Gear::Deployed;
+    let feet = f.foot_clearance();
+    let up = f.up();
+    let east = f.east();
+    let south = east.cross(up);
+    let local = |v: Vec3| Vec3::new(v.dot(east), v.dot(up), v.dot(south));
+    let nose = local(f.direction());
+    let right = local(f.right());
+    let tip = nose * (f64::from(height) + feet);
+    let altitude = f.altitude();
+    let target = nose * (h * 0.5 + feet + if f.status == Status::Landed { 0.84 } else { 0. });
+    let span = h.max(9.)
+        * if f.status == Status::Landed {
+            1.95
+        } else {
+            1.43 + 0.38 * (1. - (-altitude / 600.).exp())
+        };
+    let horizon = (altitude / 70_000.).clamp(0., 1.);
+    let mut adjusted = *orbit;
+    adjusted.elevation =
+        (orbit.elevation - 0.15 + 0.44 * horizon * horizon * (3. - 2. * horizon)).clamp(-1.5, 1.5);
+    let cam = Camera::new(&adjusted, area, target, tip, span, -altitude);
+    let moon = f.body == Body::Lune;
+    let (other, radius) = if moon {
+        (Vec3::ZERO, flight::VALE_RADIUS)
+    } else {
+        (flight::lune_pos(f.time), flight::LUNE_RADIUS)
+    };
+    let (sv, cv) = (Body::Vale.angular_speed() * f.time).sin_cos();
+    let (sl, cl) = (Body::Lune.angular_speed() * f.time).sin_cos();
+    let pad = local(Vec3::new(sv, cv, 0.) * flight::VALE_RADIUS - f.pos);
+    g.f.model
+        .update(&group.instances, deployed, !moon && pad.len() < 260.);
+    let s = &mut g.f.scene;
+    s[8] = altitude as f32;
+    s[9] = f.body.radius() as f32;
+    s[10] = if moon { 1. } else { 0. };
+    s[14..18].copy_from_slice(&f.fin_angles());
+    if let Some(atlas) = group
+        .instances
+        .iter()
+        .find(|i| i.column == 0 && i.exposed && i.part == Part::Main)
+    {
+        s[18] = atlas.angle;
+        // Outboard columns can extend below the Atlas fin hinges.
+        s[19] = atlas.bottom();
+    }
+    put(s, 35, local(other - f.pos) - cam.eye);
+    s[38] = radius as f32;
+    put(s, 39, local(Vec3::new(-0.62, 0.72, 0.39).normalized()));
+    s[42] = height;
+    put(s, 43, east);
+    put(s, 46, up);
+    put(s, 49, south);
+    s[52..56].copy_from_slice(&[sv as f32, cv as f32, sl as f32, cl as f32]);
+    if f.status == Status::Flying && f.fuel_fraction() > 0. {
+        s[68] = f.throttle as f32;
+    }
+    cam.submit(s, right, nose, pad);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::draw::rect;
+    use klone::craft::Craft;
+
+    #[test]
+    fn projected_side_nodes_round_trip_to_model_space() {
+        let orbit = Orbit {
+            yaw: 1.37,
+            elevation: 0.82,
+            zoom: 1.45,
+            lift: 0.12,
+            ..Orbit::default()
+        };
+        let camera = bay_camera(
+            rect(0., 64., 1440., 790.),
+            &orbit,
+            Craft::default().check().size,
+        );
+        let (mx, my) = camera.project(2.17, 11.5, -1.2);
+        let (origin, direction) = camera.ray(mx, my);
+        let target = Vec3::new(2.17, -11.5, -1.2);
+        let hit = origin + direction * (target - origin).dot(camera.forward);
+        assert!((hit - target).len() < 1e-5);
+    }
+
+    #[test]
+    fn either_copy_picks_the_ring_and_only_geometry_changes_rebuild_it() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Core, 0).unwrap();
+        let ring = craft.attach(Part::Booster, 0, 90, 0, 2).unwrap();
+        let report = craft.check();
+        let mut model = Model::default();
+        model.update(report.instances(), false, true);
+        let revision = model.revision;
+        for side in [-1., 1.] {
+            let origin = Vec3::new(side * 10., -2.9, 0.);
+            assert_eq!(model.hit(origin, Vec3::X * -side), Some(ring));
+        }
+        model.update(report.instances(), false, true);
+        assert_eq!(model.revision, revision);
+        let bare = craft.removed(ring).unwrap().check();
+        model.update(bare.instances(), false, true);
+        assert_eq!(model.hit(Vec3::new(10., -2.9, 0.), Vec3::X * -1.), Some(0));
+        assert_eq!(model.revision, revision + 1);
+    }
+}

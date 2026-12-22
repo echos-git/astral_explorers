@@ -1,0 +1,143 @@
+# Simulation rules
+
+[Architecture](../ARCHITECTURE.md) · [Positions](coordinates.md) · [Acceptance tests](validation.md) · [Implementation plan](../WORK_PLAN.md)
+
+The central rule is simple. A prediction can rule out work, ask for refinement or offer a possible event. Only the simulation host can change the world. A missed impact and a spurious orbit change caused by a rejected impact are both bugs.
+
+## 1. Time and frames
+
+Use SI metres, kilograms and seconds, radians, right-handed axes and explicit frame IDs. Label points, directions, angular rates, forces (N), couples (N·m), impulses (N·s), power (W) and energy (J). All contributions to one solve refer to the same instant and inertial origin. Preserve original body-relative state until a relative query can subtract nearby origins. Never subtract two distant single-precision world positions.
+
+Follow the [position model](coordinates.md). Store a group’s origin and bulk velocity in `f64` in a named frame. Subtract common motion at the same epoch in `f64` before narrowing offsets and relative velocities to `f32`. Check both error budgets. Recenter working coordinates without changing the clock, trajectory, material state or constraints. Preserve any integration corrections that affect replay.
+
+Use a signed 64-bit count of whole seconds and a normalized unsigned nanosecond remainder. Compute differences in integer time before converting a bounded local span to seconds at the precision the query needs. Derive control and step boundaries from integer ordinals and a rational rate, including the fractional remainder. Repeatedly adding rounded 1/120 s would drift. An event owns a time interval until resolved. Rounding an accepted instant to the simulation clock must fit both the temporal and spatial budget. If no representable instant qualifies, keep it unresolved. The wall clock controls how much work to request, never the physical answer.
+
+A frame with origin O, orientation R and inertial angular velocity Ω transforms local x and relative velocity u as
+
+```text
+p = O + R x
+v = velocity(O) + R u + Ω × (R x)
+```
+
+Apply both translations at the same epoch, including when primaries move. For coast evaluation choose nonrotating axes relative to the active primary. Evaluate terrain in the rotating body's frame. Recenter close contacts in a common local inertial frame. Use local floats for nearby geometry and camera-relative floats for presentation. Account for any remaining frame, rotation and rounding errors in the query.
+
+## 2. Coast, thrust and the map
+
+A coast record contains a trajectory generation, primary and ephemeris revision, gravitational parameter μ, immutable epoch t₀, Cartesian center-of-mass position r₀ and velocity v₀. Use CPU `f64` for these initial conditions, the orbit solve and the evaluated center-of-mass pose. Derive local `f32` views only after the frame transform. Use the full solver state for refinement, orbit transitions and cutoff. Keep attitude, local flex, inventory, heat and scheduled controller activity separate. Preserve an unchanged center-of-mass track even while the craft rotates. Motion of a part relative to the center still matters to collision detection.
+
+- Use a safeguarded universal-variable Kepler solve from the original state at every requested epoch. Cache immutable invariants. Check degenerate input, conditioning, finite results and error bounds. Use bracketed refinement and higher precision for difficult phase reductions or return an explicit unresolved result. For an ellipse reduce whole revolutions only in state evaluation. A search across ten turns must cover all ten turns.
+- The map, server, warp, flight display and intercept solver call this evaluator. The map may tessellate a path adaptively for display. No sampling point replaces the epoch and no display chord becomes authoritative motion.
+- Enter active dynamics on a real trajectory-changing force, impulse or constraint. Integrate finite thrust, gravity, changing mass and environmental forces numerically. A maneuver plan gives a predicted cutoff. Actual fuel exhaustion, interruption or staging sets the real endpoint. Create a fresh coast from the solved center-of-mass state only when unforced again. Zero thrust, a rejected candidate, a controller query or a camera change alone cannot rebase a coast.
+- Use authored nested spheres of influence with directional crossings. Inward entry selects the child and outward exit selects its parent. At exact tangency stay with the current primary. Resolve any eligible overlapping children by declared content priority and stable ID. Validate that content does not create instant switch cycles. Transform position and velocity continuously at the crossing. Acceleration may change. Recheck the new patch before continuing.
+- At high warp, evaluate free spin analytically for the spherical or principal-axis case. For arbitrary torque-free bodies conserve inertial angular momentum and integrate orientation with bounded error. A conservative enclosing radius can screen spans without resolving attitude at every instant. Bring attitude up to the query epoch before a directional command, exposure or detailed contact. Schedule heat, control and resource deadlines even on coasts.
+
+**Who owns a track?** A free assembly joined by welds and articulated physical constraints has a single center-of-mass coast in the point-gravity model. Solve relative motion about it, including internal actuator reactions and fuel transfer. Recenter local mass offsets consistently without jumping the geometry or feeding internal forces into the conic. An actual separation gives each free child its own state at the event. A detached carriage sharing controls is a separate mover, even while nearby. A trajectory-changing contact invalidates the affected motion predictions.
+
+References and qualifications are in [P3a–b](../research/reports/P3.md), [P3's check](../research/checks/P3-by-W4.md) and [L3](../research/reports/L3.md).
+
+## 3. One intercept solver for planning and warped collisions
+
+**Known tracks give a scheduling advantage.** Index intervals where vehicles could approach closely. Do not run a local contact solver on the distant fleet each tick. The player's closest-approach view and the collision scheduler share the track representation and relative-distance calculations. A map query for the single nearest approach is insufficient for collision safety. The safety query must cover every possible overlap in the requested interval or identify what remains unknown.
+
+1. **Bound the horizon.** For each track take the earliest of the requested horizon, next maneuver or control discontinuity, patch boundary, possible atmospheric or terrain entry, shape change and end of a certified prediction. Handle earlier possible encounters during that horizon too. A landed object follows its moving support. A forced craft provides a short bounded trial. Do not extrapolate an old conic through a burn.
+2. **Index conservative envelopes.** Use time slabs with closed spatial bounds for each track segment. A same-primary radial range expanded by craft radius can reject disjoint shells early. Build a bounding volume hierarchy over overlapping time spans with whole-interval bounds in a common ancestor frame. Include translated primary motion, the full orientation and articulation envelope, possible deformation and numerical error. A change of primary or membership in a different partition never rules out a pair by itself. Include craft-to-ground and craft-to-supported-object queries. Terrain has its own bounded spatial tree.
+3. **Search plausible pairs at common time.** For relative center displacement x(t), let ℓ be the line between its endpoints over duration h. With continuous velocity and a bound A on relative acceleration over the entire span, the maximum chord error is A h²/8. Reject only if the minimum norm of ℓ on that timed segment exceeds both enclosing radii added together, that error and outward rounding margins. Bound gravity using the minimum possible radius over the interval, including periapsis. Include moving origins and position and velocity rounding errors in the bounds. Use original data to refine uncertain local separation. Split at impulses. Without a valid bound, subdivide or declare uncertainty.
+4. **Refine all relevant windows.** Use conservative subdivision and extrema of squared distance, including stationary points where relative position dotted with relative velocity is zero. A root finder on endpoint signs or one local minimum may miss a grazing or repeated pass. Process surviving intervals earliest first. Produce intervals of possible proximity, a certified clear prefix and the next search frontier. Exact linear sphere tests are a useful special case. Paths crossing at different times are insufficient for a hit.
+5. **Schedule once and reuse.** Cache clear-through times and queued windows keyed by track, ephemeris, envelope and shape revisions plus interval and frame. Store empty-space certificates at hierarchy nodes where possible. Keep a time-ordered frontier rather than an all-pairs table per frame. Sliding the horizon searches uncovered intervals. A changed track invalidates affected pairs and ancestor bounds, including previously clear results. A new object must enter the index before any further skip. A spin or joint edit can preserve a conservative orientation-independent sphere rejection. Detailed misses also require matching attitude, articulation and deformation histories, together with terrain and support revisions. Never accept stale exclusions.
+6. **Hand off to shape checks.** At the earliest window, evaluate both poses over that interval. Traverse per-craft convex hierarchies and check actual geometry at synchronized times. Maintain a lower distance bound and an upper closing-speed bound including both angular rates, lever arms and moving links. Refine uncertain features. A rotational sweep with stationary centers must work. A hollow rail uses multiple shapes that preserve its opening. Confirm contact, reject it without mutation or request more time resolution.
+
+Track interval count, hierarchy visits, candidate pairs, exact shape tests, cache hit rate, invalidations, unresolved spans and time advanced per real second. Dense overlapping fleets can still produce quadratic work. Split batches or reduce warp. Never silently truncate the candidates or depend on visibility. This implements the owner's intercept requirement using the conservative tests in [P2a](../research/reports/P2.md) and [P3b](../research/reports/P3.md).
+
+## 4. Advance and commit
+
+For active dynamics, begin at 120 nominal steps per simulated second with 60 Hz controls. At 1× wall time releases whole globally anchored intervals. A render request never truncates an active step. Split at authoritative events and retain the next original step boundary. The requested epoch below is a simulation deadline, independent of frame cadence. Extra contact iterations or local substeps do not advance the clock twice. A quiet coast can skip all nominal steps until the next relevant deadline. Use a semi-implicit velocity update with a time-centered force estimate and normalized attitude integration as the first active baseline. Integrate the group origin and bulk velocity in `f64`. Preserve small local increments through trial subdivision, active updates and restarts. Compare free burns against a separately refined integrator. For a candidate whose earlier occurrence changes the trial motion, reintegrate the shortened interval and revalidate it.
+
+```text
+advance(requested_epoch):
+  while committed_epoch < requested_epoch:
+    capture committed revision and outstanding work
+    bound interval by request, exact commands and validity limits
+    propose motion, force boundaries, intercepts, ground contacts and thresholds
+    merge all bounds and candidate brackets in the same frame and time
+    prove the earliest clear prefix, refine any overlapping candidates
+    if an earlier possibility remains unresolved:
+      shorten the trial or return the last safe time and a reason
+    advance scratch state to the accepted boundary, integrating rates once
+    resolve a genuine simultaneous group against its common left-limit state
+    validate revisions, residuals, storage and accounting
+    atomically publish new time, state, events and dirty keys
+    re-query remaining time against the new state
+```
+
+**Tie policy.** A bracket overlap is uncertainty, not proof of simultaneity. Refine until separable or until the joint contact conditions are satisfied at a common representable instant. At such an instant close the previous half-open interval, credit its accumulated heat and loads, and latch first-reached thresholds. Resolve arriving contacts together on the pre-edit geometry. Apply resulting breakage and mass changes, then validate scheduled docking, staging and edits against the surviving graph. Recompute frame membership and environment. Apply still-valid command changes for the right-hand interval. Record deterministic priorities and IDs for discrete conflicts. Recheck zero-time consequences before advancing. A simultaneous arrival and stage command therefore cannot let the old craft evade the impact.
+
+Already resting contacts use the sustained solve. Do not replay restitution. A zero-speed tangent is a touch with no impact kick. Initial overlap uses an explicit bounded separation correction and diagnostic, never an invented high-speed hit. Limit retries and zero-time iterations. On exhaustion slow warp and retry from the last valid state with smaller windows. If no progress is certified, pause that shared clock and identify the blocking pair and interval. Never spend time debt by skipping physics.
+
+## 5. Builder, mechanisms and structures
+
+### From authored parts to a loaded vehicle
+
+The placement tree serves selection, symmetry and undo. Maintain independent relations for material connections, movable joints and limits, resource flow, contact exclusions and control membership. A locked port contributes the explicitly chosen connection type. A weld cannot silently supply fuel, suppress all self-contact or give one pilot control of the other craft.
+
+Build stock and customized parts with the same deterministic generator. Normalize parameter units. Validate dry mass, center, positive physical inertia, disjoint displacement volumes, section properties, sockets, collision pieces and visual meshes. Key immutable records by generator version, schema, geometry, inputs and material. Keep fuel fill, orientation, heat, plastic rest offsets, function and usage limits live. Rotate local inertia into one frame and apply the parallel-axis theorem. Recalculate mass moments on fuel transfer and stage separation. Account for mass leaving the craft and its momentum flux. A thrust model that already accounts for exhaust momentum must not add it again.
+
+Offer a batch weld preview. Check compatible surfaces, gap, alignment, positive overlap, excluded stage planes, intended clearances and the swept travel of nearby mechanisms. Highlight unintended alternate load paths that would prevent staging. On acceptance, revalidate the preview generation, reserve resources and apply a single undoable graph edit. Keep intentional self-contact between moving units. Reject stale redo operations even if the old and new parts look identical.
+
+### Solve and break
+
+**Stiff baseline.** Begin with one compound rigid motion per welded component for bulk movement and an unreduced three-dimensional elastic frame for internal displacement and load. Give part sections and seams separate axial, shear, bending and torsional responses. A rigid part can contain several load sockets and deformable members. A transverse weld must transfer moments where specified. A purely axial horizontal pin does not reproduce that behavior. Compare a dense small reference with the runtime sparse solve before reduction.
+
+- For slowly varying loads, assemble point forces, intrinsic couples, joint reactions, current masses and inertia. Remove the predicted rigid translation and rotation loads, including angular acceleration and centripetal terms. Project out the remaining free rigid modes with a mass-weighted constraint or null-space basis. Introduce physical supports only at real contacts. Uniform free fall must not look like a rocket fixed at one end.
+- Solve the constrained elastic problem in transported component axes. Use a positive-definite solver only when those conditions hold after projection. Detect mechanisms, rank loss, negative stiffness and missing constraints. Retry with a rank-revealing reference or classify a free mechanism. Do not silently pin an unsupported node. Reuse symbolic work only while sparsity and ordering remain valid. Reuse numeric factors only while coefficients and constraints match.
+- Carry elastic displacement, plastic rest change, damping, temperature, function and separation as distinct quantities. Start with piecewise elastic response and a plastic return to the authored yield surface, with persistent rest extension or curvature. Evaluate jam or lost function separately from breakage. A failed part can retain mass and contact. A cut is a graph operation. Rebuild sections after irreversible changes. Defer detailed buckling, fatigue and internal crack geometry.
+- Apply consequential deformation to collision, attachment, exposure and control geometry. A rigid contact proxy is eligible only when estimated displacement plus uncertainty fits the clearance allowance. Start with a limit of 10% of remaining positive clearance and require refreshed geometry at active contacts. If contact identity, closure or failure can change during the pulse, solve the affected group together with its deformable members from the pre-event snapshot. Expand the group or use the full component if boundary reactions cannot be bounded.
+- For short loads, resolve inertia and elasticity together over the pulse with progressively refined implicit substeps. Compare a coupled reference with any cheaper reconstructed load history. Track duration independently of nominal physics step. The same impulse applied over different durations need not cause the same damage. Never infer peak force from impulse divided by frame time.
+
+**Contact and robotics.** Use local `f32` for routine contacts. Where uncertainty can change contact order, impulse or structural failure, recompute from the original inputs on the CPU in `f64` or higher precision. Begin with clipped persistent manifolds, accumulated sequential impulses, friction bounds on the accumulated tangent impulse and a low-speed bounce cutoff. Refresh anchors on normal drift, feature changes, changed time step, geometry, mass, material, support or topology revisions. A warm start is a solver guess. Only the final momentum change enters the event record. Escalate poorly converged contacts to smaller steps and a local coupled block before considering a different solver. Version-specific linear cast and frozen target behavior in [P2's audit](../research/checks/P2-by-W3.md) rule out delegating the encounter guarantee to a generic cast.
+
+Represent motorized revolute and prismatic joints, suspensions, limits and passive guides as constraints between distinct moving bodies. Do not impose a guide constraint and duplicate all of its constrained directions with hard contacts. Begin with rigid rounded tires under axle torque and suspension. Test a compliant ring only if matched traversal or traction tests justify it. In a free rolling carriage, control loss changes motor demand and leaves contact and momentum intact.
+
+**One physical transaction.** Give the event group a unique ID, timestamp, common inertial origin, pre-state revisions and unique feature rows. For pair A, B use normal A→B and impulse J applied to B with −J applied to A at the same physical point. Use the final solver momenta or apply the recorded impulses once. The structural solver receives that load history without adding a second bulk kick. For deforming contact discard the old trial when resolving the coupled group. Never combine two trials' impulses.
+
+A finite contact pulse consumes simulation time. Start a sustained coupled solve at first touch instead of committing a separate instantaneous impulse. End the trial at the earliest intervening break, command, new contact or separation. Advance only the accepted fraction and re-query. For docking, choose an eligible capture constraint instead of a rebound before the solve. Validate latch survival after damage, carry both momenta and account for energy lost on capture. If the latch cannot exist, discard the provisional capture and solve ordinary contact from the snapshot.
+
+After a batch of failed or released edges, traverse the surviving graph in each affected former component. A redundant cut can leave one component. For each actual fragment sum member mass and momenta using its pre-separation velocity, including spin and resolved flex. Reconstruct center, inertia and angular momentum about a common reference. Preserve heat, plastic history, resources and surviving links. Account explicitly for released strain and work by separation devices. Renew contact, mass, trajectory, control and spatial revisions, then process the remaining time.
+
+See [P1a–d](../research/reports/P1.md), [P1's check](../research/checks/P1-by-W2.md), [P2b–d](../research/reports/P2.md) and [P5a](../research/reports/P5.md).
+
+## 6. Control and resources
+
+The pilot, stability controller or bounded program emits a desired force and torque in an explicit frame. Provide direct throttle groups, rotation damping, attitude hold and translation by default. Assemble each physical actuator once with force f and moment (p − center) × f plus any intrinsic couple. Masks select main, reaction or shared roles. Recompute columns and bounds after mass, gimbal, pressure, damage or fuel changes. Constrain aggregate consumption at shared supply ports.
+
+Use torque priority for hold and an exposed thrust priority for manual burns. Compare normalized bounded least squares with direct groups and incremental desaturation. Display the achieved-minus-requested residual and prevent controller windup. Direct groups remain a feasible fallback. Debit actual delivered impulse and separately declared idle costs. Advance fuel flow to depletion and schedule an exact cutoff. Shared controllers across vehicles send separate validated demands. No artificial reaction transfers across open space.
+
+Compile player programs to bounded instructions over a read-only snapshot. Include expression work, queried objects, host calls, memory and queued commands in the budget. No ambient wall time or unlogged randomness. A complete output applies at the next valid control boundary. Discard partial outputs on exhaustion, neutralize that program's demand and surface the fault. A controller sleeping until a scheduled instant can permit warp. A program requiring continuous samples limits warp unless its output can be proved unchanged. See [P5b and its worked allocation case](../research/reports/P5.md).
+
+## 7. Air, ground, water and heat
+
+All providers share the trial interval and emit loads at their true points, intrinsic couples, heat rates, conservative boundary windows and revision dependencies. A shoreline crossing may invoke all providers. Specialization is optional and has to earn its maintenance and transition costs.
+
+| Provider | First behavior | Recompute or wake when |
+|---|---|---|
+| Air | Co-rotating still atmosphere with smooth density falling to exact zero at an authored top. Use local relative velocity at each exposed part and wing strip, tabulated drag and lift by Mach and incidence, bounded transonic and stall curves, closed-bay tests and directional occlusion. Apply heating separately. | Staging, shielding, deployment, deformation or attitude changes can expose distant surfaces. Query directly or rebuild before using an invalid mask. A mass change moves lever arms even if geometry stays fixed. Compare FAR-like section or voxel bakes only if the baseline misses design effects. |
+| Ground | Query authoritative planet-fixed height, normal, material, surface velocity and revision at time. Begin with active contact and verified rest. A parked pose is relative to a stable support and retains a swept envelope. | Approach, thrust, support edit, loss of friction, load shift, shoreline transition or scheduled mechanism motion. Revalidate support before deciding lift-off. Restore actual position-dependent ground velocity and spin on physical release. |
+| Water | Clip disjoint sealed hull volumes against a calm local water plane. Apply ρgV at the displaced centroid. Compute drag at wet samples relative to water including body spin. Resolve entry time and seabed contacts without a second solid water surface. | Attitude, shape, immersion, primary or terrain revision changes. Prevent duplicate displacement from overlapping pieces and ensure still-water drag removes relative energy. No flooding, leak-driven water mass, wave dynamics or detailed flow in this scope. |
+| Heat | One capacity per part, absorbed power from the environment and atmospheric entry, signed conduction per undirected edge and radiative loss. Integrate in joules. Use stable substeps or an implicit exchange when needed. | Visibility boundaries, contacts, geometry, thermal path cuts or the first reached status threshold. Old conductive paths operate only before the cut. Thermal updates do not re-fit coast translation. |
+
+For heat thresholds, credit the preceding interval before the new shadow or load takes effect. Equality counts at the first instant reached, including the start of a plateau. Rearm only under an explicit recovery rule. Separate visual tint, temporary loss of availability, irreversible damage and physical separation.
+
+These choices draw on [P4](../research/reports/P4.md), [P4's check](../research/checks/P4-by-W5.md) and [P5c–d](../research/reports/P5.md).
+
+## 8. Energy events and later gameplay extensions
+
+For a closed contact group, record signed available dissipation as kinetic energy before plus external work minus kinetic energy after minus the change in stored mechanical energy. Include rotational motion and moving-support work. For open systems track exported mass and energy separately. Include retained fragments in final kinetic energy. Partition the remaining group amount once across heating, permanent change and explicit sinks. A negative unexplained remainder is a diagnostic. Do not clamp it away or let each feature spend the whole amount. P1's transient response and P5's heat history must close against the same group.
+
+**Design proposal beyond the reviewed evidence.** The survey analyzed passive impact and heat. The following game behavior requires its own tuning and play tests.
+
+- A moving projectile enters the same timed geometry query as another moving object. A thermal beam deposits absorbed energy only over visible intervals of the moving target. Both use ordinary part status, avoiding a second independent destruction system.
+- A spent, intact or ineligible tank cannot release inventory. A triggered game explosive or eligible damaged tank consumes a finite authored resource once. Use separate, bounded effects for atmospheric pressure, expanding gas or ejecta and stress through connected solids. Ambient pressure vanishes in vacuum. Physical shielding and severed paths change the recipients. Visual effects have no authority.
+- Queue secondary events with parent IDs, delivery time and remaining credit. Deduplicate recipients and stop cycles. Keep substantial fragments tracked. Aggregate or discard cosmetic particles first. If authoritative backlog reaches its budget, slow the simulation and resume in order. Defer plasma.
+
+### Example end-to-end trace
+
+A planned intercept window overlaps a staging time. Advance only to the earlier certified boundary. If staging happens first, retire the old envelope and search both child tracks, including a discarded booster. If an impact comes first, solve it once against the intact structure. A failed rung may change the load path without making two vehicles. Revalidate the pending stage command against the new topology. If no actual contact occurred, leave the original coast untouched. Each outcome can be replayed from the same preceding checkpoint and accepted input stream.

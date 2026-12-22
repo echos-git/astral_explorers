@@ -1,0 +1,258 @@
+//! Rigid-body attitude in an inertial angular-momentum representation.
+//! X points right, Y through the nose, Z out of the vehicle's front.
+//! Controller outputs are torques, never direct changes of attitude.
+use super::*;
+use crate::airframe::{Airframe, Loads, Properties};
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Basis {
+    pub right: Vec3,
+    pub nose: Vec3,
+}
+impl Basis {
+    fn world(self, v: Vec3) -> Vec3 {
+        self.right * v.x + self.nose * v.y + self.right.cross(self.nose) * v.z
+    }
+    fn local(self, v: Vec3) -> Vec3 {
+        Vec3::new(
+            v.dot(self.right),
+            v.dot(self.nose),
+            v.dot(self.right.cross(self.nose)),
+        )
+    }
+    fn turn(self, delta: Vec3) -> Self {
+        let angle = delta.len();
+        if angle < 1e-15 {
+            return self;
+        }
+        let axis = delta * (1. / angle);
+        let nose = self.nose.rotated(axis, angle).normalized();
+        let right = self.right.rotated(axis, angle);
+        Self {
+            nose,
+            right: (right - nose * nose.dot(right)).normalized(),
+        }
+    }
+    fn omega(self, momentum: Vec3, inertia: Vec3) -> Vec3 {
+        let l = self.local(momentum);
+        Vec3::new(l.x / inertia.x, l.y / inertia.y, l.z / inertia.z)
+    }
+}
+
+fn diag(a: Vec3, b: Vec3) -> Vec3 {
+    Vec3::new(a.x * b.x, a.y * b.y, a.z * b.z)
+}
+fn authority(force: f64) -> Vec3 {
+    // Wheel torque in N m plus effective steering lever arms in metres.
+    let t = 35_000. + 0.78 * force;
+    Vec3::new(t, 11_000. + 0.025 * force, t)
+}
+fn clamp(v: Vec3) -> Vec3 {
+    Vec3::new(v.x.clamp(-1., 1.), v.y.clamp(-1., 1.), v.z.clamp(-1., 1.))
+}
+
+#[derive(Debug)]
+pub(super) struct Attitude {
+    pub basis: Basis,
+    pub momentum: Vec3, // inertial kg m²/s
+    pub aim: Option<Vec3>,
+    pub axes: Vec3,
+    pub sas: bool,
+    pub fins: Vec3,
+    pub drag: f64,
+    pub aero_force: Vec3,
+}
+impl Default for Attitude {
+    fn default() -> Self {
+        Self {
+            basis: Basis {
+                right: Vec3::X,
+                nose: Vec3::Y,
+            },
+            momentum: Vec3::ZERO,
+            aim: None,
+            axes: Vec3::ZERO,
+            sas: false,
+            fins: Vec3::ZERO,
+            drag: 0.,
+            aero_force: Vec3::ZERO,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Air<'a> {
+    frame: &'a Airframe,
+    props: Properties,
+    gear: Gear,
+    basis: Basis,
+    omega: Vec3,
+    fins: Vec3,
+}
+impl Air<'_> {
+    fn loads(self, s: State) -> Loads {
+        let density = air_density(s.r.len() - VALE_RADIUS);
+        if density == 0. {
+            return Loads::default();
+        }
+        let v = self.basis.local(s.v - Body::Vale.surface_velocity(s.r));
+        let omega = self.omega - self.basis.local(Vec3::Z * -Body::Vale.angular_speed());
+        self.frame
+            .loads(self.props, self.gear, density, v, omega, self.fins)
+    }
+    pub fn force(self, s: State) -> Vec3 {
+        self.basis.world(self.loads(s).force)
+    }
+}
+
+impl Attitude {
+    pub fn omega(&self, i: Vec3) -> Vec3 {
+        self.basis.omega(self.momentum, i)
+    }
+    pub fn air<'a>(&self, frame: &'a Airframe, props: Properties, gear: Gear) -> Air<'a> {
+        Air {
+            frame,
+            props,
+            gear,
+            basis: self.basis,
+            omega: self.omega(props.inertia),
+            fins: self.fins,
+        }
+    }
+    /// Dropped stages and consumed propellant carry away their own spin.
+    pub fn retain_rate(&mut self, old: Vec3, new: Vec3) {
+        if self.momentum != Vec3::ZERO {
+            self.momentum = self.basis.world(diag(new, self.omega(old)));
+        }
+    }
+    /// A rate-limited pointing servo brakes before reaching its target.
+    /// Wheel capacity is fixed. Differential engine steering adds authority
+    /// proportional to thrust. The fin actuators also command body torques.
+    pub fn controls(&mut self, i: Vec3, force: f64, assisted: bool) -> Vec3 {
+        let capacity = authority(force);
+        if !assisted {
+            self.fins = self.axes;
+            return diag(self.axes, capacity);
+        }
+        let omega = self.omega(i);
+        // Stop at the solver tolerance instead of amplifying a residual
+        // damping torque during the next long warp interval.
+        if self.aim.is_none() && self.axes == Vec3::ZERO && omega.dot(omega) < 1e-24 {
+            self.momentum = Vec3::ZERO;
+            self.fins = Vec3::ZERO;
+            return Vec3::ZERO;
+        }
+        let desired = if let Some(goal) = self.aim {
+            let local = self.basis.local(goal);
+            let error = Vec3::Y.cross(local);
+            let sine = error.len();
+            let axis = if sine > 1e-12 {
+                error * (1. / sine)
+            } else {
+                Vec3::Z
+            };
+            let angle = sine.atan2(local.y);
+            let braking = 1.45 * angle * capacity.x / i.x.max(i.z);
+            axis * (angle * 4.).min(braking.sqrt()).min(1.35)
+        } else {
+            self.axes * 0.95
+        };
+        let demand = diag(i, (desired - omega) * 11.) + omega.cross(diag(i, omega));
+        self.fins = clamp(Vec3::new(
+            demand.x / capacity.x,
+            demand.y / capacity.y,
+            demand.z / capacity.z,
+        ));
+        demand
+    }
+    pub fn torque(
+        &mut self,
+        air: Air<'_>,
+        state: State,
+        body: Body,
+        control: Vec3,
+        force: f64,
+        assisted: bool,
+    ) -> Vec3 {
+        let loads = if body == Body::Vale {
+            air.loads(state)
+        } else {
+            Loads::default()
+        };
+        self.aero_force = self.basis.world(loads.force);
+        self.drag = if loads.force == Vec3::ZERO {
+            0.
+        } else {
+            -self
+                .aero_force
+                .dot((state.v - body.surface_velocity(state.r)).normalized())
+        };
+        let external = loads.torque + air.frame.thrust_torque(air.props, force);
+        let motors = if assisted {
+            // Counter aerodynamic and off-axis thrust moments within the
+            // same actuator budget as manual steering.
+            let v = control - external;
+            let cap = authority(force);
+            Vec3::new(
+                v.x.clamp(-cap.x, cap.x),
+                v.y.clamp(-cap.y, cap.y),
+                v.z.clamp(-cap.z, cap.z),
+            )
+        } else {
+            control
+        };
+        self.basis.world(motors + external)
+    }
+    pub fn integrate(&mut self, torque: Vec3, i: Vec3, dt: f64) {
+        if torque == Vec3::ZERO && self.momentum == Vec3::ZERO {
+            return;
+        }
+        // Midpoint update with world momentum fixed between impulses. A
+        // rotating coast can span seconds, so bound the angle per solve.
+        let half = self.momentum + torque * (dt * 0.5);
+        self.momentum = self.momentum + torque * dt;
+        let steps = ((self.omega(i).len() * dt / 0.08).ceil() as usize).clamp(1, 256);
+        let h = dt / steps as f64;
+        for _ in 0..steps {
+            let rate = self.basis.world(self.basis.omega(half, i));
+            let mid = self.basis.turn(rate * (h * 0.5));
+            self.basis = self.basis.turn(mid.world(mid.omega(half, i)) * h);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::craft::Part;
+
+    #[test]
+    fn sas_offsets_a_single_booster_in_vacuum() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Core, 0).unwrap();
+        let rack = craft.attach(Part::Radial, 0, 90, 0, 1).unwrap();
+        craft.mount(Part::Booster, rack).unwrap();
+        let report = craft.check();
+        let frame = Airframe::new(&report);
+        let props = frame.properties(&report.stages().unwrap());
+        let mut attitude = Attitude::default();
+        let air = attitude.air(&frame, props, Gear::Missing);
+        let mut torque = |force, assisted| {
+            attitude.torque(
+                air,
+                State::default(),
+                Body::Lune,
+                Vec3::ZERO,
+                force,
+                assisted,
+            )
+        };
+        assert!(torque(1000., false).z > 0.);
+        assert_eq!(torque(1000., true), Vec3::ZERO);
+        // At full thrust the engine moment exceeds the steering budget.
+        let force = Part::Booster.spec().thrust;
+        let remaining = torque(force, true);
+        assert!(remaining.z > 0.);
+        assert_eq!(remaining.z, torque(force, false).z - authority(force).z);
+    }
+}

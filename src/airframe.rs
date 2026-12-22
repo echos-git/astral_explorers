@@ -1,0 +1,385 @@
+//! Stage-specific mass moments and drag faces, baked once on launch.
+//! Positions are in body axes (+Y toward the nose), measured from the tip.
+use crate::{
+    craft::{MAX_PARTS, Part, Report},
+    flight::{Gear, Stage, Vec3},
+};
+use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+
+const MAX_THROW: f64 = PI / 12.;
+const FIN_RADIUS: f64 = 2.15;
+const FIN_AREA: f64 = 0.8;
+
+#[derive(Debug)]
+pub(crate) struct Airframe {
+    stacks: Vec<Stack>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Properties {
+    /// Body-axis moments about the instantaneous center of mass, kg m².
+    /// The attitude model neglects products of inertia.
+    pub inertia: Vec3,
+    center: Vec3,
+    stack: usize,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Loads {
+    pub force: Vec3,
+    pub torque: Vec3,
+}
+impl Loads {
+    fn apply(&mut self, arm: Vec3, force: Vec3) {
+        self.force = self.force + force;
+        self.torque = self.torque + arm.cross(force);
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Moments {
+    mass: f64,
+    first: Vec3,
+    diagonal: Vec3,
+}
+// Diagonal of the parallel-axis tensor per unit mass.
+fn shift(Vec3 { x, y, z }: Vec3) -> Vec3 {
+    Vec3::new(y * y + z * z, x * x + z * z, x * x + y * y)
+}
+
+impl Moments {
+    // Cylindrical part plus parallel-axis term, all about the same origin.
+    fn cylinder(&mut self, center: Vec3, radius: f64, height: f64, mass: f64) {
+        let transverse = radius * radius / 4. + height * height / 12.;
+        let own = Vec3::new(transverse, radius * radius / 2., transverse);
+        self.mass += mass;
+        self.first = self.first + center * mass;
+        self.diagonal = self.diagonal + (own + shift(center)) * mass;
+    }
+    fn plus(self, other: Self, fraction: f64) -> Self {
+        Self {
+            mass: self.mass + other.mass * fraction,
+            first: self.first + other.first * fraction,
+            diagonal: self.diagonal + other.diagonal * fraction,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Stack {
+    sites: Vec<Site>,
+    thrust_center: Vec3,
+    leg_reach: Option<f64>,
+    // Upper stages remain full while this stage drains proportionally.
+    fixed: Moments,
+    fuel: Moments,
+    fins: Option<Fins>,
+}
+
+#[derive(Debug)]
+struct Site {
+    center: Vec3,
+    // Effective areas (Cd * m²) of the three flow orientations.
+    fore: f64,
+    aft: f64,
+    side: f64,
+    gear: bool,
+}
+
+#[derive(Debug)]
+struct Fins {
+    y: f64,
+    radial: [Vec3; 4],
+}
+impl Fins {
+    // Positive hinge rotation about R sends the leading edge toward R × Y.
+    // The resulting normal force in forward flight gives a moment along
+    // arm.y * R - FIN_RADIUS * Y. The tail's arm.y is negative.
+    fn angle(radial: Vec3, command: Vec3) -> f64 {
+        -MAX_THROW * (radial.dot(command) + command.y).clamp(-1., 1.)
+    }
+}
+
+fn radial(angle: f64) -> Vec3 {
+    let (x, z) = angle.sin_cos();
+    Vec3::new(x, 0., z)
+}
+
+impl Airframe {
+    /// Bake the visible columns after each cut. Only two faces on the
+    /// same column shield one another, including across a stack decoupler.
+    pub fn new(report: &Report) -> Self {
+        use Part::*;
+        let mut stacks = Vec::with_capacity(report.groups.len());
+        for group in &report.groups {
+            let mut sites = Vec::<Site>::with_capacity(group.instances.len());
+            // Column numbers are assigned once for the full vehicle. A cut
+            // may leave gaps, but no column can lack a part before launch.
+            let mut previous: [Option<(usize, f64)>; MAX_PARTS] = [None; MAX_PARTS];
+            let mut fixed = Moments::default();
+            let mut fuel = Moments::default();
+            let mut fins = None;
+            let mut feet: Option<f64> = None;
+            let mut thrust_center = Vec3::ZERO;
+            for (i, instance) in group.instances.iter().enumerate() {
+                let part = instance.part;
+                let spec = part.spec();
+                let radius = f64::from(spec.width) * 0.5;
+                let height = f64::from(spec.height);
+                let top = -f64::from(instance.depth);
+                let p = Vec3::new(
+                    f64::from(instance.x),
+                    top - height * 0.5,
+                    f64::from(instance.z),
+                );
+                if spec.fuel > 0. && group.parts.contains(&instance.index) {
+                    fixed.cylinder(p, radius, height, spec.dry);
+                    fuel.cylinder(p, radius, height, spec.fuel);
+                } else {
+                    fixed.cylinder(p, radius, height, spec.dry + spec.fuel);
+                }
+                if instance.firing {
+                    thrust_center = thrust_center + p * spec.thrust;
+                }
+
+                let disk = PI * radius * radius;
+                let above = previous[instance.column].replace((i, disk));
+                let covered = if let Some((j, prev_disk)) = above {
+                    let overlap = disk.min(prev_disk);
+                    sites[j].aft = (prev_disk - overlap) * 0.73;
+                    overlap
+                } else {
+                    0.
+                };
+                let face_cd = match part {
+                    Capsule => 0.145,
+                    Adapter | Booster => 0.12,
+                    _ => 0.82,
+                };
+                let side_cd = if part == Booster { 0.48 } else { 0.45 };
+                sites.push(Site {
+                    center: p,
+                    fore: (disk - covered) * face_cd,
+                    aft: 0.73 * disk,
+                    side: side_cd * height * radius * 2.,
+                    gear: part == Gear,
+                });
+                if part == Gear {
+                    feet = Some(feet.map_or(top - 2.99, |y| y.min(top - 2.99)));
+                }
+                if part == Main && instance.column == 0 && instance.exposed {
+                    fins = Some(Fins {
+                        y: top - height + 1.05,
+                        radial: std::array::from_fn(|j| {
+                            radial(f64::from(instance.angle) + FRAC_PI_4 + j as f64 * FRAC_PI_2)
+                        }),
+                    });
+                }
+            }
+            if group.stage.thrust > 0. {
+                thrust_center = thrust_center * group.stage.thrust.recip();
+            }
+            stacks.push(Stack {
+                sites,
+                thrust_center,
+                fixed,
+                fuel,
+                fins,
+                leg_reach: feet.map(|foot| -f64::from(group.size.axial) - foot),
+            });
+        }
+        Self { stacks }
+    }
+
+    pub fn properties(&self, stages: &[Stage]) -> Properties {
+        let stack = stages.len() - 1;
+        let current = &self.stacks[stack];
+        let fraction = stages[stack].fuel_fraction(current.fuel.mass);
+        let m = current.fixed.plus(current.fuel, fraction);
+        let center = m.first * m.mass.recip();
+        let inertia = m.diagonal - shift(center) * m.mass;
+        Properties {
+            inertia,
+            center,
+            stack,
+        }
+    }
+
+    /// All firing motors share the same throttle and thrust along +Y.
+    pub fn thrust_torque(&self, props: Properties, force: f64) -> Vec3 {
+        let arm = self.stacks[props.stack].thrust_center - props.center;
+        arm.cross(Vec3::Y * force)
+    }
+
+    /// Distance the lowest foot extends past the stack base when deployed.
+    pub fn leg_reach(&self, stages: &[Stage]) -> Option<f64> {
+        self.stacks[stages.len() - 1].leg_reach
+    }
+
+    pub fn has_fins(&self, props: Properties) -> bool {
+        self.stacks[props.stack].fins.is_some()
+    }
+    pub fn fin_angles(&self, props: Properties, command: Vec3) -> [f32; 4] {
+        self.stacks[props.stack].fins.as_ref().map_or([0.; 4], |f| {
+            f.radial.map(|r| Fins::angle(r, command) as f32)
+        })
+    }
+
+    /// Air-relative velocity at each part includes the spin of the vehicle.
+    /// Weight axial and cross-flow areas by squared direction cosines.
+    /// No node or geometry lookups are needed in the integration loop.
+    pub fn loads(
+        &self,
+        props: Properties,
+        gear: Gear,
+        density: f64,
+        velocity: Vec3,
+        omega: Vec3,
+        fins: Vec3,
+    ) -> Loads {
+        let mut result = Loads::default();
+        if density <= 0. {
+            return result;
+        }
+        let stack = &self.stacks[props.stack];
+        let half_rho = 0.5 * density;
+        for site in &stack.sites {
+            let arm = site.center - props.center;
+            let v = velocity + omega.cross(arm);
+            let speed_sq = v.dot(v);
+            if speed_sq == 0. {
+                continue;
+            }
+            let axial = if v.y >= 0. { site.fore } else { site.aft };
+            let mut pressure_area = axial * v.y * v.y + site.side * (v.x * v.x + v.z * v.z);
+            if site.gear && gear == Gear::Deployed {
+                pressure_area += 1.25 * speed_sq;
+            }
+            result.apply(arm, v * (-half_rho * pressure_area / speed_sq.sqrt()));
+        }
+        if let Some(tail) = &stack.fins {
+            for r in tail.radial {
+                let arm = r * FIN_RADIUS + Vec3::Y * tail.y - props.center;
+                let v = velocity + omega.cross(arm);
+                let speed_sq = v.dot(v);
+                if speed_sq == 0. {
+                    continue;
+                }
+                let (s, c) = Fins::angle(r, fins).sin_cos();
+                let normal = r.cross(Vec3::Y) * c - Vec3::Y * s;
+                // A normal-pressure approximation provides lift and induced
+                // drag together. The slope softens toward broadside flow.
+                let incidence = v.dot(normal) / speed_sq.sqrt();
+                let cn = incidence * (2.3 - 1.15 * incidence * incidence);
+                result.apply(arm, normal * (-half_rho * FIN_AREA * speed_sq * cn));
+            }
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::craft::Craft;
+
+    #[test]
+    fn radial_mass_thrust_and_drag_follow_fuel_and_release() {
+        let mut core = Craft::empty();
+        core.insert(Part::Core, 0).unwrap();
+        core.insert(Part::Main, 1).unwrap();
+        let bare = core.check();
+        let frame = Airframe::new(&bare);
+        let bare_props = frame.properties(&bare.stages().unwrap());
+        let drag = |a: &Airframe, p| {
+            -a.loads(p, Gear::Stowed, 2., Vec3::Y, Vec3::ZERO, Vec3::ZERO)
+                .force
+                .y
+        };
+        let frontal = drag(&frame, bare_props);
+        for count in [1, 2] {
+            let mut craft = core.clone();
+            let rack = craft.attach(Part::Radial, 0, 90, 0, count).unwrap();
+            craft.mount(Part::Booster, rack).unwrap();
+            let report = craft.check();
+            let a = Airframe::new(&report);
+            let mut stages = report.stages().unwrap();
+            let p = a.properties(&stages);
+            let moment = a.thrust_torque(p, 1.);
+            let expected =
+                frontal + f64::from(count) * PI * (0.82 * 0.29f64.powi(2) + 0.12 * 0.71f64.powi(2));
+            assert!((drag(&a, p) - expected).abs() < 1e-6);
+            assert!(a.has_fins(p));
+            assert_eq!(a.thrust_torque(p, 0.), Vec3::ZERO);
+            stages.last_mut().unwrap().fuel = 0.;
+            let empty = a.properties(&stages);
+            if count == 1 {
+                assert!(p.center.x > empty.center.x && empty.center.x > 0.);
+                assert!(moment.z > 0.);
+                assert!(a.thrust_torque(empty, 1.).z > moment.z);
+            } else {
+                assert!(p.center.x.hypot(p.center.z) < 1e-6);
+                assert!(moment.len() < 1e-6);
+            }
+            stages.pop();
+            let released = a.properties(&stages);
+            assert_eq!(released.center, bare_props.center);
+            assert_eq!(released.inertia, bare_props.inertia);
+            assert_eq!(drag(&a, released), frontal);
+            assert_eq!(a.thrust_torque(released, 1.), Vec3::ZERO);
+        }
+    }
+
+    #[test]
+    fn covered_faces_and_stage_release() {
+        // Compare at unit dynamic pressure. An extra inline tank changes
+        // broadside drag but both axial disks are completely shielded.
+        let drag = |c: &Craft, direction: Vec3, separate: bool| {
+            let report = c.check();
+            let a = Airframe::new(&report);
+            let mut stages = report.stages().unwrap();
+            if separate {
+                stages.pop();
+            }
+            let p = a.properties(&stages);
+            -a.loads(p, Gear::Stowed, 2., direction, Vec3::ZERO, Vec3::ZERO)
+                .force
+                .dot(direction)
+        };
+        let mut c = Craft::default();
+        let fore = drag(&c, Vec3::Y, false);
+        let side = drag(&c, Vec3::X, false);
+        assert!((1.4..1.8).contains(&fore));
+        c.insert(Part::Tank, 1).unwrap();
+        assert_eq!(fore, drag(&c, Vec3::Y, false));
+        assert!(drag(&c, Vec3::X, false) > side);
+        assert!(drag(&c, Vec3::Y, true) < fore);
+        assert!(drag(&c, Vec3::Y * -1., true) > fore);
+        c.insert(Part::Core, 1).unwrap();
+        assert!(drag(&c, Vec3::Y, false) > fore);
+    }
+
+    #[test]
+    fn atlas_controls_follow_dynamic_pressure_and_stage() {
+        let mut c = Craft::default();
+        c.rotate(7, false).unwrap();
+        let report = c.check();
+        let mut stages = report.stages().unwrap();
+        let a = Airframe::new(&report);
+        let torque = |p, rho, command| {
+            a.loads(p, Gear::Stowed, rho, Vec3::Y * 100., Vec3::ZERO, command)
+                .torque
+        };
+        let p = a.properties(&stages);
+        for command in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let moment = torque(p, 1., command).dot(command);
+            assert!(moment > 0.);
+            assert_eq!(torque(p, 0.5, command).dot(command), 0.5 * moment);
+            assert_eq!(torque(p, 0., command), Vec3::ZERO);
+        }
+        stages.pop();
+        let separated = a.properties(&stages);
+        assert!(separated.inertia.x < p.inertia.x);
+        assert_eq!(torque(separated, 1., Vec3::X), Vec3::ZERO);
+    }
+}

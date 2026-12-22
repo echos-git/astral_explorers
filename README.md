@@ -1,0 +1,134 @@
+# Klone Space Program
+
+**Current MVP · One spacecraft from assembly to lunar touchdown.** Build a vehicle in a 3D hangar, fly from Vale, enter orbit and land on its airless moon Lune. The native macOS app uses Rust, AppKit and Metal.
+
+## Fly the first mission
+
+Run `cargo run --release` on macOS with Rust and the Apple command-line development tools. To build a double-clickable application, run `make app` and open `target/Klone Space Program.app`.
+
+**Launch** takes the demonstration vehicle Kestrel to the pad. Leave **Pilot** on and press **Space**. Choose **1024×** in the upper left for faster coasts. The clock shows the effective rate, which drops automatically for burns and landing. Press **M** to watch the 90 km parking orbit, departure burn and transfer. Choose **VAB** to return to your design.
+
+During an unpowered orbit, you can use **1024×** while spinning freely, damping rotation with SAS or holding **PRO**, **RET** or **UP**. Holding a manual steering key temporarily reduces warp to **1×**. Release the key to resume the selected rate.
+
+| Action | Controls |
+|---|---|
+| Build | Click a part or press its number for automatic attachment. Drag to a free node or a tank wall. Hold Ctrl through release to insert at an occupied joint. Escape cancels a drag. |
+| Placement | R cycles Auto, Nodes and Surface for tanks. X cycles radial symmetry from 1× through 2×, 3×, 4×, 6× and 8×. Shift-X cycles back. F toggles 15° angle and 10 cm height snapping. |
+| Inspect | Drag empty space or right-drag to orbit the camera. Scroll to zoom. Shift-scroll moves up and down the stack in the bay. C resets the view. |
+| Edit | Click geometry or a staging icon to select. Drag to move. Up and Down shift a radial mount by 10 cm or move a part to an adjacent node. Q and E rotate the selected part or preview by 15°. Delete removes a part and its side attachments. Z and Y undo and redo. |
+| Save and load | S and L in the bay. One local slot in `~/Library/Application Support/Klone Space Program/kestrel.craft`. Loading an older design splits each interstage into a decoupler and adaptor and fits paired boosters to a tank. Incompatible mounts leave the current design untouched. |
+| Fly manually | H toggles the mission pilot. W/S pitch, A/D yaw and Q/E roll about vehicle axes. Steering cancels automatic pointing. |
+| Stabilize | T toggles SAS rate damping. With SAS off, releasing the keys leaves the craft spinning until a torque slows it. The flight panel shows turn rate, drag and the four fin deflections. |
+| Set thrust | Shift/Ctrl or I/K change throttle. Drag the THR gauge, use Z for full thrust or X to cut thrust. |
+| Stage and land | Space tries ignition. Each subsequent press drops a stage if one remains below the top stage. G toggles all attached landing gear. |
+| Navigate | M toggles the orbital map. Drag to orbit the map pivot, scroll to zoom and use C to restore automatic framing. Comma and period decrease and increase time warp. |
+| Help and recovery | Click ? or press / for controls. P or Escape pauses. R retries from the pad. V returns to assembly. |
+
+## Build in the VAB
+
+**Any nonempty design can go to the pad.** Try a tank on its own. A stage with no fuel or no exposed motor stays on the rotating pad. An underpowered motor can burn fuel until the craft becomes light enough to lift off. You can still stage on the pad and press **Z** to throttle up.
+
+**Demo** restores Kestrel. To rebuild it, choose **New**, **Auto** and **2×**, then press **1 2 3 4 5 9 6 7 8**. The stack decoupler (5) creates a stage break. The fixed adaptor (9) widens the stack from 2.65 to 3.40 m. Each can be used on its own.
+
+- **Stack nodes.** Start with a stack part. Drag another part to a green socket. Hold **Ctrl** to reveal gold insertion points for tanks, landing gear, stack decouplers and adaptors. With a part selected, Ctrl-clicking an inline part in the catalog tries the joint above the selection. Engines fit below a stack and can be shrouded by a decoupler or adaptor.
+- **Radial placement.** Drag a booster (7), tank or radial decoupler (0) onto a central tank wall. The mint preview shows every copy, along with the proposed mass, thrust and stages. A side tank has its own top and bottom nodes. Add an engine to one copy and the others receive matching engines. Select any copy to edit the group. While dragging a mount to a tank wall, press **X** to change the group size. Removing a mount removes its attached stack in the same undo step.
+- **Drop stages.** Drag a tank or booster to a radial decoupler’s blue socket. To fit rails under existing side parts, hold **Ctrl** and drag a radial decoupler to the gold marker on one copy. Try this on Kestrel’s boosters. Loaded rails on the same core stage release together. The highest numbered stage fires first. While a DROP group is active, its fuel feeds the exposed core and side motors. **Space** drops that group and preserves the core throttle. Directly mounted side parts share the core stage and stay with it.
+- **Clearance.** Each copy counts toward the 64-part limit. The bay checks hull overlap before accepting a group. Leave space for fins and moving landing gear yourself.
+
+## Read the instruments
+
+The fixed amber sight on the **navball** shows the nose. The green velocity symbol is a circle with a dot for prograde or a cross for retrograde. Blue is sky, brown is ground and the red meridian points north. Click the speed display to cycle through automatic, orbital and surface references. A green light marks automatic selection. **PRO**, **RET** and **UP** hold prograde, retrograde and local vertical. These buttons take control from the mission pilot and leave the current throttle in your hands.
+
+The perspective map shows a **coast with the engines cut now**. Cyan follows the current primary and violet shows subsequent patches. The dashed amber line shows the maneuver plan. **Path** frames the forecast, the primary button centers the current body, and **System** shows the wider orbit. A predicted impact during a guided mission may disappear as the pilot burns. The map includes no future pilot commands. In air it holds the current attitude, angular rate and fin setting constant.
+
+Hover **Ap** or **Pe** on any patch to read altitude and time to passage. The instrument rows refer to the current orbit. A gold line joins a valid pair through the primary. Perspective preserves this line even when the distances look unequal. Circular orbits have no unique apsidal direction. A patch ending at a burn, impact or gravity transition only shows the extrema reached on that segment.
+
+Rotate with either mouse button. Rotation locks the current framing. Zoom out from even a very short arc to see the full system. The scale bar measures distance in the plane of the camera pivot. Press **C** to restore automatic path framing.
+
+For a first manual landing, let guidance handle transfer and most braking. Take over with H once the descent is stable. Aim for less than 6 m/s down, 4 m/s across and 20° of tilt with the gear deployed. The pilot is tuned for an equatorial launch and may miss after a late takeover or a substantial design change.
+
+## Plan a maneuver
+
+1. Open the map with **M**. Press **P** to plan with the clock stopped. Click a trajectory to place a node, or click an **Ap** or **Pe** marker or label to snap to that event.
+2. Drag the numbered center along the incoming path to change the burn time. Pull the green handles for prograde or retrograde, pink for normal or anti-normal, and blue for radial out or in. The handles follow the orbit in 3D. If they overlap, rotate the map to separate them. The left panel also accepts horizontal drags, scrolling and **−** / **+** adjustments at the selected step size in seconds or m/s.
+3. Click the dashed path to plan another burn. Select a node by its number or the panel arrows. **N** toggles a close view of the selected maneuver. **Remove** or **Delete** removes it.
+4. **Warp to Node** cuts thrust, releases the mission pilot and pauses at the selected time. **Cancel Warp** or **Space** interrupts the trip. At arrival, press **P** or **Space** to resume at 1×. The blue navball cue indicates the selected burn direction.
+
+Planning changes neither fuel nor velocity. The preview applies instantaneous velocity changes, while actual burns take time and require manual steering and throttle. Fly the nodes in order. Warping directly to a later node skips any earlier burns. Forecasts stop at impact, four changes of primary or the simulation work limit.
+
+## Scale and simulation
+
+Vale has a 600 km radius, a 70 km atmosphere and 174.94 m/s equatorial rotation. Lune has a 200 km radius, a circular orbit 12,000 km from Vale’s center and a 2,430 km sphere of influence. These physical scales follow the [reference body data](https://wikiwiki.jp/ksp/%E5%A4%A9%E4%BD%93), [rotation speed](https://forum.kerbalspaceprogram.com/topic/147393-launch-azimuth-or-how-to-tilt-your-orbit-if-youre-so-inclined/) and [encounter radius](https://forum.kerbalspaceprogram.com/topic/203248-sphere-of-influence/). The game has its own vehicle designs, scenery and interface.
+
+The simulation advances three-dimensional unpowered vacuum coasts from a fixed Kepler epoch and switches to a moving primary at a sphere crossing. Atmospheric drag uses co-rotating air. Burns and drag use numerical integration. The vehicle stores angular momentum in inertial coordinates. Steering, SAS and the mission pilot share limited wheel and engine torque. Fuel depletion and staging change the center of mass and body-axis moments of inertia. Off-center thrust produces torque. The model approximates parts as cylinders and omits products of inertia.
+
+Each part samples its own air-relative velocity, including spin. Adjacent axial faces shield one another over the area they share. The tapered pod and booster noses have lower drag than blunt exposed faces. Side area, uncovered shoulders, deployed gear and exposed engine bases still contribute. A center-stack Atlas carries four movable fins with 15° maximum deflection. Their forces and turning moments depend on airflow, so the fins have no authority in vacuum.
+
+The MVP uses stack nodes, tank-wall mounts, a load limit and spherical contact surfaces. Terrain relief is visual. Dropped stages leave the simulation and craft do not interact.
+
+Run `cargo run --release -- --mission` to fly without a window. To render a single Metal frame, use `target/release/klone --capture target/transfer.png map 1500` after a release build. The [architecture](ARCHITECTURE.md), [coordinates](design/coordinates.md), [simulation rules](design/simulation.md), [validation plan](design/validation.md) and [work plan](WORK_PLAN.md) describe longer-term targets.
+
+## Engineering conventions
+
+- Encode invariants in Rust types and validate user data before committing it. Use `Result` for recoverable input and resource failures. Prefer compact error types and box large error payloads when they would inflate common return paths. Fail fast for broken internal invariants with no valid recovery.
+- Minimize allocations and copies. Reuse working storage and prefer direct ownership or disjoint output slices for concurrent work. Consider lock-free queues, native primitives and specialized schedulers where measurement justifies them. Document ordering, lifetimes, progress and reclamation for concurrent structures.
+- Keep unsafe code behind small safe interfaces. Document why each operation is sound, including ownership, synchronization, aliasing, alignment and callback lifetimes where relevant. Evaluate libraries selectively on fit, cost and maintenance.
+- Rely on the type checker and focused checks of meaningful behavior. Keep expensive benchmarks and extended validation runs separate from normal development. Work in the project directory without routine ZIP exports.
+
+## What the player should be able to do
+
+Design a ridiculous vehicle, understand why it flies or falls apart, change it, then fly it to another world with friends. Take inspiration from Kerbal Space Program's accessibility, scale of play and mix of construction and piloting. A fast, fun game comes first. Spend realism where it changes a design decision or a player's experience.
+
+- The initial prototype is private and intended for personal use among owners of the reference game. Defer extensive content balancing. Use an original, small test system with configurable radii, gravity and atmospheres. Specify a few mission budgets, ascent times, landing speeds and payload fractions to tune instead of needing a complete campaign. Use original part definitions, simple meshes, procedural terrain and placeholder textures. Leave out borrowed names, artwork, text, secrets and distinctive layouts. Review and replace temporary material before wider release.
+- Support familiar construction, staging, piloting, attitude control, map planning and time warp workflows with an original interface. Make load paths, damage, control authority and warp limitations understandable.
+- Start with configurable tanks, propulsion, attitude jets, command, power, structural members, couplers, lifting surfaces and landing hardware. Extend the set for mechanisms, weapons and water. These are functional test categories, not a finished catalogue.
+
+## Performance is a feature
+
+- The prototype uses Rust and Cargo. The [language review](research/L-INDEX.md) considered C, Zig, Odin, Rust and alternatives independently of local installations. Expect most changes to come from AI coding agents, especially Astra and Sol.
+- Expect to implement much of the game and simulation from scratch. Use a major library when it fits the design and demonstrates excellent performance on relevant workloads. A general-purpose game engine would require a critical, demonstrated need. Studying a simulator creates no obligation to depend on it.
+- Favor clear units, checkable interfaces, reproducible tests, fast iteration and measured results. Consider dynamic linking for development. Allow asset and physics reload where practical while preserving release performance.
+- **Core requirements are fast physics and correct patched-conic projection during unforced spaceflight.** During a coast the map and the simulation must follow the same conic, including under time warp. Advancing time alone must not perturb it. At a change of primary, patch position and velocity at the event time.
+- Specialized simulation modes are an optimization idea. Compare a simple implementation against separate paths for quiet spaceflight, air, stationary land, water, and interactions between or within craft. Keep special cases only where the speedup covers the complexity and transitions remain correct. A shared solver is fine if it meets the goals.
+- Consider baking work at asset import, part customization and assembly time. A custom part should cost the same to simulate as an equivalent standard one. When caching, define dependencies, dirty regions, invalidation on damage or changes and a correct fallback during rebuilds. Keep live quantities such as fuel mass, actuator state and immersion separate.
+- Measure latency distributions, throughput, memory, build and rebake costs in representative scenes. Scale with active work. Use data-oriented layout, SIMD, parallel batches, sleeping and GPU compute where end-to-end measurements justify them. Count synchronization, transfers, competing graphics load and bad frames.
+- Use [frame-relative positions](design/coordinates.md). Keep craft origins, bulk velocities and orbital calculations in CPU `f64`. Use `f32` for local part positions, relative velocities and routine contact and structural work. Refine sensitive results on the CPU. Send only local or camera-relative `f32` coordinates to the GPU.
+- Build the MVP with native Metal on macOS. Keep the frame data independent of Metal so a native Vulkan renderer can be added later. Aim for distinctive terrain, atmospheric scattering from ground to space, and beautiful orbital vistas. Budget frame time for them. Investigate GPU culling, caching, levels of detail and platform-specific techniques. Keep authoritative terrain and collision queries independent of visual detail.
+
+## Simulation goals
+
+1. **Orbits and time.** Start with patched conics. Require conic stepping only while coasting on an unchanged orbit. During thrust or other trajectory-changing forces, ordinary numerical integration is fine. At cutoff, derive a fresh conic from the actual state once coasting resumes. A change in physics tick frequency must not perturb an unforced orbit. Resolve thrust, sphere-of-influence changes, atmosphere entry and possible impacts at the right time, including under warp. Leave room for selected multi-body effects such as Lagrange regions later.
+2. **Air, land and water.** Evaluate Ferram Aerospace Research and alternatives for geometry-sensitive drag, lift, stability, shielding, stall and heating. Keep resting craft stable and account for planetary rotation. Investigate buoyancy, drag, partial immersion and shoreline contact at a gameplay scale.
+3. **Between craft.** Detect fast crossings even between samples. Consider swept bounding spheres or capsules for screening, then a time-aware shape test. Avoid tunneling, false hits at different arrival times, and glitches with close-fitting parts. Cover docking, sliding and sustained contact as well as dramatic impacts.
+4. **Within craft.** Investigate stiff load paths through a graph of parts and welds, including loops. Both parts and connections can strain, yield, bend permanently, lose function and fail at distinct thresholds. Make fragmentation, changing mass and load redistribution explicit. A tree of weak hinges and binary part destruction is inadequate. Prioritize this investigation early.
+5. **Mechanisms.** Support hinges, motors, pistons, wheels and terrain contact. Investigate whether a motor driving a compliant ring works well enough as a tire. A group of independently simulated units can share control without becoming welded. Test a motor turning a grippy wheel, a carriage sliding on a guide, and assemblies with deliberately small clearances.
+6. **Damage and energy.** Fast impacts, conditional tank failures and game explosives can deposit heat, impulse and structural shock. Distinguish a pressure disturbance in air from expanding ejecta or gas and transmission through connected solids in vacuum. Include projectile and thermal weapons such as lasers, with plasma optional. Simple, legible part damage is enough. Bound secondary effects and debris costs.
+7. **Multiplayer.** Study Luna Multiplayer's treatment of warp. Preserve meaningful time acceleration and a single agreed outcome for interactions. Perfect seamlessness can wait. Specify authority, joining, docking, separation and recovery from lag.
+8. **Stretch goals.** Local impact craters and later construction of surface buildings or factories. Avoid commitments that would require simulating every terrain cell or building every step.
+
+## Construction and control
+
+- Make placement and symmetry straightforward. The physical topology is a graph. Offer weld suggestions or an explicit multi-weld tool so adjacent tank columns can be joined all along their length. Preview connections, allow undo and preserve intentional clearances and moving joints.
+- Parameterize parts. Once baked, a user-designed part should use the same runtime data path as a stock one. Custom wing and nozzle profiles are later options.
+- Provide strong defaults for stability assistance, translation, attitude hold, reaction control and main thrust. Allow any suitable engine to serve in either role. Provide programmable control with clear limits and reproducible inputs, including control of multiple associated units.
+
+## Longer-term prototype requirements
+
+These goals record the original full-prototype scope. The single-craft MVP above comes first. Intercraft collisions, multiplayer and detailed stress and aerodynamic models are deferred.
+
+1. Target **60 fps at the MacBook Pro's native resolution**. The reference M3 Max panel reports 3456 × 2234. Budget 5 ms for physics per displayed frame at 1×. Exercise a 500-part player craft, ten nearby 50-part craft and 1,000 distant coasters. Stress at 2,000 active parts. Qualify the prototype on Metal. Vulkan is outside the MVP.
+2. Tracked craft and substantial debris remain eligible for collision offscreen and under warp. The intercept solver decides whether fixed tracks can plausibly meet. Refine only possible encounters. Slow or stop warp before an unresolved encounter. Cosmetic fragments can be dropped.
+3. Use moving primaries and directional sphere-of-influence changes. Preserve vacuum coasts without decay. Keep attitude and spin active as needed. Defer multi-body gravity, tides and Lagrange regions.
+4. High warp on clear coasts or stable ground, limited acceleration in powered or atmospheric flight and automatic slowdown near interactions. Start with two to four pilots sharing a timeline and private forecasts. Defer independently committed timelines.
+5. Physically consequential bending and clearance changes matter. Distinguish sustained loads from short impacts. Defer fatigue, detailed buckling and intrapart cracks.
+6. Preview explicit batch welds. Keep mechanical links, resources, collision rules and control separate. Support self-contact, closed mechanisms, suspension and guides down to 2 mm side clearance. Start with rigid grippy wheels. Evaluate ring tires against traversal and traction.
+7. Test relative speed of 20 km/s, rotating shapes and thin obstacles. This speed is a test point, not a cap. A geometric tangent with zero closing speed gives no impact kick. Docking requires compatible aligned ports and consent.
+8. Update fuel mass, center of mass, inertia, resource availability and actuator limits. Share an engine's physical limit between roles. Bound programs and expose achievable control. Defer slosh and detailed plumbing.
+9. Include shape, shielding, drag, lift, stall, transonic behavior, reentry heating, per-part heat, radiation and conduction. Start with still air in the rotating frame. Defer weather, wind and detailed flow simulation.
+10. Include slopes, stable parking, rotating ground, calm water, buoyancy, drag, splashdown and simultaneous shoreline contact. Defer **flooding**, waves, craters and factories.
+11. Retain gameplay-scale projectile and thermal weapons, conditional tank failures, explosions, atmospheric pressure, vacuum gas or ejecta and structural transmission. Defer plasma. The supplied physics review left these specific effects unvalidated.
+12. Reproduce the same build with the same accepted input trace. Use authoritative snapshots and numerical tolerances across machines.
+
+## Evidence and next work
+
+The [original six-worker plan](research/tasks.md) and its two assignment documents are historical. The [language synthesis](research/L-INDEX.md) and [physics synthesis](research/P-INDEX.md) link to the 12 reports and their independent checks. Use the [work plan](WORK_PLAN.md) for current sequencing and exit criteria. Treat proposed budgets and test outcomes separately from measured performance.

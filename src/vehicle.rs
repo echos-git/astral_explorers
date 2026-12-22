@@ -1,0 +1,738 @@
+//! Retained, local-space vehicle mesh. All dimensions are in metres.
+use klone::craft::{Instance, Part::*};
+use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+
+#[derive(Default)]
+pub struct Mesh {
+    pub vertices: Vec<Vertex>,
+    pub indices: Vec<u32>,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Vertex {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    pub color: u32,
+    pub part: u32,
+}
+
+const HULL: u32 = 0xebece6ff;
+const PANEL: u32 = 0xcbd1d2ff;
+const STEEL: u32 = 0x98a7b6ff;
+const IRON: u32 = 0x49576aff;
+const INK: u32 = 0x1b2636ff;
+const BLACK: u32 = 0x0c141fff;
+const GOLD: u32 = 0xffa322ff;
+const COPPER: u32 = 0xcf6026ff;
+
+type V = [f32; 3];
+fn add(a: V, b: V) -> V {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn sub(a: V, b: V) -> V {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn scale(a: V, k: f32) -> V {
+    [a[0] * k, a[1] * k, a[2] * k]
+}
+fn cross([x, y, z]: V, [a, b, c]: V) -> V {
+    [y * c - z * b, z * a - x * c, x * b - y * a]
+}
+fn unit(a: V) -> V {
+    scale(a, (a[0] * a[0] + a[1] * a[1] + a[2] * a[2]).sqrt().recip())
+}
+
+// Axial dimensions run from the tip towards the tail. Mesh positions are Y-up.
+fn at(a: f32, d: f32, r: f32) -> V {
+    let (s, c) = a.sin_cos();
+    [s * r, -d, c * r]
+}
+
+struct Builder<'a> {
+    out: &'a mut Mesh,
+    origin: V,
+    part: u32,
+    sides: u32,
+}
+
+impl Builder<'_> {
+    fn vertex(&mut self, p: V, normal: V, color: u32) {
+        self.out.vertices.push(Vertex {
+            pos: add(self.origin, p),
+            normal,
+            color,
+            part: self.part,
+        });
+    }
+
+    fn face(&mut self, points: [V; 4], color: u32) {
+        let i = self.out.vertices.len() as u32;
+        let n = unit(cross(sub(points[1], points[0]), sub(points[2], points[0])));
+        for p in points {
+            self.vertex(p, n, color);
+        }
+        self.out
+            .indices
+            .extend_from_slice(&[i, i + 1, i + 2, i, i + 2, i + 3]);
+    }
+
+    // Connect adjacent pairs in a strip. At the axis, emit a fan instead
+    // of leaving degenerate triangles at engine throats and cap centers.
+    fn join(&mut self, top: bool, bottom: bool) {
+        let i = self.out.vertices.len() as u32 - 4;
+        if bottom {
+            self.out.indices.extend_from_slice(&[i, i + 1, i + 3]);
+        }
+        if top {
+            self.out.indices.extend_from_slice(&[i, i + 3, i + 2]);
+        }
+    }
+
+    // Each profile point is (depth, radius, paint for the following interval).
+    // Coincident depths form ledges. Reversing the profile lines the bell interior.
+    fn lathe(&mut self, profile: &[(f32, f32, u32)]) {
+        for pair in profile.windows(2) {
+            let (d, r, c) = pair[0];
+            let (e, t, _) = pair[1];
+            self.strip((d, r, 0., TAU, c), (e, t, 0., TAU, c), self.sides);
+        }
+    }
+
+    // Depth, radius, starting angle, span and paint at each end. Shared
+    // by revolved surfaces, curved markings and vertex-coloured exhaust.
+    fn strip(&mut self, top: (f32, f32, f32, f32, u32), bottom: (f32, f32, f32, f32, u32), n: u32) {
+        let (d, r, a, w, c) = top;
+        let (e, t, b, v, h) = bottom;
+        let [_, ny, nr] = unit([0., t - r, e - d]);
+        for k in 0..=n {
+            let u = k as f32 / n as f32;
+            let (x, z) = (a + w * u).sin_cos();
+            self.vertex([r * x, -d, r * z], [nr * x, ny, nr * z], c);
+            let (x, z) = if a == b && w == v {
+                (x, z)
+            } else {
+                (b + v * u).sin_cos()
+            };
+            self.vertex([t * x, -e, t * z], [nr * x, ny, nr * z], h);
+            if k != 0 {
+                self.join(r * w != 0., t * v != 0.);
+            }
+        }
+    }
+
+    fn paint(&mut self, a: f32, r: f32, d: f32, e: f32, w: f32, color: u32) {
+        let n = (w * self.sides as f32 / TAU).ceil() as u32;
+        let left = a - w * 0.5;
+        self.strip((d, r, left, w, color), (e, r, left, w, color), n);
+    }
+
+    fn band(&mut self, d: f32, e: f32, r: f32, c: u32) {
+        self.strip((d, r, 0., TAU, c), (e, r, 0., TAU, c), self.sides);
+    }
+
+    fn tube(&mut self, p: V, q: V, r: f32, color: u32) {
+        let axis = unit(sub(q, p));
+        let reference = if axis[0].abs() < 0.9 {
+            [1., 0., 0.]
+        } else {
+            [0., 0., 1.]
+        };
+        let u = unit(cross(axis, reference));
+        let v = cross(u, axis);
+        for k in 0..=8 {
+            let (s, c) = (k as f32 * (TAU / 8.)).sin_cos();
+            let n = add(scale(u, c), scale(v, s));
+            let delta = scale(n, r);
+            self.vertex(add(p, delta), n, color);
+            self.vertex(add(q, delta), n, color);
+            if k > 0 {
+                self.join(true, true);
+            }
+        }
+    }
+
+    // Oriented hard-edged housings, catches and brackets.
+    fn block(&mut self, a: f32, d: f32, r: f32, [width, height, depth]: V, color: u32) {
+        let u = at(a + FRAC_PI_2, 0., width * 0.5);
+        let corner =
+            |y: f32, z: f32, sign: f32| add(at(a, d + y * height, r + z * depth), scale(u, sign));
+        let edge = |z| {
+            [
+                corner(-0.5, z, -1.),
+                corner(0.5, z, -1.),
+                corner(0.5, z, 1.),
+                corner(-0.5, z, 1.),
+            ]
+        };
+        let front = edge(0.5);
+        let back = edge(-0.5);
+        self.face(front, color);
+        self.face([back[3], back[2], back[1], back[0]], color);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            self.face([front[i], back[i], back[j], front[j]], color);
+        }
+    }
+
+    // Two asymmetrical swept sails and a gold horizon line.
+    fn pennant(&mut self, a: f32, r: f32, d: f32, size: f32) {
+        let w = size / r;
+        let r = r + 0.012;
+        self.strip(
+            (d, r, a + 0.15 * w, 0., INK),
+            (d + 0.73 * size, r, a - 0.45 * w, 0.36 * w, INK),
+            5,
+        );
+        self.strip(
+            (d + 0.21 * size, r, a + 0.17 * w, 0., INK),
+            (d + 0.73 * size, r, a, 0.4 * w, INK),
+            5,
+        );
+        self.paint(a, r, d + 0.82 * size, d + 0.94 * size, 0.86 * w, GOLD);
+    }
+
+    fn capsule(&mut self) {
+        self.lathe(&[
+            (0., 0., BLACK),
+            (0., 0.27, STEEL),
+            (0., 0.38, IRON),
+            (0.09, 0.38, INK),
+            (0.11, 0.34, IRON),
+            (0.27, 0.34, STEEL),
+            (0.31, 0.45, INK),
+            (0.54, 0.49, GOLD),
+            (0.77, 0.575, HULL),
+            (1.31, 0.78, IRON),
+            (1.35, 0.81, INK),
+            (2.01, 1.06, STEEL),
+            (2.05, 1.065, HULL),
+            (2.66, 1.295, PANEL),
+            (2.79, 1.325, INK),
+            (2.89, 1.325, GOLD),
+            (3.06, 1.325, IRON),
+            (3.16, 1.325, INK),
+            (3.25, 1.25, BLACK),
+            (3.25, 0., 0),
+        ]);
+        for i in 0..10 {
+            let a = i as f32 * TAU / 10.;
+            // Chamfered smoked windows, with a bright sky reflection at the top.
+            let pane = |b: &mut Self, top: f32, bot: f32, w: f32, v: f32, c: u32, h: u32| {
+                let r = |d: f32| 0.826 + (d - 1.35) * (0.25 / 0.66);
+                b.strip(
+                    (top, r(top), a - w * 0.5, w, c),
+                    (bot, r(bot), a - v * 0.5, v, h),
+                    5,
+                );
+            };
+            pane(self, 1.425, 1.5, 0.34, 0.49, 0xa7e6faff, 0x3884aaff);
+            pane(self, 1.5, 1.86, 0.49, 0.46, 0x3477a1ff, 0x152e49ff);
+            pane(self, 1.86, 1.93, 0.46, 0.32, 0x152e49ff, 0x1a425bff);
+            self.block(a, 3.015, 1.32, [0.11, 0.24, 0.06], STEEL);
+            self.block(a, 0.19, 0.34, [0.085, 0.125, 0.045], STEEL);
+        }
+        for i in 0..4 {
+            let a = i as f32 * FRAC_PI_2 + FRAC_PI_4;
+            self.tube(at(a, 0.79, 0.58), at(a, 1.305, 0.78), 0.014, STEEL);
+            self.tube(at(a, 2.07, 1.08), at(a, 2.67, 1.30), 0.014, STEEL);
+        }
+    }
+
+    fn tank(&mut self, r: f32, h: f32, core: bool) {
+        let shoulder = if core { 1.15 } else { 0.56 };
+        let foot = if core { h - 1.16 } else { h - 0.61 };
+        self.lathe(&[
+            (0., 0., IRON),
+            (0., r - 0.07, STEEL),
+            (0.08, r, IRON),
+            (0.16, r, PANEL),
+            (0.30, r, GOLD),
+            (shoulder, r, INK),
+            (shoulder + 0.095, r, HULL),
+            (foot, r, if core { PANEL } else { INK }),
+            (h - 0.34, r, PANEL),
+            (h - 0.20, r, STEEL),
+            (h - 0.13, r, IRON),
+            (h - 0.055, r, INK),
+            (h, r - 0.05, INK),
+            (h, 0., 0),
+        ]);
+        for i in 0..16 {
+            let a = i as f32 * TAU / 16.;
+            self.paint(a, r + 0.008, shoulder + 0.095, foot, 0.009, PANEL);
+            if core && i % 2 == 0 {
+                self.paint(a + PI / 16., r + 0.011, foot, h - 0.34, PI / 8., INK);
+            }
+            self.block(a, h - 0.135, r, [0.10, 0.16, 0.05], STEEL);
+        }
+        for d in [shoulder + 0.30, foot - 0.22] {
+            self.band(d, d + 0.025, r + 0.005, STEEL);
+        }
+        for a in [0., PI] {
+            self.pennant(
+                a,
+                r,
+                if core { 2.45 } else { 1.31 },
+                if core { 1.18 } else { 0.62 },
+            );
+            for j in 0..4 {
+                let d = foot - 0.65 + j as f32 * 0.085;
+                self.paint(a + 0.61, r + 0.01, d, d + 0.042, 0.23, IRON);
+            }
+            let a = a - 0.96;
+            self.tube(
+                at(a, 0.44, r + 0.04),
+                at(a, h - 0.38, r + 0.04),
+                0.045,
+                STEEL,
+            );
+            for d in [0.44, h * 0.5, h - 0.38] {
+                self.block(a, d, r + 0.043, [0.155, 0.10, 0.117], IRON);
+            }
+        }
+    }
+
+    fn legs(&mut self, deployed: bool) {
+        self.lathe(&[
+            (0., 0., INK),
+            (0., 1.26, STEEL),
+            (0.08, 1.325, IRON),
+            (0.22, 1.325, GOLD),
+            (0.37, 1.325, INK),
+            (0.57, 1.325, STEEL),
+            (0.65, 1.26, IRON),
+            (0.65, 0., 0),
+        ]);
+        let (d, r) = if deployed {
+            (2.85, 2.95)
+        } else {
+            (-2.82, 1.57)
+        };
+        for j in 0..4 {
+            let a = FRAC_PI_4 + j as f32 * FRAC_PI_2;
+            let foot = at(a, d, r);
+            let mount = at(a, 0.21, 1.47);
+            let brace = add(scale(foot, 0.64), scale(mount, 0.36));
+            self.block(a, 0.31, 1.365, [0.49, 0.54, 0.29], STEEL);
+            for dir in [-1., 1.] {
+                let b = a + dir * 0.31;
+                self.block(b, 0.33, 1.35, [0.19, 0.33, 0.18], INK);
+                self.tube(at(b, 0.35, 1.4), brace, 0.055, IRON);
+            }
+            self.tube(mount, foot, 0.089, STEEL);
+            self.tube(mount, brace, 0.132, GOLD);
+            self.tube(
+                add(scale(foot, 0.59), scale(mount, 0.41)),
+                brace,
+                0.144,
+                INK,
+            );
+            self.block(a, d, r, [0.27, 0.18, 0.27], IRON);
+            self.block(a, d + 0.08, r, [0.56, 0.12, 0.46], INK);
+        }
+    }
+
+    fn stack_decoupler(&mut self, r: f32, h: f32) {
+        self.lathe(&[
+            (0., 0., INK),
+            (0., r - 0.04, STEEL),
+            (0.04, r, BLACK),
+            (0.09, r, GOLD),
+            (h - 0.09, r, BLACK),
+            (h - 0.04, r, STEEL),
+            (h, r - 0.04, INK),
+            (h, 0., 0),
+        ]);
+        for i in 0..24 {
+            let a = i as f32 * TAU / 24.;
+            self.strip(
+                (0.09, r + 0.006, a, 0.125, INK),
+                (h - 0.09, r + 0.006, a - 0.10, 0.125, INK),
+                2,
+            );
+            if i % 4 == 0 {
+                self.block(a, h * 0.5, r, [0.11, 0.32, 0.09], IRON);
+                self.block(a, h * 0.5, r + 0.046, [0.08, 0.11, 0.04], STEEL);
+            }
+        }
+    }
+
+    fn adapter(&mut self, r: f32, h: f32) {
+        let top = Tank.spec().width * 0.5;
+        self.lathe(&[
+            (0., 0., IRON),
+            (0., top, STEEL),
+            (0.07, top, IRON),
+            (0.11, top, HULL),
+            (h - 0.13, r, PANEL),
+            (h - 0.08, r, STEEL),
+            (h - 0.03, r, INK),
+            (h, r, IRON),
+            (h, 0., 0),
+        ]);
+        for i in 0..16 {
+            let a = i as f32 * TAU / 16.;
+            self.tube(at(a, 0.11, top), at(a, h - 0.13, r), 0.034, STEEL);
+        }
+    }
+
+    // The back plate seats on the tank. Both latch faces point along local +Z.
+    fn radial_decoupler(&mut self, w: f32, h: f32) {
+        self.block(0., h * 0.5, -0.13, [w, h, 0.08], IRON);
+        for d in [0.24, h - 0.24] {
+            self.block(0., d, 0., [w, 0.32, 0.20], GOLD);
+            self.block(0., d, 0.105, [0.44, 0.38, 0.09], STEEL);
+            self.block(0., d, 0.15, [0.33, 0.09, 0.04], INK);
+        }
+        self.block(0., h * 0.5, -0.015, [0.42, 0.80, 0.17], INK);
+        for i in 0..3 {
+            let y = -0.46 - i as f32 * 0.20;
+            self.face(
+                [
+                    [-0.21, y, 0.071],
+                    [-0.21, y - 0.12, 0.071],
+                    [0.21, y - 0.27, 0.071],
+                    [0.21, y - 0.15, 0.071],
+                ],
+                GOLD,
+            );
+        }
+    }
+
+    fn shroud(&mut self, r: f32, h: f32) {
+        self.lathe(&[
+            (0., 0., IRON),
+            (0., r, INK),
+            (0.14, r, STEEL),
+            (0.22, r, HULL),
+            (h - 0.17, r, IRON),
+            (h, r, INK),
+            (h, 0., 0),
+        ]);
+        for k in 0..48 {
+            let a = k as f32 * TAU / 48.;
+            self.paint(a, r + 0.009, 0.22, h - 0.17, 0.048, PANEL);
+        }
+    }
+
+    fn engine(&mut self, r: f32) {
+        self.lathe(&[
+            (0., 0., INK),
+            (0., r, IRON),
+            (0.12, r, GOLD),
+            (0.19, r, INK),
+            (0.29, r, STEEL),
+            (0.46, r - 0.17, IRON),
+            (0.51, r - 0.17, BLACK),
+            (0.51, 0., 0),
+        ]);
+        for k in 0..16 {
+            let a = k as f32 * TAU / 16.;
+            self.block(a, 0.22, r - 0.019, [0.17, 0.35, 0.14], STEEL);
+        }
+    }
+
+    // Four all-moving fins around the exposed Atlas thrust frame. Each
+    // trapezoid spans 0.8 m with a 1.2 m root chord and a 0.8 m tip chord.
+    fn control_fins(&mut self, tail: f32) {
+        let part = self.part;
+        let hinge = tail - 1.05;
+        for station in 0..4 {
+            let a = FRAC_PI_4 + station as f32 * FRAC_PI_2;
+            // The actuator and bearing stay fixed to the engine casting.
+            self.block(a, hinge - 0.35, 1.54, [0.19, 0.84, 0.22], IRON);
+            self.block(a, hinge, 1.59, [0.32, 0.31, 0.22], INK);
+            self.tube(at(a, hinge, 1.68), at(a, hinge, 1.80), 0.074, STEEL);
+            self.tube(at(a, hinge, 1.70), at(a, hinge, 1.73), 0.11, GOLD);
+
+            // Bits 25..27 select the actuator in vehicleVertex. The mesh
+            // remains in its neutral pose until Metal applies the flight angle.
+            self.part = part | (1 << 27) | (station << 25);
+            let tangent = at(a + FRAC_PI_2, 0., 1.);
+            let section = |span: f32| {
+                let leading = hinge - 0.70 + 0.50 * span;
+                let trailing = hinge + 0.50;
+                let p = |d, w| add(at(a, d, 1.75 + span), scale(tangent, w));
+                [
+                    p(leading, 0.012),
+                    p(leading + 0.11, 0.052),
+                    p(trailing - 0.16, 0.052),
+                    p(trailing, 0.009),
+                    p(trailing, -0.009),
+                    p(trailing - 0.16, -0.052),
+                    p(leading + 0.11, -0.052),
+                    p(leading, -0.012),
+                ]
+            };
+            let root = section(0.);
+            let mut inner = root;
+            for (span, paint) in [(0.60, HULL), (0.75, GOLD), (0.80, INK)] {
+                let outer = section(span);
+                for j in 0..8 {
+                    let k = (j + 1) % 8;
+                    let color = match j {
+                        1 | 5 => paint,
+                        0 | 6 => STEEL,
+                        2 | 4 => IRON,
+                        _ => BLACK,
+                    };
+                    self.face([inner[j], outer[j], outer[k], inner[k]], color);
+                }
+                inner = outer;
+            }
+            for j in 0..3 {
+                self.face([root[j], root[j + 1], root[6 - j], root[7 - j]], IRON);
+                self.face([inner[7 - j], inner[6 - j], inner[j + 1], inner[j]], INK);
+            }
+            self.part = part;
+        }
+    }
+
+    fn bell(&mut self, h: f32, r: f32) {
+        self.lathe(&[
+            (0., 0., IRON),
+            (0., r * 0.66, STEEL),
+            (0.13 * h, r * 0.65, INK),
+            (0.18 * h, r * 0.61, COPPER),
+            (0.24 * h, r * 0.46, IRON),
+            (0.31 * h, r * 0.43, INK),
+            (0.42 * h, r * 0.57, IRON),
+            (0.64 * h, r * 0.81, INK),
+            (0.69 * h, r * 0.85, IRON),
+            (0.87 * h, r * 0.96, INK),
+            (0.95 * h, r, STEEL),
+            (h, r, IRON),
+            (h, r * 0.91, BLACK),
+            (0.31 * h, r * 0.35, BLACK),
+            (0.31 * h, 0., 0),
+        ]);
+        for k in 0..6 {
+            let a = k as f32 * TAU / 6.;
+            self.tube(
+                at(a + 0.42, 0., r * 1.03),
+                at(a, 0.12 * h, r * 0.64),
+                0.04,
+                IRON,
+            );
+            self.tube(
+                at(a, 0.07 * h, r * 0.68),
+                at(a, 0.44 * h, r * 0.58),
+                0.033,
+                COPPER,
+            );
+        }
+    }
+
+    fn fin(&mut self, a: f32) {
+        let u = at(a + FRAC_PI_2, 0., 0.04);
+        let edge = |v: V| {
+            [
+                add(at(a, 4.04, 0.66), v),
+                add(at(a, 5.74, 0.56), v),
+                add(at(a, 6.02, 1.40), v),
+                add(at(a, 5.48, 1.40), v),
+            ]
+        };
+        let left = edge(scale(u, -1.));
+        let right = edge(u);
+        self.face(left, IRON);
+        self.face([right[3], right[2], right[1], right[0]], IRON);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            self.face(
+                [left[i], right[i], right[j], left[j]],
+                if i == 2 { GOLD } else { STEEL },
+            );
+        }
+    }
+
+    fn booster(&mut self) {
+        self.lathe(&[
+            (0., 0., INK),
+            (0.09, 0.113, IRON),
+            (0.26, 0.215, HULL),
+            (1.21, 0.68, PANEL),
+            (1.47, 0.71, IRON),
+            (1.57, 0.71, GOLD),
+            (2.09, 0.71, INK),
+            (2.21, 0.71, HULL),
+            (5.05, 0.71, INK),
+            (5.41, 0.71, PANEL),
+            (5.68, 0.71, STEEL),
+            (5.94, 0.58, IRON),
+            (6., 0.58, INK),
+            (6., 0., 0),
+        ]);
+        for sign in [-1., 1.] {
+            self.pennant(sign * FRAC_PI_2, 0.71, 2.78, 0.63);
+            // Sweep the fins outward to clear adjacent boosters in a ring.
+            self.fin(sign * 50f32.to_radians());
+        }
+        self.fin(0.);
+        self.block(PI, 3.43, 0.69, [0.48, 1.5, 0.08], IRON);
+        self.band(3.98, 4.01, 0.714, STEEL);
+    }
+
+    fn plume(&mut self, r: f32, h: f32) {
+        // Layers drawn from inside out. Translucent fringe trails the core.
+        for (w, l, c, t) in [
+            (0.52, 0.52, 0xfffaf0ff, 0xffbe65a0),
+            (0.79, 0.84, 0xffebadcf, 0xff973550),
+            (0.94, 1., 0x65aeff99, 0xff692b36),
+        ] {
+            let mid = h * l * 0.34;
+            self.strip((0., r * w, 0., TAU, c), (mid, r * w * 1.22, 0., TAU, t), 20);
+            self.strip(
+                (mid, r * w * 1.22, 0., TAU, t),
+                (h * l, 0., 0., TAU, 0xff571000),
+                20,
+            );
+        }
+    }
+
+    fn nozzle(&mut self, offset: V, h: f32, r: f32, plume: bool) {
+        let save = self.origin;
+        self.origin = add(save, offset);
+        if plume {
+            self.plume(r, 8. * r);
+        } else {
+            self.origin[1] += h;
+            self.bell(h, r);
+        }
+        self.origin = save;
+    }
+}
+
+pub fn build(out: &mut Mesh, instances: &[Instance], deployed: bool) {
+    generate(out, instances, deployed, false)
+}
+
+pub fn exhaust(out: &mut Mesh, instances: &[Instance]) {
+    generate(out, instances, false, true)
+}
+
+fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool) {
+    out.vertices.clear();
+    out.indices.clear();
+    for instance in instances {
+        if plume && !instance.firing {
+            continue;
+        }
+        let part = instance.part;
+        let start = out.vertices.len();
+        let mut b = Builder {
+            out,
+            origin: [0.; 3],
+            part: instance.index as u32 | if plume { 1 << 31 } else { 0 },
+            sides: 48,
+        };
+        let spec = part.spec();
+        let r = spec.width * 0.5;
+        let h = spec.height;
+        match part {
+            Booster => {
+                b.sides = 32;
+                if !plume {
+                    b.booster();
+                }
+                b.nozzle([0., -h, 0.], 0.90, 0.51, plume);
+            }
+            Engine | Main if instance.exposed => {
+                if !plume {
+                    b.engine(r);
+                    if part == Main && instance.column == 0 {
+                        b.control_fins(h);
+                    }
+                }
+                b.sides = 32;
+                if part == Engine {
+                    b.nozzle([0., -h, 0.], h - 0.48, 0.78, plume);
+                } else {
+                    for i in 0..3 {
+                        b.nozzle(at(i as f32 * TAU / 3., h, 0.795), h - 0.48, 0.48, plume);
+                    }
+                }
+            }
+            _ if plume => continue,
+            Engine | Main => b.shroud(r, h),
+            Capsule => b.capsule(),
+            Gear => b.legs(deployed),
+            Core | Tank => b.tank(r, h, part == Core),
+            Split => b.stack_decoupler(r, h),
+            Adapter => b.adapter(r, h),
+            Radial => b.radial_decoupler(spec.width, h),
+        }
+        let (s, c) = instance.angle.sin_cos();
+        let rotate = |[x, y, z]: V| [c * x + s * z, y, c * z - s * x];
+        let origin = [instance.x, -instance.depth, instance.z];
+        for v in &mut out.vertices[start..] {
+            v.pos = add(rotate(v.pos), origin);
+            // Emissive vertices use normal.x as the per-nozzle pivot depth
+            // for throttle and flicker in vehicleVertex.
+            v.normal = if plume {
+                [instance.depth + h, 0., 0.]
+            } else {
+                rotate(v.normal)
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rotated_latch_spans_the_gap_and_follows_its_pick_id() {
+        let latch = Instance {
+            index: 7,
+            part: Radial,
+            x: 1.87,
+            z: 0.,
+            depth: 4.,
+            angle: FRAC_PI_2,
+            exposed: true,
+            firing: false,
+            column: 1,
+        };
+        let mut mesh = Mesh::default();
+        build(&mut mesh, &[latch], false);
+        assert!(mesh.vertices.iter().all(|v| v.part == 7));
+        for (axis, min, max) in [(0, 1.70, 2.04), (1, -5.60, -4.), (2, -0.29, 0.29)] {
+            let values = mesh.vertices.iter().map(|v| v.pos[axis]);
+            assert!((values.clone().fold(f32::INFINITY, f32::min) - min).abs() < 1e-5);
+            assert!((values.fold(f32::NEG_INFINITY, f32::max) - max).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn only_firing_motors_emit_and_each_plume_starts_at_its_nozzle() {
+        let motor = |index, part, depth, firing| Instance {
+            index,
+            part,
+            depth,
+            firing,
+            x: 0.,
+            z: 0.,
+            angle: 0.,
+            exposed: true,
+            column: index,
+        };
+        let mut mesh = Mesh::default();
+        exhaust(
+            &mut mesh,
+            &[
+                motor(0, Main, 11., true),
+                motor(1, Booster, 3., true),
+                motor(2, Engine, 8., false),
+            ],
+        );
+        assert!(mesh.vertices.iter().all(|v| v.part != (1 << 31 | 2)));
+        for (id, depth) in [(0, 13.05), (1, 9.86)] {
+            let mut plume = mesh.vertices.iter().filter(|v| v.part == (1 << 31 | id));
+            assert!(plume.clone().any(|v| (v.pos[1] + depth).abs() < 1e-5));
+            assert!(plume.all(|v| (v.normal[0] - depth).abs() < 1e-5));
+        }
+    }
+}

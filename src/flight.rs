@@ -1,0 +1,1206 @@
+//! Single craft in a right-handed Vale inertial frame (SI units).
+//! +Y goes through the launch site at t=0, +X is east there, -Z is north.
+#[path = "guidance.rs"]
+mod guidance;
+#[path = "prediction.rs"]
+mod prediction;
+#[path = "rotation.rs"]
+mod rotation;
+use crate::{
+    airframe::Airframe,
+    craft::{Craft, MAX_PARTS},
+};
+pub use prediction::{Apsides, Forecast, Maneuver, NodeState, Patch, Sample};
+use rotation::{Air, Attitude};
+use std::{
+    f64::consts::TAU,
+    ops::{Add, Mul, Sub},
+};
+pub const VALE_RADIUS: f64 = 600_000.;
+pub const VALE_G: f64 = VALE_MU / (VALE_RADIUS * VALE_RADIUS);
+pub const LUNE_RADIUS: f64 = 200_000.;
+pub const LUNE_G: f64 = LUNE_MU / (LUNE_RADIUS * LUNE_RADIUS);
+pub const LUNE_ORBIT: f64 = 12_000_000.;
+pub const LUNE_SOI: f64 = 2_429_559.;
+pub const ATMOSPHERE: f64 = 70_000.;
+pub const LAND_VERTICAL: f64 = 6.;
+pub const LAND_HORIZONTAL: f64 = 4.;
+pub const LAND_TILT: f64 = 20.;
+pub const SAFE_G: f64 = 5.5;
+pub const G0: f64 = 9.80665;
+const VALE_MU: f64 = 3.5316e12;
+const LUNE_MU: f64 = 6.5138398e10;
+const CONTROL_DT: f64 = 1. / 60.;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Vec3 {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+}
+impl Add for Vec3 {
+    type Output = Self;
+    fn add(self, r: Self) -> Self {
+        Self {
+            x: self.x + r.x,
+            y: self.y + r.y,
+            z: self.z + r.z,
+        }
+    }
+}
+impl Sub for Vec3 {
+    type Output = Self;
+    fn sub(self, r: Self) -> Self {
+        Self {
+            x: self.x - r.x,
+            y: self.y - r.y,
+            z: self.z - r.z,
+        }
+    }
+}
+impl Mul<f64> for Vec3 {
+    type Output = Self;
+    fn mul(self, k: f64) -> Self {
+        Self {
+            x: self.x * k,
+            y: self.y * k,
+            z: self.z * k,
+        }
+    }
+}
+impl Vec3 {
+    pub const ZERO: Self = Self::new(0., 0., 0.);
+    pub const X: Self = Self::new(1., 0., 0.);
+    pub const Y: Self = Self::new(0., 1., 0.);
+    pub const Z: Self = Self::new(0., 0., 1.);
+    pub const fn new(x: f64, y: f64, z: f64) -> Self {
+        Self { x, y, z }
+    }
+    pub fn cross(self, b: Self) -> Self {
+        Self::new(
+            self.y * b.z - self.z * b.y,
+            self.z * b.x - self.x * b.z,
+            self.x * b.y - self.y * b.x,
+        )
+    }
+    /// Rodrigues rotation about a unit axis.
+    pub fn rotated(self, axis: Self, angle: f64) -> Self {
+        let (s, c) = angle.sin_cos();
+        self * c + axis.cross(self) * s + axis * (axis.dot(self) * (1. - c))
+    }
+    pub fn len(self) -> f64 {
+        self.dot(self).sqrt()
+    }
+    pub fn dot(self, b: Self) -> f64 {
+        self.x * b.x + self.y * b.y + self.z * b.z
+    }
+    pub fn normalized(self) -> Self {
+        let n = self.len();
+        if n > 0. { self * (1. / n) } else { Self::ZERO }
+    }
+    pub fn clockwise(self) -> Self {
+        Self {
+            x: self.y,
+            y: -self.x,
+            z: 0.,
+        }
+    }
+}
+fn mean_motion() -> f64 {
+    (VALE_MU / LUNE_ORBIT.powi(3)).sqrt()
+}
+pub fn lune_pos(time: f64) -> Vec3 {
+    let (x, y) = (guidance::PHASE + time * mean_motion()).sin_cos();
+    Vec3 { x, y, z: 0. } * LUNE_ORBIT
+}
+pub fn lune_vel(time: f64) -> Vec3 {
+    lune_pos(time).clockwise() * mean_motion()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Body {
+    Vale,
+    Lune,
+}
+impl Body {
+    pub fn radius(self) -> f64 {
+        match self {
+            Self::Vale => VALE_RADIUS,
+            Self::Lune => LUNE_RADIUS,
+        }
+    }
+    pub fn angular_speed(self) -> f64 {
+        match self {
+            Self::Vale => 174.94 / VALE_RADIUS,
+            Self::Lune => mean_motion(),
+        }
+    }
+    pub fn surface_velocity(self, r: Vec3) -> Vec3 {
+        r.clockwise() * self.angular_speed()
+    }
+    fn mu(self) -> f64 {
+        match self {
+            Self::Vale => VALE_MU,
+            Self::Lune => LUNE_MU,
+        }
+    }
+    fn center(self, t: f64) -> State {
+        match self {
+            Self::Vale => State::default(),
+            Self::Lune => State {
+                r: lune_pos(t),
+                v: lune_vel(t),
+            },
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Pad,
+    Flying,
+    Landed,
+    Crashed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gear {
+    Missing,
+    Stowed,
+    Deployed,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Stage {
+    /// Jettison outboard hardware while the same core continues to burn.
+    pub radial: bool,
+    pub dry: f64,
+    pub fuel: f64,
+    pub thrust: f64,
+    pub isp: f64,
+}
+impl Stage {
+    pub fn fuel_fraction(&self, capacity: f64) -> f64 {
+        if capacity > 0. {
+            self.fuel / capacity
+        } else {
+            0.
+        }
+    }
+    pub fn available_thrust(&self) -> f64 {
+        if self.fuel > 0. { self.thrust } else { 0. }
+    }
+}
+#[derive(Clone, Copy, Debug, Default)]
+struct State {
+    r: Vec3,
+    v: Vec3,
+}
+impl State {
+    fn eccentricity(self, mu: f64) -> Vec3 {
+        self.v.cross(self.r.cross(self.v)) * (1. / mu) - self.r.normalized()
+    }
+    fn inverse_axis(self, mu: f64) -> f64 {
+        2. / self.r.len() - self.v.dot(self.v) / mu
+    }
+}
+
+/// Immutable-epoch universal variable Kepler propagation, including radial flight.
+#[derive(Clone, Copy, Debug)]
+struct Coast {
+    epoch: f64,
+    initial: State,
+    mu: f64,
+}
+fn stumpff(z: f64) -> (f64, f64) {
+    if z.abs() < 1e-4 {
+        (
+            0.5 + z * (-1. / 24. + z * (1. / 720. - z / 40320.)),
+            1. / 6. + z * (-1. / 120. + z * (1. / 5040. - z / 362880.)),
+        )
+    } else if z > 0. {
+        let u = z.sqrt();
+        ((1. - u.cos()) / z, (1. - u.sin() / u) / z)
+    } else {
+        let u = (-z).sqrt();
+        ((1. - u.cosh()) / z, (1. - u.sinh() / u) / z)
+    }
+}
+impl Coast {
+    fn at(self, time: f64) -> Option<State> {
+        let State { r: r0, v: v0 } = self.initial;
+        let radius = r0.len();
+        let root_mu = self.mu.sqrt();
+        let alpha = 2. / radius - v0.dot(v0) / self.mu;
+        let mut dt = time - self.epoch;
+        if dt < 0. || !dt.is_finite() || radius == 0. {
+            return None;
+        }
+        if alpha > 0. {
+            dt %= TAU / (root_mu * alpha * alpha.sqrt());
+        }
+        if dt == 0. {
+            return Some(self.initial);
+        }
+        let q = r0.dot(v0) / root_mu;
+        let target = dt * root_mu;
+        let mut lo = 0.;
+        let mut hi = f64::INFINITY;
+        let mut x = (target / radius).min(2. / alpha.abs().sqrt());
+        for _ in 0..64 {
+            let z = alpha * x * x;
+            let (c, s) = stumpff(z);
+            let x2c = x * x * c;
+            let x3s = x * x * x * s;
+            let error = q * x2c + (1. - alpha * radius) * x3s + radius * x - target;
+            if error.abs() <= 2e-13 * target.max(1.) || hi - lo <= 1e-13 * x.abs() {
+                let f = 1. - x2c / radius;
+                let g = dt - x3s / root_mu;
+                let r = r0 * f + v0 * g;
+                let d = r.len();
+                if d < 1. {
+                    return None;
+                }
+                let fd = root_mu * (alpha * x3s - x) / (d * radius);
+                let gd = 1. - x2c / d;
+                let v = r0 * fd + v0 * gd;
+                return (d.is_finite() && v.len().is_finite()).then_some(State { r, v });
+            }
+            if error > 0. || !error.is_finite() {
+                hi = x
+            } else {
+                lo = x
+            }
+            let derivative = q * x * (1. - z * s) + (1. - alpha * radius) * x2c + radius;
+            let next = x - error / derivative;
+            x = if next > lo && next < hi && next.is_finite() {
+                // On a fast escape the residual grows exponentially. Until
+                // bracketed, avoid a Newton jump far into the cosh tail.
+                if alpha < 0. && hi.is_infinite() {
+                    next.min(2. * x)
+                } else {
+                    next
+                }
+            } else if hi.is_finite() {
+                (lo + hi) * 0.5
+            } else {
+                x * 2.
+            };
+        }
+        None
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Burn<'a> {
+    air: Air<'a>,
+    direction: Vec3,
+    force: f64,
+    mass: f64,
+    flow: f64,
+}
+fn air_density(height: f64) -> f64 {
+    if height >= ATMOSPHERE {
+        return 0.;
+    }
+    let h = height.max(0.);
+    1.225 * (-h / 5500.).exp() * (1. - (h / ATMOSPHERE).powi(2)).powi(2)
+}
+impl Burn<'_> {
+    fn proper(self, body: Body, s: State, dt: f64) -> Vec3 {
+        let drag = if body == Body::Vale {
+            self.air.force(s)
+        } else {
+            Vec3::ZERO
+        };
+        (self.direction * self.force + drag) * (1. / (self.mass - self.flow * dt).max(1.))
+    }
+    fn integrate(self, body: Body, start: State, dt: f64) -> State {
+        let acceleration =
+            |s: State, t: f64| s.r * (-body.mu() / s.r.len().powi(3)) + self.proper(body, s, t);
+        let h = dt * 0.5;
+        let a = acceleration(start, 0.);
+        let b = State {
+            r: start.r + start.v * h,
+            v: start.v + a * h,
+        };
+        let ab = acceleration(b, h);
+        let c = State {
+            r: start.r + b.v * h,
+            v: start.v + ab * h,
+        };
+        let ac = acceleration(c, h);
+        let d = State {
+            r: start.r + c.v * dt,
+            v: start.v + ac * dt,
+        };
+        let ad = acceleration(d, dt);
+        State {
+            r: start.r + (start.v + (b.v + c.v) * 2. + d.v) * (dt / 6.),
+            v: start.v + (a + (ab + ac) * 2. + ad) * (dt / 6.),
+        }
+    }
+}
+
+// Actual and forecast paths share the same motion and patch transition code.
+#[derive(Clone, Copy, Debug)]
+struct Arc {
+    body: Body,
+    time: f64,
+    local: State,
+    coast: Option<Coast>,
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Boundary {
+    Ground,
+    Sphere,
+    Air,
+}
+#[derive(Debug)]
+struct InvalidCoast;
+
+impl Arc {
+    fn new(body: Body, time: f64, pos: Vec3, vel: Vec3, coast: Option<Coast>) -> Self {
+        let c = body.center(time);
+        Self {
+            body,
+            time,
+            local: State {
+                r: pos - c.r,
+                v: vel - c.v,
+            },
+            coast,
+        }
+    }
+    fn world(self) -> State {
+        let c = self.body.center(self.time);
+        State {
+            r: self.local.r + c.r,
+            v: self.local.v + c.v,
+        }
+    }
+    fn gap(self, event: Boundary) -> f64 {
+        match event {
+            Boundary::Ground => self.local.r.len() - self.body.radius(),
+            Boundary::Sphere => match self.body {
+                Body::Vale => (self.local.r - lune_pos(self.time)).len() - LUNE_SOI,
+                Body::Lune => LUNE_SOI - self.local.r.len(),
+            },
+            Boundary::Air => self.local.r.len() - VALE_RADIUS - ATMOSPHERE,
+        }
+    }
+    fn in_air(self) -> bool {
+        if self.body != Body::Vale {
+            return false;
+        }
+        let h = self.gap(Boundary::Air);
+        h < -1e-6 || (h <= 1e-6 && self.local.r.dot(self.local.v) < 0.)
+    }
+    // Accept an absolute endpoint. Reconstructing it from a duration can
+    // skip a maneuver timestamp by one floating-point increment.
+    fn advance_to(
+        &mut self,
+        target: f64,
+        burn: Burn<'_>,
+        step_cap: f64,
+    ) -> Result<Option<Boundary>, InvalidCoast> {
+        let start = *self;
+        let air = start.in_air();
+        let coast = if burn.force > 0. || air {
+            None
+        } else {
+            Some(start.coast.unwrap_or(Coast {
+                epoch: start.time,
+                mu: start.body.mu(),
+                initial: start.local,
+            }))
+        };
+        let until = if coast.is_some() {
+            target
+        } else {
+            target.min(start.time + step_cap)
+        };
+        let sample = |time| {
+            let local = match coast {
+                Some(segment) => segment.at(time).ok_or(InvalidCoast)?,
+                None => burn.integrate(start.body, start.local, time - start.time),
+            };
+            Ok(Self {
+                body: start.body,
+                time,
+                local,
+                coast,
+            })
+        };
+        let mut end = sample(until)?;
+        let mut boundary = None;
+        for kind in [Boundary::Ground, Boundary::Sphere, Boundary::Air] {
+            if kind == Boundary::Air && start.body != Body::Vale {
+                continue;
+            }
+            let sign = if kind == Boundary::Air && air {
+                -1.
+            } else {
+                1.
+            };
+            if sign * end.gap(kind) >= 0. {
+                continue;
+            }
+            let (mut lo, mut hi) = (start.time, end.time);
+            for _ in 0..36 {
+                let mid = (lo + hi) * 0.5;
+                if mid == lo || mid == hi {
+                    break;
+                }
+                let s = sample(mid)?;
+                if sign * s.gap(kind) < 0. {
+                    hi = mid;
+                    end = s;
+                } else {
+                    lo = mid;
+                }
+            }
+            boundary = Some(kind);
+        }
+        if boundary == Some(Boundary::Sphere) {
+            let state = end.world();
+            let body = if start.body == Body::Vale {
+                Body::Lune
+            } else {
+                Body::Vale
+            };
+            end = Self::new(body, end.time, state.r, state.v, None);
+        }
+        *self = end;
+        Ok(boundary)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Reference {
+    #[default]
+    Auto,
+    Orbit,
+    Surface,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Hold {
+    #[default]
+    Inertial,
+    Prograde,
+    Retrograde,
+    Upright,
+}
+#[derive(Debug)]
+pub struct Flight {
+    pub time: f64,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub body: Body,
+    pub status: Status,
+    stages: Vec<Stage>,
+    pub throttle: f64,
+    attitude: Attitude,
+    airframe: Airframe,
+    pub autopilot: bool,
+    pub reference: Reference,
+    hold: Hold,
+    pub peak_g: f64,
+    pub load_g: f64,
+    pub damage: f64,
+    pub touchdown_speed: f64,
+    stage_capacity: f64,
+    gear: Gear,
+    coast: Option<Coast>,
+    guide: guidance::Guidance,
+}
+impl Flight {
+    pub fn try_new(craft: &Craft) -> Result<Self, &'static str> {
+        if craft.count() > MAX_PARTS {
+            return Err("Design exceeds part limit");
+        }
+        let report = craft.check();
+        let stages = report.stages()?;
+        let airframe = Airframe::new(&report);
+        let has_gear = airframe.leg_reach(&stages).is_some();
+        Ok(Self {
+            time: 0.,
+            pos: Vec3::Y * VALE_RADIUS,
+            vel: Body::Vale.surface_velocity(Vec3::Y * VALE_RADIUS),
+            body: Body::Vale,
+            status: Status::Pad,
+            stage_capacity: stages.last().unwrap().fuel,
+            gear: if has_gear {
+                Gear::Stowed
+            } else {
+                Gear::Missing
+            },
+            stages,
+            throttle: 0.,
+            attitude: Attitude::default(),
+            airframe,
+            autopilot: false,
+            reference: Reference::Auto,
+            hold: Hold::Inertial,
+            peak_g: 0.,
+            load_g: 0.,
+            damage: 0.,
+            touchdown_speed: 0.,
+            coast: None,
+            guide: guidance::Guidance::default(),
+        })
+    }
+    pub fn stages(&self) -> &[Stage] {
+        &self.stages
+    }
+    pub fn gear(&self) -> Gear {
+        self.gear
+    }
+    pub fn foot_clearance(&self) -> f64 {
+        if self.gear == Gear::Deployed {
+            self.airframe.leg_reach(&self.stages).unwrap().max(0.)
+        } else {
+            0.
+        }
+    }
+    pub fn toggle_gear(&mut self) {
+        if matches!(self.status, Status::Pad | Status::Flying) {
+            self.gear = match self.gear {
+                Gear::Stowed => Gear::Deployed,
+                Gear::Deployed => Gear::Stowed,
+                Gear::Missing => Gear::Missing,
+            }
+        }
+    }
+    pub fn mass(&self) -> f64 {
+        self.stages.iter().map(|s| s.fuel + s.dry).sum()
+    }
+    pub fn delta_v(&self) -> f64 {
+        let mut upper = 0.;
+        let mut dv = 0.;
+        for s in &self.stages {
+            let dry = s.dry + upper;
+            dv += s.isp * G0 * (s.fuel / dry).ln_1p();
+            upper = dry + s.fuel;
+        }
+        dv
+    }
+    pub fn fuel_fraction(&self) -> f64 {
+        self.stages
+            .last()
+            .unwrap()
+            .fuel_fraction(self.stage_capacity)
+    }
+    fn arc(&self) -> Arc {
+        Arc::new(self.body, self.time, self.pos, self.vel, self.coast)
+    }
+    pub fn altitude(&self) -> f64 {
+        self.arc().gap(Boundary::Ground).max(0.)
+    }
+    pub fn speed(&self) -> f64 {
+        self.arc().local.v.len()
+    }
+    pub fn up(&self) -> Vec3 {
+        self.arc().local.r.normalized()
+    }
+    pub fn east(&self) -> Vec3 {
+        let e = self.up().clockwise();
+        if e.dot(e) < 1e-22 {
+            Vec3::X
+        } else {
+            e.normalized()
+        }
+    }
+    pub fn direction(&self) -> Vec3 {
+        self.attitude.basis.nose
+    }
+    pub fn right(&self) -> Vec3 {
+        self.attitude.basis.right
+    }
+    pub fn tilt(&self) -> f64 {
+        self.attitude
+            .basis
+            .nose
+            .dot(self.up())
+            .clamp(-1., 1.)
+            .acos()
+            .to_degrees()
+    }
+    pub fn surface_velocity(&self) -> Vec3 {
+        let s = self.arc().local;
+        s.v - self.body.surface_velocity(s.r)
+    }
+    pub fn orbital_reference(&self) -> bool {
+        match self.reference {
+            Reference::Auto => {
+                self.altitude()
+                    > if self.body == Body::Vale {
+                        ATMOSPHERE
+                    } else {
+                        10_000.
+                    }
+            }
+            Reference::Orbit => true,
+            Reference::Surface => false,
+        }
+    }
+    pub fn reference_velocity(&self) -> Vec3 {
+        if self.orbital_reference() {
+            self.arc().local.v
+        } else {
+            self.surface_velocity()
+        }
+    }
+    pub fn hold(&self) -> Hold {
+        self.hold
+    }
+    pub fn set_hold(&mut self, hold: Hold) {
+        self.autopilot = false;
+        self.hold = hold;
+    }
+    fn stabilize(&mut self) {
+        let vector = match self.hold {
+            Hold::Inertial => return,
+            Hold::Upright => self.up(),
+            Hold::Prograde => self.reference_velocity(),
+            Hold::Retrograde => self.reference_velocity() * -1.,
+        };
+        if vector.len() > 0.1 {
+            self.point_to(vector);
+        }
+    }
+    pub fn vertical_speed(&self) -> f64 {
+        self.arc().local.v.dot(self.up())
+    }
+    pub fn horizontal_speed(&self) -> f64 {
+        self.up().cross(self.surface_velocity()).len()
+    }
+    /// Set a pointing demand. The actual rotation always goes through torque.
+    fn point_to(&mut self, dir: Vec3) {
+        if dir.len() > 1e-10 {
+            self.attitude.aim = Some(dir.normalized());
+        }
+    }
+    pub fn angular_velocity(&self) -> Vec3 {
+        self.attitude
+            .omega(self.airframe.properties(&self.stages).inertia)
+    }
+    pub fn angular_momentum(&self) -> Vec3 {
+        self.attitude.momentum
+    }
+    pub fn fin_angles(&self) -> [f32; 4] {
+        self.airframe
+            .fin_angles(self.airframe.properties(&self.stages), self.attitude.fins)
+    }
+    pub fn has_fins(&self) -> bool {
+        self.airframe
+            .has_fins(self.airframe.properties(&self.stages))
+    }
+    pub fn drag(&self) -> f64 {
+        self.attitude.drag
+    }
+    pub fn sas(&self) -> bool {
+        self.attitude.sas || self.autopilot || self.hold != Hold::Inertial
+    }
+    pub fn set_sas(&mut self, on: bool) {
+        self.set_hold(Hold::Inertial);
+        self.attitude.sas = on;
+    }
+    pub fn launch(&mut self) {
+        if self.status != Status::Pad {
+            return;
+        }
+        if self.throttle == 0. || self.autopilot {
+            self.throttle = 1.;
+        }
+        self.status = Status::Flying;
+    }
+    pub fn set_autopilot(&mut self, on: bool) {
+        self.hold = Hold::Inertial;
+        self.autopilot = on && matches!(self.status, Status::Pad | Status::Flying);
+    }
+    pub fn set_throttle(&mut self, t: f64) {
+        if t.is_finite() && matches!(self.status, Status::Pad | Status::Flying) {
+            self.autopilot = false;
+            self.throttle = t.clamp(0., 1.);
+        }
+    }
+    /// Signed pitch, yaw, and roll control inputs. Zero releases the controls.
+    /// With SAS disengaged, releasing a key does not remove angular momentum.
+    pub fn steer(&mut self, pitch: f64, yaw: f64, roll: f64) {
+        if ![pitch, yaw, roll].into_iter().all(f64::is_finite) {
+            return;
+        }
+        let axes = Vec3::new(
+            pitch.clamp(-1., 1.),
+            roll.clamp(-1., 1.),
+            -yaw.clamp(-1., 1.),
+        );
+        if axes != Vec3::ZERO {
+            self.set_hold(Hold::Inertial);
+        }
+        self.attitude.axes = axes;
+    }
+    fn separate(&mut self) -> bool {
+        if self.status != Status::Flying || self.stages.len() < 2 {
+            return false;
+        }
+        let before = self.airframe.properties(&self.stages).inertia;
+        let released = self.stages.pop().unwrap();
+        if self.airframe.leg_reach(&self.stages).is_none() {
+            self.gear = Gear::Missing;
+        }
+        self.attitude
+            .retain_rate(before, self.airframe.properties(&self.stages).inertia);
+        self.attitude.fins = Vec3::ZERO;
+        self.stage_capacity = self.stages.last().unwrap().fuel;
+        if !released.radial {
+            self.throttle = 0.;
+        }
+        true
+    }
+    pub fn stage(&mut self) -> bool {
+        let dropped = self.separate();
+        if dropped {
+            self.autopilot = false;
+        }
+        dropped
+    }
+    pub fn max_warp(&self) -> f64 {
+        if self.status != Status::Flying || self.attitude.axes != Vec3::ZERO {
+            return 1.;
+        }
+        let arc = self.arc();
+        let h = arc.gap(Boundary::Ground);
+        let descending_low = h < 30_000. && arc.local.r.dot(arc.local.v) < 0.;
+        let coast = self.thrust() == 0.
+            && (self.body == Body::Lune || h > ATMOSPHERE)
+            && !(self.autopilot && self.near_burn());
+        // On a vacuum coast, spin and pointing torques leave the conic
+        // unchanged. A low lunar orbit can also clear the surface throughout.
+        if coast && (!descending_low || self.orbit_bounds().is_some()) {
+            return 1024.;
+        }
+        if descending_low {
+            if h < 15. {
+                return 1.;
+            }
+            if h < 100. {
+                return 2.;
+            }
+            if h < 1000. {
+                return 4.;
+            }
+        }
+        if !self.autopilot && (self.hold != Hold::Inertial || self.angular_velocity().len() > 0.1) {
+            4.
+        } else if coast {
+            32.
+        } else {
+            16.
+        }
+    }
+    pub fn guidance(&self) -> &'static str {
+        match self.status {
+            Status::Pad => "On the pad",
+            Status::Landed => "Touchdown",
+            Status::Crashed if self.damage >= 1. => "Structural failure",
+            Status::Crashed => "Hard landing",
+            Status::Flying if !self.autopilot => "Manual flight",
+            Status::Flying if self.stages.last().unwrap().fuel <= 0. => "Fuel exhausted",
+            _ => self.guided_label(),
+        }
+    }
+    fn thrust(&self) -> f64 {
+        self.stages.last().unwrap().available_thrust() * self.throttle
+    }
+    /// The pad can support an ignited vehicle until the engines lift its
+    /// weight. An inert stack stays fixed in the rotating surface frame.
+    pub fn grounded(&self) -> bool {
+        match self.status {
+            Status::Pad | Status::Landed => true,
+            Status::Flying => {
+                self.body == Body::Vale
+                    && self.pos.dot(self.pos) <= (VALE_RADIUS + 1e-6).powi(2)
+                    && self.vel == Body::Vale.surface_velocity(self.pos)
+            }
+            Status::Crashed => false,
+        }
+    }
+    fn rest_on_pad(&mut self, target: f64, flow: f64) {
+        let until = if flow > 0. {
+            target.min(self.time + CONTROL_DT)
+        } else {
+            target
+        };
+        let stage = self.stages.last_mut().unwrap();
+        stage.fuel = (stage.fuel - flow * (until - self.time)).max(0.);
+        self.time = until;
+        let (s, c) = (Body::Vale.angular_speed() * self.time).sin_cos();
+        self.attitude.basis.nose = Vec3::new(s, c, 0.);
+        self.attitude.basis.right = Vec3::new(c, -s, 0.);
+        self.pos = self.direction() * VALE_RADIUS;
+        self.vel = Body::Vale.surface_velocity(self.pos);
+    }
+    pub fn step(&mut self, dt: f64) {
+        self.step_to(self.time + dt);
+    }
+    /// Stop at an exact absolute mission time, including fractional maneuver
+    /// epochs. Contact or structural failure can end the flight earlier.
+    pub fn step_to(&mut self, target: f64) {
+        if !target.is_finite() || target <= self.time || self.status != Status::Flying {
+            return;
+        }
+        while self.time < target && self.status == Status::Flying {
+            self.attitude.aim = None;
+            if self.autopilot {
+                self.guide();
+            } else {
+                self.stabilize();
+            }
+            let force = self.thrust();
+            let mass = self.mass();
+            let flow = if force > 0. {
+                force / (self.stages.last().unwrap().isp * G0)
+            } else {
+                0.
+            };
+            if self.grounded()
+                && force <= mass * (VALE_G - Body::Vale.angular_speed().powi(2) * VALE_RADIUS)
+            {
+                self.rest_on_pad(target, flow);
+                continue;
+            }
+            let props = self.airframe.properties(&self.stages);
+            let assisted = self.sas();
+            let control = self.attitude.controls(props.inertia, force, assisted);
+            let burn = Burn {
+                direction: self.direction(),
+                force,
+                mass,
+                flow,
+                air: self.attitude.air(&self.airframe, props, self.gear),
+            };
+            let fuel = self.stages.last().unwrap().fuel;
+            let until_empty = if burn.flow > 0. {
+                fuel / burn.flow
+            } else {
+                f64::INFINITY
+            };
+            let mut arc = self.arc();
+            let old = arc;
+            let torque = self
+                .attitude
+                .torque(burn.air, old.local, old.body, control, force, assisted);
+            let coast_step =
+                if torque != Vec3::ZERO || self.autopilot && burn.force == 0. && self.near_burn() {
+                    CONTROL_DT
+                } else {
+                    2.
+                };
+            let boundary = arc
+                .advance_to(
+                    target.min(self.time + until_empty.min(coast_step)),
+                    burn,
+                    CONTROL_DT,
+                )
+                .expect("valid live flight trajectory");
+            let elapsed = arc.time - self.time;
+            let left = (fuel - burn.flow * elapsed).max(0.);
+            let empty = left <= 1e-8;
+            self.stages.last_mut().unwrap().fuel = if empty { 0. } else { left };
+            if empty {
+                self.throttle = 0.;
+            }
+            if elapsed == 0. && boundary.is_none() {
+                if empty && burn.flow > 0. {
+                    continue;
+                }
+                return;
+            }
+            self.load_g =
+                (burn.direction * force + self.attitude.aero_force).len() / (burn.mass * G0);
+            self.attitude.integrate(torque, props.inertia, elapsed);
+            if force > 0. {
+                self.attitude.retain_rate(
+                    props.inertia,
+                    self.airframe.properties(&self.stages).inertia,
+                );
+            }
+            self.peak_g = self.peak_g.max(self.load_g);
+            self.damage =
+                (self.damage + (self.load_g - SAFE_G).max(0.).powi(2) * elapsed / 4.).min(1.);
+            let world = arc.world();
+            self.time = arc.time;
+            self.pos = world.r;
+            self.vel = world.v;
+            self.body = arc.body;
+            self.coast = arc.coast;
+            if self.damage >= 1. || boundary == Some(Boundary::Ground) {
+                self.status = if self.damage >= 1.
+                    || self.foot_clearance() <= 0.
+                    || self.vertical_speed().abs() > LAND_VERTICAL
+                    || self.horizontal_speed().abs() > LAND_HORIZONTAL
+                    || self.tilt() > LAND_TILT
+                {
+                    Status::Crashed
+                } else {
+                    self.touchdown_speed = self.surface_velocity().len();
+                    let center = self.body.center(self.time);
+                    self.vel = center.v + self.body.surface_velocity(self.pos - center.r);
+                    self.load_g = self.body.mu() / (self.body.radius().powi(2) * G0);
+                    self.coast = None;
+                    self.attitude.momentum = Vec3::ZERO;
+                    Status::Landed
+                };
+                self.throttle = 0.;
+                self.autopilot = false;
+            }
+        }
+    }
+    /// Osculating elements about the current primary. Inclination is measured
+    /// from the prograde equator, so a due-east launch has zero inclination.
+    pub fn orbit(&self) -> Elements {
+        let state = self.orbit_epoch();
+        let mu = self.body.mu();
+        let h = state.r.cross(state.v);
+        let e = state.eccentricity(mu).len();
+        let inverse_a = state.inverse_axis(mu);
+        let peri = h.dot(h) / (mu * (1. + e));
+        let bound = inverse_a > 0.;
+        Elements {
+            periapsis: peri - self.body.radius(),
+            apoapsis: bound.then(|| 2. / inverse_a - peri - self.body.radius()),
+            period: bound.then(|| TAU / (mu * inverse_a.powi(3)).sqrt()),
+            inclination: h.x.hypot(h.y).atan2(-h.z).to_degrees(),
+        }
+    }
+    fn orbit_epoch(&self) -> State {
+        self.coast
+            .map_or_else(|| self.arc().local, |coast| coast.initial)
+    }
+    /// Center (relative to the primary) and bounding radius of a vacuum
+    /// ellipse. The chart checks for SOI truncation separately.
+    pub fn orbit_bounds(&self) -> Option<(Vec3, f64)> {
+        let state = self.orbit_epoch();
+        let mu = self.body.mu();
+        let inverse_a = state.inverse_axis(mu);
+        if inverse_a <= 0. {
+            return None;
+        }
+        let a = inverse_a.recip();
+        let e = state.eccentricity(mu);
+        let floor = match self.body {
+            Body::Vale => VALE_RADIUS + ATMOSPHERE,
+            Body::Lune => LUNE_RADIUS,
+        };
+        (a * (1. - e.len()) > floor).then_some((e * -a, a))
+    }
+    pub fn sample(&self) -> Sample {
+        Sample {
+            pos: self.pos,
+            time: self.time,
+            body: self.body,
+        }
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Elements {
+    pub periapsis: f64,
+    pub apoapsis: Option<f64>,
+    pub inclination: f64,
+    pub period: Option<f64>,
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn reference() -> Flight {
+        Flight::try_new(&Craft::default()).unwrap()
+    }
+    #[test]
+    fn radial_release_preserves_the_live_core_before_a_stack_cut() {
+        use crate::craft::{Part, Placement, Source};
+        let (craft, _) = Craft::default()
+            .placed(Source::New(Part::Radial), Placement::UnderRing(8), true)
+            .unwrap();
+        let report = craft.check();
+        assert_eq!(report.groups.len(), 3);
+        assert_eq!(report.groups[2].stage.thrust, 620000.);
+        assert_eq!(report.groups[1].stage.thrust, 360000.);
+        assert!(report.groups[1].instances.iter().all(|v| v.column == 0));
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.set_throttle(0.8);
+        f.step(1.);
+        assert!(f.stages()[2].fuel < 9000.);
+        assert_eq!(f.stages()[1].fuel, 14500.);
+        assert!(f.stage());
+        assert_eq!(f.throttle, 0.8);
+        assert_eq!(f.mass(), 20200.);
+        assert_eq!(f.stages()[1].fuel, 14500.);
+        assert_eq!(f.thrust(), 288000.);
+        f.step(1.);
+        assert!(f.stages()[1].fuel < 14500.);
+        assert!(f.stage());
+        assert_eq!(f.mass(), 4000.);
+        assert_eq!(f.throttle, 0.);
+    }
+    #[test]
+    fn ignition_with_an_inert_stage_and_a_heavy_upper_stack() {
+        use crate::craft::Part::*;
+        let mut craft = Craft::empty();
+        assert!(Flight::try_new(&craft).is_err());
+        for p in [Tank, Tank, Tank, Engine, Split, Gear, Gear] {
+            craft.insert(p, craft.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.set_autopilot(true);
+        f.launch();
+        f.step(1.);
+        assert!(f.grounded() && f.surface_velocity() == Vec3::ZERO);
+        assert_eq!(f.fuel_fraction(), 0.);
+        assert_eq!(f.gear(), super::Gear::Stowed);
+        assert!(f.stage());
+        assert_eq!(f.gear(), super::Gear::Missing);
+        f.set_throttle(1.);
+        f.step(10.);
+        assert!(f.grounded() && f.fuel_fraction() < 1.);
+        f.step(90.);
+        assert!(f.altitude() > 0. && !f.grounded());
+    }
+    #[test]
+    fn manual_cut_restart_and_stage() {
+        let mut f = reference();
+        f.steer(0.12, 0.08, 0.05);
+        f.launch();
+        f.step(5.);
+        assert!(f.direction().dot(f.right()).abs() < 1e-12);
+        assert!(f.pos.z > 0. && f.pos.x > 0. && f.altitude() > 0.);
+        let mass = f.mass();
+        f.set_throttle(0.);
+        f.step(1.);
+        assert_eq!(f.mass(), mass);
+        f.set_throttle(0.7);
+        f.step(1.);
+        assert!(f.mass() < mass);
+        assert!(f.stage());
+        assert_eq!(f.throttle, 0.);
+        assert_eq!(f.mass(), 4000.);
+        assert!(!f.stage());
+    }
+    #[test]
+    fn torque_free_spin_and_damped_recovery() {
+        let mut f = reference();
+        f.launch();
+        f.set_throttle(0.);
+        f.pos = Vec3::Y * 700_000.;
+        f.vel = Vec3::X * (VALE_MU / 700_000.).sqrt();
+        f.steer(1., 0., 0.);
+        assert_eq!(f.direction(), Vec3::Y);
+        assert_eq!(f.max_warp(), 1.);
+        f.step(4.);
+        let l = f.angular_momentum();
+        assert!(l.x > 0. && l.x <= 35_000. * 4. + 1e-7);
+        f.steer(0., 0., 0.);
+        assert!(f.angular_velocity().len() > 0.1);
+        assert_eq!(f.max_warp(), 1024.);
+        let direction = f.direction();
+        f.step(f.max_warp() / 60.);
+        assert_eq!(f.angular_momentum(), l);
+        assert!(f.direction().dot(direction) < 0.99);
+        let rate = f.angular_velocity();
+        assert!(f.stage());
+        assert!((f.angular_velocity() - rate).len() < 1e-10);
+        f.set_sas(true);
+        f.step(3.);
+        assert!(f.angular_velocity().len() < 1e-8);
+        f.set_hold(Hold::Prograde);
+        assert_eq!(f.max_warp(), 1024.);
+        f.step(f.max_warp() / 60.);
+        assert!(f.direction().dot(f.vel.normalized()) > 0.999);
+        assert_eq!(f.coast.unwrap().epoch, 0.);
+        f.set_throttle(1.);
+        assert!(f.max_warp() <= 16.);
+    }
+
+    #[test]
+    fn circular_coast_is_epoch_based() {
+        let mut f = reference();
+        let r = 700_000.;
+        let axis = Vec3::new(0.8, 0., 0.6);
+        f.launch();
+        f.set_throttle(0.);
+        f.pos = Vec3::Y * r;
+        f.vel = axis * (VALE_MU / r).sqrt();
+        let period = TAU * (r.powi(3) / VALE_MU).sqrt();
+        let mut preview = Vec::new();
+        let pins = f.preview_into(&mut preview);
+        assert!(pins.apo.is_none() && pins.peri.is_none());
+        assert!((preview.last().unwrap().pos - f.pos).len() < 1e-6);
+        assert!((f.orbit().inclination - 36.86989765).abs() < 1e-6);
+        f.step(period / 4.);
+        assert!((f.pos - axis * r).len() < 1e-6);
+        f.step(period * 0.75);
+        assert!((f.pos - Vec3::Y * r).len() < 1e-6);
+        assert_eq!(f.coast.unwrap().epoch, 0.);
+    }
+    #[test]
+    fn apsides_stay_fixed_across_forecast_refreshes() {
+        let mut f = reference();
+        f.launch();
+        f.set_throttle(0.);
+        let a: f64 = 700_000.;
+        let e = 0.0004;
+        let period = TAU * (a.powi(3) / VALE_MU).sqrt();
+        let peri = Vec3::Y * (a * (1. - e));
+        let apo = Vec3::Y * (-a * (1. + e));
+        f.pos = peri;
+        f.vel = Vec3::new(0.8, 0., 0.6) * (VALE_MU * (1. + e) / peri.len()).sqrt();
+        let mut path = Vec::new();
+        for step in [74., 117., 613.] {
+            f.step(step);
+            let pins = f.preview_into(&mut path);
+            for (pin, position, time) in [(pins.apo, apo, period * 0.5), (pins.peri, peri, period)]
+            {
+                let pin = pin.unwrap();
+                assert!((pin.pos - position).len() < 1e-5 && (pin.time - time).abs() < 1e-6);
+                assert!(path.iter().any(|p| p.time == pin.time && p.pos == pin.pos));
+            }
+            let (center, radius) = f.orbit_bounds().unwrap();
+            assert!((center - (peri + apo) * 0.5).len() < 1e-6 && (radius - a).abs() < 1e-6);
+        }
+    }
+    #[test]
+    fn guided_landing() {
+        let mut f = reference();
+        f.set_autopilot(true);
+        f.launch();
+        let mut coast = false;
+        let mut entry = None;
+        let mut preview = Vec::new();
+        while f.status == Status::Flying && f.time < 60_000. {
+            f.step(f.max_warp() / 60.);
+            coast |= f.coast.is_some();
+            if entry.is_none() && f.time > 2000. {
+                let pins = f.preview_into(&mut preview);
+                assert!(pins.apo.is_none() && pins.peri.is_none());
+                entry = Some(
+                    *preview
+                        .iter()
+                        .find(|p| p.body == Body::Lune)
+                        .expect("predicted lunar entry"),
+                );
+            }
+            if f.body == Body::Lune && !preview.is_empty() {
+                let event = entry.unwrap();
+                assert!((f.time - event.time).abs() <= 1024. / 60.);
+                assert!(((event.pos - lune_pos(event.time)).len() - LUNE_SOI).abs() < 0.001);
+                preview.clear();
+            }
+        }
+        assert!(coast);
+        assert_eq!(f.body, Body::Lune);
+        assert_eq!(f.status, Status::Landed);
+        assert!(f.altitude() < 1e-4);
+        assert!(f.touchdown_speed < 2. && f.surface_velocity().len() < 1e-9);
+        assert_eq!(f.stages.len(), 1);
+        assert!(f.fuel_fraction() > 0.);
+    }
+}

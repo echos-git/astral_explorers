@@ -1,0 +1,195 @@
+//! Klone • first playable lunar expedition
+mod chart;
+mod draw;
+mod editor;
+mod mission;
+mod model;
+mod platform;
+mod spatial;
+mod vehicle;
+
+use draw::Canvas;
+use editor::Editor;
+use klone::flight::Status;
+use mission::{Action, Mission, View};
+use platform::{Frame, Input};
+
+#[derive(Default)]
+struct Game {
+    editor: Editor,
+    flight: Option<Mission>,
+    elapsed: f32,
+}
+impl Game {
+    fn launch(&mut self) {
+        match Mission::new(&self.editor) {
+            Ok(f) => self.flight = Some(f),
+            Err(why) => {
+                self.editor.notify(why);
+                self.flight = None
+            }
+        }
+    }
+    fn render(&mut self, input: &Input, frame: &mut Frame) {
+        self.elapsed += input.dt.clamp(0., 0.1);
+        let mut c = Canvas::new(frame, input);
+        if let Some(mission) = &mut self.flight {
+            match mission.draw(&mut c, &self.editor, self.elapsed) {
+                Action::Stay => {}
+                Action::Revert => self.flight = None,
+                Action::Retry => self.launch(),
+            }
+        } else if self.editor.draw(&mut c, self.elapsed) {
+            self.launch();
+        }
+        // Keep unused text buffers for the next screen transition.
+        c.f.active_labels = c.text_count;
+    }
+}
+
+fn seconds(arg: Option<String>, default: f64) -> Result<f64, &'static str> {
+    let Some(value) = arg else { return Ok(default) };
+    value
+        .parse::<f64>()
+        .ok()
+        .filter(|v| (0.0..=86_400.).contains(v))
+        .ok_or("Expected simulation seconds from 0 to 86400")
+}
+
+fn main() -> Result<(), &'static str> {
+    let mut args = std::env::args().skip(1);
+    let mut game = Game::default();
+    match args.next().as_deref() {
+        None => platform::run("Klone Space Program", 1440, 900, move |i, f| {
+            game.render(i, f)
+        }),
+        Some("--mission") => {
+            let seconds = seconds(args.next(), 60_000.)?;
+            game.launch();
+            let m = game.flight.as_mut().expect("valid reference craft");
+            m.sim.launch();
+            let mut last = (m.sim.body, m.sim.stages().len());
+            while m.sim.time < seconds && m.sim.status == Status::Flying {
+                m.advance(0.125);
+                if (m.sim.body, m.sim.stages().len()) != last {
+                    println!(
+                        "T+{:.1}   {:?}   {} stages   {:.0} m altitude",
+                        m.sim.time,
+                        m.sim.body,
+                        m.sim.stages().len(),
+                        m.sim.altitude()
+                    );
+                    last = (m.sim.body, m.sim.stages().len());
+                }
+            }
+            let sim = &m.sim;
+            println!(
+                "T+{:.1}   {:?}   {:?}   altitude {:.1} m   fuel {:.1}%   {:.0} m/s remaining",
+                sim.time,
+                sim.body,
+                sim.status,
+                sim.altitude(),
+                sim.fuel_fraction() * 100.,
+                sim.delta_v()
+            );
+            if sim.status != Status::Landed || sim.body != klone::flight::Body::Lune {
+                std::process::exit(1)
+            }
+            println!(
+                "Surface contact {:.2} m/s   peak load {:.2} g",
+                sim.touchdown_speed, sim.peak_g
+            );
+        }
+        Some("--capture") => {
+            let path = args.next().ok_or("--capture requires a PNG path")?;
+            let mode = args.next().unwrap_or_default();
+            if !matches!(mode.as_str(), "" | "bay" | "pad" | "flight" | "map") {
+                return Err("Unknown view. Use bay, pad, flight or map");
+            }
+            if !mode.is_empty() && mode != "bay" {
+                game.launch();
+                let m = game.flight.as_mut().expect("valid reference craft");
+                if mode == "map" {
+                    m.view = View::Map
+                }
+                if mode != "pad" {
+                    m.sim.launch();
+                    let stop = seconds(args.next(), 115.)?;
+                    while m.sim.time < stop && m.sim.status == Status::Flying {
+                        m.advance(0.125);
+                    }
+                }
+            }
+            // Reproduce map views and hover positions without a window.
+            let mut cursor = None;
+            let mut args = args.peekable();
+            if mode == "map"
+                && let Some(angle) = args.next()
+            {
+                let number = |s: String| {
+                    s.parse::<f64>()
+                        .ok()
+                        .filter(|v| v.is_finite())
+                        .ok_or("Invalid map camera value")
+                };
+                let angle = number(angle)?;
+                let tilt = number(args.next().ok_or("Missing tilt in degrees")?)?;
+                let zoom = number(args.next().ok_or("Missing zoom factor")?)?;
+                game.flight
+                    .as_mut()
+                    .unwrap()
+                    .chart
+                    .camera
+                    .set_view(angle, tilt, zoom);
+                if let Some(x) = args.next_if(|s| !s.starts_with("--")) {
+                    cursor = Some((
+                        number(x)? as f32,
+                        number(args.next().ok_or("Missing cursor Y")?)? as f32,
+                    ));
+                }
+                while let Some(flag) = args.next() {
+                    if flag == "--focus-node" {
+                        game.flight.as_mut().unwrap().chart.focus_node();
+                        continue;
+                    }
+                    if flag != "--node" {
+                        return Err("Expected --node followed by time and three velocity changes");
+                    }
+                    let mut field = || number(args.next().ok_or("Missing maneuver value")?);
+                    let node = klone::flight::Maneuver {
+                        time: field()?,
+                        prograde: field()?,
+                        normal: field()?,
+                        radial: field()?,
+                    };
+                    let flight = game.flight.as_mut().unwrap();
+                    if node.time < flight.sim.time
+                        || [node.prograde, node.normal, node.radial]
+                            .iter()
+                            .any(|v| v.abs() > 10_000.)
+                    {
+                        return Err("Maneuver outside planning range");
+                    }
+                    flight.chart.add_node(node);
+                }
+            }
+            if !platform::screenshot(&path, 1440, 900, |i, f| {
+                let mut input = i.clone();
+                if let Some((x, y)) = cursor {
+                    input.mx = x;
+                    input.my = y;
+                }
+                game.render(&input, f)
+            }) {
+                return Err("Failed to render or write image");
+            }
+        }
+        _ => {
+            eprintln!(
+                "Usage: klone [--mission | --capture PATH [bay|pad|flight|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]]"
+            );
+            std::process::exit(2)
+        }
+    }
+    Ok(())
+}

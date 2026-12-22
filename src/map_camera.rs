@@ -1,0 +1,392 @@
+//! A perspective orbit camera. Fit in *world* coordinates so dragging never
+//! changes the pivot or magnification. Keep all large distances in f64.
+use super::*;
+use std::f64::consts::{PI, TAU};
+
+#[derive(Clone, Copy)]
+struct Framing {
+    center: Vec3,
+    radius: f64,
+}
+
+impl Framing {
+    fn measure(
+        focus: Focus,
+        frame: Reference,
+        flight: &Flight,
+        path: &[Vec3],
+        closed: bool,
+    ) -> Self {
+        let ship = frame.position(flight.sample());
+        let primary = if flight.body == Body::Vale {
+            frame.vale
+        } else {
+            frame.lune
+        };
+        if focus == Focus::Node
+            && let Some((node, center, _)) = frame.node
+        {
+            return Self {
+                center,
+                radius: 1.7 * (node - center).len().max(500.),
+            };
+        }
+        if focus == Focus::System {
+            return Self {
+                center: frame.vale,
+                radius: LUNE_ORBIT + LUNE_RADIUS,
+            };
+        }
+        if focus == Focus::Body || path.is_empty() {
+            return Self {
+                center: primary,
+                radius: flight.body.radius().max((ship - primary).len()),
+            };
+        }
+        if closed && let Some((center, radius)) = flight.orbit_bounds() {
+            return Self {
+                center: primary + center,
+                radius,
+            };
+        }
+
+        // Short ballistic paths must be usable even if they span a few km.
+        // A transfer also includes the future SOI, independent of today's moon.
+        let (mut lo, mut hi) = (ship, ship);
+        let mut include = |v: Vec3, r: f64| {
+            lo = Vec3::new(lo.x.min(v.x - r), lo.y.min(v.y - r), lo.z.min(v.z - r));
+            hi = Vec3::new(hi.x.max(v.x + r), hi.y.max(v.y + r), hi.z.max(v.z + r));
+        };
+        if let Some(entry) = frame.entry {
+            include(primary, flight.body.radius());
+            include(entry, LUNE_SOI);
+        } else if frame.lunar {
+            let t = (flight.altitude() / (3. * LUNE_RADIUS))
+                .clamp(0., 1.)
+                .powi(2);
+            include(
+                ship.normalized() * (LUNE_RADIUS * (1. - t)),
+                LUNE_RADIUS * t,
+            );
+        }
+        for &position in path {
+            include(position, 0.);
+        }
+        let center = (lo + hi) * 0.5;
+        let mut radius = (ship - center).len().max(500.);
+        for &position in path {
+            radius = radius.max((position - center).len());
+        }
+        if let Some(entry) = frame.entry {
+            radius = radius
+                .max((entry - center).len() + LUNE_SOI)
+                .max((primary - center).len() + flight.body.radius());
+        } else if frame.lunar {
+            radius = radius.max((hi - lo).len() * 0.455);
+        }
+        Self { center, radius }
+    }
+}
+
+pub(crate) struct MapCamera {
+    angle: f64,
+    tilt: f64,
+    zoom: f64,
+    drag: Option<(Point, bool)>,
+    fixed: Option<Framing>,
+    last: Option<Framing>,
+    editing: bool,
+    body: Body,
+}
+impl Default for MapCamera {
+    fn default() -> Self {
+        Self {
+            angle: 0.,
+            tilt: 0.36,
+            zoom: 1.,
+            drag: None,
+            fixed: None,
+            last: None,
+            editing: false,
+            body: Body::Vale,
+        }
+    }
+}
+impl MapCamera {
+    pub(crate) fn set_view(&mut self, angle: f64, tilt: f64, zoom: f64) {
+        self.angle = angle.to_radians().rem_euclid(TAU);
+        self.tilt = tilt.clamp(0., 180.).to_radians();
+        self.zoom = zoom.clamp(1e-8, 48.);
+    }
+    pub(super) fn release_focus(&mut self) {
+        self.fixed = None;
+        self.last = None;
+        self.zoom = 1.;
+        self.drag = None;
+    }
+    pub(super) fn magnify(&mut self, factor: f64) {
+        self.zoom = (self.zoom * factor).clamp(1e-8, 48.);
+    }
+    pub(super) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+    pub(super) fn navigate(&mut self, g: &Canvas, area: Rect, captured: bool) {
+        let i = g.i;
+        self.editing = captured && i.down;
+        if g.over(area) && (!captured || i.right_pressed) {
+            self.magnify((i.scroll as f64 * 0.108).clamp(-1.5, 1.5).exp());
+            if i.pressed || i.right_pressed {
+                self.drag = Some(((g.mx, g.my), i.right_pressed));
+            }
+        }
+        if let Some(((x, y), right)) = self.drag {
+            if if right { i.right_down } else { i.down } {
+                let speed = 3.2 / area.h as f64;
+                self.angle = (self.angle + f64::from(g.mx - x) * speed).rem_euclid(TAU);
+                self.tilt = (self.tilt + f64::from(g.my - y) * speed).clamp(0., PI);
+                self.drag = Some(((g.mx, g.my), right));
+            } else {
+                self.drag = None;
+            }
+        }
+    }
+
+    pub(super) fn view(
+        &mut self,
+        area: Rect,
+        focus: Focus,
+        frame: Reference,
+        f: &Flight,
+        path: &[Vec3],
+        closed: bool,
+    ) -> Projection {
+        if self.body != f.body {
+            self.body = f.body;
+            if focus != Focus::System {
+                self.release_focus();
+            }
+        }
+        let framing = self
+            .fixed
+            .or(if self.editing { self.last } else { None })
+            .unwrap_or_else(|| Framing::measure(focus, frame, f, path, closed));
+        self.last = Some(framing);
+        let focal = 1.13 * f64::from(area.h);
+        let half = 0.5 * f64::from((area.w - 92.).min(area.h - 70.));
+        let distance = framing.radius * (focal / half).hypot(1.);
+        // A wheel gesture or a drag locks framing until reset. Back up to
+        // many lunar distances even when starting with a sub-km path.
+        self.zoom = self.zoom.max((distance / (256. * LUNE_ORBIT)).min(0.01));
+        if focus != Focus::Node && (self.drag.is_some() || self.zoom != 1.) {
+            self.fixed = Some(framing);
+        }
+        let (a, b) = self.angle.sin_cos();
+        let (s, c) = self.tilt.sin_cos();
+        let right = Vec3::new(b, a, 0.);
+        let up = Vec3::new(-a * c, b * c, -s);
+        let forward = up.cross(right);
+        // Zoom out by dollying. Magnify locally with the lens so a large
+        // zoom cannot drive the eye through the primary at the pivot.
+        let lens = self.zoom.max(1.);
+        let target = if focus == Focus::Node
+            && let Some((node, _, _)) = frame.node
+        {
+            framing.center + (node - framing.center) * (1. - 1. / lens)
+        } else if focus == Focus::Path && lens > 1. {
+            framing.center + (frame.position(f.sample()) - framing.center) * (1. - 1. / lens)
+        } else {
+            framing.center
+        };
+        let depth = distance / self.zoom.min(1.);
+        Projection {
+            right,
+            up,
+            forward,
+            eye: target - forward * depth,
+            near: depth * 0.0001,
+            focal: focal * lens,
+            center: (area.cx(), area.cy()),
+            scale: focal * lens / depth,
+        }
+    }
+}
+
+pub(super) struct Projection {
+    right: Vec3,
+    up: Vec3,
+    forward: Vec3,
+    eye: Vec3,
+    focal: f64,
+    near: f64,
+    center: Point,
+    pub(super) scale: f64,
+}
+impl Projection {
+    pub(super) fn view_point(&self, p: Vec3) -> Vec3 {
+        self.view_vector(p - self.eye)
+    }
+    pub(super) fn view_vector(&self, d: Vec3) -> Vec3 {
+        Vec3::new(d.dot(self.right), d.dot(self.up), d.dot(self.forward))
+    }
+    pub(super) fn submit(&self, g: &mut Canvas, frame: Reference, time: f64) {
+        let s = &mut g.f.scene;
+        for (i, c, r) in [(8, frame.vale, VALE_RADIUS), (12, frame.lune, LUNE_RADIUS)] {
+            let v = self.view_point(c);
+            s[i..i + 4].copy_from_slice(&[v.x as f32, v.y as f32, v.z as f32, r as f32]);
+        }
+        s[16..19].copy_from_slice(&[self.center.0, self.center.1, self.focal as f32]);
+        for (i, v) in [(19, self.right), (22, self.up), (25, self.forward)] {
+            s[i..i + 3].copy_from_slice(&[v.x as f32, v.y as f32, v.z as f32]);
+        }
+        s[28] = (Body::Vale.angular_speed() * time).rem_euclid(TAU) as f32;
+        s[29] = (Body::Lune.angular_speed() * time).rem_euclid(TAU) as f32;
+    }
+    pub(super) fn screen(&self, v: Vec3) -> Point {
+        let k = self.focal / v.z;
+        (
+            self.center.0 + (k * v.x) as f32,
+            self.center.1 - (k * v.y) as f32,
+        )
+    }
+    pub(super) fn project(&self, p: Vec3) -> Option<Point> {
+        let v = self.view_point(p);
+        (v.z >= self.near).then(|| self.screen(v))
+    }
+    /// Test the finite segment to the eye, not the rest of the ray. A
+    /// far-side arc remains legible but is drawn under the foreground arc.
+    pub(super) fn occluded(&self, mid: Vec3, bodies: &[(Vec3, f64); 2]) -> bool {
+        let length2 = mid.dot(mid);
+        bodies.iter().any(|&(center, r)| {
+            let t = mid.dot(center);
+            if t <= 0. || t >= length2 || center.dot(center) <= r * r {
+                return false;
+            }
+            let d = center - mid * (t / length2);
+            d.dot(d) < r * r
+        })
+    }
+    pub(super) fn radius(&self, p: Vec3, r: f64) -> f32 {
+        (self.view_scale(self.view_point(p).z.max(self.near)) * r) as f32
+    }
+    pub(super) fn view_scale(&self, depth: f64) -> f64 {
+        self.focal / depth
+    }
+    /// Clip in camera space before dividing by depth. Never connect endpoints
+    /// across the eye plane or emit an enormous, inverted screen-space line.
+    pub(super) fn segment(&self, g: &Canvas, mut a: Vec3, mut b: Vec3) -> Option<(Point, Point)> {
+        let n = self.near;
+        if a.z < n && b.z < n {
+            return None;
+        }
+        if a.z < n {
+            a = a + (b - a) * ((n - a.z) / (b.z - a.z));
+            a.z = n;
+        }
+        if b.z < n {
+            b = b + (a - b) * ((n - b.z) / (a.z - b.z));
+            b.z = n;
+        }
+        let mut u = self.screen(a);
+        let mut v = self.screen(b);
+        let (mut low, mut high) = (0_f32, 1_f32);
+        for (x, y, limit) in [(u.0, v.0, g.w), (u.1, v.1, g.h)] {
+            if x.min(y) > limit + 6. || x.max(y) < -6. {
+                return None;
+            }
+            if x.min(y) < -6. || x.max(y) > limit + 6. {
+                let t = (-6. - x) / (y - x);
+                let k = (limit + 6. - x) / (y - x);
+                low = low.max(t.min(k));
+                high = high.min(t.max(k));
+            }
+        }
+        if low >= high {
+            return None;
+        }
+        let dx = v.0 - u.0;
+        let dy = v.1 - u.1;
+        v = (u.0 + dx * high, u.1 + dy * high);
+        u = (u.0 + dx * low, u.1 + dy * low);
+        Some((u, v))
+    }
+    /// Draw the tangency circle on a sphere, which projects to an ellipse
+    /// off the principal axis. The dashed boundary follows the same lens.
+    pub(super) fn sphere_outline(&self, g: &mut Canvas, world: Vec3, radius: f64, dashed: bool) {
+        let c = self.view_point(world);
+        let d = c.len();
+        if d <= radius || c.z + radius < self.near {
+            return;
+        }
+        let n = c * (1. / d);
+        let s = radius / d;
+        let center = c * (1. - s * s);
+        let a = n
+            .cross(if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X })
+            .normalized()
+            * (radius * (1. - s * s).sqrt());
+        let b = n.cross(a);
+        let count = if dashed {
+            ((self.focal * s * 0.54) as i32).clamp(24, 160) * 2
+        } else {
+            64
+        };
+        let mut last = center + a;
+        for j in 1..=count {
+            let (sin, cos) = (TAU * f64::from(j) / f64::from(count)).sin_cos();
+            let next = center + a * cos + b * sin;
+            if (!dashed || j % 2 == 1)
+                && let Some((u, v)) = self.segment(g, last, next)
+            {
+                g.line(u, v, 0.95, if dashed { alpha(PATCH, 105) } else { PATCH });
+            }
+            last = next;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use klone::{
+        craft::Craft,
+        flight::{LUNE_G, lune_vel},
+    };
+    #[test]
+    fn tilted_lunar_apsides_share_one_projected_focus() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.body = Body::Lune;
+        f.pos = lune_pos(0.) + Vec3::Y * 300_000.;
+        f.vel = lune_vel(0.)
+            + Vec3::new(0.8, 0., 0.6) * (LUNE_G * LUNE_RADIUS.powi(2) * 1.13 / 300_000.).sqrt();
+        f.step(100.);
+        let mut path = Vec::new();
+        let pins = f.preview_into(&mut path);
+        for focus in [Focus::Path, Focus::System] {
+            let frame = Reference::new(&f, focus);
+            let points: Vec<_> = path.iter().map(|&s| frame.position(s)).collect();
+            let mut camera = MapCamera::default();
+            for tilt in [0., 32., 73., 121.] {
+                camera.set_view(27., tilt, 1.);
+                let m = camera.view(
+                    rect(210., 105., 925., 500.),
+                    focus,
+                    frame,
+                    &f,
+                    &points,
+                    true,
+                );
+                let (x, y) = m.project(frame.lune).unwrap();
+                let ray = |s| {
+                    let (u, v) = m.project(frame.position(s)).unwrap();
+                    (u - x, v - y)
+                };
+                let (a, b) = ray(pins.apo.unwrap());
+                let (c, d) = ray(pins.peri.unwrap());
+                assert!(a * c + b * d < 0.);
+                assert!((a * d - b * c).abs() / a.hypot(b) < 0.002);
+            }
+        }
+    }
+}

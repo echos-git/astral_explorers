@@ -1,0 +1,5 @@
+/target/
+.DS_Store
+/Kerbal Space Program Alias
+*.xcuserstate
+*.dSYM/
