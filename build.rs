@@ -15,7 +15,13 @@ fn main() {
     {
         return;
     }
-    for file in ["host.m", "audio.m", "shader_set.h", "bindings.h", "reload.h"] {
+    for file in [
+        "host.m",
+        "audio.m",
+        "shader_set.h",
+        "bindings.h",
+        "reload.h",
+    ] {
         println!("cargo:rerun-if-changed=native/{file}");
     }
     for source in ["host", "audio"] {
