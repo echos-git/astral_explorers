@@ -59,6 +59,7 @@ pub(super) const HELP: Rect = rect(14., 118., 302., 532.);
 pub(super) struct Instruments {
     pub(super) help: bool,
     dragging: bool,
+    data: bool,
 }
 fn radial(x: f32, y: f32, r: f32, ang: f32) -> (f32, f32) {
     let (s, c) = ang.sin_cos();
@@ -103,11 +104,12 @@ impl Mission {
         let center = g.w * 0.5;
         g.i.pressed
             && (g.over(rect(0., 0., 260., 82.))
-                || g.over(rect(g.w - 264., 0., 264., 98.))
+                || g.over(rect(g.w - 264., 0., 264., 52.))
+                || g.over(camera_key(g.w))
                 || self.run.sim.has_rcs() && g.over(jets::bounds(g.w))
-                || g.over(rect(0., g.h - 94., 177., 94.))
+                || g.over(rect(0., g.h - 70., 162., 70.))
                 || g.over(rect(center - 237., g.h - 253., 474., 253.))
-                || g.over(rect(g.w - 244., g.h - 315., 244., 315.))
+                || g.over(rect(g.w - 244., g.h - 178., 244., 178.))
                 || self.hud.help && g.over(HELP)
                 || (self.run.sim.status == Status::Landed)
                     && g.over(rect(center - 230., 88., 460., 118.)))
@@ -117,7 +119,7 @@ impl Mission {
         use crate::spatial::Follow;
         let r = camera_key(g.w);
         let camera = &self.camera;
-        panel(g, rect(g.w - 264., 51., 272., 47.));
+
         let d = camera.distance;
         let (distance, unit) = if d < 1000. {
             (d, "m")
@@ -126,7 +128,7 @@ impl Mission {
         } else {
             (d / 1e6, "Mm")
         };
-        well(g, rect(r.x - 93., r.y, 89., r.h));
+        g.rounded(rect(r.x - 93., r.y, 89., r.h), 4., 0x11171cbb);
         g.right(
             r.x - 12.,
             r.y + 7.,
@@ -627,7 +629,7 @@ impl Mission {
             input = Some(Command::Reference);
         }
         let hdg = rect(x - 62., y + 88., 124., 31.);
-        panel(g, hdg.inset(-1.));
+
         well(g, hdg.inset(4.));
         g.txt(x - 49., y + 97., 11., SILVER, BOLD, "HDG");
         let a = forward.dot(east);
@@ -654,7 +656,7 @@ impl Mission {
         ] {
             skin::quadrant(g, x, y, side, amount);
             let cx = x + side * 125.;
-            panel(g, rect(cx - 38., y + 81., 76., 32.));
+
             well(g, rect(cx - 33., y + 85., 66., 23.));
             if side < 0. {
                 g.center(
@@ -682,7 +684,7 @@ impl Mission {
                 );
             }
             let cap = rect(cx - 33., y - 109., 66., 26.);
-            panel(g, cap);
+            g.rounded(cap, 5., 0x1d2429df);
             g.center(
                 cx,
                 cap.y + 6.,
@@ -705,7 +707,7 @@ impl Mission {
             self.hud.dragging = false;
         }
         let bx = x - 236.;
-        panel(g, rect(bx, y - 76., 88., 152.));
+        g.rounded(rect(bx, y - 76., 88., 152.), 6., 0x1d2429df);
         let auto = rect(bx + 7., y - 69., 74., 32.);
         if key(g, auto, "PILOT  H", f.autopilot) && enabled {
             input = Some(Command::Autopilot);
@@ -729,7 +731,7 @@ impl Mission {
             }
         }
         let bx = x + 148.;
-        panel(g, rect(bx, y - 76., 88., 152.));
+        g.rounded(rect(bx, y - 76., 88., 152.), 6., 0x1d2429df);
         let deployed = f.gear() == Gear::Deployed;
         let gear = match f.gear() {
             _ if f.gear_jammed() => "JAM",
@@ -740,10 +742,10 @@ impl Mission {
         if key(g, rect(bx + 7., y - 69., 74., 32.), "GEAR  G", deployed) && (enabled || can_wake) {
             input = Some(Command::Gear);
         }
-        well(g, rect(bx + 9., y - 33., 70., 25.));
+
         lamp(g, bx + 21., y - 21., if deployed { LAMP } else { AMBER });
         g.right(bx + 71., y - 28., 12., WHITE, MONO, gear);
-        well(g, rect(bx + 9., y - 5., 70., 74.));
+        g.fill(rect(bx + 10., y - 5., 68., 1.), 0xffffff24);
         g.center(bx + 44., y + 2., 10., SILVER, BOLD, "TILT  deg");
         g.center(
             bx + 44.,
@@ -770,103 +772,86 @@ impl Mission {
     fn stages(&mut self, g: &mut Canvas, enabled: bool) {
         let f = &self.run.sim;
         let count = f.stages().len();
-        let base = g.h - 94.;
+        let base = g.h - 70.;
         let remaining = f.stage_delta_v();
         let dv: f64 = remaining.iter().sum();
+        let height = count.min(3) as f32 * 42.;
+        panel(g, rect(-6., base - height, 168., height + 76.));
         for (i, stage) in f.stages().iter().rev().take(3).enumerate() {
-            let y = base - 76. * (i + 1) as f32;
+            let y = base - 42. * (i + 1) as f32;
             let index = count - i - 1;
-            let active = i == 0;
             let group = f.group(index);
+            let ink = if i == 0 { AMBER } else { MUTED };
             let amount = stage.fuel_fraction(group.stage.fuel) as f32;
-            let stage_dv = remaining[index];
-            panel(g, rect(-9., y, 177., 75.));
-            well(g, rect(4., y + 5., 33., 65.));
-            bevel(
-                g,
-                rect(6., y + 7., 29., 60.),
-                3.,
-                if active { 0xffdf8fff } else { SILVER },
-                if active { 0xda8621ff } else { METAL },
-            );
-            g.fill(rect(8., y + 33., 25., 1.), 0x0000004f);
-            g.fill(rect(8., y + 34., 25., 1.), 0xffffff85);
-            g.center(19.5, y + 9., 17., NIGHT, MONO, index);
-            if stage.thrust > 0. {
-                // Engine bell pictogram.
-                g.fill(rect(15., y + 39., 9., 6.), SLATE);
+            if i == 0 {
+                g.fill(rect(0., y + 4., 3., 34.), ink);
+            }
+            g.center(19., y + 4., 13., ink, MONO, index);
+            if stage.radial {
+                for side in [-1., 1.] {
+                    let center = (19. + side * 3., y + 29.);
+                    g.triangle(
+                        (center.0, center.1 - 6.),
+                        (center.0 + side * 5., center.1),
+                        (center.0, center.1 + 6.),
+                        ink,
+                    );
+                }
+            } else if stage.thrust > 0. {
+                g.fill(rect(16., y + 22., 6., 4.), ink);
                 g.quad(
                     [
-                        (15., y + 45.),
-                        (24., y + 45.),
-                        (28., y + 57.),
-                        (11., y + 57.),
+                        (16., y + 27.),
+                        (22., y + 27.),
+                        (25., y + 35.),
+                        (13., y + 35.),
                     ],
-                    [NIGHT; 4],
+                    [ink; 4],
                 );
-                g.line((12., y + 54.), (27., y + 54.), 1., SILVER);
             } else {
-                for offset in [40., 46., 52.] {
-                    g.fill(rect(12., y + offset, 15., 4.), SLATE);
+                for dy in [23., 28., 33.] {
+                    g.fill(rect(13., y + dy, 12., 2.), ink);
                 }
             }
-            let parts = group.count;
-            g.txt(
-                42.,
-                y + 9.,
-                12.,
-                WHITE,
-                BOLD,
-                format_args!("{parts} {}", if parts == 1 { "PART" } else { "PARTS" }),
-            );
-            if stage.radial {
-                g.right(137., y + 10., 11., AMBER, MONO, "DROP");
-            }
-            lamp(g, 151., y + 16., if active { LAMP } else { METAL });
-            well(g, rect(39., y + 26., 122., 41.));
-            for n in 0..20 {
-                let lit = (n as f32) < amount * 20.;
-                let color = if amount < 0.1 { AMBER } else { LAMP };
-                g.gradient(
-                    rect(45. + n as f32 * 5.5, y + 31., 4.5, 11.),
-                    if lit { mix(color, WHITE, 0.37) } else { SLATE },
-                    if lit { mix(color, NIGHT, 0.23) } else { NIGHT },
-                );
-            }
+            let tank = rect(34., y + 8., 119., 9.);
+            g.fill(tank, NIGHT);
             if group.stage.fuel > 0. {
+                let color = if amount < 0.1 { AMBER } else { 0x82d65bff };
+                g.gradient(
+                    rect(tank.x + 1., tank.y + 1., (tank.w - 2.) * amount, 7.),
+                    color,
+                    mix(color, NIGHT, 0.34),
+                );
                 g.txt(
-                    46.,
-                    y + 48.,
+                    34.,
+                    y + 22.,
                     12.,
-                    MINT,
+                    SILVER,
                     MONO,
                     format_args!("{:.0}%", 100. * amount),
                 );
-            } else {
-                g.txt(46., y + 48., 12., SILVER, MONO, "--");
             }
             g.right(
-                154.,
-                y + 48.,
-                12.,
+                153.,
+                y + 21.,
+                13.,
                 WHITE,
                 MONO,
-                format_args!("{:.0} m/s", stage_dv.max(0.)),
+                format_args!("{:.0} m/s", remaining[index].max(0.)),
             );
         }
         let pad = f.status == Status::Pad;
-        panel(g, rect(-8., base, 185., 101.));
-        well(g, rect(8., base + 7., 159., 30.));
-        g.txt(16., base + 14., 11., SILVER, BOLD, "TOTAL");
+        well(g, rect(7., base, 147., 25.));
+        g.txt(14., base + 6., 11., MUTED, BOLD, "TOTAL");
         g.right(
-            159.,
-            base + 12.,
-            15.,
+            147.,
+            base + 4.,
+            14.,
             MINT,
             MONO,
             format_args!("{dv:.0} m/s"),
         );
-        let r = rect(8., base + 42., 159., 43.);
+        let r = rect(7., base + 29., 147., 34.);
         if !matches!(self.run.warp, Warp::Manual(_)) {
             let label = if self.run.warp == Warp::AtNode {
                 "RESUME   SPACE"
@@ -894,17 +879,9 @@ impl Mission {
         {
             self.space();
         }
-        if can {
-            for j in 0..4 {
-                for edge in [10., 146.] {
-                    let a = r.x + edge;
-                    let b = r.y + 8. + j as f32 * 8.;
-                    g.line((a, b + 4.), (a + 5., b), 3., NIGHT);
-                }
-            }
-        }
     }
-    fn impact_panel(&self, g: &mut Canvas) {
+
+    fn impact_panel(&self, g: &mut Canvas, bottom: f32) {
         let f = &self.run.sim;
         let damage = f.impact_damage();
         let count = damage
@@ -919,7 +896,7 @@ impl Mission {
         let parts = &f.group(f.stages().len() - 1).instances;
         let offset = if f.last_break.is_some() { 24. } else { 0. };
         let h = 34. + offset + 24. * count.min(3) as f32;
-        let (x, y) = (g.w - 244., g.h - 315. - h);
+        let (x, y) = (g.w - 244., bottom - h);
         panel(g, rect(x, y, 252., h));
         lamp(g, x + 19., y + 15., AMBER);
         g.txt(x + 34., y + 9., 11., WHITE, BOLD, "VEHICLE DAMAGE");
@@ -1002,11 +979,42 @@ impl Mission {
     }
 
     fn attitude(&mut self, g: &mut Canvas, enabled: bool) {
-        let mut input = None;
+        let (x, y) = (g.w - 244., g.h - 46.);
+        panel(g, rect(x, y, 252., 51.));
+        if key(g, rect(x + 7., y + 7., 55., 32.), "DATA", self.hud.data) {
+            self.hud.data = !self.hud.data;
+        }
         let f = &self.run.sim;
-        let (x, y) = (g.w - 244., g.h - 256.);
-        panel(g, rect(x, y - 57., 252., 179.));
-        well(g, rect(x + 11., y - 50., 222., 25.));
+        let live = matches!(f.status, Status::Pad | Status::Flying);
+        let mode = if !live {
+            "OFFLINE"
+        } else if f.autopilot {
+            "PILOT ACTIVE"
+        } else {
+            match f.hold() {
+                Hold::Prograde => "HOLD PRO",
+                Hold::Retrograde => "HOLD RET",
+                Hold::Upright => "HOLD UP",
+                Hold::Inertial if f.sas() => "RATE DAMPING",
+                Hold::Inertial => "SAS OFF",
+            }
+        };
+        g.center(x + 115., y + 16., 11., SILVER, BOLD, mode);
+        if key(
+            g,
+            rect(x + 168., y + 7., 69., 32.),
+            "SAS  T",
+            live && f.sas(),
+        ) && enabled
+        {
+            self.command(Command::Sas);
+        }
+    }
+
+    // Normal telemetry stays tucked away until requested. Heat, structural
+    // load and stalls can reveal it independently of the pilot's preference.
+    fn telemetry(&self, g: &mut Canvas, bottom: f32) -> f32 {
+        let f = &self.run.sim;
         let mut heat = 0.0_f64;
         let (slot, peak) = f
             .group(f.stages().len() - 1)
@@ -1020,6 +1028,19 @@ impl Mission {
             })
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .unwrap();
+        if !self.hud.data
+            && peak < 450.
+            && heat == 0.
+            && f.stress.utilization < 0.8
+            && f.stress.damage == 0.
+            && f.stalled_fins() == 0
+        {
+            return bottom;
+        }
+        let top = bottom - 132.;
+        let (x, y) = (g.w - 244., top + 57.);
+        panel(g, rect(x, top, 252., 130.));
+        well(g, rect(x + 11., y - 50., 222., 116.));
         let mut color = MINT;
         if peak >= 450. {
             let spec = f.group(f.stages().len() - 1).instances[slot].part.spec();
@@ -1046,7 +1067,7 @@ impl Mission {
         if heat > 0. {
             g.fill(rect(x + 12., y - 29., 220. * heat as f32, 3.), RED);
         }
-        well(g, rect(x + 11., y - 23., 222., 25.));
+
         let stress = f.stress;
         let c = if stress.utilization >= 1. {
             RED
@@ -1070,29 +1091,8 @@ impl Mission {
         if stress.damage > 0. {
             g.fill(rect(x + 12., y - 2., 220. * stress.damage as f32, 3.), RED);
         }
-        let live = matches!(f.status, Status::Pad | Status::Flying);
-        let damping = live && f.sas();
-        if key(g, rect(x + 151., y + 8., 82., 32.), "SAS  T", damping) && enabled {
-            input = Some(Command::Sas);
-        }
-        let mode = if !live {
-            "OFFLINE"
-        } else if f.autopilot {
-            "PILOT ACTIVE"
-        } else {
-            match f.hold() {
-                Hold::Prograde => "HOLD PRO",
-                Hold::Retrograde => "HOLD RET",
-                Hold::Upright => "HOLD UP",
-                Hold::Inertial if f.sas() => "RATE DAMPING",
-                Hold::Inertial => "SAS OFF",
-            }
-        };
-        well(g, rect(x + 11., y + 8., 136., 32.));
-        lamp(g, x + 23., y + 24., if damping { LAMP } else { AMBER });
-        g.txt(x + 36., y + 17., 12., WHITE, BOLD, mode);
-        well(g, rect(x + 11., y + 44., 222., 68.));
-        for dy in [67., 87.] {
+        let y = top + 16.;
+        for dy in [46., 67., 87.] {
             g.fill(rect(x + 17., y + dy, 210., 1.), 0x86c4ce39);
         }
         for (i, label) in ["TURN RATE", "AIR DRAG", "FINS"].iter().enumerate() {
@@ -1149,22 +1149,44 @@ impl Mission {
         } else {
             g.right(x + 224., y + 91., 11., DIM, MONO, "NOT FITTED");
         }
-        if let Some(command) = input {
-            self.command(command);
+        top - 2.
+    }
+
+    fn status_panel(&mut self, g: &mut Canvas) {
+        use super::pilot::Computer;
+        let f = &self.run.sim;
+        let pilot = self.view == View::Pilot;
+        let bottom = if pilot { g.h - 48. } else { g.h };
+        let expanded = self.run.paused
+            || pilot && self.hud.data
+            || !matches!(f.status, Status::Pad | Status::Flying)
+            || !matches!(self.run.warp, Warp::Manual(_))
+            || f.blacked_out()
+            || f.crew_strain() >= 0.005
+            || self.loader.notice.is_some() && f.status == Status::Flying
+            || !matches!(self.run.computer, Computer::Idle);
+        let top = if expanded {
+            self.readout(g, bottom - 127.);
+            bottom - 129.
+        } else {
+            let r = rect(g.w - 244., bottom - 38., 252., 38.);
+            g.rounded(r, 4., 0x10161def);
+            g.center(r.cx() - 4., r.y + 9., 15., MINT, MONO, f.guidance());
+            bottom - 40.
+        };
+        if pilot {
+            let top = self.telemetry(g, top);
+            self.impact_panel(g, top);
         }
     }
 
-    fn readout(&mut self, g: &mut Canvas) {
+    fn readout(&mut self, g: &mut Canvas, y: f32) {
         use super::pilot::Computer;
         let f = &self.run.sim;
         let (warp_mode, warp_index) = self.warp_selection();
         let x = g.w - 244.;
-        let y = g.h - 129.;
-        panel(g, rect(x, y, 252., 137.));
-        screw(g, x + 11., y + 12.);
-        g.txt(x + 24., y + 9., 11., WHITE, BOLD, "FLIGHT COMPUTER");
-        g.fill(rect(x + 145., y + 15., 64., 1.), NIGHT);
-        g.fill(rect(x + 145., y + 16., 64., 1.), METAL);
+        panel(g, rect(x, y, 252., 127.));
+        g.txt(x + 18., y + 9., 11., MUTED, BOLD, "FLIGHT COMPUTER");
         lamp(
             g,
             x + 222.,
@@ -1480,11 +1502,48 @@ impl Mission {
             if self.run.sim.has_rcs() {
                 self.jets(g, manual && self.run.sim.status != Status::Crashed);
             }
-            self.impact_panel(g);
             self.attitude(g, enabled);
         }
-        self.readout(g);
+        self.status_panel(g);
         self.toolbar(g);
         self.overlay(g)
     }
+}
+
+#[test]
+fn data_switch_hides_routine_telemetry_but_never_joint_warnings() {
+    use crate::platform::{Frame, test_input};
+    let mut mission = Mission::new(&Editor::default()).unwrap();
+    let mut input = test_input();
+    let mut frame = Frame::default();
+    let draw = |mission: &mut Mission, frame: &mut Frame, input: &crate::platform::Input| {
+        let mut g = Canvas::new(frame, input);
+        mission.draw_instruments(&mut g);
+        g.f.active_labels = g.text_count;
+    };
+    let has = |frame: &Frame, s: &str| {
+        frame.texts[..frame.active_labels]
+            .iter()
+            .any(|t| t.text == s)
+    };
+    draw(&mut mission, &mut frame, &input);
+    assert!(has(&frame, "On the pad") && !has(&frame, "JOINT"));
+    let button = frame.texts[..frame.active_labels]
+        .iter()
+        .find(|t| t.text == "DATA")
+        .unwrap();
+    input.mx = button.x + 4.;
+    input.my = button.y + 4.;
+    input.pressed = true;
+    for show in [true, false] {
+        draw(&mut mission, &mut frame, &input);
+        assert_eq!(has(&frame, "FLIGHT COMPUTER"), show);
+        assert_eq!(has(&frame, "TURN RATE"), show);
+        assert_eq!(has(&frame, "JOINT"), show);
+    }
+    input.pressed = false;
+    mission.run.sim.stress.utilization = 0.85;
+    draw(&mut mission, &mut frame, &input);
+    assert!(has(&frame, "JOINT") && has(&frame, "85%"));
+    assert!(!mission.hud.data);
 }

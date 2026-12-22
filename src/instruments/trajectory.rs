@@ -89,7 +89,7 @@ fn apsis(g: &mut Canvas, y: f32, apo: bool, altitude: Option<f64>, eta: Option<f
 }
 
 fn event(g: &mut Canvas, y: f32, label: &str, color: Color, seconds: f64) {
-    well(g, rect(10., y, 239., 31.));
+    g.fill(rect(17., y, 221., 1.), 0xffffff21);
     lamp(g, 24., y + 15., color);
     g.txt(37., y + 9., 11., color, BOLD, label);
     g.right(
@@ -119,51 +119,39 @@ impl Mission {
             .get(1)
             .map(|patch| coast.samples[patch.samples.start]);
         let orbit = f.orbit();
-        let y = 107.;
+        let y = 105.;
         let rows = u8::from(next_body.is_some()) + u8::from(coast.impact.is_some());
-        panel(g, rect(-7., y, 267., 157. + 34. * f32::from(rows)));
-        screw(g, 17., y + 16.);
-        g.txt(31., y + 9., 12., WHITE, BOLD, "TRAJECTORY");
-        g.right(
-            237.,
-            y + 9.,
-            11.,
-            AMBER,
-            MONO,
-            if f.body == Body::Vale {
-                "VALE / COAST"
-            } else {
-                "LUNE / COAST"
-            },
+        g.rounded(
+            rect(-6., y, 262., 114. + 34. * f32::from(rows)),
+            5.,
+            0x10161def,
         );
-        well(g, rect(10., y + 30., 239., 86.));
-        g.fill(rect(18., y + 72., 221., 1.), 0x86c4ce39);
         let eta = |s: Sample| (s.time - f.time).max(0.);
-        apsis(g, y + 32., true, orbit.apoapsis, apsides.apo.map(eta));
+        apsis(g, y + 2., true, orbit.apoapsis, apsides.apo.map(eta));
         apsis(
             g,
-            y + 74.,
+            y + 42.,
             false,
             Some(orbit.periapsis),
             apsides.peri.map(eta),
         );
-        well(g, rect(10., y + 118., 239., 29.));
-        g.txt(19., y + 126., 10., SILVER, BOLD, "INC");
+        g.fill(rect(17., y + 84., 221., 1.), 0xffffff21);
+        g.txt(19., y + 92., 10., MUTED, BOLD, "INC");
         g.right(
             99.,
-            y + 125.,
+            y + 91.,
             12.,
-            MINT,
+            SILVER,
             MONO,
             format_args!("{:.1} deg", orbit.inclination),
         );
-        g.txt(118., y + 126., 10., SILVER, BOLD, "PERIOD");
+        g.txt(118., y + 92., 10., MUTED, BOLD, "PERIOD");
         if let Some(t) = orbit.period {
-            g.right(238., y + 125., 12., MINT, MONO, Clock(t.round()));
+            g.right(238., y + 91., 12., SILVER, MONO, Clock(t.round()));
         } else {
-            g.right(238., y + 125., 12., DIM, MONO, "--");
+            g.right(238., y + 91., 12., DIM, MONO, "--");
         }
-        let mut row = y + 150.;
+        let mut row = y + 110.;
         if let Some(s) = next_body {
             let label = if s.body == Body::Lune {
                 "LUNE ENTRY"
@@ -190,17 +178,17 @@ impl Mission {
         let x = r.x + 15.;
         let right = r.right() - 15.;
         let y = r.y;
-        panel(g, r);
-        lamp(g, x + 1., y + 15., BLUE);
+        g.rounded(r, 5., 0x10161def);
+        g.fill(rect(r.x, y + 7., 2., r.h - 14.), BLUE);
         g.txt(
-            x + 14.,
+            x,
             y + 8.,
             11.,
             WHITE,
             BOLD,
             format_args!("MANEUVER {}", index + 1),
         );
-        well(g, rect(x - 7., y + 27., r.w - 16., 55.));
+        g.fill(rect(x, y + 80., right - x, 1.), 0xffffff21);
         let sign = if remaining >= 0. { '-' } else { '+' };
         g.center(
             r.cx(),

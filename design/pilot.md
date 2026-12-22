@@ -44,7 +44,7 @@ Use decimal numbers, scientific notation, lowercase names, `pi`, parentheses and
 | Control | Values |
 |---|---|
 | `throttle = 0.75` | 0 to 1 for active main and shared engines |
-| `pitch`, `yaw`, `roll` | −1 to 1 like W/S, D/A, E/Q. Steering overrides a pointing target. |
+| `pitch`, `yaw`, `roll` | −1 to 1. Positive values match S (pitch up), D and E. Negative values match W (pitch down), A and Q. Steering overrides a pointing target. |
 | `sas damp` | Also `off` (default), `upright`, `prograde`, `retrograde`. Prograde and retrograde use the selected flight reference. |
 | `assist` | Allow reaction jets to help with steering and damping |
 | `fx`, `fy`, `fz` | Additional force in N, in vehicle axes. +X points right, +Y through the nose, +Z follows the right-hand rule. |
