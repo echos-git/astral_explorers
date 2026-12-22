@@ -394,7 +394,12 @@ impl Index {
         let mut dt = HORIZON;
         self.keys.clear();
         for id in 0..=f.debris.len() {
-            let view = f.collider(id);
+            let mut view = f.collider(id);
+            if id == 0 && view.thrust > 0. && !view.rest && f.jets_idle_in_vacuum() {
+                // Key::new must still exclude air and the patch horizon
+                // ends before any ground, air or impact torque can act.
+                view.thrust = 0.;
+            }
             let Some(key) = Key::new(&view, start) else {
                 return Screen::Local;
             };

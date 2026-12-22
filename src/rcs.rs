@@ -81,6 +81,27 @@ impl Flight {
     pub fn has_rcs(&self) -> bool {
         self.stages.last().unwrap().reaction_mask != 0
     }
+
+    /// In unobstructed vacuum there is no torque to start the damper
+    /// from exact rest. This is the idle branch of motor_pulse, with
+    /// stricter guards because the proof covers a whole coast interval.
+    /// The intercept index checks it again before every reuse.
+    pub(super) fn jets_idle_in_vacuum(&self) -> bool {
+        self.rcs()
+            && self.status == Status::Flying
+            && !self.autopilot
+            && self.hold == super::Hold::Inertial
+            && self.reaction.request.is_none()
+            && self.reaction.axes == Vec3::ZERO
+            && self.attitude.axes == Vec3::ZERO
+            && self.attitude.momentum == Vec3::ZERO
+            && self.main_thrust() == 0.
+            && self.thrust() == 0.
+            && !self.gear.moving()
+            && !self.ground.transmitting
+            && !self.structure.vibrating()
+            && self.stress.elastic_energy == 0.
+    }
     /// Reserve room for an impending jet impulse even before this
     /// interval's first allocation. Never reuse a clean coast certificate
     /// solely because the preceding tick had zero thrust.

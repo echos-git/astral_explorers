@@ -124,6 +124,12 @@ mod tests {
             let mut f = Flight::try_new(&pilot).unwrap();
             f.rendezvous_test(&target, mode).unwrap();
             let relative = (f.vel - f.target().unwrap().vel).len();
+            let mut direct = f.clone();
+            direct.time_warp_to(60., 10.);
+            eprintln!("seek {:?} at {} {:?}", mode, direct.time, direct.encounters);
+            assert!(!direct.encounters.limited);
+            assert!(direct.encounters.trials < 16);
+            assert!(direct.last_collision.is_some());
             for tick in 1..=360 {
                 let end = tick as f64 / 6.;
                 f.time_warp_to(end, 10.);
@@ -137,6 +143,10 @@ mod tests {
                 f.time, f.last_collision, f.encounters
             );
             let hit = f.last_collision.unwrap();
+            assert!((direct.time - hit.time).abs() < 1e-6);
+            assert!(
+                (direct.last_collision.unwrap().closing_speed - hit.closing_speed).abs() < 1e-6
+            );
             assert_eq!(hit.bodies, [0, 1]);
             assert_eq!(f.time, hit.time);
             assert_eq!(f.target().unwrap().time, f.time);
@@ -167,5 +177,27 @@ mod tests {
             }
             assert!((f.target().unwrap().pos - at).len() > 4000.);
         }
+
+        // The same close approach can be avoided with a lateral pulse
+        // issued after the intercept solver has cached the approach.
+        let mut f = Flight::try_new(&pilot).unwrap();
+        f.rendezvous_test(&target, Approach::Closing).unwrap();
+        f.time_warp_to(1., 10.);
+        f.time_warp_to(2., 10.);
+        assert_eq!(f.encounters.cache_hits, 1);
+        let wet = f.mass();
+        f.translate(Vec3::Z);
+        f.step_to(3.);
+        assert!(f.mass() < wet && f.under_thrust());
+        assert_eq!(f.encounters.cache_hits, 0);
+        f.translate(Vec3::ZERO);
+        f.step_to(4.);
+        assert!(!f.under_thrust());
+        assert_eq!(f.coast_epoch(), Some(3.));
+        f.time_warp_to(60., 10.);
+        eprintln!("avoid {} z {} {:?}", f.time, f.pos.z, f.encounters);
+        assert_eq!(f.time, 60.);
+        assert!(f.pos.z.abs() > 20.);
+        assert_eq!(f.collision_count, 0);
     }
 }
