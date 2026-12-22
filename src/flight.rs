@@ -901,6 +901,9 @@ pub struct Flight {
     maneuver_direction: Option<Vec3>,
     pub peak_g: f64,
     pub load_g: f64,
+    /// Integrated inertial velocity change from the active craft's engines.
+    /// Differences between samples exclude gravity, drag and separation.
+    pub thrust_delta_v: Vec3,
     crew: Crew,
     ground: Ground,
     terrain: Terrain,
@@ -950,6 +953,7 @@ reuse_clone!(Flight {
     maneuver_direction,
     peak_g,
     load_g,
+    thrust_delta_v,
     crew,
     ground,
     terrain,
@@ -1029,6 +1033,7 @@ impl Flight {
             maneuver_direction: None,
             peak_g: 0.,
             load_g: 0.,
+            thrust_delta_v: Vec3::ZERO,
             crew: Crew::default(),
             stress: Stress::default(),
             touchdown_speed: 0.,
@@ -1217,9 +1222,10 @@ impl Flight {
     pub fn propellants(&self, slot: usize) -> Option<[f64; 3]> {
         self.layout.routing.amounts(self.stages.len() - 1, slot)
     }
-    fn consume(&mut self, burn: &Pulse, elapsed: f64) {
+    /// Return the propellant mass used over the accepted interval.
+    fn consume(&mut self, burn: &Pulse, elapsed: f64) -> f64 {
         if burn.flow <= 0. {
-            return;
+            return 0.;
         }
         // An absolute cutoff epoch may round down, especially after a long
         // coast. Debit the exact final interval once we reach that epoch.
@@ -1236,6 +1242,7 @@ impl Flight {
             self.prune_stages();
             self.refresh_valves();
         }
+        dt * burn.flow
     }
     pub fn fuel_fraction(&self) -> f64 {
         let stage = self.stages.last().unwrap();
@@ -1909,8 +1916,10 @@ impl Flight {
                 force,
                 assisted,
             );
+            // Contact loads may modify the integrator's combined force.
+            let direction = self.attitude.basis.world(axis);
             let mut burn = Burn {
-                direction: self.attitude.basis.world(axis),
+                direction,
                 force,
                 mass,
                 flow: pulse.flow,
@@ -2027,7 +2036,12 @@ impl Flight {
                 self.crew.advance(self.stress.cabin_g, elapsed);
             }
             let (applied, flow) = (burn.direction * burn.force, burn.flow);
-            self.consume(&pulse, elapsed);
+            let used = self.consume(&pulse, elapsed);
+            if used > 0. {
+                // Integrate F / m(t) over this constant-flow engine pulse.
+                let dv = force / pulse.flow * (used / (mass - used)).ln_1p();
+                self.thrust_delta_v = self.thrust_delta_v + direction * dv;
+            }
             self.apply_failures(burned);
             if self.gear.requested() && self.gear_jammed() {
                 self.gear.jam();
@@ -2188,6 +2202,32 @@ mod tests {
         c.set_config(8, crate::craft::Config::default()).unwrap();
         Flight::try_new(&c).unwrap()
     }
+    #[test]
+    fn engine_delta_v_excludes_coasting_gravity_and_stage_separation() {
+        let mut f = throttleable();
+        f.orbit_test();
+        f.set_autopilot(false);
+        f.set_throttle(0.);
+        f.step(3.);
+        assert_eq!(f.thrust_delta_v, Vec3::ZERO);
+        let mass = f.mass();
+        let nose = f.direction();
+        f.set_throttle(0.5);
+        f.step(0.5);
+        let delivered = f.thrust_delta_v;
+        let expected = 335. * G0 * (mass / f.mass()).ln();
+        assert!(expected > 1.);
+        assert!(
+            (delivered - nose * expected).len() < 0.01,
+            "{delivered:?} vs {expected}"
+        );
+        f.set_throttle(0.);
+        f.step(2.);
+        assert_eq!(f.thrust_delta_v, delivered);
+        assert!(f.stage());
+        assert_eq!(f.thrust_delta_v, delivered);
+    }
+
     #[test]
     fn radial_release_preserves_the_live_core_before_a_stack_cut() {
         use crate::craft::{Part, Placement, Source};
