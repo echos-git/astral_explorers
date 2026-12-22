@@ -52,7 +52,30 @@ enum Form {
     },
 }
 
+#[derive(Clone, Copy)]
+struct Cylinder {
+    axis: Vec3,
+    half: f64,
+    radius: f64,
+}
+
 impl Piece {
+    fn cylinder(self) -> Option<Cylinder> {
+        match self.form {
+            Form::Taper {
+                axis,
+                half,
+                base,
+                top,
+            } if base == top => Some(Cylinder {
+                axis,
+                half,
+                radius: base,
+            }),
+            _ => None,
+        }
+    }
+
     pub fn sphere(offset: Vec3, radius: f64) -> Self {
         assert!(radius.is_finite() && radius > 0.);
         Self {
@@ -941,6 +964,65 @@ impl Pair {
         }
     }
 
+    // A simplex can stall at a tiny gap between nearly aligned
+    // booster walls even on a vanishingly short interval.
+    fn walls(self, d: Vec3) -> Option<Gap> {
+        let a = self.a.cylinder()?;
+        let b = self.b.cylinder()?;
+        let c = a.axis.dot(b.axis);
+        // Subtract the nearer of the two signed axes first. This
+        // preserves the cross product while reducing cancellation.
+        let axis = a.axis.cross(b.axis - a.axis * 1_f64.copysign(c));
+        let det = axis.dot(axis);
+        if det <= 1e-10 {
+            // A tiny tilt can move the line feet by metres. Try the
+            // midpoint of the common span. Two points *inside* their
+            // cylinders give an upper bound. A support plane bounds it
+            // from below even when the surfaces are slightly tilted.
+            let along = d.dot(a.axis);
+            let end = b.half * c.abs();
+            let t = 0.5 * ((-a.half).max(along - end) + a.half.min(along + end));
+            let u = (t - along) / c;
+            let line = d + b.axis * u - a.axis * t;
+            let distance = line.len();
+            let upper = distance - (a.radius + b.radius);
+            if upper >= 0. {
+                let n = line * distance.recip();
+                let (x, y) = (n.dot(a.axis), n.dot(b.axis));
+                let lower = n.dot(d) - (a.half * x.abs() + b.half * y.abs() + a.radius + b.radius);
+                if upper - lower < 1e-10
+                    && (t + a.radius * x).abs() <= a.half
+                    && (u - b.radius * y).abs() <= b.half
+                {
+                    return Some(Gap {
+                        lower: lower.min(upper),
+                        upper,
+                        normal: n,
+                        point: self.a.offset + a.axis * t + n * (a.radius + 0.5 * upper),
+                    });
+                }
+            }
+        }
+        // The common perpendicular is exact when both feet lie on
+        // the finite axes. Leave cap, rim and overlap queries to GJK.
+        let t = d.cross(b.axis).dot(axis);
+        let u = d.cross(a.axis).dot(axis);
+        if det <= 1e-26 || t.abs() > a.half * det || u.abs() > b.half * det {
+            return None;
+        }
+        let n = axis * det.sqrt().recip().copysign(d.dot(axis));
+        let gap = n.dot(d) - (a.radius + b.radius);
+        if gap < 0. {
+            return None;
+        }
+        Some(Gap {
+            lower: gap,
+            upper: gap,
+            normal: n,
+            point: self.a.offset + a.axis * (t / det) + n * (a.radius + 0.5 * gap),
+        })
+    }
+
     fn interval(self, hint: Option<Vec3>, stop_above: f64) -> Gap {
         if let Form::Sphere(r) = self.a.form {
             let (distance, out) = self.b.nearest(self.a.offset - self.delta);
@@ -963,7 +1045,13 @@ impl Pair {
                 point: center - normal * (r + gap * 0.5),
             };
         }
+        let d = self.delta + self.b.offset - self.a.offset;
         match (self.a.form, self.b.form) {
+            (Form::Taper { .. }, Form::Taper { .. }) => {
+                if let Some(gap) = self.walls(d) {
+                    return gap;
+                }
+            }
             (Form::Box { .. }, Form::Taper { .. }) => {
                 if let Some(gap) = self.face() {
                     return gap;
@@ -985,7 +1073,6 @@ impl Pair {
             }
             _ => {}
         }
-        let d = self.delta + self.b.offset - self.a.offset;
         let mut axis = hint.unwrap_or_else(|| {
             if d.dot(d) > 0. {
                 d.normalized()
@@ -1225,30 +1312,15 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
     }
     let reach = a.piece.reach(a.spin) + b.piece.reach(b.spin);
     if reach == 0.
-        && let (
-            Form::Taper {
-                axis: x,
-                half: h1,
-                base: r1,
-                top: t1,
-            },
-            Form::Taper {
-                axis: y,
-                half: h2,
-                base: r2,
-                top: t2,
-            },
-        ) = (a.piece.form, b.piece.form)
-        && r1 == t1
-        && r2 == t2
-        && x.cross(y).dot(x.cross(y)) < 1e-26
+        && let (Some(x), Some(y)) = (a.piece.cylinder(), b.piece.cylinder())
+        && x.axis.cross(y.axis).dot(x.axis.cross(y.axis)) < 1e-26
     {
         return Pair {
             a: a.piece,
             b: b.piece,
             delta: offset,
         }
-        .cylinders(v, x, [h1, h2], [r1, r2], duration);
+        .cylinders(v, x.axis, [x.half, y.half], [x.radius, y.radius], duration);
     }
     if let (Form::Sphere(ra), Form::Sphere(rb)) = (a.piece.form, b.piece.form)
         && reach == 0.
@@ -1595,6 +1667,49 @@ mod tests {
         b.velocity = Vec3::Y * 10.;
         b.center = Vec3::Y * -7.5;
         assert!(matches!(sweep(a, b, 1.), Sweep::Clear));
+    }
+
+    #[test]
+    fn skew_booster_flanks() {
+        // 60.5 nm between two spinning cylinders. Even the summed
+        // tip speeds cannot close the gap in this short prefix.
+        let x = Vec3::new(0.8, -0.6, 0.);
+        for angle in [1e-8_f64, 1e-6, 0.0005, 0.01, 0.042] {
+            let (sn, cs) = angle.sin_cos();
+            let y = x * cs + Vec3::new(0.36, 0.48, 0.8) * sn;
+            let n = x.cross(y).normalized();
+            let mut a = path(0., 0., 0.71);
+            a.piece = Piece::tapered(Vec3::ZERO, x, 4.21, 0.71, 0.71);
+            let mut b = a;
+            b.piece = Piece::tapered(Vec3::ZERO, y, 4.21, 0.71, 0.71);
+            b.center = x * 0.84352 - y * 0.1 + n * (1.42 + 6.05e-8);
+            b.velocity = n * -0.1;
+            a.spin = Vec3::Y * 0.2;
+            b.spin = Vec3::X * 0.4;
+            let opposed = Path {
+                piece: Piece::tapered(Vec3::ZERO, y * -1., 4.21, 0.71, 0.71),
+                ..b
+            };
+            for (u, v) in [(a, b), (b, a), (a, opposed)] {
+                assert!(matches!(sweep(u, v, 1e-9), Sweep::Clear));
+            }
+            // Translate the same pair through contact at 20 km/s.
+            a.spin = Vec3::ZERO;
+            b.spin = Vec3::ZERO;
+            b.center = b.center + n * 10.;
+            b.velocity = n * -20_000.;
+            let h = check(sweep(a, b, 0.001), 0.0005, 20_000.);
+            let along = if angle < 1e-5 {
+                (0.84352 - 0.1 * cs) * 0.5
+            } else {
+                0.84352
+            };
+            assert!(
+                (h.arm_a - (x * along + n * 0.71)).len() < 1e-6,
+                "{angle:e} {h:?}"
+            );
+            assert!((h.normal - n).len() < 1e-6);
+        }
     }
 
     #[test]
