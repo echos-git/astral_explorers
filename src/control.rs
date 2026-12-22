@@ -3,6 +3,7 @@
 use crate::flight::Vec3;
 #[path = "allocator.rs"]
 mod allocator;
+pub mod program;
 pub use allocator::{Allocation, Mixer};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

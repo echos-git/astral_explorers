@@ -1,0 +1,13 @@
+# Start in orbit on the Vernier. Slide right and brake to a stop
+# relative to an unforced coast. Time is measured since activation.
+wait until 5
+if elapsed >= 9
+    stop
+end
+priority turn
+let push = mass * 0.5
+if elapsed < 7
+    fx = push
+else
+    fx = -push
+end
