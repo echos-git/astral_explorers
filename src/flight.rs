@@ -482,8 +482,14 @@ impl Burn<'_> {
         (self.direction * self.force + drag) * (1. / (self.mass - self.flow * dt).max(1.))
     }
     fn integrate(self, body: Body, start: State, dt: f64) -> State {
-        let acceleration =
-            |s: State, t: f64| s.r * (-body.mu() / s.r.len().powi(3)) + self.proper(body, s, t);
+        start.integrate(body.mu(), dt, |s, t| self.proper(body, s, t))
+    }
+}
+
+impl State {
+    fn integrate(self, mu: f64, dt: f64, proper: impl Fn(State, f64) -> Vec3) -> State {
+        let start = self;
+        let acceleration = |s: State, t: f64| s.r * (-mu / s.r.len().powi(3)) + proper(s, t);
         let h = dt * 0.5;
         let a = acceleration(start, 0.);
         let b = State {
@@ -532,6 +538,27 @@ enum Shell {
 #[derive(Debug)]
 struct InvalidCoast;
 
+// Physical inputs for one patch. Both the sphere search and the frame
+// change must evaluate the same moving origin at the accepted epoch.
+#[derive(Clone, Copy)]
+struct Gravity<F> {
+    mu: f64,
+    air_radius: Option<f64>,
+    sphere: f64,
+    satellite: F,
+}
+
+impl Body {
+    fn gravity(self) -> Gravity<impl Fn(f64) -> State + Copy> {
+        Gravity {
+            mu: self.mu(),
+            air_radius: (self == Self::Vale).then_some(VALE_RADIUS + ATMOSPHERE),
+            sphere: LUNE_SOI,
+            satellite: |t| Self::Lune.center(t),
+        }
+    }
+}
+
 impl Arc {
     fn new(body: Body, time: f64, pos: Vec3, vel: Vec3, coast: Option<Coast>) -> Self {
         let c = body.center(time);
@@ -553,34 +580,10 @@ impl Arc {
         }
     }
     fn gap(self, event: Shell) -> f64 {
-        match event {
-            Shell::Sphere => match self.body {
-                Body::Vale => (self.local.r - lune_pos(self.time)).len() - LUNE_SOI,
-                Body::Lune => LUNE_SOI - self.local.r.len(),
-            },
-            Shell::Air => self.local.r.len() - VALE_RADIUS - ATMOSPHERE,
-            // Commit just inside the slower band so a round trip through
-            // world coordinates cannot put a lunar crossing back on the limit.
-            Shell::WarpAltitude(altitude) => {
-                self.local.r.len() - self.body.radius() - altitude + 1e-6
-            }
-        }
+        self.body.gravity().gap(self, event)
     }
     fn in_air(self) -> bool {
-        if self.body != Body::Vale {
-            return false;
-        }
-        let h = self.gap(Shell::Air);
-        if h.abs() > AIR_EDGE {
-            return h < 0.;
-        }
-        let radial = self.local.r.dot(self.local.v);
-        if radial.abs() > RADIAL_DOT_EPS {
-            return radial < 0.;
-        }
-        // At a turning point d(r·v)/dt = v² - μ/r. An apoapsis on
-        // the boundary stays in air, a periapsis or circle stays out.
-        self.local.v.dot(self.local.v) < (1. - 1e-12) * VALE_MU / (VALE_RADIUS + ATMOSPHERE)
+        self.body.gravity().in_air(self.local)
     }
     // Accept an absolute endpoint. Reconstructing it from a duration can
     // skip a maneuver timestamp by one floating-point increment.
@@ -593,91 +596,25 @@ impl Arc {
         warp_floor: Option<f64>,
     ) -> Result<Option<Boundary>, InvalidCoast> {
         let start = *self;
-        let air = start.in_air();
-        let coast = if burn.force > 0. || air {
-            None
-        } else {
-            Some(start.coast.unwrap_or(Coast {
-                epoch: start.time,
-                mu: start.body.mu(),
-                initial: start.local,
-            }))
-        };
-        let until = if coast.is_some() {
-            target
-        } else {
+        let field = start.body.gravity();
+        let air = field.in_air(start.local);
+        let active = burn.force > 0. || air;
+        let until = if active {
             target.min(start.time + step_cap)
+        } else {
+            target
         };
         let until = sweep.limit(start, until);
-        let sample = |time| {
-            let local = match coast {
-                Some(segment) => segment.at(time).ok_or(InvalidCoast)?,
-                None => burn.integrate(start.body, start.local, time - start.time),
-            };
-            Ok(Self {
-                body: start.body,
-                time,
-                local,
-                coast,
-            })
-        };
-        let (mut end, mut boundary) = sweep.advance(start, sample(until)?, sample)?;
+        let sample = field.sampler(start, active, |s, t| burn.proper(start.body, s, t));
+        let (end, ground) = sweep.advance(start, sample(until)?, sample)?;
         let warp_boundary = warp_floor
             .filter(|&floor| start.body != Body::Vale || floor > ATMOSPHERE)
             .map(Shell::WarpAltitude);
-        let boundaries = [Some(Shell::Sphere), Some(Shell::Air), warp_boundary];
-        for kind in boundaries.into_iter().flatten() {
-            if kind == Shell::Air && start.body != Body::Vale {
-                continue;
-            }
-            let sign = if kind == Shell::Air && air { -1. } else { 1. };
-            let gap = |arc: Self| sign * arc.gap(kind);
-            let same_side = if kind == Shell::Air {
-                air == end.in_air()
-            } else {
-                gap(end) >= 0.
-            };
-            if same_side {
-                let inside = match kind {
-                    Shell::Air | Shell::WarpAltitude(_)
-                        if sign * start.local.r.dot(start.local.v) < -RADIAL_DOT_EPS
-                            && sign * end.local.r.dot(end.local.v) > RADIAL_DOT_EPS
-                            && (!air
-                                || burn.can_exit(
-                                    start.local,
-                                    end.time - start.time,
-                                    sweep.radius,
-                                )) =>
-                    {
-                        // Both endpoints can be clear on a brief dip, or
-                        // both in air on a brief exit. The same test applies
-                        // to debris and predictions without a warp limit.
-                        let turning_point = start
-                            .crossing(end, sample, |arc| -sign * arc.local.r.dot(arc.local.v))?;
-                        let margin = if kind == Shell::Air { AIR_EDGE } else { 0. };
-                        (gap(turning_point) < -margin).then_some(turning_point)
-                    }
-                    _ => None,
-                };
-                let Some(inside) = inside else {
-                    continue;
-                };
-                end = inside;
-            }
-            end = start.crossing(end, sample, gap)?;
-            boundary = Some(Boundary::Radial(kind));
-        }
-        if boundary == Some(Boundary::Radial(Shell::Sphere)) {
-            let state = end.world();
-            let body = if start.body == Body::Vale {
-                Body::Lune
-            } else {
-                Body::Vale
-            };
-            end = Self::new(body, end.time, state.r, state.v, None);
-        }
+        let (end, radial) = field.radial_step(start, end, sample, air, warp_boundary, |dt| {
+            burn.can_exit(start.local, dt, sweep.radius)
+        })?;
         *self = end;
-        Ok(boundary)
+        Ok(radial.map(Boundary::Radial).or(ground))
     }
 
     fn crossing(
@@ -702,6 +639,135 @@ impl Arc {
         Ok(end)
     }
 }
+
+impl<F: Fn(f64) -> State + Copy> Gravity<F> {
+    fn gap(self, arc: Arc, event: Shell) -> f64 {
+        match event {
+            Shell::Sphere => match arc.body {
+                Body::Vale => (arc.local.r - (self.satellite)(arc.time).r).len() - self.sphere,
+                Body::Lune => self.sphere - arc.local.r.len(),
+            },
+            Shell::Air => arc.local.r.len() - self.air_radius.expect("air boundary"),
+            // Commit just inside the slower band so a round trip through
+            // world coordinates cannot put a lunar crossing back on the limit.
+            Shell::WarpAltitude(altitude) => {
+                arc.local.r.len() - arc.body.radius() - altitude + 1e-6
+            }
+        }
+    }
+
+    fn in_air(self, state: State) -> bool {
+        let Some(top) = self.air_radius else {
+            return false;
+        };
+        let h = state.r.len() - top;
+        if h.abs() > AIR_EDGE {
+            return h < 0.;
+        }
+        let radial = state.r.dot(state.v);
+        if radial.abs() > RADIAL_DOT_EPS {
+            return radial < 0.;
+        }
+        // At a turning point d(r·v)/dt = v² - μ/r. An apoapsis on
+        // the boundary stays in air, a periapsis or circle stays out.
+        state.v.dot(state.v) < (1. - 1e-12) * self.mu / top
+    }
+
+    fn sampler(
+        self,
+        start: Arc,
+        active: bool,
+        proper: impl Fn(State, f64) -> Vec3 + Copy,
+    ) -> impl Fn(f64) -> Result<Arc, InvalidCoast> + Copy {
+        let coast = (!active).then(|| {
+            start.coast.unwrap_or(Coast {
+                epoch: start.time,
+                mu: self.mu,
+                initial: start.local,
+            })
+        });
+        move |time| {
+            let local = match coast {
+                Some(segment) => segment.at(time).ok_or(InvalidCoast)?,
+                None => start.local.integrate(self.mu, time - start.time, proper),
+            };
+            Ok(Arc {
+                time,
+                local,
+                coast,
+                ..start
+            })
+        }
+    }
+
+    fn radial_step(
+        self,
+        start: Arc,
+        mut end: Arc,
+        sample: impl Fn(f64) -> Result<Arc, InvalidCoast> + Copy,
+        air: bool,
+        warp_boundary: Option<Shell>,
+        can_exit: impl Fn(f64) -> bool,
+    ) -> Result<(Arc, Option<Shell>), InvalidCoast> {
+        let mut boundary = None;
+        let boundaries = [
+            Some(Shell::Sphere),
+            self.air_radius.map(|_| Shell::Air),
+            warp_boundary,
+        ];
+        for kind in boundaries.into_iter().flatten() {
+            let sign = if kind == Shell::Air && air { -1. } else { 1. };
+            let gap = |arc| sign * self.gap(arc, kind);
+            let same_side = if kind == Shell::Air {
+                air == self.in_air(end.local)
+            } else {
+                gap(end) >= 0.
+            };
+            if same_side {
+                let inside = match kind {
+                    Shell::Air | Shell::WarpAltitude(_)
+                        if sign * start.local.r.dot(start.local.v) < -RADIAL_DOT_EPS
+                            && sign * end.local.r.dot(end.local.v) > RADIAL_DOT_EPS
+                            && (!air || can_exit(end.time - start.time)) =>
+                    {
+                        // Both endpoints can be clear on a brief dip, or
+                        // both in air on a brief exit. The same test applies
+                        // to debris and predictions without a warp limit.
+                        let turning_point = start
+                            .crossing(end, sample, |arc| -sign * arc.local.r.dot(arc.local.v))?;
+                        let margin = if kind == Shell::Air { AIR_EDGE } else { 0. };
+                        (gap(turning_point) < -margin).then_some(turning_point)
+                    }
+                    _ => None,
+                };
+                let Some(inside) = inside else {
+                    continue;
+                };
+                end = inside;
+            }
+            end = start.crossing(end, sample, gap)?;
+            boundary = Some(kind);
+        }
+        if boundary == Some(Shell::Sphere) {
+            let center = (self.satellite)(end.time);
+            match start.body {
+                Body::Vale => {
+                    end.body = Body::Lune;
+                    end.local.r = end.local.r - center.r;
+                    end.local.v = end.local.v - center.v;
+                }
+                Body::Lune => {
+                    end.body = Body::Vale;
+                    end.local.r = end.local.r + center.r;
+                    end.local.v = end.local.v + center.v;
+                }
+            }
+            end.coast = None;
+        }
+        Ok((end, boundary))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Reference {
     #[default]

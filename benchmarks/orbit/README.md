@@ -20,3 +20,10 @@ The `_stress` rows sample both signs of 10,000 revolutions plus 0.375 s on the c
 The circle uses a direct angle. For all other nonzero times the generator brackets and bisects the elliptic or hyperbolic Kepler equation or Barker's equation. It differentiates the resulting coordinates analytically for velocity. Reversing time about periapsis negates `y` and `vx`.
 
 Each solve runs at 96 and 128 decimal digits. Both brackets must straddle zero in the time residual, the finer one must lie inside the coarser one, and both Cartesian answers must round identically to binary64. The higher precision pass also checks specific energy and angular momentum before rounding.
+
+## Powered flight and moving origin
+
+`cargo test --locked --lib cutoff_fixture -- --nocapture` runs two [cutoff checks](../../src/cutoff_fixture.rs).
+
+- The live T-22 and Pico test starts a burn in orbit and follows both mixture exhaustion and an early throttle cut into the next coast. The comparison uses a separate gravity integrator with rocket equation impulses and a moving mass center.
+- The [P3b scene](../../research/reports/P3.md#p3b--find-and-commit-only-the-first-real-event) uses a unit circular path under prescribed thrust. It supplies the force law and a linearly moving second primary to the same integrator, coast sampler and radial event search used by flight and the map. Terrain and warp floors are absent. After cutoff at 1 s the first frame change is at 1.4 s and air entry at 1.428409615548 s. Each time must agree within 1 µs, and transforming back to inertial coordinates must preserve position and velocity. A cutoff at 0.731 s misses the second primary.
