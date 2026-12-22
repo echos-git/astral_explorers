@@ -4,7 +4,7 @@ from decimal import Decimal as D, getcontext, localcontext
 
 
 def scenes():
-    # Scene v1. Round the launch speed once, then use that exact binary64
+    # Scene v2. Round the launch speed once, then use that exact binary64
     # value for both the conic classification and the stress query time.
     yield "circle", 1, 1, 1, [1.375, 6.5], float(10_000 * tau() + D("0.375"))
     yield "barker", 1, 2, 1, [1.375, 12], None
@@ -25,6 +25,9 @@ def scenes():
             times.append(float(period * D("3.375")))
             stress = float(10_000 * period + 120)
         elif label.startswith("near_"):
+            # Just beyond |z| = 1e-4, where direct trigonometric
+            # evaluation used to lose millimetres to cancellation.
+            times.append(191800 if label == "near_ellipse" else 207800)
             stress = 1e9
         yield label, mu, rp, vp, times, stress
 

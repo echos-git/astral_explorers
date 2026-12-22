@@ -35,7 +35,7 @@ fn t01_cartesian_coasts() {
             failures += 1;
         }
     }
-    assert_eq!(count, 49);
+    assert_eq!(count, 53);
     assert_eq!(failures, 0);
 }
 

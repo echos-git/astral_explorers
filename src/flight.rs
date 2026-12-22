@@ -340,10 +340,15 @@ struct Coast {
     mu: f64,
 }
 fn stumpff(z: f64) -> (f64, f64) {
-    if z.abs() < 1e-4 {
+    // Direct 1 - cos(u) and 1 - sin(u)/u lose significant digits
+    // near escape speed. At |z| <= 0.1 the first omitted terms are
+    // bounded by 0.1^6 / 14! and 0.1^6 / 15!, respectively.
+    if z.abs() <= 0.1 {
+        let c = -1. / 40320. + z * (1. / 3628800. - z / 479001600.);
+        let s = -1. / 362880. + z * (1. / 39916800. - z / 6227020800.);
         (
-            0.5 + z * (-1. / 24. + z * (1. / 720. - z / 40320.)),
-            1. / 6. + z * (-1. / 120. + z * (1. / 5040. - z / 362880.)),
+            0.5 + z * (-1. / 24. + z * (1. / 720. + z * c)),
+            1. / 6. + z * (-1. / 120. + z * (1. / 5040. + z * s)),
         )
     } else if z > 0. {
         let u = z.sqrt();
