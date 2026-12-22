@@ -72,7 +72,7 @@ impl Mission {
                 || g.over(rect(center - 237., g.h - 253., 474., 253.))
                 || g.over(rect(g.w - 244., g.h - 315., 244., 315.))
                 || self.hud.help && g.over(HELP)
-                || (self.paused || matches!(self.sim.status, Status::Crashed | Status::Landed))
+                || (self.sim.status == Status::Landed)
                     && g.over(rect(center - 230., 88., 460., 118.)))
     }
 
@@ -282,7 +282,7 @@ impl Mission {
         g.line(radial(cx, cy, -6., angle), (cx, cy), 3., AMBER);
         screw(g, cx, cy);
     }
-    fn toolbar(&mut self, g: &mut Canvas) -> Action {
+    fn toolbar(&mut self, g: &mut Canvas) {
         let x = g.w - 264.;
         panel(g, rect(x, -9., 272., 61.));
         if key(
@@ -297,8 +297,8 @@ impl Mission {
         ) {
             self.toggle_view();
         }
-        if key(g, rect(x + 96., 8., 56., 34.), "VAB", false) {
-            return Action::Revert;
+        if key(g, rect(x + 96., 8., 56., 34.), "MENU", false) {
+            self.menu = true;
         }
         if key(g, rect(x + 156., 8., 35., 34.), "?", self.hud.help) {
             self.hud.help = !self.hud.help;
@@ -310,6 +310,23 @@ impl Mission {
             self.paused(),
         ) {
             self.toggle_pause();
+        }
+    }
+
+    pub(super) fn flight_menu(&mut self, g: &mut Canvas) -> Action {
+        let r = rect(g.w * 0.5 - 145., g.h * 0.5 - 109., 290., 218.);
+        g.fill(rect(0., 0., g.w, g.h), 0x040c1588);
+        panel(g, r);
+        screw(g, r.x + 15., r.y + 16.);
+        screw(g, r.right() - 15., r.y + 16.);
+        g.center(r.cx(), r.y + 14., 15., WHITE, BOLD, "FLIGHT MENU");
+        let row = |y| rect(r.x + 19., r.y + y, r.w - 38., 44.);
+        if key(g, row(47.), "CLOSE MENU    ESC", true) {
+            self.menu = false;
+        } else if key(g, row(101.), "RESET TO LAUNCH PAD", false) {
+            return Action::Retry;
+        } else if key(g, row(155.), "RETURN TO ASSEMBLY", false) {
+            return Action::Revert;
         }
         Action::Stay
     }
@@ -920,10 +937,10 @@ impl Mission {
                 (true, true) => "Space   Stage     G   Gear",
                 (true, false) => "Space   Stage     , / .   Warp",
                 (false, true) => "Warp   , / .     G   Gear",
-                (false, false) => "Warp   , / .     R   Retry",
+                (false, false) => "Warp   , / .     Esc   Menu",
             }
         } else if f.status == Status::Crashed {
-            "R   Retry        B   Assembly"
+            "Esc   Flight menu"
         } else if f.status == Status::Pad {
             "SPACE   Ignite"
         } else if f.grounded() && f.stages().len() > 1 {
@@ -966,7 +983,7 @@ impl Mission {
                 ("T", "Toggle SAS rate damping"),
                 (", / .", "Warp down / up"),
                 ("M / P", "Map / pause"),
-                ("R / B", "Retry / assembly"),
+                ("Esc", "Flight menu / reset"),
                 ("V", "Cycle flight camera"),
                 ("Drag / C", "Orbit / reset view"),
                 ("Scroll", "Zoom"),
@@ -988,13 +1005,7 @@ impl Mission {
             }
             return Action::Stay;
         }
-        // Leave the chart unobstructed for planning while the clock is held.
-        if self.paused() && (self.view == View::Map || self.warp == Warp::AtNode) {
-            return Action::Stay;
-        }
-        // Touchdown leaves the flight deck live. Reserve the retry and
-        // assembly dialog for a pause or an actual loss of the vehicle.
-        if !self.paused && f.status == Status::Landed {
+        if !self.paused() && f.status == Status::Landed {
             let powered = f.stages().last().unwrap().available_thrust() > 0.;
             let width = if powered { 426. } else { 278. };
             let r = rect((g.w - width) * 0.5, 88., width, 61.);
@@ -1029,76 +1040,6 @@ impl Mission {
             }
             return Action::Stay;
         }
-        let (title, c) = if self.paused {
-            ("Flight paused", WHITE)
-        } else if f.status == Status::Crashed {
-            (
-                if f.stress.damage >= 1. {
-                    "Structural failure"
-                } else if f.heat_damage() >= 1. {
-                    "Thermal failure"
-                } else {
-                    "Vehicle destroyed"
-                },
-                RED,
-            )
-        } else {
-            return Action::Stay;
-        };
-        let r = rect(g.w * 0.5 - 230., 90., 460., 116.);
-        panel(g, r);
-        g.center(r.cx(), r.y + 9., 20., c, BOLD, title);
-        if self.paused {
-            g.center(
-                r.cx(),
-                r.y + 39.,
-                13.,
-                WHITE,
-                NORMAL,
-                "Continue flight or return to the assembly bay.",
-            );
-        } else {
-            let (label, speed) = if f.stress.damage >= 1. {
-                (
-                    f.stress.part.map_or("Joint", |p| p.spec().title),
-                    f.surface_velocity().len(),
-                )
-            } else if f.heat_damage() >= 1. {
-                ("Surface speed", f.surface_velocity().len())
-            } else {
-                (
-                    f.worst_impact().map_or("Impact", |(p, _)| p.spec().title),
-                    f.touchdown_speed,
-                )
-            };
-            g.center(
-                r.cx(),
-                r.y + 39.,
-                13.,
-                WHITE,
-                NORMAL,
-                format_args!(
-                    "{label}   {speed:.2} m/s     /     Peak load {:.2} g",
-                    f.peak_g
-                ),
-            );
-        }
-        let w = 204.;
-        if key(g, rect(r.x + 20., r.y + 66., w, 36.), "ASSEMBLY", false) {
-            return Action::Revert;
-        }
-        if key(
-            g,
-            rect(r.right() - 20. - w, r.y + 66., w, 36.),
-            if self.paused { "RESUME" } else { "RETRY" },
-            true,
-        ) {
-            if self.paused {
-                self.paused = false;
-            } else {
-                return Action::Retry;
-            }
-        }
         Action::Stay
     }
     pub(super) fn draw_instruments(&mut self, g: &mut Canvas, editor: &Editor) -> Action {
@@ -1120,9 +1061,7 @@ impl Mission {
             self.attitude(g, enabled);
         }
         self.readout(g);
-        if let Action::Revert = self.toolbar(g) {
-            return Action::Revert;
-        }
+        self.toolbar(g);
         self.overlay(g)
     }
 }

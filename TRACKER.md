@@ -30,7 +30,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [shaded map](src/map_camera.rs) at solar-system scale. Terrain patches, timing and T08 remain. |
 | 31 | Partial | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
-| 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs) and warp. Translation, engine roles and T06 remain. |
+| 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, manual reset menu, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
 | 41 | Partial | Rotating support, parked warp, wake on thrust, gear change and staging. Buoyancy, drag, support edits and shoreline T07 remain. |
@@ -43,6 +43,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **32 · Flight menu.** Recovery is explicit. Esc, R and B open the menu without replacing the flight. Pause and incident reports never reset a vehicle. Checked the menu controls and reset path with simulated input.
 
 - **10, 30 · Lunar apsis projection.** `cargo test tilted_lunar_apsides` passes. A capsule without motors keeps the test on a single conic even when the demonstration vehicle carries solid boosters. The test still checks opposite apsides and alignment in both map frames at all four tilts.
 

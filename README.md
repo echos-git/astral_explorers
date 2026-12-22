@@ -6,7 +6,7 @@
 
 Run `cargo run --release` on macOS with Rust and the Apple command-line development tools. To build a double-clickable application, run `make app` and open `target/Klone Space Program.app`.
 
-**Launch** takes the demonstration vehicle Kestrel to the pad. Leave **Pilot** on and press **Space**. Choose **1024×** in the upper left for faster coasts. The clock shows the effective rate, which drops automatically for burns and landing. Press **M** to watch the 90 km parking orbit, departure burn and transfer. Choose **VAB** to return to your design.
+**Launch** takes the demonstration vehicle Kestrel to the pad. Leave **Pilot** on and press **Space**. Choose **1024×** in the upper left for faster coasts. The clock shows the effective rate, which drops automatically for burns and landing. Press **M** to watch the 90 km parking orbit, departure burn and transfer. Choose **Menu → Return to assembly** to return to your design.
 
 During an unpowered orbit, you can use **1024×** while spinning freely, damping rotation with SAS or holding **PRO**, **RET** or **UP**. Holding a manual steering key temporarily reduces warp to **1×**. Release the key to resume the selected rate.
 
@@ -23,7 +23,7 @@ During an unpowered orbit, you can use **1024×** while spinning freely, damping
 | Stage and land | Space activates the highest numbered stage. Press again to work down to stage 0. G toggles all attached landing gear. |
 | Flight camera | Press V or click the camera mode below the top-right toolbar. Drag with either mouse button to orbit, scroll from close-up to planetary distance and press C to reset to Auto. |
 | Navigate | M toggles the orbital map. Drag to orbit the map pivot, scroll to zoom and use C to restore automatic framing. Comma and period decrease and increase time warp. |
-| Help and recovery | Click ? or press / for controls. P or Escape pauses. R retries from the pad. B returns to assembly. |
+| Help and recovery | Click ? or press / for controls. P pauses. Escape or **Menu** opens the flight menu. Choose **Reset to launch pad** or **Return to assembly** there. R and B also open the menu. |
 
 ## Build in the VAB
 

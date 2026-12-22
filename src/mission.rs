@@ -53,6 +53,7 @@ pub struct Mission {
     pub view: View,
     warp: Warp,
     paused: bool,
+    menu: bool,
     pub(crate) camera: FlightCamera,
     pub(crate) chart: Chart,
     pending_ticks: f64,
@@ -67,6 +68,7 @@ impl Mission {
             view: View::Pilot,
             warp: Warp::Manual(0),
             paused: false,
+            menu: false,
             camera: FlightCamera::default(),
             chart: Chart::default(),
             pending_ticks: 0.,
@@ -74,7 +76,7 @@ impl Mission {
         })
     }
     fn paused(&self) -> bool {
-        self.paused || self.warp == Warp::AtNode
+        self.menu || self.paused || self.warp == Warp::AtNode
     }
     fn toggle_pause(&mut self) {
         if self.warp == Warp::AtNode {
@@ -162,27 +164,30 @@ impl Mission {
             }
         }
     }
-    fn keys(&mut self, g: &Canvas) -> Action {
+    fn keys(&mut self, g: &Canvas) {
+        if g.hit(27) || g.hit(b'R') || g.hit(b'B') {
+            self.menu = !self.menu;
+            self.camera.cancel_drag();
+            self.chart.camera.cancel_drag();
+            return;
+        }
+        if self.menu {
+            return;
+        }
         if g.hit(b'/') {
             self.hud.help = !self.hud.help;
-        }
-        if g.hit(b'B') {
-            return Action::Revert;
-        }
-        if g.hit(b'R') {
-            return Action::Retry;
         }
         if g.hit(b'M') {
             self.toggle_view();
         }
         let space = g.hit(b' ') || g.hit(13);
-        if g.hit(27) || g.hit(b'P') {
+        if g.hit(b'P') {
             self.toggle_pause();
-            return Action::Stay;
+            return;
         }
         if space && !self.paused && !matches!(self.warp, Warp::Manual(_)) {
             self.space();
-            return Action::Stay;
+            return;
         }
         if g.hit(b'.') || g.hit(b',') {
             self.warp = match self.warp {
@@ -192,7 +197,7 @@ impl Mission {
             };
         }
         if self.paused() || self.sim.status == Status::Crashed {
-            return Action::Stay;
+            return;
         }
         let parked = self.sim.status == Status::Landed;
         if g.hit(b'G') {
@@ -241,13 +246,9 @@ impl Mission {
         if parked && self.sim.status == Status::Flying {
             self.warp = Warp::Manual(0);
         }
-        Action::Stay
     }
     pub fn draw(&mut self, g: &mut Canvas, editor: &Editor, time: f32) -> Action {
-        let action = self.keys(g);
-        if !matches!(action, Action::Stay) {
-            return action;
-        }
+        self.keys(g);
         // A click can cancel or edit the target. Let the controls handle it
         // before a high-warp frame could advance past the requested stop.
         if !((g.i.pressed || g.i.right_pressed) && matches!(self.warp, Warp::ToNode(_))) {
@@ -269,6 +270,13 @@ impl Mission {
         } else {
             &editor.report.groups[active]
         };
+        // While the menu owns input the camera and map cannot receive
+        // clicks through it. Keep the previous view and pause state.
+        if self.menu {
+            g.scene(1, viewport, time);
+            spatial::pilot(g, viewport, &mut self.camera, group, &self.sim);
+            return self.flight_menu(g);
+        }
         match self.view {
             View::Pilot => {
                 g.scene(1, viewport, time);

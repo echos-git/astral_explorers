@@ -414,9 +414,26 @@ mod tests {
             assert_eq!(camera(&game).0, mode);
         }
         assert_eq!(camera(&game), original);
-        input.hits.fill(0);
-        input.hits[b'B' as usize] = 1;
-        game.render(&input, &mut frame);
+        // Recovery shortcuts open the menu without discarding the flight.
+        game.flight.as_mut().unwrap().sim.launch();
+        for (key, y) in [(b'R', 439.), (b'B', 493.)] {
+            let mut input = test_input();
+            input.hits[key as usize] = 1;
+            game.render(&input, &mut frame);
+            assert_eq!(
+                game.flight.as_ref().unwrap().sim.status,
+                if key == b'R' {
+                    Status::Flying
+                } else {
+                    Status::Pad
+                }
+            );
+            input.hits.fill(0);
+            input.mx = input.width * 0.5;
+            input.my = y;
+            input.pressed = true;
+            game.render(&input, &mut frame);
+        }
         assert!(game.flight.is_none());
     }
 
