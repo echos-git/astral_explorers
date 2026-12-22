@@ -36,7 +36,6 @@ pub(super) struct Strike {
     pub slot: usize,
     pub arm: Vec3,
     pub impulse: Vec3,
-    pub shift: Vec3,
     /// Work available to excite the struck component. The separate
     /// wear index below rates severity, without spending energy again.
     pub joules: f64,
@@ -186,7 +185,7 @@ impl Flight {
     }
 
     fn deliver(&mut self, id: usize, hit: Strike) {
-        if hit.impulse == Vec3::ZERO && hit.shift == Vec3::ZERO {
+        if hit.impulse == Vec3::ZERO {
             return;
         }
         if id != 0 {
@@ -558,6 +557,16 @@ fn solve(
     iterations: usize,
     accounts: &mut Vec<Account>,
 ) {
+    iterate::<false>(rows, motion, iterations, accounts);
+    Account::settle(rows, motion, accounts);
+}
+
+fn iterate<const POSITION: bool>(
+    rows: &mut [Constraint],
+    motion: &mut [Motion],
+    iterations: usize,
+    accounts: &mut Vec<Account>,
+) {
     for pass in 0..iterations {
         if pass == 2 && rows.len() > 1 {
             // Only after two full passes have failed to settle. One
@@ -584,13 +593,24 @@ fn solve(
         }
         let mut quiet = true;
         for c in rows.iter_mut() {
-            quiet &= c.project(motion);
+            if POSITION {
+                let [a, b] = c.ids;
+                let n = c.hit.normal;
+                let residual = c.rebound - (motion[b].vel - motion[a].vel).dot(n);
+                let push = (c.push + c.normal_mass * residual).max(0.);
+                let change = push - c.push;
+                motion[a].vel = motion[a].vel - n * (change * motion[a].inv_mass);
+                motion[b].vel = motion[b].vel + n * (change * motion[b].inv_mass);
+                c.push = push;
+                quiet &= change.abs() <= 1e-8 * c.normal_mass;
+            } else {
+                quiet &= c.project(motion);
+            }
         }
         if quiet {
             break;
         }
     }
-    Account::settle(rows, motion, accounts);
 }
 
 struct Proxy {
@@ -812,16 +832,54 @@ impl Workspace {
         self.ranges[id] = index..self.solids.len();
     }
 
+    // If an impact is already happening, separating rows touching the
+    // same body can carry load immediately. Include them in the same
+    // solve. A fresh static cast keeps the wider neighbour band out.
+    fn simultaneous(&mut self, start: &Flight, end: &Flight, dt: f64) {
+        self.contacts.clear();
+        for i in 0..self.pairs.len() {
+            let ids = self.pairs[i];
+            let [a, b] = ids;
+            self.proxy(a, start, end, dt);
+            self.proxy(b, start, end, dt);
+            for x in &self.solids[self.ranges[a].clone()] {
+                for y in &self.solids[self.ranges[b].clone()] {
+                    let d = y.path.center - x.path.center + (y.center - x.center);
+                    if d.dot(d) > (x.radius + y.radius).powi(2) {
+                        continue;
+                    }
+                    self.stats.casts += 1;
+                    if let Cast::Hit(hit) = encounter::sweep(x.path, y.path, 0.) {
+                        self.contacts
+                            .extend(encounter::patch(x.path, y.path, hit).map(|point| {
+                                Constraint {
+                                    features: [x.feature, y.feature],
+                                    ..Constraint::new(ids, [x.slot, y.slot], point)
+                                }
+                            }));
+                    }
+                }
+            }
+        }
+    }
+
     // Keep only the earliest simultaneous set. A resting or separating
     // contact at t=0 may need a constraint at the end (for example, a
     // motor lifting a loose stage), but must not consume the whole step.
-    fn first(&mut self, start: &Flight, end: &Flight, dt: f64) -> Result<f64, f64> {
+    fn first(
+        &mut self,
+        start: &Flight,
+        end: &Flight,
+        dt: f64,
+        supported: bool,
+    ) -> Result<f64, f64> {
         self.contacts.clear();
         self.solids.clear();
         self.ranges.clear();
         self.ranges.resize(start.debris.len() + 1, 0..0);
         let mut earliest = dt;
         let mut unresolved = f64::INFINITY;
+        let mut support_limit = f64::INFINITY;
         for i in 0..self.pairs.len() {
             let ids = self.pairs[i];
             let [a, b] = ids;
@@ -866,6 +924,34 @@ impl Workspace {
                             unresolved = unresolved.min(t);
                             continue;
                         }
+                        Cast::Hit(t) if supported && start.time + t.time == start.time => {
+                            // All touching features at this pose were
+                            // solved together. A residual in a jammed
+                            // stack is a load, not another impact. Limit
+                            // travel under it to the support band and
+                            // recast every other feature as usual.
+                            let v = dv + bv.surface(y.slot, t.arm_b) - av.surface(x.slot, t.arm_a);
+                            let speed = -v.dot(t.normal);
+                            if speed * dt > 0.00012 {
+                                support_limit = support_limit.min(0.000119 / speed);
+                                continue;
+                            }
+                            if earliest < dt {
+                                continue;
+                            }
+                            match encounter::sweep(x.path.at(dt), y.path.at(dt), 0.) {
+                                Cast::Hit(last) => Touch { time: dt, ..last },
+                                Cast::Clear => continue,
+                                Cast::Unresolved(_) => {
+                                    unresolved = 0.;
+                                    continue;
+                                }
+                            }
+                        }
+                        Cast::Hit(t) if t.time == 0. => {
+                            self.simultaneous(start, end, dt);
+                            return Ok(0.);
+                        }
                         Cast::Hit(t) => t,
                     };
                     if hit.time < earliest - 1e-10 {
@@ -884,7 +970,9 @@ impl Workspace {
             }
         }
         if unresolved < earliest {
-            Err(unresolved)
+            Err(unresolved.max(dt * 0.5).min(dt * 0.9).min(support_limit))
+        } else if support_limit < earliest {
+            Err(support_limit)
         } else {
             Ok(earliest)
         }
@@ -1130,7 +1218,6 @@ impl Workspace {
                 }
             }
         }
-        let mut last_pair = None;
         for c in &self.contacts {
             let [a, b] = c.ids;
             let [x, y] = c.slots;
@@ -1143,7 +1230,6 @@ impl Workspace {
                         slot: y,
                         arm: c.hit.arm_b,
                         impulse,
-                        shift: Vec3::ZERO,
                         joules: c.loss,
                         work: 0.,
                     },
@@ -1166,33 +1252,12 @@ impl Workspace {
             // Charge the two struck members at most the work actually
             // dissipated. No damage for quiet support or a tangent.
             let work = 0.5 * c.loss.min(normal_loss + slide_loss);
-            // Remove overlap geometrically without a bias in velocity.
-            // Multiple contacts between a pair share one correction.
-            let first = last_pair != Some(c.ids);
-            let inv = |id: usize, dir: Vec3| {
-                if self.contacts[mutual..]
-                    .iter()
-                    .any(|g| g.ids[1] == id && g.hit.normal.dot(dir) < -0.8)
-                {
-                    0.
-                } else {
-                    self.motion[id].inv_mass
-                }
-            };
-            let ma = inv(a, n * -1.);
-            let mb = inv(b, n);
-            let shift = if first && ma + mb > 0. {
-                n * ((c.hit.penetration - 0.00005).clamp(0., 0.1) / (ma + mb))
-            } else {
-                Vec3::ZERO
-            };
             world.deliver(
                 a,
                 Strike {
                     slot: x,
                     arm: c.hit.arm_a,
                     impulse: impulse * -1.,
-                    shift: shift * -ma,
                     joules: 0.5 * c.loss,
                     work,
                 },
@@ -1203,14 +1268,61 @@ impl Workspace {
                     slot: y,
                     arm: c.hit.arm_b,
                     impulse,
-                    shift: shift * mb,
                     joules: 0.5 * c.loss,
                     work,
                 },
             );
-            last_pair = Some(c.ids);
+        }
+        // Moving the witnesses again at the very same instant can
+        // recreate closing velocity on a rapidly rotating piece.
+        if dt > 0. {
+            self.separate(world, mutual);
         }
         self.settle(world, mutual);
+    }
+
+    /// Split position correction. Recycle the velocity rows once all
+    /// physical impulses and damage have been delivered. The auxiliary
+    /// velocities are translations in metres, with no spin, friction
+    /// or strain. This keeps a loose spacer from being pushed through
+    /// one neighbour when correcting penetration into the other.
+    fn separate(&mut self, world: &mut Flight, mutual: usize) {
+        const SLOP: f64 = 0.00005;
+        if !self.contacts[..mutual]
+            .iter()
+            .any(|c| c.hit.penetration > SLOP)
+        {
+            return;
+        }
+        for m in &mut self.motion {
+            m.vel = Vec3::ZERO;
+            m.spin = Vec3::ZERO;
+            m.mode = impulse::Mode::default();
+            m.inv_i = Tensor::default();
+        }
+        for row in &mut self.contacts {
+            let [a, b] = row.ids;
+            row.normal_mass = (self.motion[a].inv_mass + self.motion[b].inv_mass).recip();
+            row.rebound = (row.hit.penetration - SLOP).clamp(0., 0.1);
+            row.push = 0.;
+        }
+        iterate::<true>(&mut self.contacts, &mut self.motion, 12, &mut self.accounts);
+        for (id, m) in self.motion[..=world.debris.len()].iter().enumerate() {
+            let d = m.vel.dot(m.vel);
+            if d <= 1e-22 {
+                continue;
+            }
+            let shift = if d > 0.01 {
+                m.vel * (0.1 / d.sqrt())
+            } else {
+                m.vel
+            };
+            if id == 0 {
+                world.displace(shift);
+            } else {
+                world.debris[id - 1].displace(shift);
+            }
+        }
     }
 
     fn trial(&mut self, world: &Flight, mut target: f64, warp: Option<usize>) -> Box<Flight> {
@@ -1246,7 +1358,7 @@ impl Workspace {
         self.stats = EncounterStats::default();
         let mut budget = if warp.is_some() { 4096 } else { usize::MAX };
         let mut limit = 2_f64;
-        let mut repeated = 0;
+        let mut supported = false;
         let mut local_through = world.time;
         while world.time < target && world.status != Status::Pad {
             if !world.supports.is_empty() {
@@ -1321,11 +1433,11 @@ impl Workspace {
                 if dt <= 0. || trial.debris.len() != count {
                     std::mem::swap(world, trial.as_mut());
                 } else {
-                    match self.first(world, &trial, dt) {
-                        Err(safe) => {
+                    match self.first(world, &trial, dt, supported) {
+                        Err(shorter) => {
                             self.stats.refinements += 1;
                             self.trial = Some(trial);
-                            limit = safe.max(dt * 0.5).min(dt * 0.9);
+                            limit = shorter;
                             if start + limit <= start || limit < 1e-10 {
                                 self.stats.limited = true;
                                 break;
@@ -1346,12 +1458,10 @@ impl Workspace {
                             if !self.contacts.is_empty() && world.debris.len() == count {
                                 self.resolve(world, world.time - start);
                                 if world.time == start {
-                                    repeated += 1;
+                                    debug_assert!(!supported);
+                                    supported = true;
                                     self.trial = Some(trial);
-                                    if repeated >= 16
-                                        || warp.is_some() && impacts != world.collision_count
-                                    {
-                                        self.stats.limited = repeated >= 16;
+                                    if warp.is_some() && impacts != world.collision_count {
                                         break;
                                     }
                                     continue;
@@ -1374,7 +1484,7 @@ impl Workspace {
             } else {
                 2.
             };
-            repeated = 0;
+            supported = false;
             if count != world.debris.len() {
                 continue;
             }
@@ -1455,6 +1565,33 @@ mod tests {
     }
 
     #[test]
+    fn t05_a_squeezed_tank_transmits_the_hit_to_its_resting_neighbour() {
+        let mut f = crossing(0.);
+        let origin = f.pos;
+        let offset = Vec3::X * (f64::from(Part::Tank.spec().width) - 0.0001);
+        f.vel = Vec3::ZERO;
+        let mut left = f.debris[0].clone();
+        left.pos = origin - offset;
+        left.vel = Vec3::ZERO;
+        f.debris[0].pos = origin + offset;
+        f.debris[0].vel = Vec3::X * -0.8;
+        f.debris.push(left);
+        let (p, l, e) = conserved(&f, origin);
+        let mut w = Workspace::default();
+        w.candidates(&f, CONTROL_DT);
+        let trial = w.trial(&f, CONTROL_DT, None);
+        assert_eq!(w.first(&f, &trial, CONTROL_DT, false), Ok(0.));
+        assert!(w.contacts.iter().any(|c| c.ids == [0, 2]));
+        w.resolve(&mut f, 0.);
+        assert!(f.debris[1].vel.x < -0.05);
+        let (q, k, after) = conserved(&f, origin);
+        assert!((p - q).len() < 1e-7 && (l - k).len() < 1e-7 && after <= e);
+        f.step(CONTROL_DT);
+        assert_eq!(f.time, CONTROL_DT);
+        assert!(!f.encounters.limited && f.encounters.trials < 8);
+    }
+
+    #[test]
     fn clear_tracks_keep_their_epoch_and_released_bodies_can_hit_each_other() {
         let mut f = crossing(f64::from(Part::Tank.spec().width) + 0.002);
         f.time_warp_to(0.05, 1000.);
@@ -1518,7 +1655,6 @@ mod tests {
             slot: 1,
             arm: Vec3::ZERO,
             impulse,
-            shift: Vec3::ZERO,
             joules: 0.5 * impulse.dot(impulse) / kg,
             work: 0.,
         });

@@ -779,20 +779,24 @@ impl Flight {
         }
     }
 
-    pub(super) fn strike(&mut self, hit: super::intercraft::Strike) {
+    pub(super) fn displace(&mut self, shift: Vec3) {
         self.wake();
         if self.ground.on_pad() {
             self.ground.release();
         }
+        self.pos = self.pos + shift;
+        self.coast = None;
+        self.ground.settling = 0.;
+    }
+
+    pub(super) fn strike(&mut self, hit: super::intercraft::Strike) {
+        self.displace(Vec3::ZERO);
         let props = self.airframe.properties(&self.stages);
         let hull = &self.ground.hulls[self.stages.len() - 1];
         let (kind, center) = hull.member(hit.slot);
         let id = hull.id(hit.slot);
-        self.pos = self.pos + hit.shift;
         self.vel = self.vel + hit.impulse * props.mass.recip();
         self.attitude.momentum = self.attitude.momentum + hit.arm.cross(hit.impulse);
-        self.coast = None;
-        self.ground.settling = 0.;
         if hit.impulse != Vec3::ZERO {
             // Only structural loading uses the residual pulse. Momentum
             // has already changed at the shared encounter epoch.
@@ -976,7 +980,6 @@ mod tests {
             slot: 0,
             arm: Vec3::ZERO,
             impulse: Vec3::Y * impulse,
-            shift: Vec3::ZERO,
             joules: Part::Capsule.spec().impact + 0.5 * impulse * impulse / mass,
             work: Part::Capsule.spec().impact,
         };

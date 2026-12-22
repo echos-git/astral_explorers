@@ -453,10 +453,14 @@ impl Debris {
         }
     }
 
-    pub(super) fn strike(&mut self, hit: intercraft::Strike) {
+    pub(super) fn displace(&mut self, shift: Vec3) {
         self.motion = Motion::Free(None);
         self.quiet = 0.;
-        self.pos = self.pos + hit.shift;
+        self.pos = self.pos + shift;
+    }
+
+    pub(super) fn strike(&mut self, hit: intercraft::Strike) {
+        self.displace(Vec3::ZERO);
         self.vel = self.vel + hit.impulse * self.props.mass.recip();
         self.attitude.momentum = self.attitude.momentum + hit.arm.cross(hit.impulse);
         if hit.impulse != Vec3::ZERO
