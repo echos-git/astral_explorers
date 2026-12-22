@@ -22,15 +22,15 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Lunar projection uses an inert coast fixture. Independent accuracy and cutoff fixtures T01 remain. |
 | 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
-| 13 | Partial | [Explicit stage actions](src/craft/staging.rs) and [per-part propellant routing](src/craft/routing.rs) with separate radial releases. Complete general weld and resource graphs T03–04. |
+| 13 | Partial | [Compiled part definitions](content/parts.rs), [explicit stage actions](src/craft/staging.rs) and [per-part propellant routing](src/craft/routing.rs) with separate radial releases. Complete general weld and resource graphs T03–04. |
 | 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts, including local detachment. Full frame, permanent deformation and transient oracle T03 remain. |
 | 15 | Partial | Rotating surface velocity and angular support on both bodies. Terrain, ridges and revision checks T07 remain. |
 | 20 | Partial | [Profile and foot contact](src/contact.rs), friction and [event timing](src/ground.rs). Grazing refinement, localized impact wear, collapsed legs and crushed nozzles. Certified sweeps, convex pairs, persistent manifolds and mechanisms T05 remain. |
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware through staging and fracture. Verify simultaneous loaded cuts and fragment accounting T04. |
-| 22 | Partial | Per-site drag, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
+| 22 | Partial | Part-specific drag, impact and heat limits, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [shaded map](src/map_camera.rs) at solar-system scale. Terrain patches, timing and T08 remain. |
-| 31 | Partial | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
+| 31 | Partial | Paged catalogue, 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, manual reset menu, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
@@ -108,3 +108,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **30, 32 · Camera controls.** `cargo test --bin klone flight_camera` passed four cases. A paused flight accepts a mode click and edge zoom, releases the drag on map entry and retains the bearing on return. V cycles modes, C restores Auto and B returns to assembly. `make app` succeeded and `target/release/klone --mission` landed at 1.50 m/s. Full T06 and T08 checks remain open.
 
 - **22, 32 · Burn timing.** `cargo test maneuver_timing_matches_flight` checks a two-second burn that runs out of solid fuel partway through. The predicted time, mass and Δv match flight. The node timer assumes full throttle without staging. Coupled guidance and the wider T06 checks remain open.
+
+- **13, 22, 31 · Part catalogue.** `cargo test` passed 105 tests including data-only tank and rail placement, saved codes, staging, crossfeed and catalogue pages. The [README](README.md#add-a-part) tank also passed in a separate build. Against 99b82cb with the same [benchmark](examples/parts_perf.rs), `cargo run --release --example parts_perf` measured median Kestrel scans of 4.08 → 5.26 ns, craft checks of 2.26 → 2.28 µs and flight setup of 7.88 → 5.94 µs. Handles stayed at one byte and instances at 104 bytes. `cargo run --release -- --mission` printed an identical trace with a 1.50 m/s landing. New profiles still need code. Wider T03–04 and T06–07 checks remain open.

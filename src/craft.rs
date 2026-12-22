@@ -2,6 +2,7 @@
 //! One logical part can have several physical instances. Stage geometry is
 //! baked once so the bay, flight, mass properties and drag agree after a cut.
 mod assembly;
+mod catalog;
 mod config;
 pub use config::Config;
 mod floating;
@@ -19,177 +20,14 @@ use crate::flight::{G0, Stage, VALE_G};
 pub use assembly::{Placement, Source};
 use std::f32::consts::TAU;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Part {
-    Capsule,
-    Tank,
-    Gear,
-    Engine,
-    Split,
-    Core,
-    Booster,
-    Main,
-    Adapter,
-    Radial,
-}
-use Part::*;
-pub const PARTS: [Part; 10] = [
-    Capsule, Tank, Gear, Engine, Split, Core, Booster, Main, Adapter, Radial,
-];
+pub use catalog::{PARTS, Part, Profile, Spec, stock};
+#[cfg(test)]
+use stock::Radial;
+use stock::{Adapter, Booster, Capsule, Core, Engine, Gear, Main, Split, Tank};
+
 pub const SYMMETRY: [u8; 6] = [1, 2, 3, 4, 6, 8];
 pub const MAX_PARTS: usize = 64;
 pub const RAIL_DEPTH: f32 = 0.34;
-#[derive(Clone, Copy)]
-pub struct Spec {
-    pub title: &'static str,
-    pub kind: &'static str,
-    pub dry: f64,
-    pub fuel: f64,
-    pub thrust: f64,
-    pub isp: f64,
-    pub height: f32,
-    pub width: f32,
-}
-impl Part {
-    pub fn spec(self) -> Spec {
-        let (title, kind, dry, fuel, thrust, isp, height, width) = match self {
-            Capsule => (
-                "Aster pod",
-                "Command / bottom node",
-                690.,
-                0.,
-                0.,
-                0.,
-                3.25,
-                2.65,
-            ),
-            Tank => (
-                "T-22 tank",
-                "Fuel / nodes + surface",
-                440.,
-                2200.,
-                0.,
-                0.,
-                3.45,
-                2.65,
-            ),
-            Gear => (
-                "Landing gear",
-                "Deployable / stack",
-                150.,
-                0.,
-                0.,
-                0.,
-                0.65,
-                2.65,
-            ),
-            Engine => (
-                "Pico engine",
-                "Vacuum / top node",
-                520.,
-                0.,
-                65000.,
-                330.,
-                1.65,
-                2.65,
-            ),
-            Split => (
-                "Stack decoupler",
-                "Stage break / straight",
-                65.,
-                0.,
-                0.,
-                0.,
-                0.40,
-                2.65,
-            ),
-            Core => (
-                "T-145 tank",
-                "Fuel / nodes + surface",
-                740.,
-                14500.,
-                0.,
-                0.,
-                5.8,
-                3.4,
-            ),
-            Booster => (
-                "Side booster",
-                "Motor / surface or rail",
-                400.,
-                4500.,
-                130000.,
-                335.,
-                6.86,
-                1.42,
-            ),
-            Main => (
-                "Atlas engine",
-                "Lift / top node",
-                800.,
-                0.,
-                360000.,
-                335.,
-                2.05,
-                3.4,
-            ),
-            Adapter => (
-                "Stack adaptor",
-                "2.65 to 3.40 m / fixed",
-                95.,
-                0.,
-                0.,
-                0.,
-                0.8,
-                3.4,
-            ),
-            Radial => (
-                "Radial decoupler",
-                "Drop rail / tank surface",
-                45.,
-                0.,
-                0.,
-                0.,
-                1.6,
-                0.58,
-            ),
-        };
-        Spec {
-            title,
-            kind,
-            dry,
-            fuel,
-            thrust,
-            isp,
-            height,
-            width,
-        }
-    }
-    pub fn motor(self) -> bool {
-        matches!(self, Main | Engine)
-    }
-    /// Metres lost from an exposed nozzle when its bell collapses.
-    pub fn crush_depth(self) -> f32 {
-        match self {
-            Main | Engine => 0.55,
-            Booster => 0.4,
-            _ => 0.,
-        }
-    }
-    pub fn tank(self) -> bool {
-        matches!(self, Tank | Core)
-    }
-    pub fn surface(self) -> bool {
-        self.tank() || matches!(self, Booster | Radial)
-    }
-    pub fn inline(self) -> bool {
-        self.tank() || matches!(self, Gear | Split | Adapter)
-    }
-    pub fn axial(self) -> bool {
-        self.inline() || self.motor() || self == Capsule
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Piece {
     part: Part,
@@ -221,7 +59,7 @@ struct Ring {
     degrees: u16,
     offset: i16,
     copies: u8,
-    rail: bool,
+    rail: Option<Part>,
     rail_pose: Pose,
     rail_stage: Option<u8>,
     rail_config: Config,
@@ -231,10 +69,10 @@ struct Ring {
 }
 impl Ring {
     fn len(&self) -> usize {
-        self.stack.len() + usize::from(self.rail)
+        self.stack.len() + usize::from(self.rail.is_some())
     }
     fn drops(&self) -> bool {
-        self.rail && !self.stack.is_empty()
+        self.rail.is_some() && !self.stack.is_empty()
     }
 }
 
@@ -254,9 +92,9 @@ impl Default for Craft {
             rings: vec![Ring {
                 host: 6,
                 degrees: 90,
-                offset: 152,
+                offset: Core.spec().wall_offset_cm,
                 copies: 2,
-                rail: false,
+                rail: None,
                 rail_pose: Pose::default(),
                 rail_stage: None,
                 rail_config: Config::default(),
@@ -402,15 +240,15 @@ impl Craft {
                     + TAU * f32::from(copy) / f32::from(ring.copies);
                 let (s, c) = angle.sin_cos();
                 let mut parent = host;
-                if ring.rail {
+                if let Some(part) = ring.rail {
                     column += 1;
                     let radius = skin + RAIL_DEPTH * 0.5;
                     let mut rail = Instance {
                         index: first,
-                        part: Radial,
+                        part,
                         x: s * radius,
                         z: c * radius,
-                        depth: center - Radial.spec().height * 0.5,
+                        depth: center - part.spec().height * 0.5,
                         angle,
                         column,
                         exposed: true,
@@ -428,7 +266,12 @@ impl Craft {
                 }
                 column += 1;
                 let root = ring.stack[ring.anchor].part.spec();
-                let radius = skin + if ring.rail { RAIL_DEPTH } else { 0.01 } + root.width * 0.5;
+                let gap = if ring.rail.is_some() {
+                    RAIL_DEPTH
+                } else {
+                    0.01
+                };
+                let radius = skin + gap + root.width * 0.5;
                 let mut top = center
                     - root.height * 0.5
                     - ring.stack[..ring.anchor]
@@ -438,7 +281,7 @@ impl Craft {
                 let start = out.len();
                 for (i, p) in ring.stack.iter().enumerate() {
                     out.push(Instance {
-                        index: first + usize::from(ring.rail) + i,
+                        index: first + usize::from(ring.rail.is_some()) + i,
                         part: p.part,
                         x: s * radius,
                         z: c * radius,

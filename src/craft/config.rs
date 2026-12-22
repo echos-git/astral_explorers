@@ -32,7 +32,7 @@ pub(super) const MIX: [f64; 2] = [0.45, 0.55];
 impl Config {
     pub fn for_part(part: Part) -> Self {
         Self {
-            solid: part == Booster,
+            solid: part.spec().solid,
             ..Self::default()
         }
     }
@@ -42,8 +42,8 @@ impl Config {
             && self.oxidizer <= 100
             && self.limit <= 100
             && (-10..=10).contains(&self.priority)
-            && (!self.crossfeed || matches!(part, Radial | Split))
-            && (!self.solid || part == Booster)
+            && (!self.crossfeed || part.rail() || part.separator())
+            && (!self.solid || part.booster())
             && (s.thrust > 0. || self.limit == 100)
             && (s.fuel > 0. || self.fuel == 100)
             && (s.fuel > 0. && !self.solid || self.oxidizer == 100 && self.priority == 0)

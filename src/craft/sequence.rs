@@ -3,11 +3,6 @@
 use super::assembly::Location::*;
 use super::*;
 
-impl Part {
-    pub fn stageable(self) -> bool {
-        self.motor() || matches!(self, Booster | Radial | Split)
-    }
-}
 impl Craft {
     pub fn logical_len(&self) -> usize {
         self.stack.len() + self.rings.iter().map(Ring::len).sum::<usize>()

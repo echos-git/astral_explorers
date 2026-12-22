@@ -120,7 +120,7 @@ impl Routing {
         let mut networks = Vec::with_capacity(geometry.len());
         let mut network = 0;
         for (i, p) in c.stack.iter().enumerate() {
-            if p.part == Split && !c.config(i).unwrap().crossfeed {
+            if p.part.separator() && !p.config.crossfeed {
                 network = i;
             }
             networks.push(network);
@@ -128,7 +128,7 @@ impl Routing {
         for r in &c.rings {
             for _ in 0..r.copies {
                 let first = networks.len();
-                let supply = if r.rail && !c.config(geometry[first].index).unwrap().crossfeed {
+                let supply = if r.rail.is_some() && !r.rail_config.crossfeed {
                     first
                 } else {
                     networks[r.host]

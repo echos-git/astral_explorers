@@ -68,21 +68,6 @@ pub(super) struct Hull {
     points: Vec<Point>,
 }
 
-// Gameplay work budgets in joules above the elastic allowance. A larger
-// vehicle bearing down on the same hardware consumes more of that budget.
-fn capacity(kind: Part) -> f64 {
-    match kind {
-        Part::Engine => 115_000.,
-        Part::Main => 850_000.,
-        Part::Booster => 240_000.,
-        Part::Gear => 270_000.,
-        Part::Tank => 300_000.,
-        Part::Core => 1_200_000.,
-        Part::Capsule => 450_000.,
-        Part::Split | Part::Adapter | Part::Radial => 90_000.,
-    }
-}
-
 fn percent(loss: f64) -> u8 {
     if loss > 0. {
         (loss * 100.).max(1.) as u8
@@ -97,7 +82,7 @@ fn vec3([x, y, z]: [f32; 3]) -> Vec3 {
 
 impl Hull {
     pub fn new(group: &Group) -> Self {
-        use Part::{Adapter, Booster, Capsule, Engine, Main, Radial, Tank};
+        use crate::craft::Profile;
         let mut frames = Vec::with_capacity(group.instances.len());
         let mut features = Vec::with_capacity(group.instances.len() * 4);
         let mut low = Vec3::ZERO;
@@ -107,7 +92,9 @@ impl Hull {
             let spec = v.part.spec();
             let h = spec.height;
             let r = spec.width * 0.5;
-            let pose = *v;
+            // Every point of the profile shares this transform and bell state.
+            let pose = v.transform();
+            let exposed_bell = v.exposed && spec.thrust > 0.;
             frames.push(Frame {
                 kind: v.part,
                 id: part,
@@ -130,19 +117,19 @@ impl Hull {
                     radius,
                     part,
                     gear,
-                    bell: local[1] == -h && (v.part == Booster || v.exposed && v.part.motor()),
+                    bell: exposed_bell && local[1] == -h,
                 });
             };
             // Envelope of the load-bearing profiles in vehicle.rs. Cosmetic
             // detail and fin deflection do not move collision geometry.
             let mut ring = |depth: f32, radius| add([0., -depth, 0.], radius, None);
-            match v.part {
-                Capsule => {
+            match spec.profile {
+                Profile::Pod => {
                     ring(0., 0.38);
                     ring(2.79, r);
                     ring(h, 1.25);
                 }
-                Booster => {
+                Profile::Booster => {
                     ring(0., 0.);
                     ring(0.26, 0.215);
                     ring(1.21, 0.68);
@@ -156,17 +143,17 @@ impl Hull {
                         }
                     }
                 }
-                Main | Engine if v.exposed => {
+                Profile::Engine { cluster } if v.exposed => {
                     ring(0., r);
                     ring(0.51, r);
-                    if v.part == Engine {
+                    if !cluster {
                         ring(h, 0.78);
                     } else {
                         for i in 0..3 {
                             let (x, z) = (i as f32 * TAU / 3.).sin_cos();
                             add([x * 0.795, -h, z * 0.795], 0.48, None);
                         }
-                        if v.column == 0 {
+                        if spec.fins && v.column == 0 {
                             for j in 0..4 {
                                 let (x, z) = (FRAC_PI_4 + j as f32 * FRAC_PI_2).sin_cos();
                                 for d in [h - 1.35, h - 0.55] {
@@ -176,7 +163,7 @@ impl Hull {
                         }
                     }
                 }
-                Radial => {
+                Profile::Rail => {
                     for x in [-r, r] {
                         for y in [0., -h] {
                             for z in [-0.5, 0.5] {
@@ -185,7 +172,7 @@ impl Hull {
                         }
                     }
                 }
-                Part::Gear => {
+                Profile::Legs => {
                     ring(0., r);
                     ring(h, r);
                     for j in 0..4 {
@@ -202,15 +189,12 @@ impl Hull {
                         }
                     }
                 }
-                _ => {
-                    ring(
-                        0.,
-                        if v.part == Adapter {
-                            Tank.spec().width * 0.5
-                        } else {
-                            r
-                        },
-                    );
+                Profile::Adapter { top_width } => {
+                    ring(0., top_width * 0.5);
+                    ring(h, r);
+                }
+                Profile::Engine { .. } | Profile::Tank { .. } | Profile::Separator => {
+                    ring(0., r);
                     ring(h, r);
                 }
             }
@@ -262,7 +246,7 @@ impl Hull {
         let mut pod_lost = false;
         let mut surviving = false;
         for (frame, &damage) in self.frames.iter().zip(&self.damage) {
-            if frame.kind == Part::Capsule {
+            if frame.kind.pod() {
                 if damage < 100 {
                     return false;
                 }
@@ -392,7 +376,7 @@ impl Hull {
             if point.push > 0. && *damage < 1. {
                 let work = point.damaging_work(&before, &motion);
                 if work > 0. {
-                    *damage = (*damage + work / capacity(frame.kind)).min(1.);
+                    *damage = (*damage + work / frame.kind.spec().impact).min(1.);
                     result.damaged |= percent(*damage) != self.damage[point.part];
                 }
             }

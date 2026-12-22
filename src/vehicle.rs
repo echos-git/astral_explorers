@@ -1,5 +1,5 @@
 //! Retained, local-space vehicle mesh. All dimensions are in metres.
-use klone::craft::{Instance, Part::*};
+use klone::craft::{Instance, Profile};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 
 #[derive(Default)]
@@ -239,56 +239,58 @@ impl Builder<'_> {
         }
     }
 
-    fn tank(&mut self, r: f32, h: f32, core: bool) {
-        let shoulder = if core { 1.15 } else { 0.56 };
-        let foot = if core { h - 1.16 } else { h - 0.61 };
+    fn tank(&mut self, r: f32, h: f32, banded: bool) {
+        // Compress end fittings on short tanks so the two collars never cross.
+        let (height, collar, base, mark, size) = if banded {
+            (5.8, 1.15, 1.16, 2.45, 1.18)
+        } else {
+            (3.45, 0.56, 0.61, 1.31, 0.62)
+        };
+        let k = (h / height).min(1.);
+        let shoulder = k * collar;
+        let foot = h - k * base;
         self.lathe(&[
             (0., 0., IRON),
             (0., r - 0.07, STEEL),
-            (0.08, r, IRON),
-            (0.16, r, PANEL),
-            (0.30, r, GOLD),
+            (0.08 * k, r, IRON),
+            (0.16 * k, r, PANEL),
+            (0.30 * k, r, GOLD),
             (shoulder, r, INK),
-            (shoulder + 0.095, r, HULL),
-            (foot, r, if core { PANEL } else { INK }),
-            (h - 0.34, r, PANEL),
-            (h - 0.20, r, STEEL),
-            (h - 0.13, r, IRON),
-            (h - 0.055, r, INK),
+            (shoulder + 0.095 * k, r, HULL),
+            (foot, r, if banded { PANEL } else { INK }),
+            (h - 0.34 * k, r, PANEL),
+            (h - 0.20 * k, r, STEEL),
+            (h - 0.13 * k, r, IRON),
+            (h - 0.055 * k, r, INK),
             (h, r - 0.05, INK),
             (h, 0., 0),
         ]);
         for i in 0..16 {
             let a = i as f32 * TAU / 16.;
-            self.paint(a, r + 0.008, shoulder + 0.095, foot, 0.009, PANEL);
-            if core && i % 2 == 0 {
-                self.paint(a + PI / 16., r + 0.011, foot, h - 0.34, PI / 8., INK);
+            self.paint(a, r + 0.008, shoulder + 0.095 * k, foot, 0.009, PANEL);
+            if banded && i % 2 == 0 {
+                self.paint(a + PI / 16., r + 0.011, foot, h - 0.34 * k, PI / 8., INK);
             }
-            self.block(a, h - 0.135, r, [0.10, 0.16, 0.05], STEEL);
+            self.block(a, h - 0.135 * k, r, [0.10, 0.16 * k, 0.05], STEEL);
         }
-        for d in [shoulder + 0.30, foot - 0.22] {
-            self.band(d, d + 0.025, r + 0.005, STEEL);
+        for d in [shoulder + 0.30 * k, foot - 0.22 * k] {
+            self.band(d, d + 0.025 * k, r + 0.005, STEEL);
         }
         for a in [0., PI] {
-            self.pennant(
-                a,
-                r,
-                if core { 2.45 } else { 1.31 },
-                if core { 1.18 } else { 0.62 },
-            );
+            self.pennant(a, r, k * mark, (k * size).min(r));
             for j in 0..4 {
-                let d = foot - 0.65 + j as f32 * 0.085;
-                self.paint(a + 0.61, r + 0.01, d, d + 0.042, 0.23, IRON);
+                let d = foot - (0.65 - j as f32 * 0.085) * k;
+                self.paint(a + 0.61, r + 0.01, d, d + 0.042 * k, 0.23, IRON);
             }
             let a = a - 0.96;
             self.tube(
-                at(a, 0.44, r + 0.04),
-                at(a, h - 0.38, r + 0.04),
+                at(a, 0.44 * k, r + 0.04),
+                at(a, h - 0.38 * k, r + 0.04),
                 0.045,
                 STEEL,
             );
-            for d in [0.44, h * 0.5, h - 0.38] {
-                self.block(a, d, r + 0.043, [0.155, 0.10, 0.117], IRON);
+            for d in [0.44 * k, h * 0.5, h - 0.38 * k] {
+                self.block(a, d, r + 0.043, [0.155, 0.10 * k, 0.117], IRON);
             }
         }
     }
@@ -361,8 +363,7 @@ impl Builder<'_> {
         }
     }
 
-    fn adapter(&mut self, r: f32, h: f32) {
-        let top = Tank.spec().width * 0.5;
+    fn adapter(&mut self, top: f32, r: f32, h: f32) {
         self.lathe(&[
             (0., 0., IRON),
             (0., top, STEEL),
@@ -436,7 +437,7 @@ impl Builder<'_> {
         }
     }
 
-    // Four all-moving fins around the exposed Atlas thrust frame. Each
+    // Four all-moving fins around the exposed thrust frame. Each
     // trapezoid spans 0.8 m with a 1.2 m root chord and a 0.8 m tip chord.
     fn control_fins(&mut self, tail: f32) {
         let part = self.part;
@@ -634,23 +635,23 @@ fn generate(
     out.vertices.clear();
     out.indices.clear();
     let plume = outputs.is_some();
-    // One Atlas can have moving fins. Keep four unindexed hinge records in
-    // the same buffer as the neutral blades. The vertex shader reads them
-    // by station, so a tilted engine still turns about its own bearings.
+    // Keep the center engine's four unindexed hinge records in the same buffer
+    // as the neutral blades. The vertex shader reads them by station, so a
+    // tilted engine still turns about its own bearings.
     if !plume
-        && let Some(atlas) = instances
+        && let Some(engine) = instances
             .iter()
-            .find(|v| v.part == Main && v.exposed && v.column == 0 && !v.floating)
+            .find(|v| v.exposed && v.column == 0 && !v.floating && v.part.spec().fins)
     {
-        let transform = atlas.transform();
-        let pivot = transform.point([0., 1.05 - Main.spec().height, 0.]);
+        let transform = engine.transform();
+        let pivot = transform.point([0., 1.05 - engine.part.spec().height, 0.]);
         for station in 0..4 {
             let angle = FRAC_PI_4 + station as f32 * FRAC_PI_2;
             out.vertices.push(Vertex {
                 pos: pivot,
                 normal: transform.direction(at(angle, 0., 1.)),
                 color: 0,
-                part: atlas.index as u32,
+                part: engine.index as u32,
             });
         }
     }
@@ -683,38 +684,38 @@ fn generate(
             0.
         };
         let rim = h - crush;
-        match part {
-            Booster => {
+        match spec.profile {
+            Profile::Booster => {
                 b.sides = 32;
                 if !plume {
                     b.booster();
                 }
                 b.nozzle([0., -rim, 0.], 0.90 - crush, 0.51, plume);
             }
-            Engine | Main if instance.exposed => {
+            Profile::Engine { cluster } if instance.exposed => {
                 if !plume {
                     b.engine(r);
-                    if part == Main && instance.column == 0 {
+                    if spec.fins && instance.column == 0 {
                         b.control_fins(h);
                     }
                 }
                 b.sides = 32;
-                if part == Engine {
-                    b.nozzle([0., -rim, 0.], rim - 0.48, 0.78, plume);
-                } else {
+                if cluster {
                     for i in 0..3 {
                         b.nozzle(at(i as f32 * TAU / 3., rim, 0.795), rim - 0.48, 0.48, plume);
                     }
+                } else {
+                    b.nozzle([0., -rim, 0.], rim - 0.48, 0.78, plume);
                 }
             }
             _ if plume => continue,
-            Engine | Main => b.shroud(r, h),
-            Capsule => b.capsule(),
-            Gear => b.legs(deployed, destroyed),
-            Core | Tank => b.tank(r, h, part == Core),
-            Split => b.stack_decoupler(r, h),
-            Adapter => b.adapter(r, h),
-            Radial => b.radial_decoupler(spec.width, h),
+            Profile::Engine { .. } => b.shroud(r, h),
+            Profile::Pod => b.capsule(),
+            Profile::Legs => b.legs(deployed, destroyed),
+            Profile::Tank { banded } => b.tank(r, h, banded),
+            Profile::Separator => b.stack_decoupler(r, h),
+            Profile::Adapter { top_width } => b.adapter(top_width * 0.5, r, h),
+            Profile::Rail => b.radial_decoupler(spec.width, h),
         }
         let transform = instance.transform();
         let severity = f32::from(wear) * 0.01;
@@ -742,10 +743,30 @@ fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use klone::craft::stock::{Booster, Engine, Main, Radial};
     const FULL: Plume = Plume {
         power: 1.,
         solid: false,
     };
+
+    #[test]
+    fn short_tanks_keep_trim_between_their_sockets() {
+        for banded in [false, true] {
+            let mut mesh = Mesh::default();
+            Builder {
+                out: &mut mesh,
+                origin: [0.; 3],
+                part: 0,
+                sides: 48,
+            }
+            .tank(1., 2., banded);
+            assert!(!mesh.indices.is_empty());
+            for v in mesh.vertices {
+                assert!((-2.0..=0.).contains(&v.pos[1]));
+                assert!(v.normal.into_iter().all(f32::is_finite));
+            }
+        }
+    }
 
     #[test]
     fn rotated_latch_spans_the_gap_and_follows_its_pick_id() {

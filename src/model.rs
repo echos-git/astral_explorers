@@ -1,6 +1,6 @@
 //! Small profile icons used only in the catalogue and drag cursor.
 use crate::draw::*;
-use klone::craft::Part::{self, *};
+use klone::craft::{Part, Profile, Spec};
 const SHELL: Color = 0xe2e5e3ff;
 const PAINT: Color = 0xf4a429ff;
 const DARK: Color = 0x465464ff;
@@ -142,11 +142,11 @@ fn booster(g: &mut Canvas, y: f32) {
         );
     }
 }
-fn part(g: &mut Canvas, p: Part, y: f32) {
-    let w = p.spec().width;
-    let h = p.spec().height;
-    match p {
-        Capsule => {
+fn part(g: &mut Canvas, spec: &Spec, y: f32) {
+    let w = spec.width;
+    let h = spec.height;
+    match spec.profile {
+        Profile::Pod => {
             band(g, 0., y, 0.62, 0.13, DARK);
             band(g, 0., y + 0.13, 0.78, 0.18, STEEL);
             shell(g, 0., y + 0.3, 0.79, 0.94, 0.24, JOINT);
@@ -177,63 +177,77 @@ fn part(g: &mut Canvas, p: Part, y: f32) {
             band(g, 0., y + 2.8, 2.66, 0.1, PAINT);
             clamp(g, y + h - 0.11, w);
         }
-        Tank | Core => {
+        Profile::Tank { banded } => {
+            // Scale the two paint patterns independently of the tank's aspect ratio.
+            let (sx, sy) = if banded {
+                (w / 3.4, h / 5.8)
+            } else {
+                (w / 2.65, h / 3.45)
+            };
             band(g, 0., y, w, h, SHELL);
-            for a in [0.25, h * 0.39, h * 0.66, h - 0.32] {
+            for a in [0.25 * sy, h * 0.39, h * 0.66, h - 0.32 * sy] {
                 band(g, 0., y + a, w, 0.027, STEEL);
             }
-            if p == Core {
-                band(g, 0., y + 0.35, w, 0.81, PAINT);
-                band(g, 0., y + 1.14, w, 0.095, JOINT);
-                band(g, 0., y + h - 1.16, w, 0.82, DARK);
+            if banded {
+                band(g, 0., y + 0.35 * sy, w, 0.81 * sy, PAINT);
+                band(g, 0., y + 1.14 * sy, w, 0.095 * sy, JOINT);
+                band(g, 0., y + h - 1.16 * sy, w, 0.82 * sy, DARK);
                 for j in -3..=3 {
-                    let x = j as f32 * 0.46;
+                    let x = (j as f32 * 0.46 - 0.11) * sx;
                     g.fill(
-                        rect(x - 0.11, y + h - 1.16, 0.22, 0.8),
+                        rect(x, y + h - 1.16 * sy, 0.22 * sx, 0.8 * sy),
                         if j % 2 == 0 { SHELL } else { JOINT },
                     );
                 }
-                logo(g, 0., y + 2.89, 1.48, JOINT);
-                g.line((-0.45, y + 3.66), (0.45, y + 3.66), 0.09, PAINT);
-                pipe(g, 1.28, y + 0.19, h - 0.38, 0.16);
-                pipe(g, -1.4, y + 0.23, h - 0.46, 0.08);
+                let mark = sx.min(sy);
+                logo(g, 0., y + 2.89 * sy, 1.48 * mark, JOINT);
+                let line = y + 2.89 * sy + 0.77 * mark;
+                g.line(
+                    (-0.45 * mark, line),
+                    (0.45 * mark, line),
+                    0.09 * mark,
+                    PAINT,
+                );
+                pipe(g, 1.28 * sx, y + 0.19, h - 0.38, 0.16 * sx);
+                pipe(g, -1.4 * sx, y + 0.23, h - 0.46, 0.08 * sx);
             } else {
-                band(g, 0., y + 0.3, w, 0.18, JOINT);
-                band(g, 0., y + 0.48, w, 0.12, PAINT);
+                band(g, 0., y + 0.3 * sy, w, 0.18 * sy, JOINT);
+                band(g, 0., y + 0.48 * sy, w, 0.12 * sy, PAINT);
                 for s in [-1., 1.] {
-                    pipe(g, s * 0.94, y + 0.16, h - 0.32, 0.095);
+                    pipe(g, s * 0.94 * sx, y + 0.16, h - 0.32, 0.095 * sx);
                     for j in 0..5 {
+                        let d = (1.14 + 0.088 * j as f32) * sy;
                         g.fill(
-                            rect(s * 0.48 - 0.17, y + 1.14 + 0.088 * j as f32, 0.34, 0.04),
+                            rect((s * 0.48 - 0.17) * sx, y + d, 0.34 * sx, 0.04 * sy),
                             DARK,
                         );
                     }
                 }
-                g.fill(rect(-0.56, y + 2.32, 1.12, 0.18), PAINT);
+                g.fill(rect(-0.56 * sx, y + 2.32 * sy, 1.12 * sx, 0.18 * sy), PAINT);
                 for j in 0..5 {
-                    g.fill(rect(-0.49 + 0.18 * j as f32, y + 2.62, 0.05, 0.11), JOINT);
+                    let x = (-0.49 + 0.18 * j as f32) * sx;
+                    g.fill(rect(x, y + 2.62 * sy, 0.05 * sx, 0.11 * sy), JOINT);
                 }
             }
             clamp(g, y, w);
             clamp(g, y + h - 0.11, w);
         }
-        Gear => {
+        Profile::Legs => {
             band(g, 0., y, w, h, JOINT);
             band(g, 0., y + 0.13, w + 0.12, 0.31, PAINT);
             leg_pair(g, y);
         }
-        Split => {
+        Profile::Separator => {
             band(g, 0., y, w, h, STEEL);
             band(g, 0., y + 0.065, w, h - 0.13, PAINT);
             for i in -5..=5 {
-                let x = i as f32 * 0.23;
+                let x = i as f32 * 0.23 * (w / 2.65);
                 g.line((x + 0.06, y + 0.07), (x - 0.06, y + h - 0.07), 0.11, JOINT);
             }
             g.ellipse(0., y, w * 0.5, 0.15, SHELL);
             g.ellipse(0., y, w * 0.45, 0.10, DARK);
         }
-        Adapter => {
-            let top = Tank.spec().width;
+        Profile::Adapter { top_width: top } => {
             shell(g, 0., y + 0.08, top, w, h - 0.17, SHELL);
             for i in -3..=3 {
                 let t = i as f32 * 0.145;
@@ -242,7 +256,7 @@ fn part(g: &mut Canvas, p: Part, y: f32) {
             band(g, 0., y, top, 0.10, DARK);
             clamp(g, y + h - 0.11, w);
         }
-        Radial => {
+        Profile::Rail => {
             g.fill(rect(-w * 0.5, y, w, h), DARK);
             g.fill(rect(-0.21, y + 0.40, 0.42, 0.80), JOINT);
             for i in 0..3 {
@@ -255,8 +269,8 @@ fn part(g: &mut Canvas, p: Part, y: f32) {
                 g.fill(rect(-0.165, y + d - 0.045, 0.33, 0.09), JOINT);
             }
         }
-        Engine | Main => {
-            let n = if p == Main { 3 } else { 1 };
+        Profile::Engine { cluster } => {
+            let n = if cluster { 3 } else { 1 };
             shell(g, 0., y, w, w * 0.83, 0.56, DARK);
             band(g, 0., y + 0.12, w, 0.14, PAINT);
             for j in 0..n {
@@ -264,21 +278,24 @@ fn part(g: &mut Canvas, p: Part, y: f32) {
                 bell(g, x, y + 0.52, if n == 1 { 1.56 } else { 0.96 }, h - 0.52);
             }
         }
-        Booster => booster(g, y),
+        Profile::Booster => booster(g, y),
     }
 }
 pub fn icon(g: &mut Canvas, p: Part, x: f32, y: f32, size: f32) {
     let spec = p.spec();
     // Include fins and folded legs in the icon bounds.
-    let (top, bottom, width) = match p {
-        Booster => (0., spec.height, 2.14),
-        Gear => (-2.89, spec.height, 3.82),
+    let (top, bottom, width) = match spec.profile {
+        Profile::Booster => (0., spec.height, 2.14),
+        Profile::Legs => (-2.89, spec.height, 3.82),
+        Profile::Adapter { top_width } => (0., spec.height, spec.width.max(top_width)),
         _ => (0., spec.height, spec.width),
     };
-    let scale = size
-        / width
-            .max(bottom - top)
-            .max(if p == Radial { 1.8 } else { 2.92 });
+    let min_size = if matches!(spec.profile, Profile::Rail) {
+        1.8
+    } else {
+        2.92
+    };
+    let scale = size / width.max(bottom - top).max(min_size);
     if size > 40. {
         g.ellipse(
             x + 1.,
@@ -289,6 +306,6 @@ pub fn icon(g: &mut Canvas, p: Part, x: f32, y: f32, size: f32) {
         );
     }
     g.tr = Transform::new(x, y - (bottom + top) * scale * 0.5, 0., scale);
-    part(g, p, 0.);
+    part(g, spec, 0.);
     g.tr = Transform::ID;
 }

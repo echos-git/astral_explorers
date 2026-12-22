@@ -1,19 +1,16 @@
 //! The part window edits one logical part, including its symmetry copies.
 //! A slider previews the live report, but records only one undo on release.
 use super::*;
-use Part::*;
 use klone::craft::Config;
 
 pub(super) fn title(part: Part, config: Config) -> &'static str {
-    match part {
-        Booster if config.solid => "Solid booster (SRB)",
-        Booster => "Liquid booster",
-        _ => part.spec().title,
-    }
+    let spec = part.spec();
+    spec.booster_titles
+        .map_or(spec.title, |names| names[usize::from(config.solid)])
 }
 
 pub(super) fn editable(part: Part) -> bool {
-    matches!(part, Tank | Core | Engine | Main | Booster | Split | Radial)
+    part.tank() || part.stageable()
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -27,11 +24,11 @@ use Field::*;
 
 impl Field {
     fn fields(part: Part, config: Config) -> &'static [Self] {
-        match part {
-            Booster if config.solid => &[Fuel, Limit],
-            Booster => &[Fuel, Oxidizer, Priority, Limit],
-            Tank | Core => &[Fuel, Oxidizer, Priority],
-            Engine | Main => &[Limit],
+        match part.spec().profile {
+            Profile::Booster if config.solid => &[Fuel, Limit],
+            Profile::Booster => &[Fuel, Oxidizer, Priority, Limit],
+            Profile::Tank { .. } => &[Fuel, Oxidizer, Priority],
+            Profile::Engine { .. } => &[Limit],
             _ => &[],
         }
     }
@@ -78,7 +75,7 @@ impl Window {
     fn bounds(self, g: &Canvas, part: Part, config: Config) -> Rect {
         let height = rows_top(part) + ROW * Field::fields(part, config).len() as f32 + 44.;
         // Keep the mode switch in place as the liquid controls expand.
-        let reserve = if part == Booster && config.solid {
+        let reserve = if part.booster() && config.solid {
             2. * ROW
         } else {
             0.
@@ -111,9 +108,9 @@ impl Window {
 }
 
 fn rows_top(part: Part) -> f32 {
-    match part {
-        Booster => 118.,
-        Split | Radial => 114.,
+    match part.spec().profile {
+        Profile::Booster => 118.,
+        Profile::Separator | Profile::Rail => 114.,
         _ => 78.,
     }
 }
@@ -201,15 +198,15 @@ impl Editor {
             }
             for enabled in [false, true] {
                 if g.clicked(toggle(r, enabled)) {
-                    match part {
-                        Booster => {
+                    match part.spec().profile {
+                        Profile::Booster => {
                             next.solid = enabled;
                             if enabled {
                                 next.oxidizer = 100;
                                 next.priority = 0;
                             }
                         }
-                        Split | Radial => next.crossfeed = enabled,
+                        Profile::Separator | Profile::Rail => next.crossfeed = enabled,
                         _ => {}
                     }
                 }
@@ -327,12 +324,12 @@ impl Editor {
             );
             return;
         }
-        match part {
-            Booster => {
+        match part.spec().profile {
+            Profile::Booster => {
                 key(g, toggle(r, false), "Liquid", !config.solid);
                 key(g, toggle(r, true), "Solid (SRB)", config.solid);
             }
-            Radial | Split => {
+            Profile::Rail | Profile::Separator => {
                 key(g, toggle(r, false), "Block flow", !config.crossfeed);
                 key(g, toggle(r, true), "Crossfeed", config.crossfeed);
             }
@@ -343,12 +340,12 @@ impl Editor {
             let live = window.drag.is_some_and(|(held, _)| held == field);
             field.draw(g, bar, part, config, live);
         }
-        let note = match part {
-            Booster if config.solid => "Fixed burn until empty",
-            Booster => "Throttle control in flight",
-            Radial | Split if config.crossfeed => "Fuel can cross this joint",
-            Radial | Split => "Fuel stops at this joint",
-            Tank | Core => "Higher priority drains first",
+        let note = match part.spec().profile {
+            Profile::Booster if config.solid => "Fixed burn until empty",
+            Profile::Booster => "Throttle control in flight",
+            Profile::Rail | Profile::Separator if config.crossfeed => "Fuel can cross this joint",
+            Profile::Rail | Profile::Separator => "Fuel stops at this joint",
+            Profile::Tank { .. } => "Higher priority drains first",
             _ => "Maximum thrust in flight",
         };
         g.txt(x, r.bottom() - 33., 12., STEEL, BOLD, note);
@@ -375,7 +372,7 @@ impl Field {
         let right = bar.right() + 39.;
         g.txt(bar.x - 38., y, 13., WHITE, BOLD, name);
         if matches!(self, Priority) {
-            let hint = if part == Booster {
+            let hint = if part.booster() {
                 "High first"
             } else {
                 "-10 to +10"
@@ -427,7 +424,10 @@ impl Field {
 mod tests {
     use super::*;
     use crate::platform::{Frame, Input, test_input};
-    use klone::craft::Placement;
+    use klone::craft::{
+        Placement,
+        stock::{Booster, Split, Tank},
+    };
 
     fn draw(e: &mut Editor, input: Input) -> Frame {
         let mut frame = Frame::default();

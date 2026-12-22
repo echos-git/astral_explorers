@@ -1,0 +1,293 @@
+//! Immutable part definitions. Only the dense, one-based handle travels with a
+//! craft. Save codes are resolved at the file boundary, never during physics.
+use std::num::NonZeroU8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(transparent)]
+pub struct Part(NonZeroU8);
+
+/// Reusable socket and geometry templates shared by contact and both renderers.
+#[derive(Clone, Copy, Debug)]
+pub enum Profile {
+    Pod,
+    Tank { banded: bool },
+    Legs,
+    Engine { cluster: bool },
+    Separator,
+    Adapter { top_width: f32 },
+    Rail,
+    Booster,
+}
+use Profile::*;
+
+// Keep geometry, mass and attachment data together in the first 64 bytes.
+// Strings and load coefficients are primarily used by UI or at launch.
+#[repr(C)]
+pub struct Spec {
+    pub dry: f64,
+    pub fuel: f64,
+    pub thrust: f64,
+    pub isp: f64,
+    pub height: f32,
+    pub width: f32,
+    pub profile: Profile,
+    pub wall_offset_cm: i16,
+    pub code: u8,
+    stageable: bool,
+    pub solid: bool,
+    pub fins: bool,
+    pub crush_depth: f32,
+    pub impact: f64,
+    pub heat_limit: f64,
+    pub face_cd: f64,
+    pub side_cd: f64,
+    pub label: &'static str,
+    pub title: &'static str,
+    pub kind: &'static str,
+    /// Optional alternate display names in liquid and solid modes.
+    pub booster_titles: Option<&'static [&'static str; 2]>,
+}
+
+impl Spec {
+    const DEFAULT: Self = Self {
+        code: 0,
+        stageable: false,
+        solid: false,
+        booster_titles: None,
+        label: "",
+        title: "",
+        kind: "",
+        profile: Separator,
+        dry: 0.,
+        fuel: 0.,
+        thrust: 0.,
+        isp: 0.,
+        height: 0.,
+        width: 0.,
+        wall_offset_cm: 0,
+        fins: false,
+        crush_depth: 0.,
+        impact: 0.,
+        heat_limit: 1100.,
+        face_cd: 0.82,
+        side_cd: 0.45,
+    };
+
+    // Check authored data once at compile time, including the bounds assumed
+    // by the procedural meshes and their matching collision envelopes.
+    const fn checked(mut self) -> Self {
+        assert!(!self.label.is_empty() && !self.title.is_empty() && !self.kind.is_empty());
+        assert!(self.dry.is_finite() && self.dry > 0.);
+        assert!(self.impact.is_finite() && self.impact > 0.);
+        assert!(self.heat_limit.is_finite() && self.heat_limit > 288.);
+        assert!(self.face_cd.is_finite() && self.face_cd >= 0.);
+        assert!(self.side_cd.is_finite() && self.side_cd >= 0.);
+        assert!(self.width.is_finite() && self.width > 0.);
+        assert!(self.height.is_finite() && self.height > 0.);
+        if matches!(self.profile, Tank { .. } | Booster) {
+            assert!(self.fuel.is_finite() && self.fuel > 0.);
+        } else {
+            assert!(self.fuel == 0.);
+        }
+        if matches!(self.profile, Engine { .. } | Booster) {
+            assert!(self.thrust.is_finite() && self.thrust > 0.);
+            assert!(self.isp.is_finite() && self.isp > 0.);
+            assert!(self.crush_depth >= 0. && self.crush_depth < self.height - 0.51);
+        } else {
+            assert!(self.thrust == 0. && self.isp == 0. && self.crush_depth == 0.);
+        }
+        assert!(self.wall_offset_cm == 0 || matches!(self.profile, Tank { .. }));
+        assert!(!self.fins || matches!(self.profile, Engine { cluster: true }));
+        assert!(!(self.solid || self.booster_titles.is_some()) || matches!(self.profile, Booster));
+        match self.profile {
+            Pod => assert!(self.height == 3.25 && self.width == 2.65),
+            Legs => assert!(self.height == 0.65 && self.width == 2.65),
+            Booster => {
+                assert!(self.height == 6.86 && self.width == 1.42);
+                assert!(self.crush_depth < 0.90);
+            }
+            Tank { .. } => {
+                // Leave room for the VAB's cm offsets and tank fittings.
+                assert!(self.height >= 0.5 && self.height <= 650. && self.width > 0.14);
+                assert!((self.wall_offset_cm as f32).abs() <= self.height * 50. - 5.);
+            }
+            Engine { cluster } => {
+                assert!(self.width >= if cluster { 2.55 } else { 1.56 });
+                assert!(!self.fins || self.height >= 1.82 && self.width == 3.4);
+            }
+            Separator => assert!(self.height >= 0.32 && self.width > 0.08),
+            Adapter { top_width } => {
+                assert!(self.height > 0.24 && top_width > 0. && top_width <= self.width);
+            }
+            Rail => assert!(self.height >= 1. && self.width >= 0.44),
+        }
+        self.stageable = matches!(self.profile, Engine { .. } | Booster | Rail | Separator);
+        self
+    }
+}
+
+macro_rules! catalog {
+    ($($(#[$attr:meta])* $name:ident ($code:literal) {
+        profile: $profile:expr, $($field:ident: $value:expr,)*
+    })+) => {
+        static SPECS: &[Spec] = &[$(
+            $(#[$attr])*
+            Spec { code: $code, profile: $profile, $($field: $value,)* ..Spec::DEFAULT }.checked(),
+        )+];
+
+        // Names are conveniences for presets, historical migrations and tests.
+        // Catalogue traversal and gameplay never need a list of these names.
+        #[allow(non_upper_case_globals)]
+        impl Part {
+            $($(#[$attr])* pub const $name: Self = Self::from_code($code).unwrap();)+
+        }
+        #[allow(non_upper_case_globals)]
+        pub mod stock {
+            use super::Part;
+            $($(#[$attr])* pub const $name: Part = Part::$name;)+
+        }
+    };
+}
+include!("../../content/parts.rs");
+
+pub static PARTS: [Part; SPECS.len()] = {
+    assert!(SPECS.len() <= u8::MAX as usize);
+    let mut parts = [Part(NonZeroU8::MIN); SPECS.len()];
+    let mut i = 0;
+    while i < parts.len() {
+        parts[i] = Part(NonZeroU8::new((i + 1) as u8).unwrap());
+        i += 1;
+    }
+    parts
+};
+
+static BY_CODE: [Option<Part>; 256] = {
+    let mut slots = [None; 256];
+    let mut i = 0;
+    while i < SPECS.len() {
+        let code = SPECS[i].code as usize;
+        assert!(slots[code].is_none(), "duplicate part code");
+        slots[code] = Some(PARTS[i]);
+        i += 1;
+    }
+    slots
+};
+
+impl Part {
+    pub const fn from_code(code: u8) -> Option<Self> {
+        BY_CODE[code as usize]
+    }
+
+    #[inline]
+    pub const fn spec(self) -> &'static Spec {
+        &SPECS[self.0.get() as usize - 1]
+    }
+
+    pub fn motor(self) -> bool {
+        matches!(self.spec().profile, Engine { .. })
+    }
+    pub fn crush_depth(self) -> f32 {
+        self.spec().crush_depth
+    }
+    pub fn tank(self) -> bool {
+        matches!(self.spec().profile, Tank { .. })
+    }
+    pub fn rail(self) -> bool {
+        matches!(self.spec().profile, Rail)
+    }
+    pub fn separator(self) -> bool {
+        matches!(self.spec().profile, Separator)
+    }
+    pub fn booster(self) -> bool {
+        matches!(self.spec().profile, Booster)
+    }
+    pub fn pod(self) -> bool {
+        matches!(self.spec().profile, Pod)
+    }
+    pub fn gear(self) -> bool {
+        matches!(self.spec().profile, Legs)
+    }
+    pub fn surface(self) -> bool {
+        matches!(self.spec().profile, Tank { .. } | Booster | Rail)
+    }
+    pub fn inline(self) -> bool {
+        matches!(
+            self.spec().profile,
+            Tank { .. } | Legs | Separator | Adapter { .. }
+        )
+    }
+    pub fn axial(self) -> bool {
+        !matches!(self.spec().profile, Booster | Rail)
+    }
+    pub fn stageable(self) -> bool {
+        self.spec().stageable
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        PARTS, Part,
+        stock::{Engine, TestRail, TestTank},
+    };
+    use crate::{
+        craft::{Config, Craft},
+        flight::Flight,
+    };
+
+    #[test]
+    fn handles_stay_compact_and_save_codes_round_trip() {
+        assert_eq!(size_of::<Part>(), 1);
+        assert_eq!(size_of::<Option<Part>>(), 1);
+        for &part in &PARTS {
+            assert_eq!(Part::from_code(part.spec().code), Some(part));
+        }
+        // The stock wire codes predate the catalogue. Tile order may change.
+        assert_eq!(
+            Craft::default().encode(),
+            "KSP3 AaBaCaDaEaIaFaHa 6,90,152,2,0,0,Ga"
+        );
+    }
+
+    #[test]
+    fn data_only_parts_keep_their_geometry_and_feed_across_edits_and_staging() {
+        let mut craft = Craft::empty();
+        craft.insert(TestTank, 0).unwrap();
+        craft.insert(Engine, 1).unwrap();
+        let rail = craft.attach(TestRail, 0, 90, 0, 2).unwrap();
+        craft.mount(TestTank, rail).unwrap();
+        let text = "KSP3 ~FEaDa 0,90,0,2,~FF,0,~FEa";
+        assert_eq!(craft.encode(), text);
+        assert_eq!(Craft::decode(text), Ok(craft.clone()));
+        let report = craft.check();
+        assert_eq!(report.mass, 3. * 1350. + 520. + 2. * 25.);
+        assert_eq!(report.instances()[2].part, TestRail);
+        assert_eq!(report.instances()[2].depth, 0.375);
+        assert_eq!(report.groups[0].instances.len(), 2);
+        assert_eq!(report.groups[1].stage.fuel, 1100.);
+
+        craft
+            .set_config(
+                rail,
+                Config {
+                    crossfeed: true,
+                    ..Config::default()
+                },
+            )
+            .unwrap();
+        let (parked, id) = craft.parked(rail, [0, 300, 0], 0).unwrap();
+        let restored = Craft::decode(&parked.encode()).unwrap();
+        assert_eq!(restored, parked);
+        assert_eq!(restored.floating_part(id), Some(TestRail));
+
+        let mut flight = Flight::try_new(&craft).unwrap();
+        flight.launch();
+        let core = flight.propellants(0);
+        flight.step(0.1);
+        assert_eq!(flight.propellants(0), core);
+        assert!(flight.stages()[1].propellant_mass(3) < 1100.);
+        assert!(flight.stage());
+        assert_eq!(flight.mass(), 1350. + 520.);
+        assert_eq!(flight.propellants(3), None);
+    }
+}

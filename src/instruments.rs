@@ -775,7 +775,7 @@ impl Mission {
             if loss == 100 {
                 let result = if spec.thrust > 0. {
                     "OFFLINE"
-                } else if part == klone::craft::Part::Gear {
+                } else if part.gear() {
                     "COLLAPSED"
                 } else {
                     "CRUSHED"

@@ -6,7 +6,7 @@ mod gizmo;
 use gizmo::Tool;
 mod placement;
 mod stages;
-use klone::craft::{Craft, PARTS, Part, Report, Source};
+use klone::craft::{Craft, PARTS, Part, Profile, Report, Source};
 use placement::{Candidate, Tools};
 use std::collections::VecDeque;
 use std::{fs, io, path::PathBuf};
@@ -15,6 +15,7 @@ const LEFT: f32 = 214.;
 const RIGHT: f32 = 248.;
 const TOP: f32 = 64.;
 const FOOT: f32 = 44.;
+const PAGE_SIZE: usize = 10;
 const STEEL: Color = 0xa6b3beff;
 const AMBER: Color = 0xffb440ff;
 const MINT: Color = 0x9df4adff;
@@ -94,19 +95,14 @@ fn digits(g: &mut Canvas, end: f32, y: f32, value: f64, precision: u32, c: Color
     }
 }
 
-fn part_label(p: Part) -> &'static str {
-    match p {
-        Part::Capsule => "Aster",
-        Part::Tank => "T-22",
-        Part::Gear => "Gear",
-        Part::Engine => "Pico",
-        Part::Split => "Stack dec.",
-        Part::Adapter => "Adaptor",
-        Part::Radial => "Radial dec.",
-        Part::Core => "T-145",
-        Part::Booster => "Solid booster",
-        Part::Main => "Atlas",
-    }
+// Both the tiles and the 1..9, 0 bindings use the same page-local indices.
+fn tiles(parts: &[Part], page: usize) -> impl Iterator<Item = (usize, Part)> {
+    parts
+        .iter()
+        .skip(page * PAGE_SIZE)
+        .take(PAGE_SIZE)
+        .copied()
+        .enumerate()
 }
 
 fn control(g: &Canvas) -> bool {
@@ -117,7 +113,7 @@ fn control(g: &Canvas) -> bool {
     }
 }
 fn shortcut(j: usize) -> u8 {
-    b'0' + ((j + 1) % 10) as u8
+    b'0' + ((j + 1) % PAGE_SIZE) as u8
 }
 #[derive(Clone, Copy)]
 struct Grip {
@@ -149,6 +145,7 @@ pub struct Editor {
     balance: balance::Balance,
     handle: Option<gizmo::Drag>,
     copy: usize,
+    catalogue_page: usize,
     stage_scroll: usize,
     stage_drag: Option<stages::Drag>,
     undo: VecDeque<Craft>,
@@ -171,6 +168,7 @@ impl Default for Editor {
             balance: balance::Balance::default(),
             handle: None,
             copy: 0,
+            catalogue_page: 0,
             stage_scroll: 0,
             stage_drag: None,
             undo: VecDeque::new(),
@@ -296,7 +294,7 @@ impl Editor {
             }
         }
     }
-    fn keys(&mut self, g: &Canvas) {
+    fn keys(&mut self, g: &Canvas, parts: &[Part]) {
         if g.hit(b'Z') {
             self.history(true)
         }
@@ -354,21 +352,40 @@ impl Editor {
                 }
             }
         }
-        for (j, p) in PARTS.into_iter().enumerate() {
+        for (j, p) in tiles(parts, self.catalogue_page) {
             if g.hit(shortcut(j)) {
                 self.auto_add(p, control(g))
             }
         }
     }
-    fn catalogue(&mut self, g: &mut Canvas) -> Option<(Part, f32)> {
+    fn catalogue(&mut self, g: &mut Canvas, parts: &[Part]) -> Option<(Part, f32)> {
         let r = rect(12., TOP + 14., LEFT - 16., 525.);
         panel(g, r);
         screw(g, r.x + 12., r.y + 19.);
         screw(g, r.right() - 12., r.y + 19.);
         g.txt(r.x + 26., r.y + 10., 15., WHITE, BOLD, "PARTS");
-        stripes(g, r.right() - 78., r.y + 15., 5);
+        let pages = parts.len().div_ceil(PAGE_SIZE);
+        if pages > 1 {
+            let x = r.right() - 70.;
+            if key(g, rect(x - 48., r.y + 6., 25., 26.), "<", false) {
+                self.catalogue_page = (self.catalogue_page + pages - 1) % pages;
+            }
+            if key(g, rect(x + 23., r.y + 6., 25., 26.), ">", false) {
+                self.catalogue_page = (self.catalogue_page + 1) % pages;
+            }
+            g.center(
+                x,
+                r.y + 12.,
+                11.,
+                WHITE,
+                MONO,
+                format_args!("{}/{pages}", self.catalogue_page + 1),
+            );
+        } else {
+            stripes(g, r.right() - 78., r.y + 15., 5);
+        }
         let mut tooltip = None;
-        for (j, p) in PARTS.into_iter().enumerate() {
+        for (j, p) in tiles(parts, self.catalogue_page) {
             let tile = rect(
                 r.x + 9. + 92. * (j % 2) as f32,
                 r.y + 38. + 92. * (j / 2) as f32,
@@ -387,7 +404,7 @@ impl Editor {
                 MONO,
                 shortcut(j) as char,
             );
-            g.center(tile.cx(), tile.y + 65., 13., c, BOLD, part_label(p));
+            g.center(tile.cx(), tile.y + 65., 13., c, BOLD, p.spec().label);
             if g.clicked(tile) {
                 self.tools.tool = Tool::Place;
                 self.grip = Some(Grip::pressed(g, Source::New(p)));
@@ -860,7 +877,7 @@ impl Editor {
     }
     pub fn draw(&mut self, g: &mut Canvas, time: f32) -> bool {
         if !self.part_window.is_some_and(|w| w.dragging() || g.hit(27)) {
-            self.keys(g);
+            self.keys(g, &PARTS);
         }
         // A floating control owns the pointer until release, even when a
         // slider is dragged across another panel or off the vehicle.
@@ -874,7 +891,7 @@ impl Editor {
             g,
             self.grip.is_none() && self.handle.is_none() && self.stage_drag.is_none(),
         );
-        let hover = self.catalogue(g);
+        let hover = self.catalogue(g, &PARTS);
         // Text is composited after all plates, so hide the ruler behind the
         // open specification panel, including its floating height label.
         let preview = self.in_bay(g, bay, hover.is_none());
@@ -948,11 +965,7 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
     line(1, "Fuel", format_args!("{:.0} kg", spec.fuel));
     line(
         2,
-        if p == Part::Radial {
-            "Width"
-        } else {
-            "Diameter"
-        },
+        if p.rail() { "Width" } else { "Diameter" },
         format_args!("{:.2} m", spec.width),
     );
     if spec.thrust > 0. {
@@ -966,9 +979,10 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
             12.,
             AMBER,
             BOLD,
-            match p {
-                Part::Booster => "Right-click to switch to liquid",
-                Part::Split | Part::Radial => "Right-click to set crossfeed",
+            match p.spec().profile {
+                Profile::Booster if p.spec().solid => "Right-click to switch to liquid",
+                Profile::Booster => "Right-click to switch to solid",
+                Profile::Separator | Profile::Rail => "Right-click to set crossfeed",
                 _ => "Right-click a part to configure",
             },
         );
@@ -1030,7 +1044,7 @@ fn toolbar_icon(g: &mut Canvas, i: usize, x: f32, y: f32, c: Color) {
 mod tests {
     use super::*;
     use crate::platform::{self, Frame, Input, test_input};
-    use Part::*;
+    use klone::craft::stock::{Booster, Core, Engine, Gear, Radial, Split, Tank};
 
     fn draw(e: &mut Editor, input: Input) -> Frame {
         let mut frame = Frame::default();
@@ -1052,7 +1066,9 @@ mod tests {
         )
     }
     fn grab(e: &mut Editor, part: Part) {
-        let j = PARTS.iter().position(|&p| p == part).unwrap();
+        let index = PARTS.iter().position(|&p| p == part).unwrap();
+        e.catalogue_page = index / PAGE_SIZE;
+        let j = index % PAGE_SIZE;
         draw(
             e,
             Input {
@@ -1077,6 +1093,45 @@ mod tests {
         // Exercise a modifier change between mouse-up and the next frame.
         i.keys[platform::CONTROL] = u8::from(ctrl != release);
         draw(e, i)
+    }
+
+    #[test]
+    fn catalogue_pages_share_shortcuts_with_only_the_visible_tiles() {
+        let mut parts = [Tank; 21];
+        parts[10] = Gear;
+        parts[20] = Core;
+        let press = |e: &mut Editor, mx, my| {
+            let input = Input {
+                pressed: true,
+                down: true,
+                mx,
+                my,
+                ..test_input()
+            };
+            let mut frame = Frame::default();
+            e.catalogue(&mut Canvas::new(&mut frame, &input), &parts);
+            frame
+        };
+        let mut e = Editor::default();
+        e.replace(Craft::empty());
+        let last = press(&mut e, 105., TOP + 33.); // Previous wraps to page three.
+        assert!(last.texts.iter().any(|t| t.text == "3/3"));
+        assert!(last.texts.iter().any(|t| t.text == Core.spec().label));
+        assert!(!last.texts.iter().any(|t| t.text == Tank.spec().label));
+
+        let mut input = test_input();
+        input.hits[b'2' as usize] = 1;
+        e.keys(&Canvas::new(&mut Frame::default(), &input), &parts);
+        assert!(e.craft.is_empty());
+        input.hits[b'1' as usize] = 1;
+        e.keys(&Canvas::new(&mut Frame::default(), &input), &parts);
+        assert_eq!(e.craft.part(0), Some(Core));
+        assert_eq!(e.craft.count(), 1);
+
+        press(&mut e, 175., TOP + 33.);
+        press(&mut e, 175., TOP + 33.);
+        press(&mut e, 65., TOP + 90.);
+        assert!(matches!(e.grip.unwrap().source, Source::New(p) if p == Gear));
     }
 
     #[test]

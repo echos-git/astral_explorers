@@ -1,7 +1,7 @@
 //! Part geometry is authored Y-up with the top socket at the origin. The
 //! rotate tool turns a part about its own center. The offset tool uses the
 //! attachment axes, so the same edit rotates with each symmetry copy.
-use super::{Craft, Instance, Part, RAIL_DEPTH, assembly::Location};
+use super::{Craft, Instance, RAIL_DEPTH, assembly::Location};
 
 type V = [f32; 3];
 const UNIT: [V; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
@@ -194,7 +194,7 @@ impl Instance {
         }
         let transform = self.transform();
         let [x, y, z] = transform.axes.map(|axis| axis[1].abs());
-        let diameter = if self.part == Part::Radial {
+        let diameter = if self.part.rail() {
             x * spec.width + z * RAIL_DEPTH
         } else {
             x.hypot(z) * spec.width
@@ -208,6 +208,7 @@ impl Instance {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::craft::Part;
 
     fn near(a: V, b: V) {
         assert!(

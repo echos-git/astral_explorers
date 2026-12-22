@@ -1,51 +1,73 @@
 //! Edited pieces store a stage, pose and optional propellant settings, followed by
 //! detached groups on separate lines. The base KSP3 record stores the central
 //! stack followed by one space-delimited record per ring.
-//! Each ring stores host index, degrees, offset (cm), copies, rail flag,
+//! Each ring stores host index, degrees, offset (cm), copies, rail code (0 for none),
 //! anchor index and side stack. A dash denotes an empty stack.
 use super::*;
 use std::fmt::Write;
 use std::str::FromStr;
 
-// Keep wire codes independent of the catalogue order. Rails have their own
-// field, so only axial pieces and boosters get a letter.
-const CODES: [Part; 9] = [
-    Capsule, Tank, Gear, Engine, Split, Core, Booster, Main, Adapter,
-];
 const LIMIT: &str = "Design exceeds part limit";
 const INVALID: &str = "Invalid attachment record";
+
+// Preserve the historical letters and "1" rail. Escaping other codes keeps
+// the whole byte range available without colliding with record separators.
+fn write_code(text: &mut String, part: Part) {
+    let code = part.spec().code;
+    if code.is_ascii_alphabetic() || code == b'1' {
+        text.push(code as char);
+    } else {
+        write!(text, "~{code:02X}").unwrap();
+    }
+}
+
+fn read_code(data: &mut &[u8]) -> Result<Part, &'static str> {
+    let code = match *data {
+        [b'~', a, b, rest @ ..] => {
+            *data = rest;
+            let digit = |c: u8| (c as char).to_digit(16).ok_or(INVALID);
+            (digit(*a)? * 16 + digit(*b)?) as u8
+        }
+        [c, rest @ ..] if c.is_ascii_alphabetic() || *c == b'1' => {
+            *data = rest;
+            *c
+        }
+        _ => return Err(INVALID),
+    };
+    Part::from_code(code).ok_or("Unrecognized part")
+}
 
 fn write_stack(text: &mut String, stack: &[Piece]) {
     if stack.is_empty() {
         text.push('-');
     }
     for piece in stack {
-        let code = CODES
-            .iter()
-            .position(|&p| p == piece.part)
-            .expect("stack piece");
-        text.push((b'A' + code as u8) as char);
+        write_code(text, piece.part);
         text.push((b'a' + piece.turn) as char);
     }
 }
 
-fn read_stack(data: &str, stride: usize, codes: &[Part]) -> Result<Vec<Piece>, &'static str> {
-    if !data.len().is_multiple_of(stride) {
-        return Err("Missing part rotation");
-    }
-    let mut stack = Vec::with_capacity(data.len() / stride);
-    for record in data.as_bytes().chunks_exact(stride) {
-        let part = *codes
-            .get(record[0].wrapping_sub(b'A') as usize)
-            .ok_or("Unrecognized part")?;
-        let turn = record.get(1).map_or(0, |t| t.wrapping_sub(b'a'));
-        if turn >= 24 {
-            return Err("Invalid part rotation");
+fn read_stack(data: &str, limit: usize, rotated: bool) -> Result<Vec<Piece>, &'static str> {
+    let mut stack = Vec::with_capacity(limit.min(data.len() / if rotated { 2 } else { 1 }));
+    let mut bytes = data.as_bytes();
+    while !bytes.is_empty() {
+        if stack.len() == limit {
+            return Err(LIMIT);
         }
-        stack.push(Piece {
-            turn,
-            ..Piece::new(part)
-        });
+        let part = read_code(&mut bytes)?;
+        if part.rail() {
+            return Err(INVALID);
+        }
+        let mut piece = Piece::new(part);
+        if rotated {
+            let (turn, rest) = bytes.split_first().ok_or("Missing part rotation")?;
+            piece.turn = turn.wrapping_sub(b'a');
+            if piece.turn >= 24 {
+                return Err("Invalid part rotation");
+            }
+            bytes = rest;
+        }
+        stack.push(piece);
     }
     Ok(stack)
 }
@@ -82,17 +104,13 @@ impl Craft {
         };
         write_stack(&mut text, &self.stack);
         for r in &self.rings {
-            write!(
-                text,
-                " {},{},{},{},{},{},",
-                r.host,
-                r.degrees,
-                r.offset,
-                r.copies,
-                u8::from(r.rail),
-                r.anchor
-            )
-            .unwrap();
+            write!(text, " {},{},{},{},", r.host, r.degrees, r.offset, r.copies).unwrap();
+            if let Some(rail) = r.rail {
+                write_code(&mut text, rail);
+            } else {
+                text.push('0');
+            }
+            write!(text, ",{},", r.anchor).unwrap();
             write_stack(&mut text, &r.stack);
         }
         for i in 0..self.logical_len() {
@@ -199,9 +217,13 @@ impl Craft {
                 Some("-") => "",
                 Some(s) => s,
             };
-            let count = (data.len() / 2 + usize::from(rail)) * usize::from(copies);
-            remaining = remaining.checked_sub(count).ok_or(LIMIT)?;
-            read_stack(data, 2, &CODES)
+            let copies = usize::from(copies);
+            let limit = (remaining / copies)
+                .checked_sub(usize::from(rail))
+                .ok_or(LIMIT)?;
+            let stack = read_stack(data, limit, true)?;
+            remaining -= (stack.len() + usize::from(rail)) * copies;
+            Ok(stack)
         };
         let mut records = data.split(' ');
         let mut craft = Self {
@@ -218,13 +240,20 @@ impl Craft {
                 return Err(INVALID);
             }
             let rail = match fields.next() {
-                Some("1") => true,
-                Some("0") => false,
-                _ => return Err(INVALID),
+                Some("0") => None,
+                Some(code) => {
+                    let mut bytes = code.as_bytes();
+                    let part = read_code(&mut bytes)?;
+                    if !part.rail() || !bytes.is_empty() {
+                        return Err(INVALID);
+                    }
+                    Some(part)
+                }
+                None => return Err(INVALID),
             };
             let anchor = number(fields.next())?;
-            let stack = pieces(fields.next(), copies, rail)?;
-            if fields.next().is_some() || !rail && stack.is_empty() {
+            let stack = pieces(fields.next(), copies, rail.is_some())?;
+            if fields.next().is_some() || rail.is_none() && stack.is_empty() {
                 return Err(INVALID);
             }
             craft.rings.push(Ring {
@@ -249,7 +278,14 @@ impl Craft {
         if data.len() > 30 * stride {
             return Err(LIMIT);
         }
-        let old = read_stack(data, stride, &CODES[..8])?;
+        if !data
+            .bytes()
+            .step_by(stride)
+            .all(|code| matches!(code, b'A'..=b'H'))
+        {
+            return Err("Unrecognized part");
+        }
+        let old = read_stack(data, 30, stride == 2)?;
         let mut craft = Self::empty();
         let mut start = 0;
         for end in 1..=old.len() {
@@ -302,7 +338,7 @@ impl Craft {
             degrees,
             offset,
             copies: 2,
-            rail: false,
+            rail: None,
             rail_pose: Pose::default(),
             rail_stage: None,
             rail_config: Config::default(),
@@ -368,6 +404,13 @@ mod tests {
             "KSP2 Ay",
             "KSP2 AaF",
             "KSP3 Ga",
+            "KSP3 ~",
+            "KSP3 ~A",
+            "KSP3 ~Z0a",
+            "KSP3 ~FFa",
+            "KSP3 ~FEa 0,0,0,1,B,0,-",
+            "KSP3 ~FEa 0,0,0,1,~FFR,0,-",
+            "KSP2 ~FEa",
             "KSP3 Fa 0,90,0,2,1,0,",
             "KSP3 Fa 1,90,0,2,1,0,-",
             "KSP3 Fa 0,360,0,2,1,0,-",

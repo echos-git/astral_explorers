@@ -249,16 +249,16 @@ impl Editor {
         let last = c.stack_len() - 1;
         let instances = self.report.instances();
         if ctrl
-            && p == Part::Radial
+            && p.rail()
             && let Some(index) = self.selected.filter(|&i| c.direct_mount(i))
         {
             return place(UnderRing(index));
         }
-        if self.tools.surface(p) && p != Part::Radial {
+        if self.tools.surface(p) && !p.rail() {
             if let Some(i) = self.selected.filter(|&i| c.open_rail(i)) {
                 return place(Rail(i));
             }
-            if p == Part::Booster
+            if p.booster()
                 && let Some(v) = instances.iter().rev().find(|v| c.open_rail(v.index))
             {
                 return place(Rail(v.index));
@@ -271,7 +271,7 @@ impl Editor {
             {
                 return place(Node {
                     index,
-                    top: p == Part::Capsule || ctrl && p.inline(),
+                    top: p.pod() || ctrl && p.inline(),
                 });
             }
             if ctrl && p.inline() && last > 0 {
@@ -281,7 +281,7 @@ impl Editor {
                     .unwrap_or(last);
                 return place(Node { index, top: true });
             }
-            return place(if p == Part::Capsule {
+            return place(if p.pod() {
                 Node {
                     index: 0,
                     top: true,
@@ -306,10 +306,10 @@ impl Editor {
             .filter(|v| v.column == 0 && v.part.tank())
             .max_by_key(|v| (Some(v.index) == self.selected, v.index))
             .ok_or("Attach to a tank wall")?;
-        let offset = if tank.part == Part::Core && !p.tank() {
-            152
-        } else {
+        let offset = if p.tank() {
             0
+        } else {
+            tank.part.spec().wall_offset_cm
         };
         let mut result = Err("No clearance on tank");
         // Try the cardinal directions before packing a second set of
@@ -398,7 +398,7 @@ impl Editor {
                 }
             }
             if ctrl
-                && p == Part::Radial
+                && p.rail()
                 && (matches!(source, Source::New(_))
                     || matches!(source,Source::Existing(i) if craft.is_floating(i)))
                 && craft.direct_mount(v.index)
@@ -406,7 +406,7 @@ impl Editor {
                 let (x, y) = project(camera, v.center());
                 socket(x, y, UnderRing(v.index), GOLD);
             }
-            if radial && v.part == Part::Radial && p != Part::Radial && craft.open_rail(v.index) {
+            if radial && v.part.rail() && !p.rail() && craft.open_rail(v.index) {
                 let face = v.point([0., -v.part.spec().height * 0.5, RAIL_DEPTH * 0.5]);
                 let (x, y) = project(camera, face);
                 socket(x, y, Rail(v.index), BLUE);
@@ -438,7 +438,7 @@ impl Editor {
         } else {
             return Err(match (nodes, radial) {
                 (true, true) => "Aim at a node or tank wall",
-                (false, true) if p == Part::Radial => "Aim at a tank wall",
+                (false, true) if p.rail() => "Aim at a tank wall",
                 (false, true) => "Aim at a tank wall or blue rail",
                 _ if p.inline() && !ctrl => "Aim at a free node or hold Ctrl to insert",
                 _ => "Aim at a compatible node",

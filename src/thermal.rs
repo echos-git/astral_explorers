@@ -1,7 +1,7 @@
 //! One well-mixed heat store per physical instance. A cut changes the
 //! exchange network, never the temperature of a surviving part.
 use crate::{
-    craft::{MAX_PARTS, Part, Report, structure::Structure},
+    craft::{MAX_PARTS, Report, structure::Structure},
     flight::Stage,
 };
 use std::f64::consts::PI;
@@ -61,17 +61,11 @@ impl Thermal {
                 let top = i == 0 || parts[i - 1].column != v.column;
                 let ends = u8::from(top) + u8::from(v.exposed);
                 let area = PI * width * (f64::from(spec.height) + f64::from(ends) * width * 0.25);
-                let limit = match v.part {
-                    Part::Capsule => 1_800.,
-                    Part::Main | Part::Engine | Part::Booster => 1_450.,
-                    Part::Core | Part::Tank => 850.,
-                    _ => 1_100.,
-                };
                 stores.push(Store {
                     id: ids[i],
                     dry_capacity: spec.dry * 850.,
                     area,
-                    limit,
+                    limit: spec.heat_limit,
                 });
             }
             stacks.push(Network { stores, links });
@@ -164,7 +158,7 @@ impl Thermal {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::craft::Craft;
+    use crate::craft::{Craft, Part};
 
     #[test]
     fn equal_stores_conserve_energy_until_the_link_is_cut() {

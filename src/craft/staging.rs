@@ -11,7 +11,7 @@ impl Craft {
         let mut next = 0usize;
         let mut start = 0;
         for end in 1..=self.stack.len() {
-            if end < self.stack.len() && self.stack[end].part != Split {
+            if end < self.stack.len() && !self.stack[end].part.separator() {
                 continue;
             }
             let section = start..end;
@@ -21,7 +21,7 @@ impl Craft {
                 .any(|r| section.contains(&r.host) && r.drops());
             let ignition = next + usize::from(has_drop);
             inferred[section.clone()].fill(ignition);
-            if self.stack[start].part == Split {
+            if self.stack[start].part.separator() {
                 // Open the previous section and ignite it on the same keypress.
                 inferred[start] = next.saturating_sub(1);
             }
@@ -29,7 +29,7 @@ impl Craft {
             for ring in &self.rings {
                 if section.contains(&ring.host) {
                     inferred[first..first + ring.len()].fill(ignition);
-                    if ring.rail {
+                    if ring.rail.is_some() {
                         inferred[first] = ignition.saturating_sub(1);
                     }
                 }
@@ -71,13 +71,17 @@ impl Craft {
         let mut layer = [0; MAX_PARTS];
         for i in 1..self.stack.len() {
             layer[i] = layer[i - 1];
-            if self.stack[i].part == Split {
+            if self.stack[i].part.separator() {
                 layer[i] = layer[i].max(event[i] + 1);
             }
         }
         let mut first = self.stack.len();
         for ring in &self.rings {
-            let release = if ring.rail { event[first] + 1 } else { 0 };
+            let release = if ring.rail.is_some() {
+                event[first] + 1
+            } else {
+                0
+            };
             let cut = layer[ring.host].max(release);
             layer[first..first + ring.len()].fill(cut);
             first += ring.len();

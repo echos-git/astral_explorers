@@ -39,8 +39,12 @@ fn joint(above: Part, below: Part) -> bool {
     // cannot itself serve as an inline attachment.
     above.axial()
         && below.axial()
-        && below != Capsule
-        && (!above.motor() || matches!(below, Split | Adapter))
+        && !below.pod()
+        && (!above.motor()
+            || matches!(
+                below.spec().profile,
+                Profile::Separator | Profile::Adapter { .. }
+            ))
 }
 fn compatible(stack: &[Piece], slot: usize, part: Part) -> bool {
     part.axial()
@@ -57,10 +61,10 @@ impl Craft {
         let mut offset = index - self.stack.len();
         for (b, r) in self.rings.iter().enumerate() {
             if offset < r.len() {
-                return Some(if r.rail && offset == 0 {
+                return Some(if r.rail.is_some() && offset == 0 {
                     Rail(b)
                 } else {
-                    Side(b, offset - usize::from(r.rail))
+                    Side(b, offset - usize::from(r.rail.is_some()))
                 });
             }
             offset -= r.len();
@@ -76,7 +80,7 @@ impl Craft {
         }
         Some(match self.locate(index)? {
             Center(i) => self.stack[i].part,
-            Rail(_) => Radial,
+            Rail(b) => self.rings[b].rail?,
             Side(b, i) => self.rings[b].stack[i].part,
         })
     }
@@ -106,7 +110,7 @@ impl Craft {
         matches!(self.locate(index),Some(Rail(b)) if self.rings[b].stack.is_empty())
     }
     pub fn direct_mount(&self, index: usize) -> bool {
-        matches!(self.locate(index), Some(Side(b,i)) if !self.rings[b].rail && self.rings[b].anchor==i)
+        matches!(self.locate(index), Some(Side(b,i)) if self.rings[b].rail.is_none() && self.rings[b].anchor==i)
     }
     pub fn held_part(&self, src: Source) -> Option<Part> {
         match src {
@@ -159,18 +163,18 @@ impl Craft {
                 return Err("Invalid surface position");
             }
             if r.stack.is_empty() {
-                if !r.rail || r.anchor != 0 {
+                if r.rail.is_none() || r.anchor != 0 {
                     return Err("Missing radial part");
                 }
                 continue;
             }
             let root = r.stack.get(r.anchor).ok_or("Missing radial root")?;
-            if root.part == Booster && r.stack.len() == 1 && root.turn == 0 {
+            if root.part.booster() && r.stack.len() == 1 && root.turn == 0 {
                 continue;
             }
             if !root.part.tank()
                 || !check_stack(&r.stack)
-                || r.stack.iter().any(|p| p.part == Split)
+                || r.stack.iter().any(|p| p.part.separator())
             {
                 return Err("Incompatible side stack");
             }
@@ -187,7 +191,7 @@ impl Craft {
                     continue;
                 }
                 let radius = |v: &Instance| {
-                    if v.part == Radial && (a.part != Radial || b.part != Radial) {
+                    if v.part.rail() && (!a.part.rail() || !b.part.rail()) {
                         RAIL_DEPTH * 0.5
                     } else {
                         v.part.spec().width * 0.5
@@ -213,7 +217,7 @@ impl Craft {
         let part = self.held_part(source).ok_or("Missing part")?;
         let (branch, i, stack) = match self.locate(index) {
             Some(Center(i)) => (None, i, &self.stack),
-            Some(Side(b, i)) if part != Split => (Some(b), i, &self.rings[b].stack),
+            Some(Side(b, i)) if !part.separator() => (Some(b), i, &self.rings[b].stack),
             _ => return Err("No stack node"),
         };
         let slot = i + usize::from(!top);
@@ -301,7 +305,7 @@ impl Craft {
                 if let Some(b) = branch {
                     let r = &mut next.rings[b];
                     r.anchor = remap(r.anchor);
-                    self.first(b) + usize::from(r.rail) + to
+                    self.first(b) + usize::from(r.rail.is_some()) + to
                 } else {
                     for r in &mut next.rings {
                         r.host = remap(r.host)
@@ -321,7 +325,7 @@ impl Craft {
                 match source {
                     Source::New(_) => {
                         let first = self.first(self.rings.len());
-                        let rail = part == Radial;
+                        let rail = part.rail().then_some(part);
                         next.rings.push(Ring {
                             host,
                             degrees,
@@ -332,7 +336,11 @@ impl Craft {
                             rail_stage: None,
                             rail_config: Config::default(),
                             anchor: 0,
-                            stack: if rail { vec![] } else { vec![Piece::new(part)] },
+                            stack: if rail.is_some() {
+                                vec![]
+                            } else {
+                                vec![Piece::new(part)]
+                            },
                         });
                         first
                     }
@@ -347,7 +355,7 @@ impl Craft {
                 }
             }
             Placement::Rail(index) => {
-                if !self.open_rail(index) || !self.can_surface(source) || part == Radial {
+                if !self.open_rail(index) || !self.can_surface(source) || part.rail() {
                     return Err("Need a free radial rail");
                 }
                 let Some(Rail(mut b)) = self.locate(index) else {
@@ -361,7 +369,7 @@ impl Craft {
                         };
                         next.rings[b].stack = std::mem::take(&mut next.rings[old].stack);
                         next.rings[b].anchor = std::mem::take(&mut next.rings[old].anchor);
-                        if !next.rings[old].rail {
+                        if next.rings[old].rail.is_none() {
                             next.rings.remove(old);
                             b -= usize::from(old < b);
                         }
@@ -370,13 +378,13 @@ impl Craft {
                 next.first(b) + 1 + next.rings[b].anchor
             }
             Placement::UnderRing(i) => {
-                if !ctrl || source != Source::New(Radial) || !self.direct_mount(i) {
+                if !ctrl || !matches!(source, Source::New(p) if p.rail()) || !self.direct_mount(i) {
                     return Err("Ctrl fits a rail under a side part");
                 }
                 let Some(Side(b, _)) = self.locate(i) else {
                     unreachable!()
                 };
-                next.rings[b].rail = true;
+                next.rings[b].rail = Some(part);
                 next.first(b)
             }
         };
@@ -454,7 +462,7 @@ impl Craft {
                 if i != r.anchor {
                     r.stack.remove(i);
                     r.anchor -= usize::from(r.anchor > i);
-                } else if r.rail {
+                } else if r.rail.is_some() {
                     r.anchor = 0;
                     r.stack.clear();
                 } else {

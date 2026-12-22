@@ -25,7 +25,7 @@ impl Floating {
             self.local.count()
         } else {
             let r = &self.local.rings[0];
-            r.stack.len() + usize::from(r.rail && self.root == 1)
+            r.stack.len() + usize::from(r.rail.is_some() && self.root == 1)
         };
         n * usize::from(self.copies)
     }
@@ -61,7 +61,7 @@ impl Floating {
         let skip = if self.root == 0 {
             0
         } else {
-            1 + usize::from(self.local.rings[0].rail && self.root != 1)
+            1 + usize::from(self.local.rings[0].rail.is_some() && self.root != 1)
         };
         // Selection and the transform gizmo use the first representative.
         // Side-mounted tanks can have other nodes above their attachment.
@@ -213,7 +213,7 @@ impl Craft {
                 if matches!(mount, Rail(_)) {
                     1
                 } else {
-                    1 + usize::from(r.rail) + r.anchor
+                    1 + usize::from(r.rail.is_some()) + r.anchor
                 }
             }
         };
@@ -314,7 +314,7 @@ impl Craft {
             };
             let source = local.rings.pop().ok_or(INVALID)?;
             let ring = &mut next.rings[b];
-            if part == Radial {
+            if part.rail() {
                 ring.rail_pose = source.rail_pose;
                 ring.rail_stage = source.rail_stage;
                 ring.rail_config = source.rail_config;
@@ -327,7 +327,7 @@ impl Craft {
                 ring.stack = source.stack;
                 ring.anchor = source.anchor;
             }
-            let selected = id + if part == Radial { 0 } else { ring.anchor };
+            let selected = id + if part.rail() { 0 } else { ring.anchor };
             next.validate()?;
             return Ok((next, selected));
         }

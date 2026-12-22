@@ -595,10 +595,7 @@ impl Flight {
         let report = craft.check();
         let stages = report.stages()?;
         let airframe = Airframe::new(&report);
-        let has_gear = report
-            .instances()
-            .iter()
-            .any(|p| p.part == crate::craft::Part::Gear);
+        let has_gear = report.instances().iter().any(|p| p.part.gear());
         let structure = Structure::new(craft, &report);
         let mut flight = Self {
             ground: Ground::new(&report, &structure),
@@ -1258,7 +1255,7 @@ mod tests {
     }
     #[test]
     fn ignition_with_an_inert_stage_and_a_heavy_upper_stack() {
-        use crate::craft::Part::*;
+        use crate::craft::stock::{Engine, Gear, Split, Tank};
         let mut craft = Craft::empty();
         assert!(Flight::try_new(&craft).is_err());
         for p in [Tank, Tank, Tank, Engine, Split, Gear, Gear] {

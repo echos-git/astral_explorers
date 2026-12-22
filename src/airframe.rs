@@ -1,7 +1,7 @@
 //! Baked part geometry with live per-instance mass and thrust.
 //! Positions are in body axes (+Y toward the nose), measured from the tip.
 use crate::{
-    craft::{MAX_PARTS, Part, Report},
+    craft::{MAX_PARTS, Report},
     flight::{Gear, Stage, Vec3},
 };
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
@@ -97,7 +97,6 @@ impl Airframe {
     /// Bake the visible columns after each cut. Only two faces on the
     /// same column shield one another, including across a stack decoupler.
     pub fn new(report: &Report) -> Self {
-        use Part::*;
         let mut frame = Self {
             stacks: Vec::with_capacity(report.groups.len()),
         };
@@ -107,6 +106,7 @@ impl Airframe {
             // may leave gaps, but no column can lack a part before launch.
             let mut previous: [Option<(usize, f64, Vec3)>; MAX_PARTS] = [None; MAX_PARTS];
             let mut fins = None;
+            let mut has_gear = false;
             for (i, instance) in group.instances.iter().enumerate() {
                 let part = instance.part;
                 let spec = part.spec();
@@ -133,24 +133,20 @@ impl Airframe {
                 } else {
                     0.
                 };
-                let face_cd = match part {
-                    Capsule => 0.145,
-                    Adapter | Booster => 0.12,
-                    _ => 0.82,
-                };
-                let side_cd = if part == Booster { 0.48 } else { 0.45 };
+                let gear = part.gear();
+                has_gear |= gear;
                 sites.push(Site {
                     center: p,
                     axis,
                     dry: spec.dry,
                     diagonal: own + shift(p),
-                    fore: (disk - covered) * face_cd,
+                    fore: (disk - covered) * spec.face_cd,
                     aft: 0.73 * disk,
-                    side: side_cd * height * radius * 2.,
-                    gear: part == Gear,
+                    side: spec.side_cd * height * radius * 2.,
+                    gear,
                     thrust_share: 0.,
                 });
-                if part == Main && instance.column == 0 && instance.exposed {
+                if spec.fins && instance.column == 0 && instance.exposed {
                     fins = Some(Fins {
                         site: i,
                         center: vector(pose.point([0., 1.05 - spec.height, 0.])),
@@ -167,7 +163,7 @@ impl Airframe {
                 thrust_moment: Vec3::ZERO,
                 thrust_axis: Vec3::ZERO,
                 fins,
-                has_gear: group.instances.iter().any(|p| p.part == Gear),
+                has_gear,
             });
             frame.set_outputs(row, &group.stage.outputs);
         }
@@ -342,7 +338,7 @@ impl Airframe {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::craft::Craft;
+    use crate::craft::{Craft, Part};
 
     #[test]
     fn offset_and_tilt_change_the_thrust_line_and_expose_misaligned_faces() {

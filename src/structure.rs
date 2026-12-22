@@ -33,11 +33,12 @@ struct Member {
 impl Member {
     fn bake(v: Instance) -> Self {
         let spec = v.part.spec();
+        let pose = v.transform();
         let radius = f64::from(spec.width) * 0.5;
         let transverse = radius * radius / 4. + f64::from(spec.height).powi(2) / 12.;
         Self {
-            center: vector(v.center()),
-            axis: vector(v.direction([0., 1., 0.])).normalized(),
+            center: vector(pose.center()),
+            axis: vector(pose.direction([0., 1., 0.])).normalized(),
             dry: spec.dry,
             transverse,
             anisotropy: radius * radius / 2. - transverse,
@@ -121,20 +122,21 @@ fn joints(craft: &Craft, parts: &[Instance]) -> Vec<Joint> {
         let spec = p.part.spec();
         let y = if child > parent { -spec.height } else { 0. };
         let radius = f64::from(spec.width.min(parts[child].part.spec().width)) * 0.5;
+        let pose = p.transform();
         (
-            vector(p.direction([0., 1., 0.])),
-            vector(p.point([0., y, 0.])),
+            vector(pose.direction([0., 1., 0.])),
+            vector(pose.point([0., y, 0.])),
             radius,
         )
     };
     let mut first = craft.stack.len();
     for ring in &craft.rings {
-        let host = parts[ring.host];
-        let spec = host.part.spec();
+        let host = parts[ring.host].transform();
+        let spec = parts[ring.host].part.spec();
         let skin = spec.width * 0.5;
         let y = -0.5 * spec.height - f32::from(ring.offset) * 0.01;
         for copy in 0..ring.copies {
-            let start = first + usize::from(ring.rail);
+            let start = first + usize::from(ring.rail.is_some());
             let end = first + ring.len();
             let anchor = start + ring.anchor;
             for child in (start..anchor).chain((anchor + 1..end).rev()) {
@@ -145,9 +147,11 @@ fn joints(craft: &Craft, parts: &[Instance]) -> Vec<Joint> {
             // The wall fitting has a smaller effective footprint than the
             // full bore of an axial coupling.
             const FITTING: f64 = 0.8;
-            if ring.rail && start < end {
-                let rail = parts[first];
-                let p = [0., -0.5 * rail.part.spec().height, RAIL_DEPTH * 0.5];
+            if let Some(part) = ring.rail
+                && start < end
+            {
+                let rail = parts[first].transform();
+                let p = [0., -0.5 * part.spec().height, RAIL_DEPTH * 0.5];
                 attach(
                     anchor,
                     first,
@@ -159,7 +163,7 @@ fn joints(craft: &Craft, parts: &[Instance]) -> Vec<Joint> {
             let angle = f32::from(ring.degrees).to_radians()
                 + std::f32::consts::TAU * f32::from(copy) / f32::from(ring.copies);
             let (s, c) = angle.sin_cos();
-            let wall = if ring.rail { first } else { anchor };
+            let wall = if ring.rail.is_some() { first } else { anchor };
             attach(
                 wall,
                 ring.host,

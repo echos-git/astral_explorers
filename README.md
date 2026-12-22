@@ -101,6 +101,24 @@ The MVP uses rigid stack and radial attachments with local damage. The surface i
 
 Run `cargo run --release -- --mission` to fly without a window. To render a single Metal frame, use `target/release/klone --capture target/transfer.png map 1500` after a release build. The [architecture](ARCHITECTURE.md), [coordinates](design/coordinates.md), [simulation rules](design/simulation.md), [validation plan](design/validation.md) and [work plan](WORK_PLAN.md) describe longer-term targets.
 
+## Add a part
+
+Add a record inside `catalog!` in [content/parts.rs](content/parts.rs) and rebuild. For example, this short tank can mount on a wall, hold fuel and accept stack attachments.
+
+```rust
+ShortTank(b'J') {
+    profile: Tank { banded: false }, height: 2., width: 2.65,
+    label: "T-11", title: "T-11 tank", kind: "Fuel / nodes + surface",
+    dry: 250., fuel: 1100., impact: 175_000., heat_limit: 850.,
+}
+```
+
+Use a unique Rust name and a permanent byte code. Never reuse a retired code. Codes `0xFE` and `0xFF` belong to test fixtures. Order controls the assembly tiles. With more than ten parts, the header arrows change pages and the number keys follow the visible tiles. Reordering preserves saved designs.
+
+The [catalogue](src/craft/catalog.rs) checks dimensions, propellant, engine ratings, heat limits, impact energy and duplicate codes at compile time. Profiles supply the attachment rules, mesh and collision shape. Pods, landing legs and side boosters currently have fixed dimensions. New shapes and new kinds of behavior need Rust support.
+
+Each craft stores a one-byte handle per part type. The editor and flight setup index shared immutable definitions directly. Fill levels, throttle limits, poses and damage stay with the hardware. Run `cargo test` for the stock and test-only parts, and `cargo run --release --example parts_perf` to measure lookup, assembly and flight setup.
+
 ## Engineering conventions
 
 - Encode invariants in Rust types and validate user data before committing it. Use `Result` for recoverable input and resource failures. Prefer compact error types and box large error payloads when they would inflate common return paths. Fail fast for broken internal invariants with no valid recovery.
