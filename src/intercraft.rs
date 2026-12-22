@@ -689,12 +689,10 @@ impl Workspace {
                     }
                     earliest = earliest.min(hit.time);
                     let slots = [x.slot, y.slot];
-                    if let Some(patch) = encounter::cap_patch(x.path, y.path, hit) {
-                        self.contacts
-                            .extend(patch.map(|point| Constraint::new(ids, slots, point)));
-                    } else {
-                        self.contacts.push(Constraint::new(ids, slots, hit));
-                    }
+                    self.contacts.extend(
+                        encounter::patch(x.path, y.path, hit)
+                            .map(|point| Constraint::new(ids, slots, point)),
+                    );
                 }
             }
         }

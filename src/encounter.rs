@@ -314,10 +314,23 @@ impl Path {
     }
 }
 
+/// A flat contact can support a moment across the common area. An edge
+/// graze or an isolated point must retain its original witness.
+pub(crate) fn patch(a: Path, b: Path, h: Touch) -> impl Iterator<Item = Touch> {
+    let (points, count) =
+        if matches!(a.piece.form, Form::Box { .. }) && matches!(b.piece.form, Form::Box { .. }) {
+            box_cast::patch(a, b, h)
+        } else {
+            cap_patch(a, b, h).map(|p| (p, 4))
+        }
+        .unwrap_or(([h; 4], 1));
+    points.into_iter().take(count)
+}
+
 /// Two facing end caps can transmit moments across their common area.
 /// Inscribe a disk in their overlap and take four opposing contacts.
 /// Leave a tilted rim or an edge graze as a single witness.
-pub(crate) fn cap_patch(a: Path, b: Path, h: Touch) -> Option<[Touch; 4]> {
+fn cap_patch(a: Path, b: Path, h: Touch) -> Option<[Touch; 4]> {
     let face = |path: Path, n: Vec3| {
         let p = path.piece.rotated(path.spin, h.time);
         let Form::Taper {

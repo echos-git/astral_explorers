@@ -261,3 +261,92 @@ fn t05_split_rails_preserve_clearance_and_report_the_yaw_limit() {
         }
     }
 }
+
+#[test]
+fn t05_slider_supports_an_offset_load_and_glides_across_plate_seams() {
+    for segments in [1, 10] {
+        let sliding = segments > 1;
+        let surface = Material {
+            grip: if sliding { 0. } else { 0.45 },
+            ..HARDWARE
+        };
+        let mut sled = fixed(
+            Piece::cuboid(
+                Vec3::ZERO,
+                Vec3::X.rotated(Vec3::Y, 0.21),
+                Vec3::Y,
+                Vec3::new(0.05, 0.03, 0.10),
+            ),
+            Vec3::Y * 0.02999 - Vec3::Z * 0.5,
+        );
+        let start = sled.center;
+        let mut bodies = [mover(1., 0.), mover(0., 0.)];
+        bodies[0].inv_i.diag = Vec3::new(12. / 0.0436, 12. / 0.05, 12. / 0.0136);
+        if sliding {
+            bodies[0].vel.z = 0.2;
+        }
+        let length = 1.4 / segments as f64;
+        let mut rows = Vec::new();
+        let mut accounts = Vec::new();
+        let mut rms = 0.;
+        let mut angle = 0.;
+        let mut peak = 0f64;
+        for _ in 0..300 {
+            bodies[0].vel.y -= 9.81 * CONTROL_DT;
+            if !sliding {
+                bodies[0].vel.x += 1.96 * CONTROL_DT;
+            }
+            rows.clear();
+            for i in 0..segments {
+                let plate = fixed(
+                    Piece::cuboid(
+                        Vec3::ZERO,
+                        Vec3::X,
+                        Vec3::Y,
+                        Vec3::new(0.25, 0.01, length * 0.5),
+                    ),
+                    Vec3::new(0., -0.01, (i as f64 + 0.5) * length - 0.7),
+                );
+                let Cast::Hit(hit) = encounter::sweep(sled, plate, 0.) else {
+                    continue;
+                };
+                for witness in encounter::patch(sled, plate, hit) {
+                    peak = peak.max(witness.penetration);
+                    let mut row = Constraint::new([0, 1], [0, i], witness);
+                    row.prepare(plate.center - sled.center, &bodies, surface);
+                    rows.push(row);
+                }
+            }
+            assert!(rows.len() >= 3);
+            solve(&mut rows, &mut bodies, 16, &mut accounts);
+            let v = bodies[0].vel;
+            rms += if sliding { v.y * v.y } else { v.dot(v) };
+            sled.center = sled.center + v * CONTROL_DT;
+            let spin = bodies[0].spin;
+            let theta = spin.len() * CONTROL_DT;
+            if theta > 1e-15 {
+                let axis = spin.normalized();
+                sled.piece = sled.piece.transform(|v| v.rotated(axis, theta));
+                angle += theta;
+            }
+        }
+        let drift = (sled.center - start - if sliding { Vec3::Z } else { Vec3::ZERO }).len();
+        let rms = (rms / 300.).sqrt();
+        eprintln!(
+            "plates {segments}: drift {drift:.3e} m, penetration {peak:.3e} m, RMS {rms:.3e} m/s, angle {angle:.3e} rad"
+        );
+        assert!(drift < 0.0002 && peak < 0.0002 && rms < 0.001 && angle < 0.002);
+        if !sliding {
+            // Raise the tangent acceleration above the 0.45 static
+            // coefficient. Reusing the same footprint cannot pin it.
+            bodies[0].vel = Vec3::new(6., -9.81, 0.) * CONTROL_DT;
+            for row in &mut rows {
+                let mut fresh = Constraint::new(row.ids, row.slots, row.hit);
+                fresh.prepare(row.hit.arm_a - row.hit.arm_b, &bodies, surface);
+                *row = fresh;
+            }
+            solve(&mut rows, &mut bodies, 48, &mut accounts);
+            assert!((bodies[0].vel.x - (6. - 0.45 * 9.81) * CONTROL_DT).abs() < 1e-5);
+        }
+    }
+}
