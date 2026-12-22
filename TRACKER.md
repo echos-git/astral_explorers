@@ -7,7 +7,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 ## Current queue
 
 1. **13, 14, 31** · Expose loaded tank gaps, weld redundancy and actuator margins in assembly and in flight.
-2. **Active · 02** · Record effective rover controls and check replay from an intermediate checkpoint.
+2. **Active · 03** · Reject incompatible units and check the saved instant, event cursor and continuation across a process restart.
 3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
 **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -18,8 +18,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 |---|---|---|
 | 00 | Verified | The [offline build](README.md#run-the-offline-simulation-check) checks Rust and Cargo 1.95.0, runs library tests, compares debug and release [missions](examples/headless.rs) and writes a run manifest. The desktop feature is off for this check. |
 | 01 | Verified | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. [Integer epochs and rational tick deadlines](src/epoch.rs) pass rollover and long-offset checks. [Rover orders](src/control/rover_order.rs) preserve their original generation through replay. T01a drift, recentering and [translated supports](src/guide.rs) pass. [Local views](src/orbital_state.rs) and 20 km/s impact momentum pass T01a. [Frame keys](src/motion_checkpoint.rs) identify scenes across reload. [Impact IDs](src/guide.rs) survive replay within a mechanism timeline. |
-| 02 | Active | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. [T09 rigid frame replay](src/motion_replay.rs) passes for free bodies and prescribed supports with contact history. KMF v2 preserves group IDs. [Graph transactions](src/craft/graph.rs) pass cycle, bridge, slot reuse, reservation and restore checks. Effective control replay is in progress. |
-| 03 | Open | Checkpoint supervisor and exact restart T09. |
+| 02 | Verified | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. [T09 rigid frame replay](src/motion_replay.rs) passes for free bodies and prescribed supports with contact history. KMF v2 preserves group IDs. [Graph transactions](src/craft/graph.rs) pass cycle, bridge, slot reuse, reservation and restore checks. [Effective rover inputs](src/road_replay.rs) pass the T09 replay subset from in-memory checkpoints. Whole-flight disk saves remain outside this subset. |
+| 03 | Active | Checking T09 unit compatibility and supervised restart of a rigid scene. Editor integration remains. |
 | 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. A [dedicated flight thread](src/physics_worker.rs) publishes coherent snapshots by atomic exchange. Reset retires a busy writer without blocking the UI. Validate compute, replay and presentation T08. |
 | 10 | Verified | Epoch coasts and moving primaries in [flight](src/flight.rs). Quiet principal-axis coasts reuse the boundary horizon for steps up to 64 s. [Independent T01 vectors](benchmarks/orbit/README.md) pass in both time directions through 10,000 revolutions. [P3b](src/cutoff_fixture.rs) passes. Powered and unpowered frame schedules agree. The map and flight catch brief lunar entries. All 53 coast vectors and [split-epoch queries](src/orbital_state.rs) pass, including the moving primary. The [translated frame checks](src/orbit_fixture.rs) and [impact controls](src/impact_fixture.rs) pass. |
 | 11 | Partial | [Simultaneous moving convex casts](src/encounter.rs) for spheres, boxes and tapered cylinders, with inertial spin, fixed and rotating separating planes and explicit unresolved results. [Live contact](src/intercraft.rs) during flight and warp. Full curved tracks and articulations T02 remain. |
@@ -46,6 +46,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **02 · Effective rover input replay.** `cargo test --locked t09` passed nine library checks and one desktop check. The RDL v1 log replayed a 36-tick two-rover run from its start and midway, matching telemetry, body velocities, spin, topology and four further ticks. A separate worker check preserved the unlinked interval and the last of two commands at reconnection. Invalid input and the wrong scene left the tick unconsumed. This completes the task’s isolated graph and replay subset. The recorder is opt-in and requires matching physical history. Process recovery belongs to 03.
 
 - **02 · Atomic attachment graph edits.** `cargo test --locked --lib craft::graph` passed five tests. At 256 and 65,536 parts an independent traversal matched both cut orders, rejoining, membership, mass and damage. Refusing each of five staged vector reservations left the original revision intact. Recycled slots, other writers and jobs from both sides of a restore were rejected. Ordered events and full graph state matched with 1/2/4/8 workers, including empty outputs. A welded pad retained a supported tank until the last bridge was cut. This is isolated graph storage with in-memory restore. Effective input replay and full process recovery remain.
 

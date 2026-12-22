@@ -14,6 +14,7 @@ pub enum MountState {
     Detached,
 }
 
+#[derive(Clone)]
 pub(crate) struct Bracket {
     root: Vec3,
     arm: Vec3,

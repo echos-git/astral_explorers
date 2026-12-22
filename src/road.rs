@@ -7,6 +7,9 @@ use super::{
 };
 pub use crate::craft::structure::MountState;
 use crate::{airframe::Loads, craft::structure::Bracket, encounter::Piece};
+#[path = "road_replay.rs"]
+mod replay;
+pub use replay::{InputLog, InputLogError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finish {
@@ -77,7 +80,7 @@ pub struct Input {
     pub steering: i8,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pose {
     pub center: Vec3,
     pub ahead: Vec3,
@@ -93,7 +96,7 @@ impl Pose {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tire {
     pub mount: MountState,
     pub peak: f64,
@@ -105,7 +108,7 @@ pub struct Tire {
     pub spin: f64,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Telemetry {
     pub frame: Pose,
     pub wheels: [Tire; 4],
@@ -117,15 +120,19 @@ pub struct Telemetry {
     pub power: f64,
 }
 
+#[derive(Clone)]
 pub struct Road {
     rig: Mechanism,
     lead: Vehicle,
     partner: Option<Box<Vehicle>>,
     ball: BodyId,
+    lane: f64,
+    control_tick: u64,
     time: f64,
     dt: f64,
 }
 
+#[derive(Clone)]
 struct Vehicle {
     topology: u64,
     rover: RunningGear,
@@ -202,6 +209,8 @@ impl Road {
             lead,
             partner,
             ball,
+            lane: start.z,
+            control_tick: 0,
             time: 0.,
             dt: 0.,
         }
@@ -225,6 +234,9 @@ impl Road {
         lead: Option<Input>,
         partner: Option<Input>,
     ) -> Result<(), Unresolved> {
+        // Count consumed control boundaries, including the last sample
+        // when a cast stops short of the requested physical time.
+        self.control_tick += 1;
         let before = self.lead.command(&mut self.rig, lead);
         let other = self
             .partner

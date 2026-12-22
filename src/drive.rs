@@ -3,7 +3,7 @@
 use super::physics_worker::{Simulation, Visible, Worker};
 use crate::{draw::*, platform, spatial::TrackCamera};
 use klone::control::authority::{Order, Port, Session};
-use klone::flight::road::{Input, Pedal, Road, TICK, Telemetry};
+use klone::flight::road::{Input, InputLog, InputLogError, Pedal, Road, TICK, Telemetry};
 #[path = "road_panel.rs"]
 mod panel;
 
@@ -127,6 +127,30 @@ impl Trial {
             p.submit(PILOT, order).expect("ordered local controls");
         }
     }
+    // Capture the sampled demands after revocation and same-tick
+    // replacement. A rejected log write must leave both queues intact.
+    fn advance(&mut self, log: Option<&mut InputLog>) -> Result<(), InputLogError> {
+        let step = if let Some(log) = log {
+            let mut pending = self.ports.clone();
+            let inputs = pending.each_mut().map(Port::sample);
+            let result = log.record(&mut self.world, inputs);
+            if !matches!(result, Ok(()) | Err(InputLogError::Unresolved(_))) {
+                return result;
+            }
+            self.ports = pending;
+            result
+        } else {
+            let [a, b] = &mut self.ports;
+            self.world
+                .drive_units(a.sample(), b.sample())
+                .map_err(InputLogError::Unresolved)
+        };
+        for (port, revision) in self.ports.iter_mut().zip(self.world.revisions()) {
+            port.reconfigure(revision);
+        }
+        step
+    }
+
     fn display(&self) -> Display {
         Display {
             data: self.world.view(),
@@ -164,15 +188,9 @@ impl Simulation for Trial {
         !self.suspended && !self.blocked
     }
     fn tick(&mut self) -> bool {
-        let [a, b] = &mut self.ports;
-        let step = self.world.drive_units(a.sample(), b.sample());
-        for (port, revision) in self.ports.iter_mut().zip(self.world.revisions()) {
-            port.reconfigure(revision);
-        }
-        if let Err(e) = step {
+        if let Err(e) = self.advance(None) {
             eprintln!(
-                "Wheel contact {:?} unresolved at {:.9} s",
-                e.pair,
+                "Rover step stopped at {:.9} s: {e:?}",
                 self.world.view().time
             );
             self.blocked = true;
@@ -457,6 +475,66 @@ mod tests {
         game.render(&test_input(), &mut f);
         assert!(f.model.revision > mesh && f.model.draws.is_empty());
         assert_eq!(game.editor.craft.encode(), design);
+    }
+
+    #[test]
+    fn t09_replay_effective_drive_through_revocation_and_reconnection() {
+        let mut trial = Trial::new(Lane::Paired, 21);
+        let mut log = InputLog::new(&trial.world);
+        let go = Input {
+            pedal: Pedal::Forward,
+            steering: 0,
+        };
+        let coast = Input {
+            pedal: Pedal::Coast,
+            steering: 1,
+        };
+        trial.route(go, None, [0; 2]);
+        let mut wrong = InputLog::new(&Road::default());
+        assert!(matches!(
+            trial.advance(Some(&mut wrong)),
+            Err(InputLogError::Scene)
+        ));
+        assert_eq!(trial.ports.each_ref().map(Port::boundary), [0, 0]);
+        let blue = &mut trial.ports[1];
+        let lease = blue.lease().unwrap();
+        blue.disconnect(lease, 4).unwrap();
+        for _ in 0..6 {
+            trial.advance(Some(&mut log)).unwrap();
+        }
+        let mut saved = trial.world.clone();
+        assert_eq!(trial.display().links, [true, false]);
+        trial.route(
+            Input {
+                pedal: Pedal::Brake,
+                steering: 0,
+            },
+            Some(Target::Both),
+            [0; 2],
+        );
+        trial.route(coast, None, [0; 2]);
+        for _ in 6..12 {
+            trial.advance(Some(&mut log)).unwrap();
+        }
+
+        let recorded = InputLog::decode(&log.encode()).unwrap();
+        for (tick, sample) in recorded.samples().enumerate() {
+            assert_eq!(
+                sample,
+                match tick {
+                    0..4 => [Some(go); 2],
+                    4..6 => [Some(go), None],
+                    _ => [Some(coast); 2],
+                }
+            );
+        }
+        recorded.replay(&mut saved).unwrap();
+        assert_eq!(saved.view(), trial.world.view());
+        assert_eq!(saved.partner(), trial.world.partner());
+        assert!(!trial.tick());
+        saved.drive(coast, coast).unwrap();
+        assert_eq!(saved.view(), trial.world.view());
+        assert_eq!(saved.partner(), trial.world.partner());
     }
 
     #[test]
