@@ -221,7 +221,48 @@ impl Mission {
     fn altimeter(&self, g: &mut Canvas) {
         let f = &self.run.sim;
         let x = g.w * 0.5 - 169.;
-        panel(g, rect(x, -14., 338., 94.));
+        let air = if self.view == View::Pilot && !f.grounded() && f.status == Status::Flying {
+            f.air_data()
+        } else {
+            None
+        };
+        panel(
+            g,
+            rect(x, -14., 338., if air.is_some() { 121. } else { 94. }),
+        );
+        if let Some(a) = air {
+            well(g, rect(x + 15., 76., 308., 24.));
+            for dx in [111., 219.] {
+                g.fill(rect(x + dx, 80., 1., 16.), METAL);
+            }
+            g.txt(x + 22., 82., 10., SILVER, BOLD, "MACH");
+            g.right(
+                x + 104.,
+                80.,
+                13.,
+                MINT,
+                MONO,
+                format_args!("{:.2}", a.mach),
+            );
+            g.txt(x + 119., 82., 10., SILVER, BOLD, "Q");
+            g.right(
+                x + 211.,
+                80.,
+                13.,
+                MINT,
+                MONO,
+                format_args!("{:.1} kPa", a.pressure * 0.001),
+            );
+            g.txt(x + 226., 82., 10., SILVER, BOLD, "AOA");
+            g.right(
+                x + 316.,
+                80.,
+                12.,
+                MINT,
+                MONO,
+                format_args!("{:.1} deg", a.incidence.to_degrees()),
+            );
+        }
         for dx in [11., 326.] {
             screw(g, x + dx, 11.);
             screw(g, x + dx, 63.);
@@ -967,6 +1008,7 @@ impl Mission {
             // Four centered tapes show signed throw; the number is the
             // largest deflection, even when opposing surfaces cancel.
             let mut peak = 0_f32;
+            let stalled = f.stalled_fins();
             for (i, angle) in f.fin_angles().into_iter().enumerate() {
                 let cx = x + 75. + i as f32 * 21.;
                 let cy = y + 98.;
@@ -974,16 +1016,25 @@ impl Mission {
                 let needle = (angle / (PI / 12.)).clamp(-1., 1.) * 7.;
                 g.fill(rect(cx - 7., cy - 2., 14., 4.), METAL);
                 g.fill(rect(cx - 0.5, cy - 4., 1., 8.), SILVER);
-                g.fill(rect(cx + needle - 1.5, cy - 5., 3., 10.), AMBER);
+                if stalled & (1 << i) != 0 {
+                    g.fill(rect(cx - 8., cy - 5., 16., 10.), RED);
+                    g.fill(rect(cx + needle - 1.5, cy - 5., 3., 10.), WHITE);
+                } else {
+                    g.fill(rect(cx + needle - 1.5, cy - 5., 3., 10.), AMBER);
+                }
             }
-            g.right(
-                x + 224.,
-                y + 89.,
-                14.,
-                MINT,
-                MONO,
-                format_args!("{:.1} deg", peak.to_degrees()),
-            );
+            if stalled != 0 {
+                g.right(x + 224., y + 90., 13., RED, BOLD, "STALL");
+            } else {
+                g.right(
+                    x + 224.,
+                    y + 89.,
+                    14.,
+                    MINT,
+                    MONO,
+                    format_args!("{:.1} deg", peak.to_degrees()),
+                );
+            }
         } else {
             g.right(x + 224., y + 91., 11., DIM, MONO, "NOT FITTED");
         }
