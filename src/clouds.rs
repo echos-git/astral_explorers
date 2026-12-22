@@ -89,11 +89,11 @@ mod tests {
         let mut frame = Frame::default();
         game.render(&press(b' '), &mut frame);
         assert_eq!(frame.scene[18], 2.);
-        let time = game.flight.as_ref().unwrap().sim.time;
+        let time = game.flight.as_ref().unwrap().run.sim.time;
         game.render(&press(27), &mut frame);
         for (number, label) in ["Off", "Fast", "Balanced", "High"].into_iter().enumerate() {
             game.render(&click(&frame, label), &mut frame);
-            assert_eq!(game.flight.as_ref().unwrap().sim.time, time);
+            assert_eq!(game.flight.as_ref().unwrap().run.sim.time, time);
             assert_eq!(frame.scene[18], number as f32);
             assert_eq!(
                 CloudQuality::parse(&label.to_lowercase()),

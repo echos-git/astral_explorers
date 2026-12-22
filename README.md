@@ -73,6 +73,8 @@ Drag to change the angle in any mode. The camera stays above the surface and eas
 
 To set the starting quality, use `KLONE_CLOUDS=fast cargo run --release`. The values `off`, `fast`, `balanced` and `high` also work with [captures and frame profiling](benchmarks/frame/README.md).
 
+Interactive physics runs on a dedicated 60 Hz clock, including when drawing slows or the window is hidden. Use **P** or the flight menu to pause. Keyboard and instrument commands are applied in order. Each frame uses the most recent completed state for the vehicle, debris, map and gauges. Headless missions and single-frame captures use the same tick logic with explicit durations.
+
 The **Debug frame stats** panel appears beside the warp clock in flight and on the map. FPS and the average, p95, p99 and maximum frame times use the last 120 intervals between render callbacks. **PHYS STEP** shows the average real time spent advancing physics per simulation tick since the last update, including any substeps. The display refreshes about four times a second. Dashes mean no samples were available.
 
 The fixed amber sight on the **navball** shows the nose. The green velocity symbol is a circle with a dot for prograde or a cross for retrograde. Blue is sky, brown is ground and the red meridian points north. Click the speed display to cycle through automatic, orbital and surface references. A green light marks automatic selection. **PRO**, **RET** and **UP** hold prograde, retrograde and local vertical. These buttons take control from the mission pilot and leave the current throttle in your hands.

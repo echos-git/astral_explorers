@@ -1,5 +1,5 @@
 //! Compact flight deck. The ball and all steering cues share one attitude basis.
-use super::{Action, CloudQuality, FrameStats, Mission, View, Warp, WarpMode};
+use super::{Action, CloudQuality, Command, FrameStats, Mission, View, Warp, WarpMode};
 use crate::draw::*;
 #[cfg(test)]
 use crate::editor::Editor;
@@ -74,7 +74,7 @@ impl Mission {
                 || g.over(rect(center - 237., g.h - 253., 474., 253.))
                 || g.over(rect(g.w - 244., g.h - 315., 244., 315.))
                 || self.hud.help && g.over(HELP)
-                || (self.sim.status == Status::Landed)
+                || (self.run.sim.status == Status::Landed)
                     && g.over(rect(center - 230., 88., 460., 118.)))
     }
 
@@ -120,7 +120,7 @@ impl Mission {
     }
     fn clock(&mut self, g: &mut Canvas) {
         panel(g, rect(-7., -10., 267., 92.));
-        let secs = self.sim.time as u64;
+        let secs = self.run.sim.time as u64;
         well(g, rect(10., 7., 165., 29.));
         g.txt(21., 14., 11., AMBER, MONO, "MET");
         g.right(
@@ -144,9 +144,9 @@ impl Mission {
         let effective_rate = self.warp_rate();
         let rate = if self.paused() { 0. } else { effective_rate };
         let show_limit =
-            effective_rate < rates[index] || mode == WarpMode::Time && self.sim.under_thrust();
+            effective_rate < rates[index] || mode == WarpMode::Time && self.run.sim.under_thrust();
         let (limit, reason) = if hovered.is_some() || show_limit {
-            mode.limit(&self.sim)
+            mode.limit(&self.run.sim)
         } else {
             (f64::INFINITY, "")
         };
@@ -219,7 +219,7 @@ impl Mission {
         }
     }
     fn altimeter(&self, g: &mut Canvas) {
-        let f = &self.sim;
+        let f = &self.run.sim;
         let x = g.w * 0.5 - 169.;
         panel(g, rect(x, -14., 338., 94.));
         for dx in [11., 326.] {
@@ -333,7 +333,7 @@ impl Mission {
             self.toggle_view();
         }
         if key(g, rect(x + 96., 8., 56., 34.), "MENU", false) {
-            self.menu = true;
+            self.set_menu(true);
         }
         if key(g, rect(x + 156., 8., 35., 34.), "?", self.hud.help) {
             self.hud.help = !self.hud.help;
@@ -384,7 +384,7 @@ impl Mission {
             on,
         );
         if key(g, row(47.), "CLOSE MENU    ESC", true) {
-            self.menu = false;
+            self.set_menu(false);
         } else if key(g, row(223.), "RESET TO LAUNCH PAD", false) {
             return Action::Retry;
         } else if key(g, row(277.), "RETURN TO ASSEMBLY", false) {
@@ -394,7 +394,8 @@ impl Mission {
     }
 
     fn navball(&mut self, g: &mut Canvas, enabled: bool) {
-        let f = &mut self.sim;
+        let mut input = None;
+        let f = &self.run.sim;
         let (x, y, r) = (g.w * 0.5, g.h - 119., 91.);
         let forward = f.direction();
         let right = f.right();
@@ -499,11 +500,7 @@ impl Mission {
             format_args!("{:.1} m/s", velocity.len()),
         );
         if g.clicked(speed) {
-            f.reference = match f.reference {
-                Reference::Auto => Reference::Orbit,
-                Reference::Orbit => Reference::Surface,
-                Reference::Surface => Reference::Auto,
-            };
+            input = Some(Command::Reference);
         }
         let hdg = rect(x - 62., y + 88., 124., 31.);
         panel(g, hdg.inset(-1.));
@@ -571,13 +568,14 @@ impl Mission {
                 if side < 0. { "THR" } else { "LOAD" },
             );
         }
-        let can_wake = !self.paused && !f.blacked_out() && f.status == Status::Landed;
+        let can_wake = !self.run.paused && !f.blacked_out() && f.status == Status::Landed;
         if g.clicked(rect(x - 148., y - 74., 45., 148.)) && (enabled || can_wake) {
             self.hud.dragging = true;
         }
         if self.hud.dragging && (enabled || can_wake) && (g.i.down || g.i.pressed) {
-            self.warp.cancel();
-            f.set_throttle(0.5 + f64::from(((y - g.my) / 126.).clamp(-1., 1.).asin()) / 1.26);
+            input = Some(Command::Throttle(
+                0.5 + f64::from(((y - g.my) / 126.).clamp(-1., 1.).asin()) / 1.26,
+            ));
         }
         if !g.i.down || f.blacked_out() {
             self.hud.dragging = false;
@@ -586,8 +584,7 @@ impl Mission {
         panel(g, rect(bx, y - 76., 88., 152.));
         let auto = rect(bx + 7., y - 69., 74., 32.);
         if key(g, auto, "PILOT  H", f.autopilot) && enabled {
-            self.warp.cancel();
-            f.set_autopilot(!f.autopilot);
+            input = Some(Command::Autopilot);
         }
         for (i, (mode, label)) in [
             (Hold::Prograde, "PRO +"),
@@ -604,12 +601,7 @@ impl Mission {
                 f.hold() == mode,
             ) && enabled
             {
-                self.warp.cancel();
-                f.set_hold(if f.hold() == mode {
-                    Hold::Inertial
-                } else {
-                    mode
-                });
+                input = Some(Command::Hold(mode));
             }
         }
         let bx = x + 148.;
@@ -621,8 +613,7 @@ impl Mission {
             Gear::Stowed => "UP",
         };
         if key(g, rect(bx + 7., y - 69., 74., 32.), "GEAR  G", deployed) && (enabled || can_wake) {
-            self.warp.cancel();
-            f.toggle_gear();
+            input = Some(Command::Gear);
         }
         well(g, rect(bx + 9., y - 33., 70., 25.));
         lamp(g, bx + 21., y - 21., if deployed { LAMP } else { AMBER });
@@ -646,10 +637,13 @@ impl Mission {
             MONO,
             format_args!("{:.1}", f.horizontal_speed()),
         );
+        if let Some(command) = input {
+            self.command(command);
+        }
     }
 
     fn stages(&mut self, g: &mut Canvas, enabled: bool) {
-        let f = &self.sim;
+        let f = &self.run.sim;
         let count = f.stages().len();
         let base = g.h - 94.;
         let remaining = f.stage_delta_v();
@@ -748,13 +742,13 @@ impl Mission {
             format_args!("{dv:.0} m/s"),
         );
         let r = rect(8., base + 42., 159., 43.);
-        if !matches!(self.warp, Warp::Manual(_)) {
-            let label = if self.warp == Warp::AtNode {
+        if !matches!(self.run.warp, Warp::Manual(_)) {
+            let label = if self.run.warp == Warp::AtNode {
                 "RESUME   SPACE"
             } else {
                 "CANCEL WARP   SPACE"
             };
-            if key(g, r, label, !self.paused) && !self.paused {
+            if key(g, r, label, !self.run.paused) && !self.run.paused {
                 self.space();
             }
             return;
@@ -786,7 +780,7 @@ impl Mission {
         }
     }
     fn impact_panel(&self, g: &mut Canvas) {
-        let f = &self.sim;
+        let f = &self.run.sim;
         let damage = f.impact_damage();
         let count = damage.iter().filter(|&&d| d > 0).count();
         let lost = f.parts_lost;
@@ -870,7 +864,8 @@ impl Mission {
     }
 
     fn attitude(&mut self, g: &mut Canvas, enabled: bool) {
-        let f = &mut self.sim;
+        let mut input = None;
+        let f = &self.run.sim;
         let (x, y) = (g.w - 244., g.h - 256.);
         panel(g, rect(x, y - 57., 252., 179.));
         well(g, rect(x + 11., y - 50., 222., 25.));
@@ -914,8 +909,7 @@ impl Mission {
         let live = matches!(f.status, Status::Pad | Status::Flying);
         let damping = live && f.sas();
         if key(g, rect(x + 151., y + 8., 82., 32.), "SAS  T", damping) && enabled {
-            self.warp.cancel();
-            f.set_sas(!f.sas());
+            input = Some(Command::Sas);
         }
         let mode = if !live {
             "OFFLINE"
@@ -981,9 +975,13 @@ impl Mission {
         } else {
             g.right(x + 224., y + 91., 11., DIM, MONO, "NOT FITTED");
         }
+        if let Some(command) = input {
+            self.command(command);
+        }
     }
+
     fn readout(&mut self, g: &mut Canvas) {
-        let f = &self.sim;
+        let f = &self.run.sim;
         let (warp_mode, warp_index) = self.warp_selection();
         let x = g.w - 244.;
         let y = g.h - 129.;
@@ -995,13 +993,13 @@ impl Mission {
         lamp(g, x + 222., y + 15., if f.autopilot { LAMP } else { AMBER });
         well(g, rect(x + 11., y + 29., 222., 43.));
         let blackout = f.blacked_out() && f.status != Status::Crashed;
-        let status = if self.warp == Warp::AtNode {
+        let status = if self.run.warp == Warp::AtNode {
             "Node reached"
-        } else if self.paused {
+        } else if self.run.paused {
             "Flight paused"
         } else if blackout {
             "Crew blackout"
-        } else if matches!(self.warp, Warp::ToNode(_)) {
+        } else if matches!(self.run.warp, Warp::ToNode(_)) {
             "Warp to node"
         } else if f.grounded() && matches!(f.status, Status::Pad | Status::Flying) {
             "On the pad"
@@ -1017,15 +1015,15 @@ impl Mission {
             status,
         );
         let action = rect(x + 11., y + 79., 222., 38.);
-        if self.paused {
+        if self.run.paused {
             if key(g, action, "RESUME    P", true) {
                 self.toggle_pause();
             }
             return;
         }
-        let hint = if self.warp == Warp::AtNode {
+        let hint = if self.run.warp == Warp::AtNode {
             "Paused     P or Space to resume"
-        } else if matches!(self.warp, Warp::ToNode(_)) {
+        } else if matches!(self.run.warp, Warp::ToNode(_)) {
             "SPACE   Cancel warp"
         } else if blackout {
             "X   Emergency engine cutoff"
@@ -1074,7 +1072,7 @@ impl Mission {
             11.,
             SILVER,
             NORMAL,
-            if self.warp == Warp::AtNode {
+            if self.run.warp == Warp::AtNode {
                 "Blue diamond    Maneuver direction"
             } else {
                 "Drag  Orbit     Scroll  Zoom     C  Reset"
@@ -1082,7 +1080,7 @@ impl Mission {
         );
     }
     fn overlay(&mut self, g: &mut Canvas) -> Action {
-        let f = &self.sim;
+        let f = &self.run.sim;
         if self.hud.help {
             let r = HELP;
             panel(g, r);
@@ -1152,21 +1150,27 @@ impl Mission {
                     true,
                 )
             {
-                self.sim.set_throttle(1.);
+                self.command(Command::Throttle(1.));
             }
             return Action::Stay;
         }
         Action::Stay
     }
     pub(super) fn draw_instruments(&mut self, g: &mut Canvas) -> Action {
-        let manual = !self.paused() && !self.sim.blacked_out();
-        let enabled = manual && matches!(self.sim.status, Status::Pad | Status::Flying);
-        if self.view == View::Pilot && self.sim.status == Status::Flying && !self.sim.grounded() {
+        let manual = !self.paused() && !self.run.sim.blacked_out();
+        let enabled = manual && matches!(self.run.sim.status, Status::Pad | Status::Flying);
+        if self.view == View::Pilot
+            && self.run.sim.status == Status::Flying
+            && !self.run.sim.grounded()
+        {
             self.trajectory(g);
         }
         self.clock(g);
         self.altimeter(g);
-        self.stages(g, enabled || (manual && self.sim.status == Status::Landed));
+        self.stages(
+            g,
+            enabled || (manual && self.run.sim.status == Status::Landed),
+        );
         self.navball(g, enabled);
         if self.view == View::Pilot {
             self.camera_panel(g);

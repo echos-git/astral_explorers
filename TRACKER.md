@@ -8,7 +8,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Active · 30, 51** · Profile native-resolution flight frames and stabilize cloud detail through ascent.
 
-1. **01, 04, 30** · Decouple physics and rendering, then remove the render rate cap. Keep the 60 Hz simulation clock and measure overhead.
+1. **01, 04, 30** · Remove the interactive render cap. Keep the independent 60 Hz simulation clock.
 2. **11, 12, 20, 21** · Implement basic intercraft contact, starting with released components, fast crossings, momentum exchange and damage. Reject clear spans cheaply before refining.
 3. **13, 14, 20, 21** · Continue through full intracraft physics, including elastic response, permanent set, welds, loaded cuts and transient response.
 4. **22, 42** · Improve aerodynamic loads and heating, including Mach effects, stall, shielding, reentry and detached hardware.
@@ -21,10 +21,10 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | ID | State | Present evidence and next gap |
 |---|---|---|
 | 00 | Partial | Cargo, headless `--mission`, tests and Metal app. Pin toolchain and record run manifest. |
-| 01 | Partial | SI and body transforms in [flight](src/flight.rs). Integer epoch, typed frames, generations and T01a remain. |
+| 01 | Partial | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. Integer epoch, typed frames, generations and T01a remain. |
 | 02 | Partial | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. Add serialized flight checkpoints, transaction and replay checks T09. |
 | 03 | Open | Checkpoint supervisor and exact restart T09. |
-| 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. In-memory flight snapshots are independent of the writer. Validate compute, replay and presentation T08. |
+| 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. A [dedicated flight thread](src/physics_worker.rs) publishes coherent snapshots by atomic exchange. Validate compute, replay and presentation T08. |
 | 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Lunar projection uses an inert coast fixture. Independent accuracy and cutoff fixtures T01 remain. |
 | 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
@@ -168,3 +168,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **30, 51 · Cloud quality.** `cargo test clouds::tests` passed setting changes in flight and on the map, retry and assembly. The [GPU tests and preset comparison](benchmarks/sky/README.md) passed 2,304 moving rays per mode. Balanced had 0.01303 RMS transmission error and 0.00907 RMS change error. The full GPU frame took 0.92 / 1.29 / 1.88 / 2.40 ms at the median in Off / Fast / Balanced / High over the same 150-frame native offscreen climb. This is a short 1× Kestrel sample. Check the presented cadence separately.
 
 - **30 · Star field.** Skip zero-intensity cells before calculating star centers and falloff. Compare `map 1500` and `flight 300` in the [native profile](benchmarks/frame/README.md) against b911644. Two 150-frame frozen map runs in alternating order with the high-quality cloud shader gave GPU medians of 1.10 ms before and 0.82 ms after. The orbit medians moved from 2.16–2.19 to 2.00–2.02 ms. Small rounding differences remained in the captures. These are isolated GPU measurements, not presented cadence.
+
+- **01, 04, 30 · Independent live physics.** `cargo test --release --bin klone physics_worker -- --nocapture` matched the synchronous position, velocity, mass and throttle through held input and pause. A reader held an old state during multiple ticks. 200,000 Kestrel publications with a concurrent reader averaged 0.30 µs each locally, without mixed or replayed frames. This measures publication including the atomic exchange, excluding thread wakeup and display latency. The guided mission landed at 1.50 m/s with 48.0% fuel. Full input replay and GPU timing under fleet load remain open.

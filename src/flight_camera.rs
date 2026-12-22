@@ -432,13 +432,13 @@ mod tests {
         }
         assert_eq!(camera(&game), original);
         // Recovery shortcuts open the menu without discarding the flight.
-        game.flight.as_mut().unwrap().sim.launch();
+        game.flight.as_mut().unwrap().run.sim.launch();
         for (key, label) in [(b'R', "RESET TO LAUNCH PAD"), (b'B', "RETURN TO ASSEMBLY")] {
             let mut input = test_input();
             input.hits[key as usize] = 1;
             game.render(&input, &mut frame);
             assert_eq!(
-                game.flight.as_ref().unwrap().sim.status,
+                game.flight.as_ref().unwrap().run.sim.status,
                 if key == b'R' {
                     Status::Flying
                 } else {

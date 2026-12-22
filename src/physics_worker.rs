@@ -1,0 +1,303 @@
+//! Live flight has one simulation writer. The render thread takes the newest
+//! complete presentation at frame start and retains it until its next read.
+//! Frames may be skipped. Commands and physics ticks are never overwritten.
+use super::pilot::{Command, Run};
+use std::{
+    ops::{Deref, DerefMut},
+    sync::{
+        Arc,
+        atomic::{AtomicPtr, Ordering},
+        mpsc::{self, Receiver, SyncSender},
+    },
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+/// Three owned buffers rotate through writer, mailbox and reader. Tag the
+/// mailbox pointer's low bit on publication. A separate dirty flag could race
+/// a second publication and cause the reader to swap an older frame back in.
+struct Mailbox(AtomicPtr<Run>);
+const READY: usize = 1;
+const _: () = assert!(align_of::<Run>() > READY);
+
+impl Mailbox {
+    fn new(value: Box<Run>) -> Self {
+        Self(AtomicPtr::new(Box::into_raw(value)))
+    }
+
+    fn exchange(&self, next: Box<Run>, publish: bool) -> Box<Run> {
+        let raw = Box::into_raw(next);
+        let tagged = raw.map_addr(|a| a | usize::from(publish));
+        let previous = self.0.swap(tagged, Ordering::AcqRel);
+        // SAFETY: every stored pointer came from Box::into_raw. Both
+        // endpoints surrender that allocation before the swap, and only
+        // the thread removing a pointer can turn it back into a Box. The
+        // acquire sees all writes before the other endpoint's release.
+        // map_addr preserves provenance and restores the aligned address.
+        unsafe { Box::from_raw(previous.map_addr(|a| a & !READY)) }
+    }
+
+    fn ready(&self) -> bool {
+        self.0.load(Ordering::Relaxed).addr() & READY != 0
+    }
+}
+
+impl Drop for Mailbox {
+    fn drop(&mut self) {
+        let ptr = *self.0.get_mut();
+        // SAFETY: the last Arc owns the one remaining mailbox allocation
+        // exclusively. Strip the tag exactly as in exchange.
+        unsafe { drop(Box::from_raw(ptr.map_addr(|a| a & !READY))) }
+    }
+}
+
+/// Ownership remains with the renderer for the entire draw call. No
+/// producer can access this box until the reader explicitly returns it.
+pub(crate) struct Visible(Option<Box<Run>>);
+impl Visible {
+    pub fn new(run: Run) -> Self {
+        Self(Some(Box::new(run)))
+    }
+    fn refresh(&mut self, mailbox: &Mailbox) -> bool {
+        if !mailbox.ready() {
+            return false;
+        }
+        // The sole consumer may observe a newer publication between load
+        // and swap. Only this consumer can remove the READY bit.
+        self.0 = Some(mailbox.exchange(self.0.take().unwrap(), false));
+        true
+    }
+}
+impl Deref for Visible {
+    type Target = Run;
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().unwrap()
+    }
+}
+impl DerefMut for Visible {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0.as_deref_mut().unwrap()
+    }
+}
+
+pub(super) struct Worker {
+    mailbox: Arc<Mailbox>,
+    commands: Option<SyncSender<Command>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Worker {
+    pub fn start(initial: &Run) -> Self {
+        // A bounded FIFO preserves edges even when several arrive in one
+        // tick. Held inputs publish only transitions, regardless of FPS.
+        let (send, receive) = mpsc::sync_channel(128);
+        let mailbox = Arc::new(Mailbox::new(Box::new(initial.clone())));
+        let out = Arc::clone(&mailbox);
+        let world = Box::new(initial.clone());
+        let handle = thread::Builder::new()
+            .name("flight-physics".into())
+            .spawn(move || simulate(world, receive, &out))
+            .expect("start live physics worker");
+        Self {
+            mailbox,
+            commands: Some(send),
+            thread: Some(handle),
+        }
+    }
+
+    pub fn send(&self, command: Command) {
+        self.commands
+            .as_ref()
+            .unwrap()
+            .send(command)
+            .expect("live physics worker stopped");
+    }
+
+    pub fn refresh(&mut self, visible: &mut Visible) -> bool {
+        if self.thread.as_ref().unwrap().is_finished() {
+            self.join();
+            panic!("live physics worker exited while the mission was still open");
+        }
+        visible.refresh(&self.mailbox)
+    }
+
+    fn join(&mut self) {
+        drop(self.commands.take());
+        if let Some(thread) = self.thread.take()
+            && let Err(panic) = thread.join()
+            && !thread::panicking()
+        {
+            std::panic::resume_unwind(panic);
+        }
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.join();
+    }
+}
+
+fn simulate(mut world: Box<Run>, input: Receiver<Command>, out: &Mailbox) {
+    let mut back = world.clone();
+    // Recompute from the epoch so rounding 1/60 second to nanoseconds
+    // cannot accumulate. Neither a missing drawable nor a slow map pauses
+    // physics. Paused missions park on the command queue without polling.
+    let mut epoch = Instant::now();
+    let mut tick = 1_u64;
+    loop {
+        let active = world.running();
+        let due = epoch + Duration::from_secs_f64(tick as f64 / 60.);
+        let first = if active {
+            match input.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                Ok(command) => Some(command),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+            }
+        } else {
+            match input.recv() {
+                Ok(command) => Some(command),
+                Err(_) => return,
+            }
+        };
+        if let Some(command) = first {
+            world.command(command);
+            for command in input.try_iter().take(127) {
+                world.command(command);
+            }
+        }
+        if !active && world.running() {
+            epoch = Instant::now();
+            tick = 1;
+        } else if world.running() && Instant::now() >= due {
+            let start = Instant::now();
+            let stop = world.tick();
+            world.timing.elapsed += start.elapsed();
+            world.timing.steps += 1;
+            tick += 1;
+            // Bound wall-clock debt after sleep or sustained overload.
+            // Slow game time, never skip a physical interval.
+            if stop || start.saturating_duration_since(due) > Duration::from_millis(100) {
+                epoch = Instant::now();
+                tick = 1;
+            }
+        }
+        back.clone_from(&world);
+        back = out.exchange(back, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        editor::Editor,
+        mission::{Mission, pilot::Sticks},
+    };
+    use klone::flight::Status;
+    use std::hint::black_box;
+
+    #[test]
+    fn live_ticks_continue_while_drawing_and_accept_ordered_edges() {
+        let mut m = Mission::new(&Editor::default()).unwrap();
+        m.command(Command::Stage);
+        m.command(Command::Throttle(0.62));
+        m.command(Command::Sticks(Sticks {
+            throttle: -1,
+            ..Sticks::default()
+        }));
+        let mut reference = (*m.run).clone();
+        m.start_live();
+
+        // Hold the reader's buffer during several real worker ticks. Only
+        // the next refresh is allowed to change its visible time.
+        thread::sleep(Duration::from_millis(55));
+        assert_eq!(m.run.sim.time, 0.);
+        let until = Instant::now() + Duration::from_secs(3);
+        while m.run.timing.steps < 3 {
+            m.refresh(None);
+            assert!(Instant::now() < until);
+            thread::yield_now();
+        }
+        m.command(Command::Pause);
+        while !m.run.paused {
+            m.refresh(None);
+            assert!(Instant::now() < until);
+            thread::yield_now();
+        }
+        for _ in 0..m.run.timing.steps {
+            reference.tick();
+        }
+        assert_eq!(m.run.sim.time, reference.sim.time);
+        assert_eq!(m.run.sim.pos, reference.sim.pos);
+        assert_eq!(m.run.sim.vel, reference.sim.vel);
+        assert_eq!(m.run.sim.throttle, reference.sim.throttle);
+        assert_eq!(m.run.sim.mass(), reference.sim.mass());
+        let held = m.run.sim.time;
+        // Issue while paused, then stage once with a clean stick sample.
+        m.command(Command::Stage);
+        m.command(Command::Sticks(Default::default()));
+        m.command(Command::Pause);
+        m.command(Command::Stage);
+        m.command(Command::Pause);
+        while m.run.sim.debris().is_empty() || !m.run.paused {
+            m.refresh(None);
+            assert!(Instant::now() < until);
+            thread::yield_now();
+        }
+        assert!(m.run.sim.time >= held);
+        assert_eq!(m.run.sim.status, Status::Flying);
+        assert_eq!(m.run.sim.stages().len(), 1);
+        assert!(m.run.sim.debris().iter().all(|d| d.time == m.run.sim.time));
+        // Drop terminates an idle worker before the next launch.
+        drop(m);
+    }
+
+    #[test]
+    fn readers_never_see_mixed_or_replayed_states() {
+        let mut front = Mission::new(&Editor::default()).unwrap().run;
+        let mut source = Box::new((*front).clone());
+        let mut next = source.clone();
+        let exchange = Mailbox::new(next.clone());
+        let count = if cfg!(debug_assertions) {
+            8_192
+        } else {
+            200_000
+        };
+        thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                let start = Instant::now();
+                for n in 1..=count {
+                    source.sim.time = n as f64;
+                    source.sim.vel.z = -(n as f64);
+                    source.timing.steps = n;
+                    next.clone_from(black_box(&source));
+                    next = exchange.exchange(next, true);
+                }
+                start.elapsed()
+            });
+            let mut observed = 0;
+            let mut frames = 0;
+            while observed < count {
+                if front.refresh(&exchange) {
+                    let n = front.timing.steps;
+                    assert!(n > observed);
+                    assert_eq!(front.sim.time, n as f64);
+                    assert_eq!(front.sim.vel.z, -(n as f64));
+                    frames += 1;
+                    observed = n;
+                } else if writer.is_finished() && !exchange.ready() {
+                    break;
+                } else {
+                    std::hint::spin_loop();
+                }
+            }
+            let elapsed = writer.join().unwrap();
+            assert_eq!(observed, count);
+            eprintln!(
+                "{} complete publications, {frames} refreshes, {:.3} µs per publication with a concurrent reader",
+                count,
+                elapsed.as_secs_f64() * 1e6 / count as f64
+            );
+        });
+    }
+}

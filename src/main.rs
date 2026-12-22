@@ -24,11 +24,15 @@ struct Game {
     frame_stats: Option<frame_stats::FrameStats>,
     clouds: clouds::CloudQuality,
     elapsed: f32,
+    realtime: bool,
 }
 impl Game {
     fn launch(&mut self) {
         match Mission::new(&self.editor) {
-            Ok(f) => {
+            Ok(mut f) => {
+                if self.realtime {
+                    f.start_live();
+                }
                 self.flight = Some(f);
                 // Keep the preference, but don't count time spent in assembly.
                 if self.frame_stats.is_some() {
@@ -92,29 +96,32 @@ fn main() -> Result<(), &'static str> {
         game.clouds = clouds::CloudQuality::startup()?;
     }
     match mode.as_deref() {
-        None => platform::run("Klone Space Program", 1440, 900, move |i, f| {
-            game.render(i, f)
-        }),
+        None => {
+            game.realtime = true;
+            platform::run("Klone Space Program", 1440, 900, move |i, f| {
+                game.render(i, f)
+            })
+        }
         Some("--mission") => {
             let seconds = seconds(args.next(), 60_000.)?;
             game.launch();
             let m = game.flight.as_mut().expect("valid reference craft");
-            m.sim.launch();
-            let mut last = (m.sim.body, m.sim.stages().len());
-            while m.sim.time < seconds && m.sim.status == Status::Flying {
+            m.run.sim.launch();
+            let mut last = (m.run.sim.body, m.run.sim.stages().len());
+            while m.run.sim.time < seconds && m.run.sim.status == Status::Flying {
                 m.advance(0.125);
-                if (m.sim.body, m.sim.stages().len()) != last {
+                if (m.run.sim.body, m.run.sim.stages().len()) != last {
                     println!(
                         "T+{:.1}   {:?}   {} stages   {:.0} m altitude",
-                        m.sim.time,
-                        m.sim.body,
-                        m.sim.stages().len(),
-                        m.sim.altitude()
+                        m.run.sim.time,
+                        m.run.sim.body,
+                        m.run.sim.stages().len(),
+                        m.run.sim.altitude()
                     );
-                    last = (m.sim.body, m.sim.stages().len());
+                    last = (m.run.sim.body, m.run.sim.stages().len());
                 }
             }
-            let sim = &m.sim;
+            let sim = &m.run.sim;
             println!(
                 "T+{:.1}   {:?}   {:?}   altitude {:.1} m   fuel {:.1}%   {:.0} m/s remaining",
                 sim.time,
@@ -145,9 +152,9 @@ fn main() -> Result<(), &'static str> {
                     m.view = View::Map
                 }
                 if mode != "pad" {
-                    m.sim.launch();
+                    m.run.sim.launch();
                     let stop = seconds(args.next(), 115.)?;
-                    while m.sim.time < stop && m.sim.status == Status::Flying {
+                    while m.run.sim.time < stop && m.run.sim.status == Status::Flying {
                         m.advance(0.125);
                     }
                 }
@@ -208,7 +215,7 @@ fn main() -> Result<(), &'static str> {
                         radial: field()?,
                     };
                     let flight = game.flight.as_mut().unwrap();
-                    if node.time < flight.sim.time
+                    if node.time < flight.run.sim.time
                         || [node.prograde, node.normal, node.radial]
                             .iter()
                             .any(|v| v.abs() > 10_000.)

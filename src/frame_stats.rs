@@ -1,5 +1,5 @@
-//! Render callback cadence. The simulation delta is capped at 100 ms and
-//! would hide long frames. Neither time warp nor pausing changes this clock.
+//! Measure actual render callback cadence separately from the fixed physics
+//! clock. Neither time warp nor pausing changes the display clock.
 use crate::draw::*;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,7 @@ pub(crate) struct FrameStats {
     since_refresh_ms: f32,
     readout: [f32; 4],
     step_time: Duration,
-    steps: u32,
+    steps: u64,
     step_ms: Option<f32>,
 }
 
@@ -32,9 +32,9 @@ impl FrameStats {
         }
     }
 
-    pub fn record_step(&mut self, elapsed: Duration) {
+    pub fn record_steps(&mut self, count: u64, elapsed: Duration) {
         self.step_time += elapsed;
-        self.steps += 1;
+        self.steps += count;
     }
 
     pub fn sample(&mut self, now: Instant) {
@@ -137,8 +137,8 @@ mod tests {
         let mut stats = FrameStats::new();
         let start = Instant::now();
         stats.sample(start);
-        stats.record_step(Duration::from_micros(100));
-        stats.record_step(Duration::from_micros(400));
+        stats.record_steps(1, Duration::from_micros(100));
+        stats.record_steps(1, Duration::from_micros(400));
         stats.sample(start + Duration::from_millis(33));
         assert_eq!(stats.step_ms, Some(0.25));
         stats.sample(start + Duration::from_millis(300));
@@ -176,7 +176,7 @@ mod tests {
         ignite.dt = 0.05;
         game.render(&ignite, &mut frame);
         assert_eq!(game.frame_stats.as_ref().unwrap().steps, 3);
-        let time = game.flight.as_ref().unwrap().sim.time;
+        let time = game.flight.as_ref().unwrap().run.sim.time;
         let mut map = test_input();
         map.hits[b'M' as usize] = 1;
         map.hits[b'P' as usize] = 1;
@@ -189,6 +189,6 @@ mod tests {
         assert!(has(&frame, "OFF") && !has(&frame, "FPS"));
         game.render(&escape, &mut frame);
         assert!(has(&frame, "ORBITAL MAP") && !has(&frame, "P99"));
-        assert_eq!(game.flight.as_ref().unwrap().sim.time, time);
+        assert_eq!(game.flight.as_ref().unwrap().run.sim.time, time);
     }
 }

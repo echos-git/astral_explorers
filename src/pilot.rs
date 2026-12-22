@@ -1,0 +1,345 @@
+//! Authoritative flight controls and fixed-rate stepping. No rendering or
+//! wall-clock dependencies. Live flight and headless missions use this path.
+use super::MapAction;
+use klone::flight::{Flight, Hold, Status, TIME_WARP_RATES};
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum WarpMode {
+    Physics,
+    Time,
+}
+impl WarpMode {
+    pub(super) fn rates(self) -> &'static [f64] {
+        match self {
+            Self::Physics => &[1., 2., 4., 8., 16.],
+            Self::Time => &TIME_WARP_RATES,
+        }
+    }
+    pub(super) fn limit(self, flight: &Flight) -> (f64, &'static str) {
+        match self {
+            Self::Physics => flight.physics_warp_limit(),
+            Self::Time => flight.time_warp_limit(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Warp {
+    Manual(Option<(WarpMode, usize)>),
+    ToNode(f64),
+    AtNode,
+}
+impl Warp {
+    pub(super) const REALTIME: Self = Self::Manual(None);
+
+    fn cancel(&mut self) {
+        if matches!(self, Self::ToNode(_)) {
+            *self = Self::REALTIME;
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(super) struct Sticks {
+    pub pitch: i8,
+    pub yaw: i8,
+    pub roll: i8,
+    pub throttle: i8,
+}
+
+/// Edge commands are interpreted once, against the writer's current state.
+/// In particular a delayed "cancel warp" cannot accidentally stage the ship.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Command {
+    Sticks(Sticks),
+    Stage,
+    CancelWarp,
+    ResumeNode,
+    Pause,
+    Suspend(bool),
+    WarpStep { up: bool, physics: bool },
+    Select(WarpMode, usize),
+    Map(MapAction),
+    Gear,
+    Sas,
+    Autopilot,
+    Hold(Hold),
+    Reference,
+    Throttle(f64),
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Timing {
+    pub steps: u64,
+    pub elapsed: Duration,
+}
+
+/// Everything the renderer must observe at the same committed epoch.
+pub(crate) struct Run {
+    pub sim: Flight,
+    pub(super) warp: Warp,
+    pub(super) paused: bool,
+    suspended: bool,
+    sticks: Sticks,
+    pub(super) timing: Timing,
+}
+
+impl Clone for Run {
+    fn clone(&self) -> Self {
+        Self {
+            sim: self.sim.clone(),
+            ..*self
+        }
+    }
+    fn clone_from(&mut self, other: &Self) {
+        self.sim.clone_from(&other.sim);
+        self.warp = other.warp;
+        self.paused = other.paused;
+        self.suspended = other.suspended;
+        self.sticks = other.sticks;
+        self.timing = other.timing;
+    }
+}
+
+impl Run {
+    pub fn new(sim: Flight) -> Self {
+        Self {
+            sim,
+            warp: Warp::REALTIME,
+            paused: false,
+            suspended: false,
+            sticks: Sticks::default(),
+            timing: Timing::default(),
+        }
+    }
+    pub(super) fn paused(&self) -> bool {
+        self.suspended || self.paused || self.warp == Warp::AtNode
+    }
+    fn default_warp_mode(&self) -> WarpMode {
+        if self.sim.in_atmosphere() {
+            WarpMode::Physics
+        } else {
+            WarpMode::Time
+        }
+    }
+    pub(super) fn warp_selection(&self) -> (WarpMode, usize) {
+        let default = self.default_warp_mode();
+        match self.warp {
+            Warp::Manual(Some((WarpMode::Time, _))) if default == WarpMode::Physics => (default, 0),
+            Warp::Manual(Some(selection)) => selection,
+            Warp::ToNode(_) => {
+                let rates = default.rates();
+                (default, rates.partition_point(|&rate| rate <= 1000.) - 1)
+            }
+            _ => (default, 0),
+        }
+    }
+    fn select_warp(&mut self, mode: WarpMode, index: usize) {
+        let index = index.min(mode.rates().len() - 1);
+        let (current_mode, current_index) = self.warp_selection();
+        if index == 0 {
+            self.warp = Warp::REALTIME;
+        } else if mode == WarpMode::Physics
+            || (mode == current_mode && index < current_index)
+            || (!self.sim.under_thrust() && !self.sim.in_atmosphere())
+        {
+            self.warp = Warp::Manual(Some((mode, index)));
+        }
+    }
+    pub(super) fn warp_rate(&self) -> f64 {
+        let (mode, index) = self.warp_selection();
+        if index == 0 {
+            return 1.;
+        }
+        let limit = mode.limit(&self.sim).0;
+        mode.rates()[..=index]
+            .iter()
+            .rev()
+            .copied()
+            .find(|&rate| rate <= limit)
+            .unwrap_or(1.)
+    }
+    fn toggle_pause(&mut self) {
+        if self.warp == Warp::AtNode {
+            self.warp = Warp::REALTIME;
+        } else {
+            self.paused = !self.paused;
+        }
+    }
+    fn map_action(&mut self, action: MapAction) {
+        match action {
+            MapAction::Warp(time)
+                if self.sim.status == Status::Flying
+                    && time.is_finite()
+                    && time > self.sim.time =>
+            {
+                // Match the engines-off forecast. This also releases the
+                // mission pilot but leaves manual SAS and pointing holds intact.
+                if self.sim.autopilot {
+                    self.sim.set_sas(true);
+                }
+                self.sim.set_throttle(0.);
+                if !self.sim.under_thrust() {
+                    self.warp = Warp::ToNode(time);
+                    self.paused = false;
+                }
+            }
+            MapAction::Cancel => self.warp.cancel(),
+            _ => {}
+        }
+    }
+    fn space(&mut self) {
+        match self.warp {
+            Warp::AtNode => self.toggle_pause(),
+            Warp::ToNode(_) => self.warp.cancel(),
+            Warp::Manual(_) if self.sim.status == Status::Pad => self.sim.launch(),
+            Warp::Manual(_) => {
+                self.sim.stage();
+            }
+        }
+    }
+
+    pub(super) fn command(&mut self, command: Command) {
+        use Command::*;
+        let parked = self.sim.status == Status::Landed;
+        match command {
+            Suspend(on) => {
+                self.suspended = on;
+                if on {
+                    self.sticks = Default::default();
+                    self.sim.steer(0., 0., 0.);
+                }
+            }
+            Pause => self.toggle_pause(),
+            ResumeNode if self.warp == Warp::AtNode => self.toggle_pause(),
+            ResumeNode => {}
+            CancelWarp => self.warp = Warp::REALTIME,
+            Select(mode, index) => self.select_warp(mode, index),
+            WarpStep { up, physics } => {
+                let (selected, index) = self.warp_selection();
+                if !matches!(self.warp, Warp::Manual(_)) {
+                    self.warp = Warp::REALTIME;
+                } else if up {
+                    let mode = if physics {
+                        WarpMode::Physics
+                    } else {
+                        self.default_warp_mode()
+                    };
+                    let next = if mode == selected { index + 1 } else { 1 };
+                    self.select_warp(mode, next.min(mode.rates().len() - 1));
+                } else {
+                    self.select_warp(selected, index.saturating_sub(1));
+                }
+            }
+            Map(action) => self.map_action(action),
+            Reference => {
+                self.sim.reference = match self.sim.reference {
+                    klone::flight::Reference::Auto => klone::flight::Reference::Orbit,
+                    klone::flight::Reference::Orbit => klone::flight::Reference::Surface,
+                    klone::flight::Reference::Surface => klone::flight::Reference::Auto,
+                }
+            }
+            Sticks(input) => {
+                self.sticks = input;
+                if input != Default::default() && !self.paused() && !self.sim.blacked_out() {
+                    self.warp.cancel();
+                }
+                if input == Default::default() {
+                    self.sim.steer(0., 0., 0.);
+                }
+            }
+            _ if self.paused() || self.sim.status == Status::Crashed => return,
+            Throttle(0.) => {
+                self.warp.cancel();
+                self.sim.set_throttle(0.);
+            }
+            _ if self.sim.blacked_out() => return,
+            Stage => self.space(),
+            Gear => {
+                self.warp.cancel();
+                self.sim.toggle_gear();
+            }
+            Sas => {
+                self.warp.cancel();
+                self.sim.set_sas(!self.sim.sas());
+            }
+            Autopilot => {
+                self.warp.cancel();
+                self.sim.set_autopilot(!self.sim.autopilot);
+            }
+            Hold(mode) => {
+                self.warp.cancel();
+                self.sim.set_hold(if self.sim.hold() == mode {
+                    klone::flight::Hold::Inertial
+                } else {
+                    mode
+                });
+            }
+            Throttle(value) => {
+                self.warp.cancel();
+                self.sim.set_throttle(value);
+            }
+        }
+        if parked && self.sim.status == Status::Flying {
+            self.warp = Warp::REALTIME;
+        }
+    }
+
+    pub fn running(&self) -> bool {
+        !self.paused()
+            && (self.sim.status != Status::Pad || self.sticks.throttle != 0)
+            && (self.sim.status != Status::Crashed || !self.sim.debris().is_empty())
+    }
+
+    /// One fixed 60 Hz tick, including a possible fractional stop at a
+    /// maneuver. Return whether a queued catch-up interval must end here.
+    pub fn tick(&mut self) -> bool {
+        if !self.sim.blacked_out() && self.sim.status != Status::Crashed {
+            let input = self.sticks;
+            if input != Sticks::default() {
+                self.warp.cancel();
+            }
+            self.sim
+                .steer(input.pitch.into(), input.yaw.into(), input.roll.into());
+            if input.throttle != 0 {
+                let next = self.sim.throttle + f64::from(input.throttle) * (0.63 / 60.);
+                self.sim.set_throttle(next.clamp(0., 1.));
+            }
+        }
+        if self.sim.status == Status::Pad {
+            return false;
+        }
+        if self.sim.under_thrust() || self.sim.autopilot {
+            self.warp.cancel();
+        }
+        let mode = self.warp_selection().0;
+        let rate = self.warp_rate();
+        let f = &mut self.sim;
+        let was_flying = f.status == Status::Flying;
+        let target = f.time + rate / 60.;
+        let stop = match self.warp {
+            Warp::ToNode(time) => target.min(time),
+            _ => target,
+        };
+        if mode == WarpMode::Time && rate > 1. {
+            f.time_warp_to(stop, rate);
+        } else {
+            f.step_to(stop);
+        }
+        if was_flying && f.status != Status::Flying {
+            self.warp = Warp::REALTIME;
+            return true;
+        }
+        if let Warp::ToNode(time) = self.warp
+            && f.time >= time
+        {
+            self.warp = Warp::AtNode;
+            return true;
+        }
+        if matches!(self.warp, Warp::Manual(Some((WarpMode::Time, _)))) && f.in_atmosphere() {
+            self.warp = Warp::REALTIME;
+        }
+        false
+    }
+}

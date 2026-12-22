@@ -104,7 +104,7 @@ fn event(g: &mut Canvas, y: f32, label: &str, color: Color, seconds: f64) {
 
 impl Mission {
     pub(super) fn trajectory(&self, g: &mut Canvas) {
-        let f = &self.sim;
+        let f = &self.run.sim;
         if let Some((index, node)) = self.chart.selected_node() {
             self.maneuver(g, index, node);
         }
@@ -184,7 +184,7 @@ impl Mission {
     }
 
     fn maneuver(&self, g: &mut Canvas, index: usize, node: Maneuver) {
-        let remaining = node.time - self.sim.time;
+        let remaining = node.time - self.run.sim.time;
         let dv = node.magnitude();
         let r = rect(g.w * 0.5 + 242., g.h - 195., 173., 133.);
         let x = r.x + 15.;
@@ -222,7 +222,7 @@ impl Mission {
             g.center(r.cx(), y + 98., 12., AMBER, BOLD, "OUTSIDE FORECAST");
         } else if dv < 1e-6 {
             g.center(r.cx(), y + 98., 12., SILVER, BOLD, "TIME MARKER");
-        } else if let Some(seconds) = self.sim.burn_time(dv) {
+        } else if let Some(seconds) = self.run.sim.burn_time(dv) {
             g.txt(x, y + 89., 10., SILVER, BOLD, "EST. BURN");
             g.right(
                 right,
@@ -279,18 +279,18 @@ mod tests {
         let editor = Editor::default();
         let mut m = Mission::new(&editor).unwrap();
         assert!(!render(&mut m, &editor).iter().any(|s| s.contains("IMPACT")));
-        m.sim.launch();
-        m.sim.step(540.);
+        m.run.sim.launch();
+        m.run.sim.step(540.);
         let node = Maneuver {
-            time: m.sim.time + 20.28,
+            time: m.run.sim.time + 20.28,
             prograde: 75.,
             ..Default::default()
         };
         m.chart.add_node(node);
-        let f = &m.sim;
+        let f = &m.run.sim;
         let before = (f.time, f.pos, f.vel, f.mass(), f.coast_epoch());
         let labels = render(&mut m, &editor);
-        let f = &m.sim;
+        let f = &m.run.sim;
         assert_eq!(before, (f.time, f.pos, f.vel, f.mass(), f.coast_epoch()));
         let apsides = m.chart.coast().patches[0].apsides;
         for s in [apsides.apo.unwrap(), apsides.peri.unwrap()] {
@@ -311,7 +311,7 @@ mod tests {
     fn countdowns_use_reachable_events_and_recompute_during_ascent() {
         let editor = Editor::default();
         let mut m = Mission::new(&editor).unwrap();
-        m.sim.launch();
+        m.run.sim.launch();
         m.advance(42.);
         let ascent = render(&mut m, &editor);
         assert!(ascent.contains(&"VALE IMPACT".to_string()));
@@ -323,7 +323,7 @@ mod tests {
         let transfer = render(&mut m, &editor);
         assert!(transfer.contains(&"LUNE ENTRY".to_string()));
         assert!(transfer.contains(&"LUNE IMPACT".to_string()));
-        let eta = m.chart.coast().impact.unwrap().time - m.sim.time;
+        let eta = m.chart.coast().impact.unwrap().time - m.run.sim.time;
         assert!(transfer.contains(&format!("T- {}", Clock(eta))));
         m.view = View::Map;
         assert!(render(&mut m, &editor).contains(&Clock(eta).to_string()));
