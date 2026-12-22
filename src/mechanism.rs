@@ -13,7 +13,7 @@ mod guide;
 pub use guide::{ContactId, ContactReading, ImpactId, Unresolved};
 use guide::{Contacts, Pair};
 #[path = "motion_checkpoint.rs"]
-mod motion_checkpoint;
+pub(crate) mod motion_checkpoint;
 pub use motion_checkpoint::{FrameKey, MotionError};
 #[path = "float_joint.rs"]
 mod float_joint;
@@ -753,6 +753,9 @@ impl Mechanism {
         joint.attached = false;
         joint.effort = 0.;
         joint.drive = Drive::Off;
+    }
+    pub(crate) fn attached(&self, id: JointId) -> bool {
+        self.joints[id.0].attached
     }
     pub fn reading(&self, id: JointId) -> Reading {
         self.joints[id.0].measure(&self.bodies)

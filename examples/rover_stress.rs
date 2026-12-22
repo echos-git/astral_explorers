@@ -1,5 +1,6 @@
 //! Optional mixed-control stress run. No graphics or pacing.
-//! Run with a course count followed by "pair" for two vehicles.
+//! Run with a course count followed by "pair" for two vehicles. Add
+//! --restart to measure a checkpoint and reload once per simulated second.
 use klone::flight::{
     mechanism::RunningGear,
     road::{BALL, Input, MountState, Pedal, Road},
@@ -13,6 +14,10 @@ fn main() {
         state >> 8
     };
     let mut elapsed = Vec::new();
+    let mut saves = Vec::new();
+    let mut restores = Vec::new();
+    let mut largest = 0;
+    let restart = std::env::args().any(|arg| arg == "--restart");
     let mut peak_spin = 0f64;
     let mut peak_speed = 0f64;
     let mut worst_height = 0f64;
@@ -63,6 +68,17 @@ fn main() {
             let v = rig.view();
             let peer = rig.partner();
             elapsed.push(start.elapsed().as_nanos() as u64);
+            if restart && i % 60 == 59 {
+                let start = Instant::now();
+                let bytes = rig.checkpoint().unwrap();
+                saves.push(start.elapsed().as_nanos() as u64);
+                let start = Instant::now();
+                let next = Road::from_checkpoint(&bytes).unwrap();
+                restores.push(start.elapsed().as_nanos() as u64);
+                largest = largest.max(bytes.len());
+                assert_eq!(next.checkpoint().unwrap(), bytes);
+                rig = next;
+            }
             for v in std::iter::once(v).chain(peer) {
                 assert!(v.frame.center.len().is_finite() && v.motor_work.is_finite());
                 peak_speed = peak_speed.max(v.speed.abs());
@@ -99,6 +115,26 @@ fn main() {
         }
         if course % 10 == 9 {
             eprintln!("ran {} courses", course + 1);
+        }
+    }
+    let (at, _) = elapsed.iter().enumerate().max_by_key(|(_, t)| *t).unwrap();
+    println!(
+        "slowest course={} tick={}, over 5 ms={}",
+        at / 1800,
+        at % 1800,
+        elapsed.iter().filter(|&&t| t > 5_000_000).count()
+    );
+    if restart {
+        println!("{} checkpoints, maximum {largest} bytes", saves.len());
+        for (name, mut samples) in [("encode", saves), ("restore", restores)] {
+            samples.sort_unstable();
+            let at = |p: usize| samples[p * samples.len() / 100] as f64 * 0.001;
+            println!(
+                "{name} p50/p95/p99 {:.2}/{:.2}/{:.2} µs",
+                at(50),
+                at(95),
+                at(99)
+            );
         }
     }
     elapsed.sort_unstable();

@@ -7,6 +7,8 @@ use super::{
 };
 pub use crate::craft::structure::MountState;
 use crate::{airframe::Loads, craft::structure::Bracket, encounter::Piece};
+#[path = "road_checkpoint.rs"]
+mod checkpoint;
 #[path = "road_replay.rs"]
 mod replay;
 pub use replay::{InputLog, InputLogError};
@@ -59,6 +61,8 @@ pub const COURSE: &[Slab] = &[
     Slab::new(Finish::Fence, [55., 0.65, 0.], [0.30, 1.3, 32.], 0.),
 ];
 
+/// Course surface above the reference sphere, in metres.
+pub const DECK_HEIGHT: f64 = 0.24;
 pub const BALL: f64 = 0.31;
 pub const BALL_KG: f64 = 14.;
 pub const TICK: f64 = 1. / 60.;
@@ -392,26 +396,33 @@ impl Vehicle {
             let r = rig.reaction(wheel.drive);
             mount.respond(on_frame(r.support), on_frame(r.impact), dt);
             if mount.state == MountState::Detached {
-                rig.release(wheel.drive);
+                self.detach(rig, i);
                 released = true;
-                // Now free to tumble. Use the real disk width for
-                // side contacts and let the rover roll over the wheel.
-                let disk = rim();
-                for pairs in &self.pairs {
-                    rig.reshape(pairs[i], wheel.disk, disk);
-                }
-                let shell = chassis();
-                rig.collide([self.rover.frame, wheel.disk], [shell, disk], 0.75);
-                for (j, peer) in self.rover.wheels.iter().enumerate() {
-                    if j != i && self.mounts[j].state != MountState::Detached {
-                        rig.collide([peer.disk, wheel.disk], [disk, disk], 0.75);
-                    }
-                }
             } else if old != mount.set() {
                 self.rover.bend(rig, i, mount.set());
             }
         }
         released
+    }
+
+    /// Register the extra contacts in release order. Restore repeats
+    /// these edits before applying the saved contact history.
+    fn detach(&self, rig: &mut Mechanism, i: usize) {
+        let wheel = self.rover.wheels[i];
+        rig.release(wheel.drive);
+        // Now free to tumble. Use the real disk width for
+        // side contacts and let the rover roll over the wheel.
+        let disk = rim();
+        for pairs in &self.pairs {
+            rig.reshape(pairs[i], wheel.disk, disk);
+        }
+        let shell = chassis();
+        rig.collide([self.rover.frame, wheel.disk], [shell, disk], 0.75);
+        for (j, peer) in self.rover.wheels.iter().enumerate() {
+            if j != i && self.mounts[j].state != MountState::Detached {
+                rig.collide([peer.disk, wheel.disk], [disk, disk], 0.75);
+            }
+        }
     }
 
     fn view(&self, road: &Road) -> Telemetry {

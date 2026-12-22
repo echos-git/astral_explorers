@@ -45,7 +45,7 @@ fn basis_valid(b: Basis) -> bool {
         && b.right.dot(b.nose).abs() <= 1e-10
 }
 
-fn write(out: &mut Vec<u8>, values: &[f64]) -> Result<(), MotionError> {
+pub(crate) fn write(out: &mut Vec<u8>, values: &[f64]) -> Result<(), MotionError> {
     for &x in values {
         if !x.is_finite() {
             return Err(InvalidState);
@@ -55,20 +55,20 @@ fn write(out: &mut Vec<u8>, values: &[f64]) -> Result<(), MotionError> {
     Ok(())
 }
 
-fn vector(out: &mut Vec<u8>, v: Vec3) -> Result<(), MotionError> {
+pub(crate) fn vector(out: &mut Vec<u8>, v: Vec3) -> Result<(), MotionError> {
     write(out, &[v.x, v.y, v.z])
 }
 
-struct Reader<'a>(&'a [u8]);
+pub(crate) struct Reader<'a>(pub(crate) &'a [u8]);
 
 impl Reader<'_> {
-    fn take<const N: usize>(&mut self) -> Result<[u8; N], MotionError> {
+    pub(crate) fn take<const N: usize>(&mut self) -> Result<[u8; N], MotionError> {
         let (field, rest) = self.0.split_first_chunk().ok_or(Format)?;
         self.0 = rest;
         Ok(*field)
     }
 
-    fn flag(&mut self) -> Result<bool, MotionError> {
+    pub(crate) fn flag(&mut self) -> Result<bool, MotionError> {
         match self.take()? {
             [0] => Ok(false),
             [1] => Ok(true),
@@ -76,12 +76,12 @@ impl Reader<'_> {
         }
     }
 
-    fn value(&mut self) -> Result<f64, MotionError> {
+    pub(crate) fn value(&mut self) -> Result<f64, MotionError> {
         let x = f64::from_le_bytes(self.take()?);
         x.is_finite().then_some(x).ok_or(InvalidState)
     }
 
-    fn vector(&mut self) -> Result<Vec3, MotionError> {
+    pub(crate) fn vector(&mut self) -> Result<Vec3, MotionError> {
         Ok(Vec3::new(self.value()?, self.value()?, self.value()?))
     }
 }

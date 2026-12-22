@@ -94,7 +94,7 @@ impl TrackCamera {
         let up = Vec3::new(a, b, 0.);
         let local = |p: Vec3| Vec3::new(p.dot(east), p.dot(up), p.z);
         let inertial = |p: Vec3| east * p.x + up * p.y + Vec3::Z * p.z;
-        let deck = 0.24;
+        let deck = klone::flight::road::DECK_HEIGHT;
         let center = up * (flight::VALE_RADIUS + deck);
         let eye = center + inertial(cam.eye);
         let view = crate::landscape::View {

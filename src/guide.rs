@@ -74,6 +74,10 @@ impl Mechanism {
         });
         id
     }
+    /// Registration order is part of a mechanism checkpoint.
+    pub(crate) fn contact_pairs(&self) -> impl Iterator<Item = [BodyId; 2]> + '_ {
+        self.pairs.iter().map(|p| p.ids.map(BodyId))
+    }
     pub fn contact(&self, id: ContactId) -> ContactReading {
         self.pairs[id.0].state
     }

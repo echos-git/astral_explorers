@@ -32,7 +32,46 @@ pub(crate) struct Bracket {
     pub peak: f64,
 }
 
+/// Mutable material state. The dimensions and compliances are rebuilt
+/// from the installation and never supplied by a saved run.
+pub(crate) struct BracketHistory {
+    pub seam: Deflection,
+    pub wall: Deflection,
+    pub dissipated: f64,
+    pub elastic: f64,
+    pub tail: Loads,
+    pub damage: f64,
+    pub state: MountState,
+    pub peak: f64,
+}
+
 impl Bracket {
+    pub fn history(&self) -> BracketHistory {
+        BracketHistory {
+            seam: self.memory.seam,
+            wall: self.memory.wall,
+            dissipated: self.memory.dissipated,
+            elastic: self.memory.elastic,
+            damage: self.damage,
+            state: self.state,
+            peak: self.peak,
+            tail: self.tail,
+        }
+    }
+
+    pub fn restore(&mut self, h: BracketHistory) {
+        self.memory = Set {
+            seam: h.seam,
+            wall: h.wall,
+            dissipated: h.dissipated,
+            elastic: h.elastic,
+        };
+        self.damage = h.damage;
+        self.state = h.state;
+        self.peak = h.peak;
+        self.tail = h.tail;
+    }
+
     pub fn new(root: Vec3, hub: Vec3, normal: Vec3, radius: f64) -> Self {
         let arm = hub - root;
         let inv_force = (600_000. * radius).recip();
