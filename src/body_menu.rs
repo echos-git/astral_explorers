@@ -42,7 +42,51 @@ impl BodyMenu {
     }
 }
 
+/// All patches of the first future visit, including burns inside the sphere.
+fn visit(track: &Track, body: Body) -> Option<std::ops::Range<usize>> {
+    let data = &track.data;
+    let primary = |i: usize| data.samples[data.patches[i].samples.start].body;
+    let mut changes = (1..data.patches.len()).filter(|&i| primary(i) != primary(i - 1));
+    let start = changes.find(|&i| primary(i) == body)?;
+    Some(start..changes.next().unwrap_or(data.patches.len()))
+}
+
+/// A burn can split the approach across patches. Fit the closest point
+/// and any capture orbit without including the distant transfer legs.
+fn encounter_radius(track: &Track, body: Body) -> Option<f64> {
+    let data = &track.data;
+    let mut closest = f64::INFINITY;
+    let mut farthest_apo: f64 = 0.;
+    for patch in &data.patches[visit(track, body)?] {
+        let samples = &data.samples[patch.samples.clone()];
+        for s in [samples.first(), samples.last(), patch.apsides.peri.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            closest = closest.min(s.local_radius());
+        }
+        if let Some(apo) = patch.apsides.apo {
+            farthest_apo = farthest_apo.max(apo.local_radius());
+        }
+    }
+    Some(closest.max(farthest_apo))
+}
+
 impl Chart {
+    pub(crate) fn focus_body(&mut self, body: Body) {
+        self.select_focus(Focus::Body(body));
+        // Fit once on selection. Further edits should move the path under
+        // the cursor without changing the scale the pilot just chose.
+        let mut radius = encounter_radius(&self.coast, body).unwrap_or(body.radius());
+        if self.planner.preview_start().is_some()
+            && let Some(planned) = encounter_radius(&self.planner.track, body)
+        {
+            radius = radius.max(planned);
+        }
+        self.camera
+            .magnify(body.radius() / radius.max(body.radius()));
+    }
+
     pub(crate) fn dismiss_body_menu(&mut self) -> bool {
         self.body_menu.take().is_some()
     }
@@ -130,6 +174,75 @@ mod tests {
             assert_eq!(ship, (area().cx(), area().cy()));
             assert_eq!(*scale.get_or_insert(map.scale), map.scale);
         }
+    }
+
+    #[test]
+    fn focused_encounter_keeps_lunar_periapsis_visible_and_clickable() {
+        use astral_explorers::flight::VALE_G;
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.orbit_test();
+        f.pos = Vec3::Y * 690_000.;
+        f.vel = Vec3::X * (VALE_G * VALE_RADIUS.powi(2) / 690_000.).sqrt();
+        let mut chart = Chart::default();
+        chart.add_node(Maneuver {
+            time: 930.,
+            prograde: 850.,
+            ..Default::default()
+        });
+        draw(&mut chart, &f, test_input());
+        let peri = chart.planner.track.data.patches[2].apsides.peri.unwrap();
+        assert_eq!(peri.body, Body::Lune);
+        assert!(encounter_radius(&chart.coast, Body::Lune).is_none());
+        chart.focus_body(Body::Lune);
+        draw(&mut chart, &f, test_input());
+        let frame = Reference::new(&f, chart.focus);
+        let map = chart
+            .camera
+            .view(area(), chart.focus, frame, &f, &[], false);
+        let point = map.project(peri.pos - lune_pos(peri.time)).unwrap();
+        assert!(area().has(point.0, point.1));
+        assert!(map.scale * peri.local_radius() < f64::from(area().h / 2.));
+        let mut input = test_input();
+        (input.mx, input.my) = point;
+        let mut output = Frame::default();
+        let pick = chart
+            .planner
+            .track
+            .pick(&map, &Canvas::new(&mut output, &input), &f, 1)
+            .unwrap();
+        assert!((pick.time - peri.time).abs() < 0.01);
+        assert!(chart.pins.iter().any(|pin| {
+            pin.color == PLAN
+                && pin.points[1]
+                    .is_some_and(|(p, s)| s.time == peri.time && distance_sq(p, point) < 0.01)
+        }));
+        draw(
+            &mut chart,
+            &f,
+            Input {
+                mx: point.0,
+                my: point.1,
+                pressed: true,
+                down: true,
+                ..test_input()
+            },
+        );
+        let (i, node) = chart.selected_node().unwrap();
+        assert_eq!((i, node.time), (1, peri.time));
+        draw(&mut chart, &f, test_input());
+        let track = &chart.planner.track;
+        let patch = track
+            .data
+            .patches
+            .iter()
+            .find(|p| p.burns == i + 1)
+            .unwrap();
+        assert!((track.points[patch.samples.start] - peri.local()).len() < 0.001);
+        let after = chart
+            .camera
+            .view(area(), chart.focus, frame, &f, &[], false);
+        assert_eq!(map.scale, after.scale);
+        assert_eq!(f.body, Body::Vale);
     }
 
     #[test]

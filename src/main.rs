@@ -431,11 +431,13 @@ fn main() -> Result<(), &'static str> {
                 } else {
                     game.mission().view == View::Map
                 };
+                let mut body_focus = None;
+                let mut map_view = None;
                 if map && let Some(angle) = args.next_if(|s| !s.starts_with("--")) {
                     let angle = number(angle)?;
                     let tilt = number(args.next().ok_or("Missing tilt in degrees")?)?;
                     let zoom = number(args.next().ok_or("Missing zoom factor")?)?;
-                    game.mission().chart.camera.set_view(angle, tilt, zoom);
+                    map_view = Some((angle, tilt, zoom));
                     if let Some(x) = args.next_if(|s| !s.starts_with("--")) {
                         cursor = Some((
                             number(x)? as f32,
@@ -475,7 +477,17 @@ fn main() -> Result<(), &'static str> {
                         continue;
                     }
                     if flag == "--focus-node" && map {
+                        body_focus = None;
                         game.mission().chart.focus_node();
+                        continue;
+                    }
+                    if flag == "--focus-body" && map {
+                        use astral_explorers::flight::Body;
+                        body_focus = Some(match args.next().as_deref() {
+                            Some("vale") => Body::Vale,
+                            Some("lune") => Body::Lune,
+                            _ => return Err("Expected --focus-body vale or lune"),
+                        });
                         continue;
                     }
                     if flag != "--node" {
@@ -497,6 +509,14 @@ fn main() -> Result<(), &'static str> {
                         return Err("Maneuver outside planning range");
                     }
                     flight.chart.add_node(node);
+                }
+                if let Some(body) = body_focus {
+                    let m = game.mission();
+                    m.chart.refresh(&m.run.sim);
+                    m.chart.focus_body(body);
+                }
+                if let Some((angle, tilt, zoom)) = map_view {
+                    game.mission().chart.camera.set_view(angle, tilt, zoom);
                 }
                 if let Some(dir) = store {
                     let dir = std::path::Path::new(&dir);
@@ -547,7 +567,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|timeline FILE TICK TRACE.csv [--map]|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|timeline FILE TICK TRACE.csv [--map]|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node | --focus-body vale|lune]]"
             );
             std::process::exit(2)
         }

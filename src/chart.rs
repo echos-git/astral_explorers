@@ -302,7 +302,7 @@ impl Chart {
         }
         (g.mx, g.my) = cursor;
         if let Some(body) = focus_body {
-            self.select_focus(Focus::Body(body));
+            self.focus_body(body);
         }
         self.panel(g, f, map.scale);
         if f.target().is_some() {
