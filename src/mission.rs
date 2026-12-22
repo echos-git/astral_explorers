@@ -251,7 +251,7 @@ impl Mission {
         }
         // A click can cancel or edit the target. Let the controls handle it
         // before a high-warp frame could advance past the requested stop.
-        if !(g.i.pressed && matches!(self.warp, Warp::ToNode(_))) {
+        if !((g.i.pressed || g.i.right_pressed) && matches!(self.warp, Warp::ToNode(_))) {
             self.advance(g.i.dt.clamp(0., 0.1) as f64);
         }
         let viewport = rect(0., 0., g.w, g.h);
@@ -273,6 +273,7 @@ impl Mission {
         match self.view {
             View::Pilot => {
                 g.scene(1, viewport, time);
+                self.chart.dismiss_node_controls();
                 let area = rect(0., 77., g.w, g.h - 330.);
                 let cycle = g.hit(b'V') || g.clicked(instruments::camera_key(g.w));
                 let controls = rect(190., 80., g.w - 380., g.h - 330.);

@@ -15,7 +15,7 @@ const NIGHT: Color = 0x0c141bff;
 const GLOW: Color = 0xc8ff48ff;
 const SILVER: Color = 0xd1dee7ff;
 const SLATE: Color = 0x233441ff;
-pub(super) const HELP: Rect = rect(14., 118., 302., 417.);
+pub(super) const HELP: Rect = rect(14., 118., 302., 440.);
 
 #[derive(Default)]
 pub(super) struct Instruments {
@@ -917,6 +917,7 @@ impl Mission {
                 ("Speed display", "Change reference"),
                 ("PRO / RET / UP", "Direction hold"),
                 ("Click path", "Add maneuver in map"),
+                ("Right-click node", "Shift orbit / delete"),
                 ("Blue diamond", "Maneuver direction"),
             ]
             .iter()

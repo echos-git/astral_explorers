@@ -7,7 +7,7 @@ use super::{
 use crate::draw::*;
 use klone::flight::Maneuver;
 
-const PANEL: Rect = rect(12., 102., 228., 386.);
+pub(super) const PANEL: Rect = rect(12., 102., 228., 386.);
 const COLORS: [Color; 4] = [0xb0ed62ff, 0xf592e0ff, 0x62caffff, GOLD];
 const LABELS: [&str; 4] = ["PROGRADE", "NORMAL", "RADIAL OUT", "BURN TIME"];
 const TIME: usize = 3;

@@ -259,10 +259,12 @@ impl Chart {
         }
         let tags = &mut self.tags;
         tags.used.clear();
-        if self.planner.active() {
+        let over_node = if self.planner.active() {
             tags.reserve(rect(10., 100., 233., 390.));
-            self.planner.reserve(tags, &map, area);
-        }
+            self.planner.reserve(tags, &map, area, g)
+        } else {
+            false
+        };
         if let Some(p) = ship {
             let i = self
                 .coast
@@ -278,7 +280,7 @@ impl Chart {
                 .unwrap_or(p);
             spacecraft(g, p, heading);
         }
-        let apsis_hover = apsis_ui::draw(g, area, tags, &self.pins, f.time, ship);
+        let apsis_hover = apsis_ui::draw(g, area, tags, &self.pins, f.time, ship, !over_node);
         if let Some(p) = ship {
             tags.reserve(rect(p.0 - 16., p.1 - 16., 32., 32.));
         }

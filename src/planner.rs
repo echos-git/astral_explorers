@@ -5,6 +5,9 @@ use klone::flight::Maneuver;
 use map_camera::Projection;
 use node_controls::{Action, Controls};
 use node_geometry::Marker;
+#[path = "node_menu.rs"]
+mod node_menu;
+use node_menu::OrbitMenu;
 
 pub(super) const FOCUS_BUTTON: Rect = rect(12., 494., 228., 29.);
 
@@ -19,6 +22,13 @@ pub(super) struct Planner {
     drag_path: Track,
     dragging: Option<Point>,
     controls: Controls,
+    menu: Option<OrbitMenu>,
+}
+
+impl Chart {
+    pub(crate) fn dismiss_node_controls(&mut self) {
+        self.planner.reset_interaction();
+    }
 }
 
 impl Planner {
@@ -47,6 +57,9 @@ impl Planner {
             } else {
                 self.track.clear();
             }
+            if self.menu.is_some() {
+                self.menu = self.orbit_menu(f);
+            }
             self.dirty = false;
         }
         // Keep the last inertial cue through the burn, even after its
@@ -72,8 +85,12 @@ impl Planner {
     fn changed(&mut self) {
         self.dirty = true;
         self.target = None;
+        self.reset_interaction();
+    }
+    fn reset_interaction(&mut self) {
         self.controls.reset_drag();
         self.dragging = None;
+        self.menu = None;
     }
     fn edit(&mut self, mut node: Maneuver, now: f64) {
         for component in [&mut node.prograde, &mut node.normal, &mut node.radial] {
@@ -109,12 +126,47 @@ impl Planner {
         )
     }
 
-    pub fn reserve(&self, tags: &mut Tags, map: &Projection, area: Rect) {
-        if let Some(marker) = self.marker(self.selected, map)
-            && area.has(marker.hub.p.0, marker.hub.p.1)
-        {
+    /// Reserve the open controls before placing labels. Suppress apsis
+    /// tooltips under a node even on the frame that opens its menu.
+    pub fn reserve(&self, tags: &mut Tags, map: &Projection, area: Rect, g: &Canvas) -> bool {
+        let clicked = self
+            .pressed_node(g, area, map)
+            .filter(|_| g.i.right_pressed);
+        let Some(marker) = self.marker(clicked.unwrap_or(self.selected), map) else {
+            return false;
+        };
+        let (x, y) = marker.hub.p;
+        if !area.inset(-15.).has(x, y) {
+            return false;
+        }
+        if self.menu.is_some() || clicked.is_some() {
+            let r = OrbitMenu::bounds((x, y), area).inset(-10.);
+            tags.reserve(r);
+            if g.over(r) {
+                return true;
+            }
+        } else {
             marker.reserve(tags);
         }
+        marker.hub.contains((g.mx, g.my), 3.)
+    }
+
+    fn pressed_node(&self, g: &Canvas, area: Rect, map: &Projection) -> Option<usize> {
+        if !(g.i.pressed || g.i.right_pressed)
+            || g.over(node_controls::PANEL)
+            || g.over(FOCUS_BUTTON)
+        {
+            return None;
+        }
+        // The selected hub is foremost, even when another node is colocated.
+        std::iter::once(self.selected)
+            .chain(self.first..self.nodes.len())
+            .find(|&i| {
+                self.marker(i, map).is_some_and(|marker| {
+                    let (x, y) = marker.hub.p;
+                    area.inset(-15.).has(x, y) && marker.hub.contains((g.mx, g.my), 3.)
+                })
+            })
     }
 
     fn draw_nodes(
@@ -122,10 +174,12 @@ impl Planner {
         g: &mut Canvas,
         area: Rect,
         map: &Projection,
-    ) -> (Option<usize>, Action) {
-        let mut hover = None;
-        let mut action = Action::None;
-        for i in self.first..self.nodes.len() {
+        now: f64,
+    ) -> (bool, Action) {
+        for i in (self.first..self.nodes.len())
+            .filter(|&i| i != self.selected)
+            .chain(std::iter::once(self.selected))
+        {
             let Some(marker) = self.marker(i, map) else {
                 continue;
             };
@@ -133,18 +187,20 @@ impl Planner {
             if !area.inset(-15.).has(p.0, p.1) {
                 continue;
             }
-            let selected = i == self.selected;
-            let near = marker.hub.contains((g.mx, g.my), 3.);
-            if near && (selected || hover.is_none()) {
-                hover = Some(i);
+            if i == self.selected {
+                if let Some(menu) = self.menu {
+                    let result = menu.draw(g, area, p, self.nodes[i], now);
+                    node_controls::draw_hub(g, &marker, i + 1, false);
+                    return result;
+                }
+                return (
+                    false,
+                    self.controls.handles(g, &marker, i + 1, self.nodes[i]),
+                );
             }
-            if selected {
-                action = self.controls.handles(g, &marker, i + 1, self.nodes[i]);
-            } else {
-                node_controls::draw_hub(g, &marker, i + 1, false);
-            }
+            node_controls::draw_hub(g, &marker, i + 1, false);
         }
-        (hover, action)
+        (false, Action::None)
     }
 
     pub fn interact(
@@ -166,13 +222,34 @@ impl Planner {
         let mut result = MapAction::None;
         let mut captured = false;
         if self.active() {
-            let (hover, handles) = self.draw_nodes(g, area, map);
+            let pressed = self.pressed_node(g, area, map);
+            if g.i.right_pressed {
+                if let Some(i) = pressed {
+                    let open = self.menu.is_none() || self.selected != i;
+                    self.selected = i;
+                    self.reset_interaction();
+                    self.refresh(f, false);
+                    if open {
+                        self.menu = self.orbit_menu(f);
+                    }
+                    captured = true;
+                    result = MapAction::Cancel;
+                } else {
+                    self.menu = None;
+                }
+            }
+            let (on_menu, handles) = self.draw_nodes(g, area, map, f.time);
             let reached = self.selected >= self.first
                 && self.selected - self.first < self.track.data.nodes.len();
             let panel =
                 self.controls
                     .panel(g, &self.nodes, self.selected, f.time, warping, reached);
-            captured = self.controls.captured(g) || g.over(FOCUS_BUTTON);
+            captured |= self.controls.captured(g) || g.over(FOCUS_BUTTON) || on_menu;
+            if self.menu.is_some() && !on_menu && (g.i.pressed || !matches!(panel, Action::None)) {
+                self.menu = None;
+                // Dismiss without accidentally adding a node on the path below.
+                captured |= pressed.is_none();
+            }
             let action = if g.hit(8) || g.hit(127) {
                 Action::Remove
             } else if matches!(handles, Action::None) {
@@ -199,7 +276,7 @@ impl Planner {
                 Action::Edit(node) => self.edit(node, f.time),
             }
             if !captured
-                && let Some(i) = hover
+                && let Some(i) = pressed
                 && g.i.pressed
             {
                 self.selected = i;
@@ -226,9 +303,9 @@ impl Planner {
                     self.dragging = None;
                 }
             }
-            captured |= hover.is_some() && g.i.pressed;
         }
         if !captured
+            && self.menu.is_none()
             && !camera.dragging()
             && g.over(area)
             && f.status == Status::Flying

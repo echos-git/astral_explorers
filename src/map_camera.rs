@@ -133,7 +133,7 @@ impl MapCamera {
     pub(super) fn navigate(&mut self, g: &Canvas, area: Rect, captured: bool) {
         let i = g.i;
         self.editing = captured && i.down;
-        if g.over(area) && (!captured || i.right_pressed) {
+        if g.over(area) && !captured {
             self.magnify((i.scroll as f64 * 0.108).clamp(-1.5, 1.5).exp());
             if i.pressed || i.right_pressed {
                 self.drag = Some(((g.mx, g.my), i.right_pressed));

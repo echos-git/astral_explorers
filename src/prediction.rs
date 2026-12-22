@@ -147,12 +147,17 @@ impl Maneuver {
 #[derive(Clone, Copy, Debug)]
 pub struct NodeState {
     pub sample: Sample,
+    /// Incoming vacuum period in seconds, before applying this impulse.
+    /// A sphere crossing can still interrupt the next revolution.
+    pub incoming_period: Option<f64>,
     pub prograde: Vec3,
     pub normal: Vec3,
     pub radial: Vec3,
 }
 impl NodeState {
-    fn new(sample: Sample, state: State) -> Self {
+    fn new(sample: Sample, arc: Arc, reach: f64) -> Self {
+        let state = arc.local;
+        let (period, clear) = arc.preview_shape(reach);
         let up = state.r.normalized();
         let east = || {
             let e = up.clockwise();
@@ -178,6 +183,7 @@ impl NodeState {
         .normalized();
         Self {
             sample,
+            incoming_period: period.filter(|p| clear && p.is_finite()),
             prograde,
             normal,
             radial: prograde.cross(normal),
@@ -209,16 +215,11 @@ pub struct Forecast {
 }
 
 impl Arc {
-    fn preview_shape(self, reach: f64) -> (f64, bool) {
+    fn preview_shape(self, reach: f64) -> (Option<f64>, bool) {
         let state = self.coast.map_or(self.local, |c| c.initial);
         let mu = self.body.mu();
         let inv_a = state.inverse_axis(mu);
-        // Draw one revolution. Bound near-parabolic and escaping forecasts.
-        let span = if inv_a > 0. {
-            (TAU / (mu * inv_a.powi(3)).sqrt()).min(7. * 86_400.)
-        } else {
-            35_000.
-        };
+        let period = (inv_a > 0.).then(|| TAU / (mu * inv_a.powi(3)).sqrt());
         // A periapsis above the atmosphere (or lunar surface) rules out
         // crossing that boundary. Low parking orbits can use longer chords.
         let floor = match self.body {
@@ -227,7 +228,7 @@ impl Arc {
         };
         let h = state.r.cross(state.v);
         let clear = h.dot(h) > floor * mu * (1. + state.eccentricity(mu).len());
-        (span, clear)
+        (period, clear)
     }
     fn preview_air_step(self, idle: Burn<'_>) -> f64 {
         // A planning impulse can put even a bare, lightweight part into
@@ -301,7 +302,9 @@ impl Flight {
                 body: arc.body,
             });
             let mut apsides = Apsides::default();
-            let (span, clear) = arc.preview_shape(sweep.radius);
+            let (period, clear) = arc.preview_shape(sweep.radius);
+            // Bound the displayed path, never the period used by the planner.
+            let span = period.unwrap_or(35_000.).min(7. * 86_400.);
             let node = nodes
                 .get(out.nodes.len())
                 .copied()
@@ -371,7 +374,7 @@ impl Flight {
             if arc.time != m.time {
                 break;
             }
-            let state = NodeState::new(*out.samples.last().unwrap(), arc.local);
+            let state = NodeState::new(*out.samples.last().unwrap(), arc, sweep.radius);
             let delta = state.delta_v(m);
             if delta != Vec3::ZERO {
                 arc.local.v = arc.local.v + delta;

@@ -14,6 +14,7 @@ pub(super) fn draw(
     sets: &[Pair],
     now: f64,
     ship: Option<Point>,
+    allow_hover: bool,
 ) -> Option<(Sample, Color)> {
     let mut hover = None;
     let mut best = f32::INFINITY;
@@ -52,6 +53,9 @@ pub(super) fn draw(
                 marker(g, p, color);
             }
             let label = tags.callout(g, area, p, ["Ap", "Pe"][i], color);
+            if !allow_hover {
+                continue;
+            }
             let distance = distance_sq(p, (g.mx, g.my));
             let score = if pair.primary && g.over(row) {
                 -2.

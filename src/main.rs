@@ -122,6 +122,7 @@ fn main() -> Result<(), &'static str> {
             }
             // Reproduce camera views and planning controls without a window.
             let mut cursor = None;
+            let mut right_click = false;
             let mut args = args.peekable();
             if matches!(mode.as_str(), "flight" | "map" | "pad") {
                 let number = |s: String| {
@@ -156,6 +157,10 @@ fn main() -> Result<(), &'static str> {
                         game.flight.as_mut().unwrap().camera.set_view(&name, zoom)?;
                         continue;
                     }
+                    if flag == "--right-click" && cursor.is_some() {
+                        right_click = true;
+                        continue;
+                    }
                     if flag == "--focus-node" && mode == "map" {
                         game.flight.as_mut().unwrap().chart.focus_node();
                         continue;
@@ -186,6 +191,7 @@ fn main() -> Result<(), &'static str> {
                 if let Some((x, y)) = cursor {
                     input.mx = x;
                     input.my = y;
+                    input.right_pressed = right_click;
                 }
                 game.render(&input, f)
             }) {
@@ -194,7 +200,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay|pad|flight|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay|pad|flight|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }
