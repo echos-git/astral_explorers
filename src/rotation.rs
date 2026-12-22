@@ -65,7 +65,7 @@ pub(super) struct Attitude {
     // Live control tick only. Forecasts and intermediate RK stages cannot
     // overwrite these part-local loads or advance structural damage.
     pub parts: Vec<Loads>,
-    pub drag_power: Vec<f64>,
+    pub absorbed: Vec<f64>,
 }
 
 reuse_clone!(Attitude {
@@ -79,7 +79,7 @@ reuse_clone!(Attitude {
     drag,
     aero_force,
     parts,
-    drag_power,
+    absorbed,
 });
 impl Attitude {
     pub fn new(count: usize) -> Self {
@@ -97,7 +97,7 @@ impl Attitude {
             drag: 0.,
             aero_force: Vec3::ZERO,
             parts: vec![Loads::default(); count],
-            drag_power: vec![0.; count],
+            absorbed: vec![0.; count],
         }
     }
 }
@@ -216,16 +216,20 @@ impl Attitude {
     ) -> Vec3 {
         self.parts.fill(Loads::default());
         self.stalled = 0;
-        let loads = if body == Body::Vale {
-            self.drag_power.fill(0.);
-            air.loads(
+        let loads = if body == Body::Vale && state.r.len() < VALE_RADIUS + ATMOSPHERE {
+            self.absorbed.fill(0.);
+            let loads = air.loads(
                 state,
                 Some(Readings {
                     sites: &mut self.parts,
-                    watts: &mut self.drag_power,
+                    watts: &mut self.absorbed,
                     stalled: &mut self.stalled,
                 }),
-            )
+            );
+            for power in &mut self.absorbed {
+                *power = power.max(0.) * 0.08;
+            }
+            loads
         } else {
             Loads::default()
         };

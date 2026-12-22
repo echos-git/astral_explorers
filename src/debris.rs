@@ -500,9 +500,19 @@ impl Debris {
             );
             let old = arc;
             let transient = self.frame.as_deref().is_some_and(Frame::transient);
-            let cap = if transient { CONTROL_DT } else { 2. };
+            let cap = if transient || force > 0. || old.in_air() {
+                CONTROL_DT
+            } else {
+                2.
+            };
             let until = target.min(start + self.feed.duration.min(cap));
-            arc.advance_to(until, burn, CONTROL_DT, &sweep, None)
+            let exposure = old.exposure(&self.attitude.absorbed);
+            let predict = |end| {
+                self.thermal
+                    .predict(0, self.feed.masses(), exposure, old.time..end)
+            };
+            let trial = predict(until);
+            arc.advance_to(trial.end, burn, CONTROL_DT, &sweep, None)
                 .expect("valid detached trajectory");
             let mut dt = arc.time - start;
             // Compute loads at the same mass and pose used by the bulk
@@ -540,19 +550,12 @@ impl Debris {
                     dt = arc.time - start;
                 }
             }
-            let burned = if old.in_air() {
-                self.thermal.evolve(
-                    0,
-                    self.feed.masses(),
-                    air_density(old.local.r.len() - VALE_RADIUS),
-                    &self.attitude.drag_power,
-                    dt,
-                )
-            } else if self.thermal.active() {
-                self.thermal.evolve(0, self.feed.masses(), 0., &[], dt)
+            let trial = if trial.end == arc.time {
+                trial
             } else {
-                0
+                predict(arc.time)
             };
+            let burned = self.thermal.commit(trial);
             self.attitude.integrate(torque, self.props.inertia, dt);
             let mut replan = false;
             if force > 0. {

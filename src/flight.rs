@@ -471,6 +471,20 @@ impl Arc {
             }
         }
     }
+    fn exposure(self, power: &[f64]) -> crate::thermal::Exposure<'_> {
+        if self.body == Body::Vale && self.local.r.len() < VALE_RADIUS + ATMOSPHERE {
+            crate::thermal::Exposure {
+                density: air_density(self.local.r.len() - VALE_RADIUS),
+                watts: power,
+            }
+        } else {
+            crate::thermal::Exposure {
+                density: 0.,
+                watts: &[],
+            }
+        }
+    }
+
     fn in_air(self) -> bool {
         if self.body != Body::Vale {
             return false;
@@ -1427,9 +1441,25 @@ impl Flight {
             let warp_floor = warp_band
                 .map(|index| old.body.time_warp_altitudes()[index])
                 .filter(|&altitude| altitude > 0.);
+            let cap = if force > 0. || old.in_air() {
+                CONTROL_DT
+            } else {
+                coast_step
+            };
+            let until = target.min(self.time + until_empty.min(cap));
+            let exposure = old.exposure(&self.attitude.absorbed);
+            let predict = |end| {
+                self.thermal.predict(
+                    row,
+                    self.stages[row].loads.iter().copied(),
+                    exposure,
+                    old.time..end,
+                )
+            };
+            let trial = predict(until);
             let mut boundary = arc
                 .advance_to(
-                    target.min(self.time + until_empty.min(coast_step)),
+                    trial.end,
                     burn,
                     CONTROL_DT,
                     &self.sweep(props, Some(torque)),
@@ -1465,18 +1495,14 @@ impl Flight {
                     elapsed = arc.time - self.time;
                 }
             }
-            // Only an accepted physical interval changes temperature.
-            // Site power includes the local velocity of a rotating fin.
-            let burned = if old.in_air() {
-                self.thermal.advance(
-                    &self.stages,
-                    air_density(old.local.r.len() - VALE_RADIUS),
-                    &self.attitude.drag_power,
-                    elapsed,
-                )
+            // Shorter contact, boundary or frame events supersede the
+            // speculative heat interval. Nothing is charged twice.
+            let trial = if trial.end == arc.time {
+                trial
             } else {
-                self.thermal.advance(&self.stages, 0., &[], elapsed)
+                predict(arc.time)
             };
+            let burned = self.thermal.commit(trial);
             let reaction = self.ground.transmit(&mut self.attitude.parts, elapsed);
             if !dynamic {
                 if reaction != Vec3::ZERO
@@ -1809,6 +1835,39 @@ mod tests {
     }
 
     #[test]
+    fn thermal_cutoff_spends_only_the_hot_motors_remaining_time() {
+        let c = Craft::decode("KSP5 0 BaDaEaFaHa").unwrap();
+        let mut f = Flight::try_new(&c).unwrap();
+        f.launch();
+        f.ground.release();
+        f.pos = Vec3::Y * (VALE_RADIUS + 120_000.);
+        let flow = f.layout.routing.pulse(1, 1.).flow;
+        // At 90% of the limit the soak rate is 1/32 per second.
+        // Radiative and conductive cooling extend the remaining 6 ms.
+        f.thermal.seed(
+            4,
+            PartHeat {
+                kelvin: 0.9 * Part::Main.spec().heat_limit,
+                damage: 1. - 0.006 / 32.,
+            },
+        );
+        let mut staged = f.clone();
+        let before = f.mass();
+        f.step(CONTROL_DT);
+        let powered = (before - f.mass()) / flow;
+        assert!((0.006..0.00601).contains(&powered), "{powered}");
+        assert!(!f.under_thrust() && f.status == Status::Flying);
+        assert!(staged.stage());
+        let d = &mut staged.debris[0];
+        let mass = d.mass();
+        assert!(d.engine_output(2) > 0.);
+        d.step_to(d.time + CONTROL_DT);
+        assert_eq!(d.engine_output(2), 0.);
+        assert!(((mass - d.mass()) / flow - powered).abs() < 1e-10);
+        assert_eq!(d.part_heat(2), f.part_heat(4));
+    }
+
+    #[test]
     fn isolated_hot_tank_keeps_its_contents_until_control_loss() {
         let craft = Craft::decode("KSP5 0 AaBaBaDa").unwrap();
         let mut f = Flight::try_new(&craft).unwrap();
@@ -1817,7 +1876,7 @@ mod tests {
         f.pos = Vec3::Y * (VALE_RADIUS + 120_000.);
         let mass = f.mass();
         let fuel = f.propellants(1).unwrap();
-        let burned = f.thermal.advance(&f.stages, 0., &[0., 120e9, 0., 0.], 1.);
+        let burned = f.thermal.advance(&f.stages, 0., &[0., 9.6e9, 0., 0.], 1.);
         f.apply_failures(burned);
         assert!(f.overheated(1) && !f.overheated(2));
         assert_eq!(mass, f.mass());
@@ -1827,7 +1886,7 @@ mod tests {
         assert_eq!(f.propellants(1).unwrap(), fuel);
         assert!(f.propellants(2).unwrap()[0] < fuel[0]);
         assert_eq!(f.impact_damage(), [0; 4]);
-        let burned = f.thermal.advance(&f.stages, 0., &[20e9, 0., 0., 0.], 1.);
+        let burned = f.thermal.advance(&f.stages, 0., &[1.6e9, 0., 0., 0.], 1.);
         f.apply_failures(burned);
         assert!(f.overheated(0) && f.status == Status::Crashed);
         let start = f.time;
@@ -1846,7 +1905,7 @@ mod tests {
         assert!(f.under_thrust() && f.has_fins());
         let burned = f
             .thermal
-            .advance(&f.stages, 0., &[0., 1e9, 0., 2e9, 13e9], 1.);
+            .advance(&f.stages, 0., &[0., 80e6, 0., 160e6, 1.04e9], 1.);
         f.apply_failures(burned);
         assert!(!f.has_fins() && f.overheated(4));
         assert!(!f.under_thrust() && f.status == Status::Flying);

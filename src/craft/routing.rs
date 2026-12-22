@@ -214,7 +214,7 @@ impl ReleasedFeed {
         burn.outputs
     }
 
-    pub fn masses(&self) -> impl Iterator<Item = f64> + '_ {
+    pub fn masses(&self) -> impl Iterator<Item = f64> + Clone + '_ {
         self.lines.iter().map(|p| p.tank.iter().sum())
     }
     pub fn amounts(&self, slot: usize) -> Option<[f64; 3]> {

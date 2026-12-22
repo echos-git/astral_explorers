@@ -10,7 +10,6 @@ use std::f64::consts::PI;
 // illumination in vacuum. Convection vanishes with atmospheric density.
 const EQUILIBRIUM: f64 = 288.;
 const EMISSIVITY_SIGMA: f64 = 0.8 * 5.670_374_419e-8;
-const HEAT_FRACTION: f64 = 0.08;
 const PROPELLANT_HEAT: f64 = 1_500.; // J/(kg K)
 
 #[derive(Debug, Clone, Copy)]
@@ -212,6 +211,12 @@ impl Thermal {
         self.failed
     }
 
+    #[cfg(test)]
+    pub fn seed(&mut self, id: usize, cell: PartHeat) {
+        self.cells[id] = cell;
+        self.quiet = false;
+    }
+
     pub fn active(&self) -> bool {
         !self.quiet
     }
@@ -231,51 +236,64 @@ impl Thermal {
             .map(|p| self.cells[p.id].damage)
             .fold(0., f64::max)
     }
+}
 
-    /// Positive drag losses in watts in Group.instances order. Pass an
-    /// empty slice for no source. Propellant leaves at its tank temperature.
-    pub fn advance(&mut self, stages: &[Stage], density: f64, drag_power: &[f64], dt: f64) -> u64 {
-        let row = stages.len() - 1;
-        self.evolve(
-            row,
-            stages[row].loads.iter().copied(),
-            density,
-            drag_power,
-            dt,
-        )
-    }
+/// Absorbed power in current physical order. An empty input covers
+/// coasting and parked cooling. The thermal solver owns no air model.
+#[derive(Clone, Copy)]
+pub(crate) struct Exposure<'a> {
+    pub density: f64,
+    pub watts: &'a [f64],
+}
 
-    /// Returns a mask of the members newly failed during this interval.
-    pub fn evolve(
-        &mut self,
+/// Trial temperatures remain private until the earlier of control,
+/// surface, propellant, strain and thermal events has been accepted.
+#[must_use]
+pub(crate) struct Trial {
+    pub end: f64,
+    start: f64,
+    row: usize,
+    next: [f64; MAX_PARTS],
+}
+
+impl Thermal {
+    /// One bounded physical interval, with sources and fill held fixed.
+    /// An inactive vacuum coast skips both the network and event searches.
+    pub fn predict(
+        &self,
         row: usize,
         fuel: impl Iterator<Item = f64>,
-        density: f64,
-        drag_power: &[f64],
-        dt: f64,
-    ) -> u64 {
-        if dt <= 0. || (self.quiet && drag_power.is_empty()) {
-            return 0;
+        exposure: Exposure<'_>,
+        window: std::ops::Range<f64>,
+    ) -> Trial {
+        let start = window.start;
+        let mut trial = Trial {
+            start,
+            end: window.end,
+            row,
+            next: [0.; MAX_PARTS],
+        };
+        if self.quiet && exposure.watts.is_empty() || window.end <= start {
+            trial.start = trial.end;
+            return trial;
         }
-        let previous = self.failed;
         let stack = &self.stacks[row];
         let n = stack.stores.len();
-        debug_assert!(drag_power.is_empty() || drag_power.len() >= n);
+        debug_assert!(exposure.watts.is_empty() || exposure.watts.len() >= n);
         let mut inverse = [0.; MAX_PARTS];
-        let mut kelvin = [0.; MAX_PARTS];
         for (i, (p, mass)) in stack.stores.iter().zip(fuel).enumerate() {
             inverse[i] = (p.dry_capacity + mass * PROPELLANT_HEAT).recip();
-            kelvin[i] = self.cells[p.id].kelvin;
         }
-        let convection = 18. * (density / 1.225).sqrt();
-        let mut remaining = dt;
-        while remaining > 0. {
-            let h = remaining.min(2.);
-            remaining -= h;
-            conduct(&mut kelvin, &inverse, stack.links.iter().copied(), 0.5 * h);
+        let convection = 18. * (exposure.density / 1.225).sqrt();
+        let evaluate = |end: f64, kelvin: &mut [f64; MAX_PARTS]| {
+            let h = end - start;
+            for (t, p) in kelvin.iter_mut().zip(&stack.stores) {
+                *t = self.cells[p.id].kelvin;
+            }
+            conduct(kelvin, &inverse, stack.links.iter().copied(), 0.5 * h);
             for (i, p) in stack.stores.iter().enumerate() {
                 let t = kelvin[i];
-                let source = drag_power.get(i).copied().unwrap_or(0.).max(0.) * HEAT_FRACTION;
+                let source = exposure.watts.get(i).copied().unwrap_or(0.);
                 // Factor the radiative fourth powers. With this conductance
                 // held constant the linear sink and input have an exact flow.
                 let radiation =
@@ -284,27 +302,83 @@ impl Thermal {
                 let scale = inverse[i] * h;
                 kelvin[i] += (source - sink * (t - EQUILIBRIUM)) * scale * relaxation(scale * sink);
             }
-            conduct(
-                &mut kelvin,
-                &inverse,
-                stack.links.iter().rev().copied(),
-                0.5 * h,
-            );
-            let mut peak = EQUILIBRIUM;
-            for (p, &next) in stack.stores.iter().zip(&kelvin[..n]) {
-                let cell = &mut self.cells[p.id];
-                cell.soak(next, p.limit, h);
-                if cell.damage >= 1. {
-                    self.failed |= 1 << p.id;
+            conduct(kelvin, &inverse, stack.links.iter().rev().copied(), 0.5 * h);
+            stack.stores.iter().zip(&kelvin[..n]).any(|(p, &t)| {
+                let mut old = self.cells[p.id];
+                if old.damage >= 1. || t.max(old.kelvin) <= 0.8 * p.limit {
+                    return false;
                 }
-                peak = peak.max(next);
+                old.soak(t, p.limit, h);
+                old.damage >= 1.
+            })
+        };
+        if evaluate(trial.end, &mut trial.next) {
+            // Refine on absolute mission epochs. Keep the reached side
+            // of the bracket so a threshold at the start of a plateau
+            // is latched before the source goes away.
+            let mut low = start;
+            while trial.end - low > 1e-10 {
+                let mid = low + 0.5 * (trial.end - low);
+                if mid == low || mid == trial.end {
+                    break;
+                }
+                if evaluate(mid, &mut trial.next) {
+                    trial.end = mid;
+                } else {
+                    low = mid;
+                }
             }
-            self.quiet = peak - EQUILIBRIUM < 0.001;
-            if self.quiet && drag_power.is_empty() {
-                break;
-            }
+            evaluate(trial.end, &mut trial.next);
         }
+        trial
+    }
+
+    pub fn commit(&mut self, trial: Trial) -> u64 {
+        let h = trial.end - trial.start;
+        if h <= 0. {
+            return 0;
+        }
+        let previous = self.failed;
+        let mut peak = EQUILIBRIUM;
+        for (p, &next) in self.stacks[trial.row].stores.iter().zip(&trial.next) {
+            let cell = &mut self.cells[p.id];
+            cell.soak(next, p.limit, h);
+            if cell.damage >= 1. {
+                self.failed |= 1 << p.id;
+            }
+            peak = peak.max(next);
+        }
+        self.quiet = peak - EQUILIBRIUM < 0.001;
         self.failed & !previous
+    }
+
+    /// Fixed pose and fuel, including supported bodies during high warp.
+    pub fn evolve(
+        &mut self,
+        row: usize,
+        fuel: impl Iterator<Item = f64> + Clone,
+        density: f64,
+        watts: &[f64],
+        dt: f64,
+    ) -> u64 {
+        let mut at: f64 = 0.;
+        let mut failures = 0;
+        while at < dt && (!self.quiet || !watts.is_empty()) {
+            let trial = self.predict(
+                row,
+                fuel.clone(),
+                Exposure { density, watts },
+                at..dt.min(at + 2.),
+            );
+            at = trial.end;
+            failures |= self.commit(trial);
+        }
+        failures
+    }
+
+    pub fn advance(&mut self, stages: &[Stage], density: f64, watts: &[f64], dt: f64) -> u64 {
+        let row = stages.len() - 1;
+        self.evolve(row, stages[row].loads.iter().copied(), density, watts, dt)
     }
 }
 
@@ -312,6 +386,54 @@ impl Thermal {
 mod tests {
     use super::*;
     use crate::craft::{Craft, Part};
+
+    #[test]
+    fn shadow_boundary_latches_the_first_reach_before_the_plateau() {
+        let mut craft = Craft::empty();
+        for slot in 0..3 {
+            craft.insert(Part::Tank, slot).unwrap();
+        }
+        let report = craft.check();
+        let mut heat = Thermal::new(&report, &Structure::new(&craft, &report));
+        let net = &mut std::sync::Arc::make_mut(&mut heat.stacks)[0];
+        net.links.clear();
+        for (p, limit) in net.stores.iter_mut().zip([302., 304., 306.]) {
+            p.dry_capacity = 2.;
+            p.area = 0.;
+            p.limit = limit;
+            heat.cells[p.id].kelvin = 300.;
+        }
+        heat.quiet = false;
+        let mut now = 0.;
+        let mut reached = Vec::new();
+        for (end, power) in [(0.4, 20.), (0.6, 0.), (1., 20.)] {
+            while now < end {
+                let proposal = heat.predict(
+                    0,
+                    [0.; 3].into_iter(),
+                    Exposure {
+                        density: 0.,
+                        watts: &[power; 3],
+                    },
+                    now..end,
+                );
+                assert!(proposal.end > now);
+                now = proposal.end;
+                let fired = heat.commit(proposal);
+                if fired != 0 {
+                    reached.push((fired, now));
+                }
+            }
+        }
+        assert_eq!(reached.len(), 3);
+        for ((mask, time), (id, epoch)) in reached.into_iter().zip([(1, 0.2), (2, 0.4), (4, 0.8)]) {
+            assert_eq!(mask, id);
+            assert!((time - epoch).abs() < 1e-9);
+        }
+        for cell in heat.cells {
+            assert!((2. * (cell.kelvin - 300.) - 16.).abs() < 1e-10);
+        }
+    }
 
     #[test]
     fn equal_stores_conserve_energy_until_the_link_is_cut() {
@@ -376,7 +498,7 @@ mod tests {
         }
         stages[0].loads[1] = 0.;
         stages[0].loads[2] = 500.;
-        heat.advance(&stages, 0., &[0., 1e6, 1e6], 1.);
+        heat.advance(&stages, 0., &[0., 80_000., 80_000.], 1.);
         let dry = Part::Tank.spec().dry * 850.;
         for (i, capacity) in [(1, dry), (2, dry + 750_000.)] {
             let joules = (heat.cells[i].kelvin - EQUILIBRIUM) * capacity;
@@ -391,7 +513,7 @@ mod tests {
         let stages = report.stages().unwrap();
         let mut heat = Thermal::new(&report, &Structure::new(&craft, &report));
         let mut power = [0.; MAX_PARTS];
-        power[8] = 110e9;
+        power[8] = 8.8e9;
         heat.advance(&stages, 1., &power, 1.);
         let hot = heat.hottest(&stages);
         assert_eq!(heat.damage(&stages), 1.);
