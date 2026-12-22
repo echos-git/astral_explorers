@@ -142,3 +142,49 @@ pub(super) fn quadrant(g: &mut Canvas, x: f32, y: f32, side: f32, amount: f32) {
         g.line(radial(x, y, 118., a), radial(x, y, 134., a), width, color);
     }
 }
+
+/// A separate track outside the load gauge, draining toward its lower end.
+pub(super) fn burn_arc(g: &mut Canvas, fraction: f32, color: Color) {
+    let center = (g.w * 0.5, g.h - 119.);
+    const HALF: f32 = 0.48;
+    bezel(
+        g,
+        center,
+        -HALF,
+        2. * HALF,
+        [
+            (169., EDGE, HIGHLIGHT),
+            (171., SHELL, SILVER),
+            (172., NIGHT, NIGHT),
+            (181., NIGHT, NIGHT),
+            (182., SHELL, SILVER),
+            (184., EDGE, HIGHLIGHT),
+        ],
+    );
+    let sweep = 2. * HALF * fraction.clamp(0., 1.);
+    if sweep > 0. {
+        let bright = mix(color, WHITE, 0.25);
+        bezel(
+            g,
+            center,
+            HALF - sweep,
+            sweep,
+            [
+                (172., color, color),
+                (174., bright, bright),
+                (181., color, color),
+            ],
+        );
+    }
+    for i in 1..10 {
+        let (x, y) = center;
+        let a = HALF * (i as f32 / 5. - 1.);
+        let len = if i == 5 { 6. } else { 3. };
+        g.line(
+            radial(x, y, 181. - len, a),
+            radial(x, y, 181., a),
+            1.,
+            alpha(NIGHT, 175),
+        );
+    }
+}

@@ -83,6 +83,7 @@ pub(super) struct Instruments {
     dragging: bool,
     data: bool,
     forces: forces::Overlays,
+    burn: Option<trajectory::BurnProgress>,
 }
 impl Instruments {
     pub(super) fn flags(&self) -> u8 {
@@ -133,8 +134,17 @@ pub(super) fn camera_key(width: f32) -> Rect {
     rect(width - 161., 59., 151., 30.)
 }
 
-fn gear_panel(width: f32) -> Rect {
+pub(crate) fn gear_panel(width: f32) -> Rect {
     rect(width * 0.5 + 172., -8., 179., 88.)
+}
+
+pub(crate) fn maneuver_panel(width: f32, height: f32) -> Rect {
+    rect(width * 0.5 + 191., height - 201., 188., 159.)
+}
+
+pub(super) fn remove_maneuver(width: f32, height: f32) -> Rect {
+    let panel = maneuver_panel(width, height);
+    rect(panel.right() - 29., panel.y + 3., 25., 24.)
 }
 
 impl Mission {
@@ -142,6 +152,9 @@ impl Mission {
         let center = g.w * 0.5;
         g.over(gear_panel(g.w))
             || g.over(rect(center - 237., g.h - 253., 395., 253.))
+            || self.chart.selected_node().is_some()
+                && (g.over(maneuver_panel(g.w, g.h))
+                    || g.over(rect(center + 158., g.h - 205., 33., 170.)))
             || self.run.sim.target().is_some() && g.over(rect(center - 237., g.h - 288., 77., 36.))
     }
 
@@ -1596,6 +1609,7 @@ impl Mission {
         self.landing_instruments(g, enabled || can_wake);
         self.stages(g, enabled || can_wake);
         self.navball(g, enabled);
+        self.maneuver(g);
         if self.view == View::Pilot {
             self.camera_panel(g);
             if self.run.sim.has_rcs() {

@@ -1,7 +1,7 @@
 //! The same coast and selected maneuver as the map. Only an actual event
 //! on the current patch gets a time next to its osculating altitude.
 use super::*;
-use flight::{Maneuver, Sample};
+use flight::{Maneuver, Sample, Vec3};
 use std::fmt;
 
 struct Clock(f64);
@@ -105,9 +105,6 @@ fn event(g: &mut Canvas, y: f32, label: &str, color: Color, seconds: f64) {
 impl Mission {
     pub(super) fn trajectory(&self, g: &mut Canvas) {
         let f = &self.run.sim;
-        if let Some((index, node)) = self.chart.selected_node() {
-            self.maneuver(g, index, node);
-        }
         // Glyphs are submitted on top of every panel, including help.
         if self.hud.help {
             return;
@@ -171,75 +168,159 @@ impl Mission {
         }
     }
 
-    fn maneuver(&self, g: &mut Canvas, index: usize, node: Maneuver) {
-        let remaining = node.time - self.run.sim.time;
-        let dv = node.magnitude();
-        let r = rect(g.w * 0.5 + 242., g.h - 195., 173., 133.);
-        let x = r.x + 15.;
-        let right = r.right() - 15.;
-        let y = r.y;
-        g.rounded(r, 5., 0x10161def);
-        g.fill(rect(r.x, y + 7., 2., r.h - 14.), BLUE);
+    pub(super) fn maneuver(&mut self, g: &mut Canvas) {
+        let Some((index, node)) = self.chart.selected_node() else {
+            self.hud.burn = None;
+            return;
+        };
+        let f = &self.run.sim;
+        let remaining = node.time - f.time;
+        let planned = node.magnitude();
+        let target = self.chart.target().map(|(_, v)| v);
+        let marker = planned < 1e-6;
+        // Lock the inertial goal on the first powered step. The forecast
+        // itself continues to update under thrust, even across staging.
+        let active = self
+            .hud
+            .burn
+            .filter(|b| b.selection == (index, node) && b.baseline != f.thrust_delta_v);
+        let dv = active.map_or(planned, |b| b.residual(f.thrust_delta_v));
+        let duration = f.burn_time(dv);
+        let lead = remaining - 0.5 * duration.unwrap_or_default();
+        if active.is_none() {
+            // Start sampling a minute before the suggested burn so that
+            // an earlier launch or transfer doesn't drain a future gauge.
+            self.hud.burn = target
+                .filter(|_| !marker && lead <= 60.)
+                .map(|goal| BurnProgress {
+                    selection: (index, node),
+                    baseline: f.thrust_delta_v,
+                    goal,
+                });
+        }
+        let r = maneuver_panel(g.w, g.h);
+        let (x, y, right) = (r.x + 12., r.y, r.right() - 12.);
+        let unavailable = target.is_none() && remaining >= 0. && active.is_none();
+        let ink = if unavailable || marker {
+            MUTED
+        } else if duration.is_none() {
+            AMBER
+        } else {
+            0xb4f653ff
+        };
+        let fraction = if marker || unavailable {
+            0.
+        } else {
+            (dv / planned) as f32
+        };
+        skin::burn_arc(g, fraction, ink);
+        g.rounded(r, 6., 0x10161def);
+        direction::symbol(g, x + 8., y + 15., 9., Hold::Maneuver, BLUE, 1.6);
         g.txt(
-            x,
-            y + 8.,
+            x + 23.,
+            y + 9.,
             11.,
-            WHITE,
+            SILVER,
             BOLD,
             format_args!("MANEUVER {}", index + 1),
         );
-        g.fill(rect(x, y + 80., right - x, 1.), 0xffffff21);
+        let remove = remove_maneuver(g.w, g.h);
+        let hot = g.over(remove);
+        g.rounded(remove, 4., if hot { 0x8b4237ff } else { 0x49332fff });
+        for side in [-1., 1.] {
+            g.line(
+                (remove.cx() - 4., remove.cy() - 4. * side),
+                (remove.cx() + 4., remove.cy() + 4. * side),
+                1.9,
+                if hot { WHITE } else { RED },
+            );
+        }
+        well(g, rect(r.x + 6., y + 31., r.w - 12., 35.));
+        g.center(r.cx(), y + 36., 20., ink, MONO, format_args!("{dv:.1} m/s"));
+        g.txt(x, y + 77., 11., SILVER, BOLD, "NODE");
         let sign = if remaining >= 0. { '-' } else { '+' };
-        g.center(
-            r.cx(),
-            y + 30.,
-            18.,
+        g.right(
+            right,
+            y + 73.,
+            15.,
             if remaining >= 0. { BLUE } else { AMBER },
             MONO,
             format_args!("T{sign} {}", BurnClock(remaining)),
         );
-        g.center(
-            r.cx(),
-            y + 55.,
-            15.,
-            WHITE,
-            MONO,
-            format_args!("{dv:.1} m/s"),
-        );
-        if self.chart.target().is_none() && remaining >= 0. {
-            g.center(r.cx(), y + 98., 12., AMBER, BOLD, "OUTSIDE FORECAST");
-        } else if dv < 1e-6 {
-            g.center(r.cx(), y + 98., 12., SILVER, BOLD, "TIME MARKER");
-        } else if let Some(seconds) = self.run.sim.burn_time(dv) {
-            g.txt(x, y + 89., 10., SILVER, BOLD, "EST. BURN");
+        g.fill(rect(x, y + 97., right - x, 1.), 0xffffff21);
+        if marker || unavailable || duration.is_none() {
+            let label = if marker {
+                "TIME MARKER"
+            } else if unavailable {
+                "OUTSIDE FORECAST"
+            } else {
+                "STAGE LIMIT"
+            };
+            g.center(r.cx(), y + 120., 12., ink, BOLD, label);
+        } else if let Some(seconds) = duration {
+            g.txt(
+                x,
+                y + 108.,
+                11.,
+                SILVER,
+                BOLD,
+                if active.is_some() {
+                    "BURN LEFT"
+                } else {
+                    "EST. BURN"
+                },
+            );
             g.right(
                 right,
-                y + 86.,
+                y + 105.,
                 14.,
                 MINT,
                 MONO,
                 format_args!("{seconds:.1} s"),
             );
-            let lead = remaining - 0.5 * seconds;
-            g.txt(
-                x,
-                y + 110.,
-                10.,
-                SILVER,
-                BOLD,
-                if lead >= 0. { "START IN" } else { "LATE BY" },
-            );
-            g.right(
-                right,
-                y + 107.,
-                14.,
-                if lead > 5. { MINT } else { AMBER },
-                MONO,
-                BurnClock(lead),
-            );
-        } else {
-            g.center(r.cx(), y + 98., 12., AMBER, BOLD, "STAGE LIMIT");
+            if active.is_some() {
+                g.txt(x, y + 133., 11., SILVER, BOLD, "PLANNED");
+                g.right(
+                    right,
+                    y + 130.,
+                    13.,
+                    SILVER,
+                    MONO,
+                    format_args!("{planned:.1} m/s"),
+                );
+            } else {
+                g.txt(
+                    x,
+                    y + 133.,
+                    11.,
+                    SILVER,
+                    BOLD,
+                    if lead >= 0. { "START IN" } else { "LATE BY" },
+                );
+                g.right(
+                    right,
+                    y + 130.,
+                    14.,
+                    if lead > 5. { MINT } else { AMBER },
+                    MONO,
+                    BurnClock(lead),
+                );
+            }
         }
+    }
+}
+
+/// HUD-only measurement. Never rewrite a plan or steer the spacecraft.
+#[derive(Clone, Copy)]
+pub(super) struct BurnProgress {
+    selection: (usize, Maneuver),
+    baseline: Vec3,
+    goal: Vec3,
+}
+
+impl BurnProgress {
+    fn residual(self, current: Vec3) -> f64 {
+        (self.goal - (current - self.baseline)).len()
     }
 }
 
@@ -259,6 +340,92 @@ mod tests {
             &mut Default::default(),
         );
         frame.texts.into_iter().map(|t| t.text).collect()
+    }
+
+    #[test]
+    fn both_views_share_the_measured_burn_through_cutoff_and_node_time() {
+        let mut editor = Editor::default();
+        editor.craft.set_config(8, Default::default()).unwrap();
+        let mut m = Mission::new(&editor).unwrap();
+        m.run.sim.orbit_test();
+        m.run.sim.set_throttle(0.);
+        let node = Maneuver {
+            time: 2.,
+            prograde: 75.,
+            ..Default::default()
+        };
+        m.chart.add_node(node);
+        let initial = render(&mut m);
+        assert!(initial.contains(&"75.0 m/s".into()));
+        assert!(initial.contains(&"EST. BURN".into()));
+        let goal = m.chart.target().unwrap().1;
+        let before = m.run.sim.thrust_delta_v;
+        m.run.sim.set_throttle(0.5);
+        m.advance(0.5);
+        m.view = View::Map;
+        let map = render(&mut m);
+        let remaining = (goal - (m.run.sim.thrust_delta_v - before)).len();
+        assert!(remaining > 0. && remaining < 74.);
+        let expected = format!("{remaining:.1} m/s");
+        assert!(map.contains(&expected) && map.contains(&"BURN LEFT".into()));
+        assert!(map.contains(&"PLANNED".into()));
+        assert_eq!(m.chart.selected_node(), Some((0, node)));
+        m.run.sim.set_throttle(0.);
+        m.advance(2.);
+        m.view = View::Pilot;
+        let after = render(&mut m);
+        assert!(after.contains(&expected) && after.contains(&"T+ 00:00.5".into()));
+        m.chart.add_node(Maneuver {
+            time: 20.,
+            normal: 12.,
+            ..Default::default()
+        });
+        let next = render(&mut m);
+        assert!(next.contains(&"12.0 m/s".into()) && !next.contains(&"BURN LEFT".into()));
+        m.run.sim.set_throttle(0.75);
+        m.advance(0.5);
+        render(&mut m);
+        let active = m.hud.burn.unwrap();
+        assert!(active.residual(m.run.sim.thrust_delta_v) > 12.);
+    }
+
+    #[test]
+    fn maneuver_close_button_deletes_only_the_selected_node_in_both_views() {
+        use crate::ui_scale::UiScale;
+        for view in [View::Pilot, View::Map] {
+            for scale in [UiScale::MIN, UiScale::MAX] {
+                let mut m = Mission::new(&Editor::default()).unwrap();
+                m.run.sim.orbit_test();
+                m.view = view;
+                let first = Maneuver {
+                    time: 50.,
+                    prograde: 10.,
+                    ..Default::default()
+                };
+                m.chart.add_node(first);
+                m.chart.add_node(Maneuver {
+                    time: 250.,
+                    ..Default::default()
+                });
+                assert!(render(&mut m).contains(&"TIME MARKER".into()));
+                let mut input = test_input();
+                input.dt = 0.;
+                input.pressed = true;
+                let k = scale.factor();
+                let r = remove_maneuver(input.width / k, input.height / k);
+                (input.mx, input.my) = (r.cx() * k, r.cy() * k);
+                let mut frame = Frame::default();
+                let mut g = Canvas::scaled(&mut frame, &input, scale);
+                assert!(m.flight_control_pressed(&g));
+                m.draw(&mut g, 0., &mut None, &mut Default::default());
+                assert_eq!(m.chart.selected_node(), Some((0, first)));
+                assert!(m.burn_vector.is_some());
+                assert!(render(&mut m).contains(&"MANEUVER 1".into()));
+                m.draw(&mut g, 0., &mut None, &mut Default::default());
+                assert!(m.chart.selected_node().is_none() && m.burn_vector.is_none());
+                assert!(!render(&mut m).iter().any(|s| s.starts_with("MANEUVER ")));
+            }
+        }
     }
 
     #[test]

@@ -93,6 +93,10 @@ pub(super) fn clear_of_hud(g: &Canvas, (x, y): Point) -> bool {
     !(x > g.w - 220.
         || y < 18.
         || y < 95. && (x < 276. || (x - g.w * 0.5).abs() < 185.)
+        || crate::mission::gear_panel(g.w).inset(-16.).has(x, y)
+        || crate::mission::maneuver_panel(g.w, g.h)
+            .inset(-16.)
+            .has(x, y)
         || y > g.h - 265. && (x - g.w * 0.5).abs() < 110.
         || y > g.h - 207. && (x - g.w * 0.5).abs() < 260.
         || y > g.h - 340. && x < 190.

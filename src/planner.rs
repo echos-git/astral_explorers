@@ -69,6 +69,10 @@ impl Planner {
 }
 
 impl Chart {
+    pub(crate) fn remove_selected_node(&mut self, f: &Flight) {
+        self.planner.remove_selected();
+        self.planner.refresh(f, false);
+    }
     pub(crate) fn dismiss_node_controls(&mut self) {
         self.body_menu = None;
         self.planner.reset_interaction();
@@ -126,6 +130,11 @@ impl Planner {
         let at = self.nodes.partition_point(|n| n.time < node.time);
         self.nodes.insert(at, node);
         self.selected = at;
+        self.changed();
+    }
+    fn remove_selected(&mut self) {
+        self.nodes.remove(self.selected);
+        self.selected = self.selected.min(self.nodes.len().saturating_sub(1));
         self.changed();
     }
     fn changed(&mut self) {
@@ -314,11 +323,7 @@ impl Planner {
             match action {
                 Action::None | Action::Cancel => {}
                 Action::Warp => result = MapAction::Warp(self.nodes[self.selected].time),
-                Action::Remove => {
-                    self.nodes.remove(self.selected);
-                    self.selected = self.selected.min(self.nodes.len().saturating_sub(1));
-                    self.changed();
-                }
+                Action::Remove => self.remove_selected(),
                 Action::Select(i) => {
                     self.selected = i;
                     self.changed();

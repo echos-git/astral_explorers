@@ -18,6 +18,7 @@ mod ground_tools;
 #[path = "instruments.rs"]
 mod instruments;
 use crate::chart::Chart;
+pub(crate) use instruments::{gear_panel, maneuver_panel};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -495,6 +496,11 @@ impl Mission {
                 (g.mx, g.my) = cursor;
                 self.map_action(action);
             }
+        }
+        if self.chart.selected_node().is_some() && g.clicked(instruments::remove_maneuver(g.w, g.h))
+        {
+            self.chart.remove_selected_node(&self.run.sim);
+            self.map_action(MapAction::Cancel);
         }
         // Compare with the last command, since live physics snapshots can
         // lag a frame. Send edits before processing the SAS button click.
