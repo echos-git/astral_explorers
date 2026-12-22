@@ -348,6 +348,15 @@ impl Debris {
     pub fn part_heat(&self, slot: usize) -> Option<PartHeat> {
         self.thermal.part(Some(0), slot)
     }
+    pub(super) fn pulse_work(&mut self, source: &mut [Loads; MAX_PARTS]) -> Option<f64> {
+        let Some(frame) = self.frame.as_deref_mut() else {
+            return Some(0.);
+        };
+        frame
+            .structure
+            .pulse_work(0, &inventory(&self.feed).loads, source)
+    }
+
     pub fn pending_work(&self) -> f64 {
         self.frame
             .as_ref()

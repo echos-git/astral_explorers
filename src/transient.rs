@@ -328,6 +328,7 @@ impl Step<'_> {
 }
 
 use super::{Impact, Material, PULSE_TIME, Relief, Stack, Stage, Stress, Structure};
+const DAMPING: f64 = 0.0015;
 
 fn projected_work(
     tail: &[Impact],
@@ -417,6 +418,61 @@ impl Structure {
         }
     }
 
+    /// Work of J exp(-t/T)/T on a resting linear frame, excluding rigid
+    /// translation and rotation. In Laplace space the input at s=1/T is
+    /// J/2. Contract its velocity response there with J/T to get
+    /// W = Jᵀ [M + T(T + damping) K]⁻¹ J / 2. The midpoint operator
+    /// already has this form. Use the current wall tangent as an estimate.
+    /// Only the split of a finite work allowance depends on this estimate.
+    /// The live solve still follows each gap, rate, yield and fracture.
+    #[inline(never)]
+    pub fn pulse_work(
+        &mut self,
+        row: usize,
+        fuel: &[f64; MAX_PARTS],
+        source: &mut [Loads; MAX_PARTS],
+    ) -> Option<f64> {
+        let stack = &self.stacks[row];
+        let n = stack.members.len();
+        if n <= 1 {
+            return Some(0.);
+        }
+        let source = &mut source[..n];
+        stack.balance(fuel, Vec3::ZERO, source);
+        let mut masses = [Mass::default(); MAX_PARTS];
+        let mut dv = [Deflection::default(); MAX_PARTS];
+        let mut rhs = [Loads::default(); MAX_PARTS];
+        for (i, m) in stack.members.iter().enumerate() {
+            masses[i] = Mass::new(m, fuel[i]);
+        }
+        let step = Step {
+            masses: &masses[..n],
+            springs: &stack.springs,
+            history: &self.history,
+            damping: DAMPING,
+            patch: &stack.walls.rows,
+        };
+        let tangent = &mut self.scratch[..step.patch.len()];
+        if !tangent.is_empty() {
+            for (i, m) in stack.members.iter().enumerate() {
+                dv[i] = self.pose[m.id];
+            }
+            for (k, c) in tangent.iter_mut().zip(step.patch) {
+                *k = if c.gap + c.distance(&dv) < 0. {
+                    c.stiffness
+                } else {
+                    0.
+                };
+            }
+        }
+        rhs[..n].copy_from_slice(source);
+        if !step.solve(PULSE_TIME, tangent, &mut rhs[..n], &mut dv) {
+            return None;
+        }
+        let work = 0.5 * dv.iter().zip(source).map(|(v, j)| v.work(*j)).sum::<f64>();
+        work.is_finite().then_some(work.max(0.))
+    }
+
     pub fn vibrating(&self) -> bool {
         !self.rates.is_empty()
     }
@@ -490,7 +546,7 @@ impl Structure {
                 masses: &masses[..n],
                 springs: &stack.springs,
                 history: state.history,
-                damping: 0.0015,
+                damping: DAMPING,
                 patch: &stack.walls.rows,
             };
             if !step.acceleration(h, &x, &v, &force, &mut a, wall) {

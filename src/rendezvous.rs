@@ -229,6 +229,11 @@ mod tests {
                 f.time, f.last_collision, f.encounters
             );
             let hit = f.last_collision.unwrap();
+            let available = [f.pending_work(), f.target().unwrap().pending_work()];
+            eprintln!("pulse budget {available:?} of {} J", hit.dissipated);
+            assert!((available.iter().sum::<f64>() - hit.dissipated).abs() < 1e-8);
+            assert!(available[0].min(available[1]) > 0.);
+            assert!((available[0] - available[1]).abs() > 0.01 * hit.dissipated);
             assert!((direct.time - hit.time).abs() < 1e-6);
             assert!(
                 (direct.last_collision.unwrap().closing_speed - hit.closing_speed).abs() < 1e-6

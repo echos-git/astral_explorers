@@ -260,6 +260,35 @@ fn t03_interior_load_and_rupture_at_actual_travel() {
 }
 
 #[test]
+fn t03_pulse_work_matches_time_integration_and_rejects_rigid_motion() {
+    let stack = ladder();
+    let pair = Stack::bake(stack.members[..2].to_vec(), vec![stack.joints[18]]);
+    let mut frame = Structure::from_stacks(vec![pair], 2, 2);
+    let mut input = [Loads::default(); MAX_PARTS];
+    input[0].force = Vec3::Y * 2.;
+    input[1].force = Vec3::Y * 2.;
+    let fuel = [0.; MAX_PARTS];
+    assert_eq!(frame.pulse_work(0, &fuel, &mut input), Some(0.));
+    input[0].force = Vec3::Y * 2.;
+    let predicted = frame.pulse_work(0, &fuel, &mut input).unwrap();
+    // Integrate the independent scalar relative equation for two free
+    // 2 kg masses, using fine velocity-Verlet steps to accumulate work.
+    let h = PULSE_TIME / 1024.;
+    let (mut x, mut v, mut measured) = (0., 0., 0.);
+    let (k, c) = (200_000., 300.);
+    let force = |i: usize| (-((i as f64) * h) / PULSE_TIME).exp() / PULSE_TIME;
+    for i in 0..16384 {
+        let a = force(i) - k * x - c * v;
+        let dx = h * (v + 0.5 * h * a);
+        x += dx;
+        v = (v + 0.5 * h * (a + force(i + 1) - k * x)) / (1. + 0.5 * h * c);
+        measured += 0.5 * (force(i) + force(i + 1)) * dx;
+    }
+    eprintln!("projected {predicted:.10} J integrated {measured:.10} J");
+    assert!((predicted - measured).abs() < 1e-5 * measured);
+}
+
+#[test]
 fn t03_equal_impulse_distinguishes_short_pulse_from_full_period() {
     // Two free 2 kg sliders, reduced mass 1 kg. The force pair excites
     // just one axial coordinate and no rigid modes.

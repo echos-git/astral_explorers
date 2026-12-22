@@ -254,6 +254,37 @@ impl Flight {
         }
     }
 
+    /// Sum all wrenches from this patch before projecting. Opposing
+    /// moments from a rim then cancel just as in the actual load history.
+    #[inline(never)]
+    fn pulse_share(&mut self, patch: &[Constraint]) -> f64 {
+        let mut work = [0.; 2];
+        for (side, id) in patch[0].ids.into_iter().enumerate() {
+            let mut loads = [crate::airframe::Loads::default(); MAX_PARTS];
+            let view = self.collider(id);
+            let sign = if side == 0 { -1. } else { 1. };
+            for c in patch {
+                let slot = c.slots[side];
+                let force = view.basis.local(c.impulse()) * sign;
+                let arm = if side == 0 { c.hit.arm_a } else { c.hit.arm_b };
+                let r = view.props.center + view.basis.local(arm) - view.hull.member(slot).1;
+                loads[slot].force = loads[slot].force + force;
+                loads[slot].torque = loads[slot].torque + r.cross(force);
+            }
+            let response = if id == 0 {
+                let row = self.physical_row();
+                self.structure
+                    .pulse_work(row, &self.stages[row].loads, &mut loads)
+            } else {
+                self.debris[id - 1].pulse_work(&mut loads)
+            };
+            let Some(w) = response else { return 0.5 };
+            work[side] = w;
+        }
+        let total = work[0] + work[1];
+        if total > 1e-15 { work[0] / total } else { 0.5 }
+    }
+
     fn deliver(&mut self, id: usize, hit: Strike) {
         if hit.impulse == Vec3::ZERO {
             return;
@@ -1753,60 +1784,74 @@ impl Workspace {
                 }
             }
         }
-        for c in &self.contacts {
-            let [a, b] = c.ids;
-            let [x, y] = c.slots;
-            let n = c.hit.normal;
-            let impulse = c.impulse();
-            if a >= count {
+        for patch in self.contacts.chunk_by(|a, b| a.ids == b.ids) {
+            // Quiet supports and sliding corrections should not pay for
+            // two frame solves. Only an actual approach can start a pulse.
+            let share = if patch[0].ids[0] < count
+                && patch
+                    .iter()
+                    .any(|c| c.loss > 1e-6 && c.before.dot(c.hit.normal) < -0.25)
+            {
+                world.pulse_share(patch)
+            } else {
+                0.5
+            };
+            for c in patch {
+                let [a, b] = c.ids;
+                let [x, y] = c.slots;
+                let n = c.hit.normal;
+                let impulse = c.impulse();
+                if a >= count {
+                    world.deliver(
+                        b,
+                        Strike {
+                            slot: y,
+                            arm: c.hit.arm_b,
+                            impulse,
+                            joules: c.loss,
+                            work: 0.,
+                        },
+                    );
+                    continue;
+                }
+                let closing = -c.before.dot(n);
+                let mid = c.mean_for_work(&self.motion);
+                let slip = c.before + n * closing;
+                let normal_loss = if closing > 2. {
+                    (-c.push * n.dot(mid)).max(0.) * (1. - (2. / closing).powi(2))
+                } else {
+                    0.
+                };
+                let slide_loss = if slip.dot(slip) > 16. {
+                    (-c.slide.dot(mid)).max(0.) * (1. - 16. / slip.dot(slip))
+                } else {
+                    0.
+                };
+                // Charge the two struck members at most the work actually
+                // dissipated. No damage for quiet support or a tangent.
+                let work = 0.5 * c.loss.min(normal_loss + slide_loss);
+                let first = c.loss * share;
+                world.deliver(
+                    a,
+                    Strike {
+                        slot: x,
+                        arm: c.hit.arm_a,
+                        impulse: impulse * -1.,
+                        joules: first,
+                        work,
+                    },
+                );
                 world.deliver(
                     b,
                     Strike {
                         slot: y,
                         arm: c.hit.arm_b,
                         impulse,
-                        joules: c.loss,
-                        work: 0.,
+                        joules: c.loss - first,
+                        work,
                     },
                 );
-                continue;
             }
-            let closing = -c.before.dot(n);
-            let mid = c.mean_for_work(&self.motion);
-            let slip = c.before + n * closing;
-            let normal_loss = if closing > 2. {
-                (-c.push * n.dot(mid)).max(0.) * (1. - (2. / closing).powi(2))
-            } else {
-                0.
-            };
-            let slide_loss = if slip.dot(slip) > 16. {
-                (-c.slide.dot(mid)).max(0.) * (1. - 16. / slip.dot(slip))
-            } else {
-                0.
-            };
-            // Charge the two struck members at most the work actually
-            // dissipated. No damage for quiet support or a tangent.
-            let work = 0.5 * c.loss.min(normal_loss + slide_loss);
-            world.deliver(
-                a,
-                Strike {
-                    slot: x,
-                    arm: c.hit.arm_a,
-                    impulse: impulse * -1.,
-                    joules: 0.5 * c.loss,
-                    work,
-                },
-            );
-            world.deliver(
-                b,
-                Strike {
-                    slot: y,
-                    arm: c.hit.arm_b,
-                    impulse,
-                    joules: 0.5 * c.loss,
-                    work,
-                },
-            );
         }
         // Moving the witnesses again at the very same instant can
         // recreate closing velocity on a rapidly rotating piece.
