@@ -40,7 +40,7 @@ impl Flight {
     pub(super) fn vent(&mut self, body: usize, slot: usize, rate: f64) {
         let (part, mut e) = self.source(body, slot);
         let view = self.collider(body);
-        let direction = view.basis.world(view.hull.pose(slot).direction(Vec3::X));
+        let direction = view.basis.world(view.hull.member_right(slot));
         let edge = direction * (0.5 * f64::from(part.spec().width));
         e.pos = e.pos + edge;
         e.vel = e.vel + view.spin.cross(edge);

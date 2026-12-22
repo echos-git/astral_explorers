@@ -292,6 +292,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn leak_origin_follows_the_mounted_shell() {
+        let mut tank = Craft::decode("KSP6 0 Ba").unwrap();
+        tank.tilt(0, [0, 0, 30]).unwrap();
+        let mut f = Flight::try_new(&tank).unwrap();
+        f.orbit_test();
+        f.vent(0, 0, 8.);
+        let e = f.events()[0];
+        let Cue::Leak {
+            part, direction, ..
+        } = e.cue
+        else {
+            panic!()
+        };
+        assert!((direction.dot(f.direction()).abs() - 0.5).abs() < 1e-6);
+        let radius = f64::from(part.spec().width) * 0.5;
+        assert!((e.pos - f.pos - direction * radius).len() < 1e-7);
+    }
+
+    #[test]
     fn failures_survive_publication_but_not_abandoned_trials_or_planned_cuts() {
         let mut f = Flight::try_new(&Craft::default()).unwrap();
         f.orbit_test();

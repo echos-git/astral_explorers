@@ -694,6 +694,10 @@ impl Hull {
         (frame.kind, self.pose(slot).point(frame.center))
     }
 
+    pub fn member_right(&self, slot: usize) -> Vec3 {
+        self.pose(slot).direction(self.shape.frames[slot].right)
+    }
+
     /// Pose by permanent pad ordinal. Keep baked rings and convex pieces
     /// immutable across reader snapshots. Unloaded coasts need no poses.
     pub fn deform(&mut self, values: &[Deflection]) -> bool {

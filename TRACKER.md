@@ -49,6 +49,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Verification log
 
+- **30, 44 · Rotated leak outlets.** `cargo test --frozen --no-default-features --lib leak_origin_follows_the_mounted_shell` passed with a 30° tank in orbit. The jet starts one radius from the center and follows the mounted axis through flex. Its site is fixed on the shell, independent of the precise puncture location.
+
 - **30, 44 · Metal flight effects.** `cargo test --frozen --bin astral-explorers spatial::effects` passed five observer checks. `cargo test --frozen --no-default-features --lib render::` passed four KFR2 checks. `MTL_DEBUG_LAYER=1 cargo test --frozen --bin astral-explorers t08_metal -- --ignored --test-threads=1` passed four checks, including effect depth and expiry at 1× and 4× MSAA. Record the [drop tests](README.md#scale-and-simulation) with `ASTRAL_EXPLORERS_RECORD_FRAME=target/drop.kfr` then `--replay-frame target/drop.kfr target/copy.png`. Four PNG pairs (crash at 0.2 and 0.55 s, scrape at 0.2 and 1.23 s) matched byte for byte. Spark material comes from the part and terrain, with no per-triangle material map. No sustained rate claim.
 
 - **30, 44 · Flight audio.** `RUSTC_WRAPPER= cargo test --frozen --bin astral-explorers -- sound:: spatial::effects` passed six checks. `cargo test --frozen --bin astral-explorers macos_output_pulls_stereo_buffers -- --ignored` passed with a silent stream on the default device. A dropped motor was silent in orbit, a gentle cockpit impact sounded once and the continuous channels faded on a stall. Pan and volume are sampled at onset for one-shots. No listening panel or acoustic propagation delay.
