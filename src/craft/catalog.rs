@@ -220,6 +220,9 @@ impl Part {
     pub fn gear(self) -> bool {
         matches!(self.spec().profile, Legs)
     }
+    pub fn radial_host(self) -> bool {
+        self.tank() || self.booster()
+    }
     pub fn surface(self) -> bool {
         matches!(self.spec().profile, Tank { .. } | Booster | Jet | Rail)
     }

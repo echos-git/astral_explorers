@@ -71,9 +71,46 @@ impl Craft {
         }
         None
     }
-    fn first(&self, b: usize) -> usize {
+    pub(super) fn first(&self, b: usize) -> usize {
         self.stack.len() + self.rings[..b].iter().map(Ring::len).sum::<usize>()
     }
+
+    pub(super) fn shift_hosts(&mut self, at: usize, by: usize) {
+        for r in &mut self.rings {
+            if r.host >= at {
+                r.host += by;
+            }
+        }
+    }
+
+    // Each ring follows its parent in the serialized design, so a change
+    // of symmetry at any depth propagates in a single forward pass.
+    pub(super) fn inherit_copies(&mut self) {
+        for b in 0..self.rings.len() {
+            if let Some(Side(parent, _)) = self.locate(self.rings[b].host) {
+                self.rings[b].copies = self.rings[parent].copies;
+            }
+        }
+    }
+
+    // Run before erasing a logical interval. Remove all its descendant
+    // mounts and compact surviving references across the resulting holes.
+    pub(super) fn trim_radial(&mut self, removed: std::ops::Range<usize>) {
+        let mut gone = [false; MAX_PARTS];
+        gone[removed].fill(true);
+        let mut first = self.stack.len();
+        self.rings.retain_mut(|r| {
+            let start = first;
+            first += r.len();
+            if gone[r.host] {
+                gone[start..first].fill(true);
+                return false;
+            }
+            r.host -= gone[..r.host].iter().filter(|&&v| v).count();
+            true
+        });
+    }
+
     pub fn part(&self, index: usize) -> Option<Part> {
         if self.is_floating(index) {
             return self.floating_part(index);
@@ -151,13 +188,19 @@ impl Craft {
         if !check_stack(&self.stack) {
             return Err("Incompatible stack nodes");
         }
+        let mut first = self.stack.len();
         for r in &self.rings {
-            let parent = self.stack.get(r.host).ok_or("Missing radial parent")?.part;
-            if !parent.tank() {
-                return Err("Attach to a tank wall");
+            if r.host >= first {
+                return Err("Missing radial parent");
+            }
+            first += r.len();
+            let parent = self.part(r.host).ok_or("Missing radial parent")?;
+            if !parent.radial_host() {
+                return Err("Attach to a tank or booster wall");
             }
             if r.degrees >= 360
                 || !SYMMETRY.contains(&r.copies)
+                || (r.host >= self.stack.len() && self.copies(r.host) != r.copies)
                 || f32::from(r.offset).abs() > parent.spec().height * 50. - 5.
             {
                 return Err("Invalid surface position");
@@ -303,16 +346,19 @@ impl Craft {
                     let i = i - usize::from(from.is_some_and(|old| old < i));
                     i + usize::from(i >= to)
                 };
-                if let Some(b) = branch {
+                let base = if let Some(b) = branch {
                     let r = &mut next.rings[b];
                     r.anchor = remap(r.anchor);
-                    self.first(b) + usize::from(r.rail.is_some()) + to
+                    self.first(b) + usize::from(r.rail.is_some())
                 } else {
-                    for r in &mut next.rings {
-                        r.host = remap(r.host)
+                    0
+                };
+                for r in &mut next.rings {
+                    if r.host >= base {
+                        r.host = base + remap(r.host - base);
                     }
-                    to
                 }
+                base + to
             }
             Placement::Surface {
                 host,
@@ -322,6 +368,9 @@ impl Craft {
             } => {
                 if !self.can_surface(source) {
                     return Err("Use a stack node");
+                }
+                if host >= self.logical_len() {
+                    return Err("Missing radial parent");
                 }
                 match source {
                     Source::New(_) => {
@@ -363,11 +412,29 @@ impl Craft {
                     unreachable!()
                 };
                 match source {
-                    Source::New(_) => next.rings[b].stack.push(Piece::new(part)),
+                    Source::New(_) => {
+                        next.shift_hosts(index + 1, 1);
+                        next.rings[b].stack.push(Piece::new(part));
+                    }
                     Source::Existing(i) => {
                         let Some(Side(old, _)) = self.locate(i) else {
                             unreachable!()
                         };
+                        let start = self.first(old) + usize::from(self.rings[old].rail.is_some());
+                        let len = self.rings[old].stack.len();
+                        let dest = index + 1 - if old < b { len } else { 0 };
+                        for ring in &mut next.rings {
+                            if (start..start + len).contains(&ring.host) {
+                                ring.host = dest + (ring.host - start);
+                            } else {
+                                if ring.host >= start + len {
+                                    ring.host -= len;
+                                }
+                                if ring.host >= dest {
+                                    ring.host += len;
+                                }
+                            }
+                        }
                         next.rings[b].stack = std::mem::take(&mut next.rings[old].stack);
                         next.rings[b].anchor = std::mem::take(&mut next.rings[old].anchor);
                         if next.rings[old].rail.is_none() {
@@ -385,10 +452,12 @@ impl Craft {
                 let Some(Side(b, _)) = self.locate(i) else {
                     unreachable!()
                 };
+                next.shift_hosts(self.first(b), 1);
                 next.rings[b].rail = Some(part);
                 next.first(b)
             }
         };
+        next.inherit_copies();
         // Rails dictate the azimuth and symmetry of their payload.
         if turns != 0 && !matches!(target, Placement::Rail(_) | Placement::UnderRing(_)) {
             next.turn(selected, turns)?;
@@ -449,13 +518,18 @@ impl Craft {
         }
         let mut next = self.clone();
         next.begin_geometry_edit();
-        match self.locate(index).ok_or("Missing part")? {
+        let location = self.locate(index).ok_or("Missing part")?;
+        let removed = match location {
+            Rail(b) => index..index + self.rings[b].len(),
+            Side(b, i) if i == self.rings[b].anchor => {
+                index - i..index - i + self.rings[b].stack.len()
+            }
+            _ => index..index + 1,
+        };
+        next.trim_radial(removed);
+        match location {
             Center(i) => {
                 next.stack.remove(i);
-                next.rings.retain(|r| r.host != i);
-                for r in &mut next.rings {
-                    r.host -= usize::from(r.host > i)
-                }
             }
             Rail(b) => {
                 next.rings.remove(b);
@@ -620,6 +694,81 @@ mod tests {
         assert!(c.mount(Core, rail).is_err());
         assert!(c.open_rail(rail));
         assert!(c.attach(Radial, 0, 15, 0, 1).is_err());
+    }
+
+    #[test]
+    fn nested_walls_use_each_hosts_local_frame_and_symmetry() {
+        let mut c = Craft::empty();
+        c.insert(Core, 0).unwrap();
+        c.rotate(0, false).unwrap();
+        let tank = c.attach(Tank, 0, 35, 0, 2).unwrap();
+        c.set_pose(
+            tank,
+            Pose {
+                offset: [7, 20, -9],
+                rotation: [15, 25, -12],
+            },
+        )
+        .unwrap();
+        let rail = c.attach(Radial, tank, 30, 10, 8).unwrap();
+        let booster = c.mount(Booster, rail).unwrap();
+        let outer = c.attach(Tank, booster, 0, 0, 1).unwrap();
+        assert_eq!(c.copies(outer), 2);
+        assert_eq!(c.count(), 9);
+        assert_eq!(Craft::decode(&c.encode()), Ok(c.clone()));
+        let parts = c.layout();
+        for i in 0..2 {
+            let parent = parts[1 + i];
+            let (s, z) = 30_f32.to_radians().sin_cos();
+            let skin = Tank.spec().width * 0.5;
+            let wall = parent.point([s * skin, -Tank.spec().height * 0.5 - 0.1, z * skin]);
+            let inner =
+                parts[3 + 2 * i].point([0., -Radial.spec().height * 0.5, -RAIL_DEPTH * 0.5]);
+            assert!(wall.iter().zip(inner).all(|(a, b)| (a - b).abs() < 1e-5));
+            let r = 0.01 + (Booster.spec().width + Tank.spec().width) * 0.5;
+            let center = parts[4 + 2 * i].point([0., -Booster.spec().height * 0.5, r]);
+            assert!(
+                center
+                    .iter()
+                    .zip(parts[7 + i].center())
+                    .all(|(a, b)| (a - b).abs() < 1e-5)
+            );
+        }
+        assert!(c.weld_sites().is_empty());
+    }
+
+    #[test]
+    fn editing_a_side_column_preserves_sibling_branches() {
+        let mut c = Craft::empty();
+        c.insert(Core, 0).unwrap();
+        let a = c.attach(Tank, 0, 90, 0, 2).unwrap();
+        let b = c.attach(Tank, 0, 0, 0, 2).unwrap();
+        let outer = c.attach(Booster, a, 0, 0, 1).unwrap();
+        c.attach(Booster, b, 0, 0, 1).unwrap();
+        c.attach(Radial, outer, 0, 0, 1).unwrap();
+        assert_eq!(c.attach(Booster, a, 180, 0, 1), Err("Parts overlap"));
+        let (c, _) = c
+            .placed(
+                New(Capsule),
+                Node {
+                    index: a,
+                    top: true,
+                },
+                false,
+            )
+            .unwrap();
+        let (mut c, rail) = c.placed(New(Radial), UnderRing(a + 1), true).unwrap();
+        c.insert(Tank, 0).unwrap();
+        assert_eq!(c.rings[2].host, a + 3);
+        assert_eq!(c.rings[3].host, b + 3);
+        assert_eq!(c.rings[4].host, outer + 3);
+        let survivor = c.removed(rail + 1).unwrap();
+        let mut expected = Craft::empty();
+        expected.insert(Tank, 0).unwrap();
+        expected.insert(Core, 1).unwrap();
+        let b = expected.attach(Tank, 1, 0, 0, 2).unwrap();
+        expected.attach(Booster, b, 0, 0, 2).unwrap();
+        assert_eq!(survivor, expected);
     }
 
     #[test]

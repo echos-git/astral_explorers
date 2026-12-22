@@ -309,12 +309,12 @@ impl Routing {
             networks.push(network);
         }
         for r in &c.rings {
-            for _ in 0..r.copies {
+            for copy in 0..r.copies {
                 let first = networks.len();
                 let supply = if r.rail.is_some() && !r.rail_config.crossfeed {
                     first
                 } else {
-                    networks[r.host]
+                    networks[c.host_slot(r, copy)]
                 };
                 networks.resize(first + r.len(), supply);
             }
@@ -942,5 +942,39 @@ mod tests {
         close(before - f.delta_v(), 335. * G0 * (wet / f.mass()).ln());
         assert!(f.stage());
         close(f.delta_v(), 0.);
+    }
+
+    #[test]
+    fn nested_crossfeed_supplies_each_motor_from_its_own_side_tank() {
+        let mut c = stack(&[Core, Main]);
+        let inner = c.attach(Radial, 0, 90, 0, 2).unwrap();
+        let tank = c.mount(Tank, inner).unwrap();
+        let outer = c.attach(Radial, tank, 0, 0, 2).unwrap();
+        let motor = c.mount(Booster, outer).unwrap();
+        set(&mut c, motor, |s| {
+            s.solid = false;
+            s.limit = 20;
+            s.fuel = 0;
+            s.oxidizer = 0;
+        });
+        let closed = c.check();
+        close(closed.groups[1].stage.thrust, Main.spec().thrust);
+        set(&mut c, outer, |s| s.crossfeed = true);
+        let open = c.check();
+        assert!(open.dv > closed.dv);
+        let network = |slot: usize| open.routing.sites[slot].network;
+        assert_ne!(network(3), network(5));
+        assert_eq!(network(3), network(7));
+        assert_eq!(network(5), network(9));
+        let mut f = launch(&c);
+        f.step(1.);
+        assert_eq!(f.topology_revision(), 1);
+        let motor = Booster.spec();
+        for slot in [3, 5] {
+            close(
+                f.stages()[1].propellant_mass(slot),
+                Tank.spec().fuel - 0.2 * motor.thrust / (motor.isp * G0),
+            );
+        }
     }
 }

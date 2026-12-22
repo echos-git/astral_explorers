@@ -1,5 +1,5 @@
 //! Screen-space sockets use the same projection as the mesh. Only a finite
-//! capture radius can acquire a node. A tank wall uses an actual camera ray.
+//! capture radius can acquire a node. A hull wall uses an actual camera ray.
 use super::*;
 use klone::craft::{Instance, Placement, RAIL_DEPTH, SYMMETRY};
 use spatial::Camera;
@@ -315,9 +315,9 @@ impl Editor {
         let tank = instances
             .iter()
             .rev()
-            .filter(|v| v.column == 0 && v.part.tank())
+            .filter(|v| v.part.radial_host() && (v.column == 0 || Some(v.index) == self.selected))
             .max_by_key(|v| (Some(v.index) == self.selected, v.index))
-            .ok_or("Attach to a tank wall")?;
+            .ok_or("Attach to a tank or booster wall")?;
         let offset = if p.tank() {
             0
         } else {
@@ -425,8 +425,7 @@ impl Editor {
                 socket(x, y, Rail(v.index), BLUE);
             }
             if radial
-                && v.column == 0
-                && v.part.tank()
+                && v.part.radial_host()
                 && let Some((t, point)) = wall(camera, cursor, v, self.tools)
                 && surface.is_none_or(|(closest, _)| t < closest)
             {
@@ -450,9 +449,9 @@ impl Editor {
             point
         } else {
             return Err(match (nodes, radial) {
-                (true, true) => "Aim at a node or tank wall",
-                (false, true) if p.rail() => "Aim at a tank wall",
-                (false, true) => "Aim at a tank wall or blue rail",
+                (true, true) => "Aim at a node or hull wall",
+                (false, true) if p.rail() => "Aim at a tank or booster wall",
+                (false, true) => "Aim at a hull wall or blue rail",
                 _ if p.inline() && !ctrl => "Aim at a free node or hold Ctrl to insert",
                 _ => "Aim at a compatible node",
             });

@@ -1,4 +1,4 @@
-//! A design consists of a central stack and rings attached to its tank walls.
+//! A design consists of a central stack and rings attached to hull walls.
 //! One logical part can have several physical instances. Stage geometry is
 //! baked once so the bay, flight, mass properties and drag agree after a cut.
 mod assembly;
@@ -60,6 +60,8 @@ impl Piece {
 // midpoint and degrees from +Z. Changing the stack never changes that socket.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Ring {
+    // A logical index on the center stack or an earlier ring. Side mounts
+    // have one copy on each host, with the same local angle on every copy.
     host: usize,
     degrees: u16,
     offset: i16,
@@ -219,6 +221,32 @@ impl Craft {
                 .sum::<usize>()
     }
 
+    fn central_host(&self, ring: &Ring) -> usize {
+        let mut host = ring.host;
+        while let Some(assembly::Location::Side(b, _)) = self.locate(host) {
+            host = self.rings[b].host;
+        }
+        host
+    }
+
+    // Translate the logical parent ID into the corresponding physical copy
+    // in the full pad layout. Staging, welding, fuel and joints share it.
+    fn host_slot(&self, ring: &Ring, copy: u8) -> usize {
+        if ring.host < self.stack.len() {
+            return ring.host;
+        }
+        let mut logical = self.stack.len();
+        let mut slot = logical;
+        for parent in &self.rings {
+            if ring.host < logical + parent.len() {
+                return slot + usize::from(copy) * parent.len() + (ring.host - logical);
+            }
+            logical += parent.len();
+            slot += usize::from(parent.copies) * parent.len();
+        }
+        unreachable!("validated radial parent")
+    }
+
     fn layout(&self) -> Vec<Instance> {
         let mut out = Vec::with_capacity(self.count());
         let mut depth = 0.;
@@ -248,14 +276,18 @@ impl Craft {
         let mut column = 0;
         let mut first = self.stack.len();
         for ring in &self.rings {
-            let host = out[ring.host];
-            let spec = host.part.spec();
-            let center = host.depth + spec.height * 0.5 + f32::from(ring.offset) * 0.01;
+            let origin = out[self.host_slot(ring, 0)];
+            let spec = origin.part.spec();
+            let center = origin.depth + spec.height * 0.5 + f32::from(ring.offset) * 0.01;
             let skin = spec.width * 0.5;
-            let start = (15. * f64::from(self.stack[ring.host].turn) + f64::from(ring.degrees))
-                .to_radians();
+            let start = if let Some(p) = self.stack.get(ring.host) {
+                (15. * f64::from(p.turn) + f64::from(ring.degrees)).to_radians()
+            } else {
+                f64::from(origin.angle) + f64::from(ring.degrees).to_radians()
+            };
             let step = std::f64::consts::TAU / f64::from(ring.copies);
             for copy in 0..ring.copies {
+                let host = out[self.host_slot(ring, copy)];
                 let angle = (start + step * f64::from(copy)) as f32;
                 // Opposite attachment radii are exact negatives before
                 // placement edits. Rounding two independent angles to
@@ -276,8 +308,8 @@ impl Craft {
                     let mut rail = Instance {
                         index: first,
                         part,
-                        x: s * radius,
-                        z: c * radius,
+                        x: host.x + s * radius,
+                        z: host.z + c * radius,
                         depth: center - part.spec().height * 0.5,
                         angle,
                         column,
@@ -313,8 +345,8 @@ impl Craft {
                     out.push(Instance {
                         index: first + usize::from(ring.rail.is_some()) + i,
                         part: p.part,
-                        x: s * radius,
-                        z: c * radius,
+                        x: host.x + s * radius,
+                        z: host.z + c * radius,
                         depth: top,
                         angle: angle + p.angle(),
                         column,

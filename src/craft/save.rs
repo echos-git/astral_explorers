@@ -2,8 +2,9 @@
 //! detached groups on separate lines. The KSP6 record stores a stage count, the central
 //! stack and one space-delimited record per ring. A final optional list
 //! after | holds physical slot pairs for the accepted mechanical seams.
-//! Each ring stores host index, degrees, offset (cm), copies, rail code (0 for none),
-//! anchor index and side stack. A dash denotes an empty stack.
+//! Each ring stores a logical host in the stack or an earlier ring, local
+//! degrees, offset (cm), copies, rail code (0 for none), anchor index and
+//! side stack. A dash denotes an empty stack.
 use super::*;
 use std::fmt::Write;
 use std::str::FromStr;
@@ -76,7 +77,9 @@ fn number<T: FromStr>(field: Option<&str>) -> Result<T, &'static str> {
 }
 
 impl Craft {
-    pub const MAX_SAVE_BYTES: usize = 16384;
+    // Each parked group can store a full hidden attachment path. Reserve
+    // space for poses and settings on every piece of each such path.
+    pub const MAX_SAVE_BYTES: usize = MAX_PARTS * MAX_PARTS * 128;
 
     pub fn encode(&self) -> String {
         let mut text = self.encode_attached();
@@ -312,6 +315,8 @@ mod tests {
             "KSP6 0 ~FEa 0,0,0,1,~FFR,0,-",
             "KSP6 0 Fa 0,90,0,2,1,0,",
             "KSP6 0 Fa 1,90,0,2,1,0,-",
+            "KSP6 0 Fa 0,90,0,2,0,0,Ba 1,0,0,1,1,0,Ga",
+            "KSP6 0 Fa 2,90,0,2,0,0,Ba 1,0,0,2,0,0,Ba",
             "KSP6 0 Fa 0,360,0,2,1,0,-",
             "KSP6 0 Fa 0,90,-286,2,1,0,-",
             "KSP6 0 Fa 0,90,0,0,1,0,-",

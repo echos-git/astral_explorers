@@ -135,24 +135,46 @@ impl Craft {
     /// Preserve each physical mount and all its actions. Opposing members
     /// remain linked until the player explicitly separates a pair.
     pub fn split_ring(&self, index: usize) -> Result<(Self, usize), &'static str> {
-        let b = self.ring_number(index).ok_or("Select a radial group")? - 1;
+        // Outboard mounts share symmetry with the innermost ring. Split
+        // that entire family even when a child was selected.
+        let mut b = self.ring_number(index).ok_or("Select a radial group")? - 1;
+        while let Some(Side(parent, _)) = self.locate(self.rings[b].host) {
+            b = parent;
+        }
         let original = &self.rings[b];
         if original.copies < 2 {
             return Err("Already independent");
         }
-        let mut next = self.clone();
-        next.begin_geometry_edit();
+        let mut source = self.clone();
+        source.begin_geometry_edit();
+        let mut next = source.clone();
         let size = if original.copies >= 4 { 2 } else { 1 };
         let groups = original.copies / size;
         next.rings[b].copies = size;
+        next.inherit_copies();
+        for (ring, old) in next.rings.iter_mut().zip(&source.rings) {
+            if ring.copies != old.copies {
+                ring.keep_weld_group(0, groups);
+            }
+        }
+        let root = self.first(b);
         for copy in 1..groups {
-            let mut group = next.rings[b].clone();
-            group.keep_weld_group(copy, groups);
+            let mut map = [None; MAX_PARTS];
+            let first = next.logical_len();
+            for i in 0..original.len() {
+                map[root + i] = Some(first + i);
+            }
+            let start = next.rings.len();
+            let mut group = source.rings[b].clone();
+            group.copies = size;
             group.degrees =
                 (group.degrees + u16::from(copy) * 360 / u16::from(original.copies)) % 360;
             next.rings.push(group);
+            next.copy_branches(&source, map);
+            for ring in &mut next.rings[start..] {
+                ring.keep_weld_group(copy, groups);
+            }
         }
-        next.rings[b].keep_weld_group(0, groups);
         next.validate()?;
         next.finish_geometry_edit();
         Ok((next, index))
@@ -162,6 +184,45 @@ impl Craft {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splitting_a_nested_motor_keeps_its_hosts_and_actions_together() {
+        let mut craft = Craft::empty();
+        craft.insert(Core, 0).unwrap();
+        let tank = craft.attach(Tank, 0, 0, 0, 4).unwrap();
+        let rail = craft.attach(Radial, tank, 15, 0, 4).unwrap();
+        let motor = craft.mount(Booster, rail).unwrap();
+        let craft = craft
+            .insert_stage(1)
+            .unwrap()
+            .assign_stage(rail, 1)
+            .unwrap();
+        let (split, selection) = craft.split_ring(motor).unwrap();
+        assert_eq!(selection, motor);
+        assert_eq!(split.count(), craft.count());
+        assert_eq!(split.stage_rows(), [vec![], vec![2, 5], vec![3, 6]]);
+        assert_eq!(split.rings[3].host, 4);
+        assert_eq!(split.degrees(4), 90);
+        assert_eq!(split.degrees(5), 15);
+        let positions = split.layout();
+        for part in craft.layout() {
+            assert!(positions.iter().any(|v| {
+                v.part == part.part
+                    && v.center()
+                        .iter()
+                        .zip(part.center())
+                        .all(|(a, b)| (a - b).abs() < 1e-5)
+            }));
+        }
+        let split = split.assign_stage(5, 0).unwrap();
+        assert_eq!(split.stage_rows()[1], [2]);
+        assert_eq!(Craft::decode(&split.encode()).unwrap(), split);
+        let (singles, _) = split.split_ring(5).unwrap();
+        assert_eq!(singles.copies(3), 2);
+        assert_eq!(singles.copies(6), 1);
+        assert_eq!(singles.count(), craft.count());
+    }
+
     #[test]
     fn separate_opposing_booster_pairs_and_keep_assignments_through_edits() {
         let mut c = Craft::empty();

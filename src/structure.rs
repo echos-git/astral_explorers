@@ -284,13 +284,18 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
             radius,
         )
     };
-    let mut first = craft.stack.len();
-    for ring in &craft.rings {
-        let host = parts[ring.host].transform();
-        let spec = parts[ring.host].part.spec();
-        let skin = spec.width * 0.5;
-        let y = -0.5 * spec.height - f32::from(ring.offset) * 0.01;
+    // Hosts precede their children in the layout. Walk rings in reverse
+    // so a side column receives all outboard loads before its own sweep.
+    let mut base = parts.len();
+    for ring in craft.rings.iter().rev() {
+        base -= usize::from(ring.copies) * ring.len();
         for copy in 0..ring.copies {
+            let first = base + usize::from(copy) * ring.len();
+            let parent = craft.host_slot(ring, copy);
+            let host = parts[parent].transform();
+            let spec = parts[parent].part.spec();
+            let skin = spec.width * 0.5;
+            let y = -0.5 * spec.height - f32::from(ring.offset) * 0.01;
             let start = first + usize::from(ring.rail.is_some());
             let end = first + ring.len();
             let anchor = start + ring.anchor;
@@ -320,13 +325,15 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
                     fitting,
                 );
             }
-            let angle = f32::from(ring.degrees).to_radians()
-                + std::f32::consts::TAU * f32::from(copy) / f32::from(ring.copies);
+            let mut angle = f32::from(ring.degrees).to_radians();
+            if ring.host < craft.stack.len() {
+                angle += std::f32::consts::TAU * f32::from(copy) / f32::from(ring.copies);
+            }
             let (s, c) = angle.sin_cos();
             let wall = if ring.rail.is_some() { first } else { anchor };
             attach(
                 wall,
-                ring.host,
+                parent,
                 vector(host.direction([s, 0., c])),
                 vector(host.point([skin * s, y, skin * c])),
                 if ring.rail.is_some() {
@@ -335,14 +342,13 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
                     fitting
                 },
             );
-            first = end;
         }
     }
     for child in (1..craft.stack.len()).rev() {
         let (n, p, r) = axial(child, child - 1);
         attach(child, child - 1, n, p, r);
     }
-    debug_assert_eq!(first, parts.len());
+    debug_assert_eq!(base, craft.stack.len());
     if !craft.welds.is_empty() {
         for seam in craft.compiled_welds(parts) {
             let [a, b] = seam.slots;
@@ -1346,6 +1352,39 @@ mod tests {
         assert_eq!(cuts.components(), &[0b11000]);
         assert_eq!(frame.detach_failed(&mut report, 0, &cuts), 2);
         assert_eq!(report.instances().len(), 3);
+    }
+
+    #[test]
+    fn nested_radial_cuts_carry_the_correct_physical_children() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Core, 0).unwrap();
+        let inner = craft.attach(Part::Radial, 0, 90, 0, 2).unwrap();
+        let tank = craft.mount(Part::Tank, inner).unwrap();
+        let outer = craft.attach(Part::Radial, tank, 30, 10, 2).unwrap();
+        craft.mount(Part::Booster, outer).unwrap();
+        let craft = craft
+            .insert_stage(1)
+            .unwrap()
+            .assign_stage(inner, 1)
+            .unwrap();
+        let report = craft.check();
+        let frame = Structure::new(&craft, &report);
+        let joints = &frame.stacks[2].joints;
+        for (rail, host) in [(5, 2), (7, 4)] {
+            let order = |slot| joints.iter().position(|j| j.child == slot).unwrap();
+            assert!(order(rail) < order(host));
+            let j = joints[order(rail)];
+            assert_eq!(j.parent, host);
+            let v = report.instances()[rail];
+            let wall = v.point([0., -v.part.spec().height * 0.5, -RAIL_DEPTH * 0.5]);
+            assert!((j.socket - vector(wall)).len() < 1e-5);
+        }
+        // The outboard rail has a later release event. Each inner rail
+        // separates with the tank, outer rail and motor on its own side.
+        assert_eq!(
+            frame.stage_release(2).components(),
+            [0b1100110, 0b110011000]
+        );
     }
 
     #[test]

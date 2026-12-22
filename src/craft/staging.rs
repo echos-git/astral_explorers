@@ -8,6 +8,10 @@ impl Craft {
     /// design and for new hardware in a previously edited sequence.
     pub fn stage_rows(&self) -> Vec<Vec<usize>> {
         let mut inferred = [0usize; MAX_PARTS];
+        let mut drops = [false; MAX_PARTS];
+        for ring in self.rings.iter().filter(|r| r.drops()) {
+            drops[self.central_host(ring)] = true;
+        }
         let mut next = 0usize;
         let mut start = 0;
         for end in 1..=self.stack.len() {
@@ -15,28 +19,25 @@ impl Craft {
                 continue;
             }
             let section = start..end;
-            let has_drop = self
-                .rings
-                .iter()
-                .any(|r| section.contains(&r.host) && r.drops());
-            let ignition = next + usize::from(has_drop);
-            inferred[section.clone()].fill(ignition);
+            let ignition = next + usize::from(drops[section.clone()].contains(&true));
+            inferred[section].fill(ignition);
             if self.stack[start].part.separator() {
                 // Open the previous section and ignite it on the same keypress.
                 inferred[start] = next.saturating_sub(1);
             }
-            let mut first = self.stack.len();
-            for ring in &self.rings {
-                if section.contains(&ring.host) {
-                    inferred[first..first + ring.len()].fill(ignition);
-                    if ring.rail.is_some() {
-                        inferred[first] = ignition.saturating_sub(1);
-                    }
-                }
-                first += ring.len();
-            }
             next = ignition + 1;
             start = end;
+        }
+        // Every host precedes its children. Pass its ignition row along
+        // the branch, even through several outboard tanks or boosters.
+        let mut first = self.stack.len();
+        for ring in &self.rings {
+            let ignition = inferred[ring.host];
+            inferred[first..first + ring.len()].fill(ignition);
+            if ring.rail.is_some() {
+                inferred[first] = ignition.saturating_sub(1);
+            }
+            first += ring.len();
         }
         let count = if self.custom_staging() {
             usize::from(self.stage_count)
@@ -157,6 +158,28 @@ impl Craft {
 mod tests {
     use super::*;
     use crate::flight::Flight;
+
+    #[test]
+    fn nested_rails_infer_ignition_and_drop_in_their_host_section() {
+        let mut craft = Craft::empty();
+        for p in [Tank, Engine, Split, Core, Main] {
+            craft.insert(p, craft.stack_len()).unwrap();
+        }
+        let side = craft.attach(Tank, 3, 0, 0, 2).unwrap();
+        let rail = craft.attach(Radial, side, 0, 0, 2).unwrap();
+        let motor = craft.mount(Booster, rail).unwrap();
+        assert_eq!(craft.stage_rows(), [vec![1, 2], vec![rail], vec![4, motor]]);
+        let report = craft.check();
+        assert_eq!(report.groups[0].instances.len(), 2);
+        assert_eq!(report.groups[1].instances.len(), 7);
+        assert_eq!(report.groups[2].instances.len(), 11);
+        let mut flight = Flight::try_new(&craft).unwrap();
+        flight.launch();
+        assert!(flight.stage());
+        assert_eq!(flight.stages()[1].thrust, Main.spec().thrust);
+        assert!(flight.stage());
+        assert_eq!(flight.stages()[0].thrust, Engine.spec().thrust);
+    }
 
     #[test]
     fn separate_radial_pairs_keep_their_own_hardware_and_fuel() {

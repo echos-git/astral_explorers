@@ -93,6 +93,8 @@ struct Panels([Option<Panel>; MAX_PARTS]);
 impl Panels {
     fn new(craft: &Craft, parts: &[Instance]) -> Self {
         let mut panels = Self([None; MAX_PARTS]);
+        // A booster can host another tank, but has no weld panel itself.
+        let mut barriers = [0; MAX_PARTS];
         let mut barrier = 0;
         for (slot, v) in parts.iter().copied().take(craft.stack.len()).enumerate() {
             if v.part.separator() {
@@ -100,23 +102,23 @@ impl Panels {
             } else if v.part.tank() {
                 panels.0[slot] = Some(Panel::new(v, barrier, None));
             }
+            barriers[slot] = barrier;
         }
         let mut slot = craft.stack.len();
         for ring in &craft.rings {
-            let base = panels.0[ring.host]
-                .expect("surface host must be a tank")
-                .barrier;
-            for _ in 0..ring.copies {
+            for copy in 0..ring.copies {
+                let parent = craft.host_slot(ring, copy);
                 let barrier = if ring.rail.is_some() {
                     slot += 1;
                     slot
                 } else {
-                    base
+                    barriers[parent]
                 };
                 for i in 0..ring.stack.len() {
                     let v = parts[slot];
+                    barriers[slot] = barrier;
                     if v.part.tank() {
-                        let host = (i == ring.anchor && ring.rail.is_none()).then_some(ring.host);
+                        let host = (i == ring.anchor && ring.rail.is_none()).then_some(parent);
                         panels.0[slot] = Some(Panel::new(v, barrier, host));
                     }
                     slot += 1;

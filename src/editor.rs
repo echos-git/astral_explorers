@@ -1490,6 +1490,32 @@ mod tests {
     }
 
     #[test]
+    fn placing_on_an_outboard_wall_uses_the_frontmost_host_and_inherits_its_symmetry() {
+        for part in [Booster, Tank] {
+            let mut c = Craft::empty();
+            c.insert(Core, 0).unwrap();
+            let side = c.attach(part, 0, 0, 0, 2).unwrap();
+            let mut e = Editor::default();
+            e.replace(c.clone());
+            e.orbit.yaw = 0.;
+            e.tools.grab_ring(4);
+            let host = e.report.instances()[1];
+            let [x, y, z] = host.point([0., -part.spec().height * 0.5, part.spec().width * 0.5]);
+            let at = camera(&e).project(x, -y, z);
+            grab(&mut e, Radial);
+            let preview = place(&mut e, at, false, false);
+            assert_eq!(preview.scene[11], 2.);
+            assert_eq!(e.craft, c);
+            place(&mut e, at, false, true);
+            let mut expected = c.clone();
+            expected.attach(Radial, side, 0, 0, 2).unwrap();
+            assert_eq!(e.craft, expected);
+            e.history(true);
+            assert_eq!(e.craft, c);
+        }
+    }
+
+    #[test]
     fn mode_toggle_free_angle_and_escape_cancel() {
         let mut e = Editor::default();
         e.replace(Craft::empty());

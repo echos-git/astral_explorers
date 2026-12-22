@@ -8,8 +8,8 @@ const INVALID: &str = "Invalid floating assembly";
 const MISSING: &str = "Missing floating part";
 
 /// A detached column uses the same attachment rules and codec as a rocket.
-/// A detached branch keeps a single copy on its original tank as a local
-/// frame. The frame (and any rail left on the rocket) isn't shown or counted.
+/// A detached branch keeps one copy of the path back to its central tank
+/// as a local frame. That path and any rail left on the rocket are hidden.
 /// The bay shows one representative until the symmetry group is reattached.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Floating {
@@ -24,14 +24,18 @@ impl Floating {
         self.root >= self.local.stack.len()
     }
 
+    // The mounted stack may extend above its anchor. Only parts before
+    // this stack (or its rail, when picked) belong to the hidden frame.
+    fn first(&self) -> usize {
+        match self.local.locate(self.root) {
+            Some(Side(_, i)) => self.root - i,
+            Some(Rail(_)) => self.root,
+            _ => 0,
+        }
+    }
+
     fn count(&self) -> usize {
-        let n = if !self.mounted() {
-            self.local.count()
-        } else {
-            let r = &self.local.rings[0];
-            r.stack.len() + usize::from(r.rail.is_some() && self.root == 1)
-        };
-        n * usize::from(self.copies)
+        (self.local.count() - self.first()) * usize::from(self.copies)
     }
 
     fn validate(&self) -> Edit<()> {
@@ -48,12 +52,20 @@ impl Floating {
             if self.root != 0 && self.root + 1 != self.local.stack.len() {
                 return Err(INVALID);
             }
-        } else if self.local.stack.len() != 1
-            || self.local.rings.len() != 1
-            || self.local.rings[0].copies != 1
-            || !self.local.is_mount(self.root)
-        {
-            return Err(INVALID);
+        } else {
+            let b = self.local.ring_number(self.root).ok_or(INVALID)? - 1;
+            let rings = &self.local.rings;
+            if self.local.stack.len() != 1
+                || !self.local.is_mount(self.root)
+                || rings.iter().any(|r| r.copies != 1)
+                || rings[..=b]
+                    .iter()
+                    .enumerate()
+                    .any(|(i, r)| self.local.ring_number(r.host).unwrap_or(0) != i)
+                || rings[b + 1..].iter().any(|r| r.host < self.first())
+            {
+                return Err(INVALID);
+            }
         }
         self.local.validate()
     }
@@ -63,12 +75,7 @@ impl Floating {
         let origin = layout[self.root];
         let [x, y, z] = self.position.map(|v| v as f32 * 0.01);
         let center = origin.depth + origin.part.spec().height * 0.5;
-        // Only the branch's attachment frame is hidden, never its payload.
-        let skip = if !self.mounted() {
-            0
-        } else {
-            1 + usize::from(self.local.rings[0].rail.is_some() && self.root != 1)
-        };
+        let skip = self.first();
         // Selection and the transform gizmo use the first representative.
         // Side-mounted tanks can have other nodes above their attachment.
         layout.swap(skip, self.root);
@@ -181,6 +188,57 @@ impl Craft {
         Ok(next)
     }
 
+    /// Copy every descendant of an already copied set of pieces. Hosts come
+    /// before their children, so each new ring extends the same index map.
+    pub(super) fn copy_branches(&mut self, original: &Craft, mut map: [Option<usize>; MAX_PARTS]) {
+        let mut old = original.stack.len();
+        let mut new = self.logical_len();
+        for r in &original.rings {
+            if let Some(host) = map[r.host] {
+                // A detached side stack uses a single representative as its
+                // local axis. Restoring it picks up the destination symmetry.
+                let copies = if host < self.stack.len() && r.host < original.stack.len() {
+                    r.copies
+                } else {
+                    self.copies(host)
+                };
+                self.rings.push(Ring {
+                    host,
+                    copies,
+                    ..r.clone()
+                });
+                for slot in &mut map[old..old + r.len()] {
+                    *slot = Some(new);
+                    new += 1;
+                }
+            }
+            old += r.len();
+        }
+    }
+
+    // Keep the original attachment frame even on non-axial hosts such as
+    // boosters. Parents precede children and the depth is bounded by MAX_PARTS.
+    fn copy_mount(&mut self, original: &Craft, b: usize) -> usize {
+        let r = &original.rings[b];
+        let host = match original.locate(r.host) {
+            Some(Center(i)) => {
+                self.stack.push(original.stack[i]);
+                0
+            }
+            Some(Side(parent, _)) => {
+                self.copy_mount(original, parent) + (r.host - original.first(parent))
+            }
+            _ => unreachable!("validated mount"),
+        };
+        let first = self.logical_len();
+        self.rings.push(Ring {
+            host,
+            copies: 1,
+            ..r.clone()
+        });
+        first
+    }
+
     fn copy_attachment(&self, index: usize, include_tail: bool) -> Edit<Floating> {
         let mut local = Self {
             stage_count: self.stage_count,
@@ -194,14 +252,6 @@ impl Craft {
                     i + 1
                 };
                 local.stack.extend_from_slice(&self.stack[i..end]);
-                for r in &self.rings {
-                    if (i..end).contains(&r.host) {
-                        local.rings.push(Ring {
-                            host: r.host - i,
-                            ..r.clone()
-                        });
-                    }
-                }
                 0
             }
             Side(b, i) if i != self.rings[b].anchor => {
@@ -220,27 +270,20 @@ impl Craft {
                 local.stack.extend_from_slice(&ring.stack[start..end]);
                 i - start
             }
-            mount @ (Rail(b) | Side(b, _)) => {
-                let r = &self.rings[b];
-                local.stack.push(self.stack[r.host]);
-                local.rings.push(Ring {
-                    host: 0,
-                    copies: 1,
-                    ..r.clone()
-                });
-                if matches!(mount, Rail(_)) {
-                    1
-                } else {
-                    1 + usize::from(r.rail.is_some()) + r.anchor
-                }
-            }
+            Rail(b) | Side(b, _) => local.copy_mount(self, b) + (index - self.first(b)),
         };
-        Ok(Floating {
+        let mut detached = Floating {
             position: [0; 3],
             copies: self.copies(index),
             local,
             root,
-        })
+        };
+        let mut map = [None; MAX_PARTS];
+        for i in detached.first()..detached.local.logical_len() {
+            map[index + i - root] = Some(i);
+        }
+        detached.local.copy_branches(self, map);
+        Ok(detached)
     }
 
     /// Copy a parked group or every descendant of the selected attachment.
@@ -265,8 +308,8 @@ impl Craft {
         if include_tail && let Some(Center(i)) = self.locate(index) {
             let mut upper = self.clone();
             upper.begin_geometry_edit();
+            upper.trim_radial(i..self.stack.len());
             upper.stack.truncate(i);
-            upper.rings.retain(|r| r.host < i);
             upper.validate()?;
             upper.finish_geometry_edit();
             remaining = Ok(upper);
@@ -312,7 +355,7 @@ impl Craft {
     ) -> Edit<(Self, usize)> {
         let mut base = self.clone();
         let f = base.floating.remove(self.floating_slot(index)?);
-        let mounted = f.mounted();
+        let first = f.first();
         let part = f.local.part(f.root).ok_or(INVALID)?;
         let (mut next, id) = base.placed_rotated(Source::New(part), target, ctrl, turns)?;
         next.begin_geometry_edit();
@@ -325,78 +368,61 @@ impl Craft {
         }
 
         let destination = next.locate(id).ok_or(MISSING)?;
-        if matches!(
-            target,
-            Placement::Surface { .. } | Placement::Rail(_) | Placement::UnderRing(_)
-        ) && mounted
-        {
-            let b = match destination {
-                Rail(b) | Side(b, _) => b,
-                _ => return Err(INVALID),
-            };
-            let source = local.rings.pop().ok_or(INVALID)?;
+        let branch = local.ring_number(f.root).map(|n| &local.rings[n - 1]);
+        let (stack, root) = match branch {
+            Some(r) => (&r.stack, r.anchor),
+            None => (&local.stack, f.root),
+        };
+        let selected = if let Rail(b) = destination {
+            let source = branch.ok_or(INVALID)?;
             let ring = &mut next.rings[b];
-            if part.rail() {
-                ring.rail_pose = source.rail_pose;
-                ring.rail_stage = source.rail_stage;
-                ring.rail_config = source.rail_config;
-            }
+            ring.rail_pose = source.rail_pose;
+            ring.rail_stage = source.rail_stage;
+            ring.rail_config = source.rail_config;
             if matches!(target, Placement::UnderRing(_)) {
-                if !source.stack.is_empty() {
+                if !stack.is_empty() {
                     return Err("Use an empty rail");
                 }
             } else {
-                ring.stack = source.stack;
-                ring.anchor = source.anchor;
+                ring.stack.clone_from(stack);
+                ring.anchor = root;
             }
-            let selected = id + if part.rail() { 0 } else { ring.anchor };
-            next.validate()?;
-            next.finish_geometry_edit();
-            return Ok((next, selected));
-        }
-        let (mut stack, root) = if mounted {
-            let r = local.rings.pop().ok_or(INVALID)?;
-            if r.stack.len() != 1 {
-                return Err("Attach this group to a tank wall");
-            }
-            (r.stack, r.anchor)
+            id
         } else {
-            (local.stack, f.root)
-        };
-        if matches!(target, Placement::First | Placement::Node { .. }) {
-            let piece = &mut stack[root];
-            piece.turn = (piece.turn + turns % 24) % 24;
-        }
-        // Replace the provisional root with the complete branch. Its local
-        // index selects the clicked piece even when children extend above it.
-        let extra = stack.len() - 1;
-        match destination {
-            Center(i) => {
-                next.stack.splice(i..=i, stack);
-                for r in &mut next.rings {
-                    if r.host > i {
-                        r.host += extra;
+            // Replace the provisional root with the complete branch. Its local
+            // index selects the clicked piece even when children extend above it.
+            let extra = stack.len() - 1;
+            next.shift_hosts(id + 1, extra);
+            let mut stack = stack.clone();
+            if matches!(target, Placement::First | Placement::Node { .. }) {
+                let piece = &mut stack[root];
+                piece.turn = (piece.turn + turns % 24) % 24;
+            }
+            match destination {
+                Center(i) => {
+                    next.stack.splice(i..=i, stack);
+                }
+                Side(b, i) => {
+                    let r = &mut next.rings[b];
+                    r.stack.splice(i..=i, stack);
+                    if r.anchor == i {
+                        r.anchor += root;
+                    } else if r.anchor > i {
+                        r.anchor += extra;
                     }
                 }
-                for mut r in local.rings {
-                    r.host += i;
-                    next.rings.push(r);
-                }
+                Rail(_) => unreachable!(),
             }
-            Side(b, i) if local.rings.is_empty() => {
-                let r = &mut next.rings[b];
-                r.stack.splice(i..=i, stack);
-                if r.anchor == i {
-                    r.anchor += root;
-                } else if r.anchor > i {
-                    r.anchor += extra;
-                }
-            }
-            _ => return Err("Attach this group to a central node"),
+            id + root
+        };
+        let mut map = [None; MAX_PARTS];
+        for j in 0..stack.len() + usize::from(part.rail()) {
+            map[first + j] = Some(id + j);
         }
+        next.copy_branches(&local, map);
         next.validate()?;
         next.finish_geometry_edit();
-        Ok((next, id + root))
+        Ok((next, selected))
     }
 
     pub(super) fn validate_floating(&self) -> Edit<()> {
@@ -453,6 +479,90 @@ mod tests {
     use super::*;
     use Placement::{Node, Surface};
     use Source::Existing;
+
+    fn nested() -> Craft {
+        let mut c = Craft::empty();
+        c.insert(Core, 0).unwrap();
+        let tank = c.attach(Tank, 0, 0, 0, 2).unwrap();
+        let rail = c.attach(Radial, tank, 15, 0, 2).unwrap();
+        let booster = c.mount(Booster, rail).unwrap();
+        let outer = c.attach(Radial, booster, 0, 100, 2).unwrap();
+        let tip = c.mount(Booster, outer).unwrap();
+        let mut config = c.config(tip).unwrap();
+        config.fuel = 45;
+        c.set_config(tip, config).unwrap();
+        c.insert_stage(1).unwrap().assign_stage(outer, 1).unwrap()
+    }
+
+    #[test]
+    fn park_and_restore_at_every_level_including_a_booster_wall() {
+        let c = nested();
+        let wall = |host, degrees, offset| Surface {
+            host,
+            degrees,
+            offset,
+            copies: 2,
+        };
+        for (i, target) in [
+            Placement::First,
+            wall(0, 0, 0),
+            wall(1, 15, 0),
+            Placement::Rail(2),
+            wall(3, 0, 100),
+            Placement::Rail(4),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let (p, id) = c.parked(i, [0; 3], 0).unwrap();
+            assert_eq!(p.count() + p.floating_count(), c.count());
+            assert_eq!(
+                p.floating_instances(0.).len(),
+                if i == 0 { c.count() } else { 6 - i }
+            );
+            let p = Craft::decode(&p.encode()).unwrap();
+            assert_eq!(p.reattach(id, target, false, 0).unwrap(), (c.clone(), i));
+        }
+    }
+
+    #[test]
+    fn a_full_chain_parked_one_piece_at_a_time_round_trips() {
+        let mut c = Craft::empty();
+        c.insert(Core, 0).unwrap();
+        let mut host = 0;
+        for _ in 1..MAX_PARTS {
+            host = c.attach(Booster, host, 0, 0, 1).unwrap();
+        }
+        // Each detached tip carries a hidden copy of its original host path.
+        for i in (1..MAX_PARTS).rev() {
+            c = c.parked(i, [0; 3], 0).unwrap().0;
+        }
+        assert_eq!(c.floating_count(), MAX_PARTS - 1);
+        let save = c.encode();
+        assert!(save.len() <= Craft::MAX_SAVE_BYTES);
+        assert_eq!(Craft::decode(&save), Ok(c));
+    }
+
+    #[test]
+    fn duplicate_inherits_new_symmetry_at_each_level() {
+        let c = nested();
+        let (p, id) = c.duplicated(1, [0; 3]).unwrap();
+        assert_eq!(p.floating_count(), 10);
+        assert_eq!(p.discard_floating(id).unwrap(), c);
+        let wall = Surface {
+            host: 0,
+            degrees: 90,
+            offset: 0,
+            copies: 1,
+        };
+        let (copy, tank) = p.reattach(id, wall, false, 0).unwrap();
+        assert_eq!(copy.count(), c.count() + 5);
+        assert_eq!(copy.rings[4].host, tank);
+        assert_eq!(copy.rings[5].host, tank + 2);
+        assert_eq!(copy.config(tank + 4), c.config(5));
+        assert_eq!(copy.action_stage(tank + 3), c.action_stage(4));
+        assert_eq!(Craft::decode(&copy.encode()), Ok(copy));
+    }
 
     #[test]
     fn duplicate_follows_side_nodes_away_from_the_mount_in_both_directions() {
