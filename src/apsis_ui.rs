@@ -205,7 +205,7 @@ fn compact_readout_rows_reveal_their_own_apsides_at_both_ui_limits() {
         platform::{Frame, test_input},
         ui_scale::UiScale,
     };
-    let mut flight = Flight::try_new(&klone::craft::Craft::default()).unwrap();
+    let mut flight = Flight::try_new(&astral_explorers::craft::Craft::default()).unwrap();
     flight.set_autopilot(true);
     flight.launch();
     flight.step(540.);

@@ -1,6 +1,6 @@
 //! Write the frozen flight-model curves to stdout. An optional .craft
 //! path replaces the included launch vehicle. Stage indices are zero based.
-use klone::{
+use astral_explorers::{
     craft::Craft,
     flight::wind::{Tunnel, Wind},
 };

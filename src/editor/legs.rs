@@ -1,7 +1,7 @@
 //! Hangar test of a complete stroke. The camera, timer, selected
 //! layout and collision result are private to this inspection.
 use super::*;
-use klone::{
+use astral_explorers::{
     craft::{Group, Instance, StackSize},
     flight::{
         Gear, Vec3,

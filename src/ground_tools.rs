@@ -2,7 +2,7 @@
 //! the simulation writer accepts a whole replacement in command order.
 use super::{Action, Command, Mission};
 use crate::draw::*;
-use klone::{
+use astral_explorers::{
     flight::{Body, Flight, Vec3},
     terrain::Terrain,
 };
@@ -21,7 +21,7 @@ type Finished = Result<Option<Terrain>, &'static str>;
 
 fn file() -> Result<PathBuf, &'static str> {
     let home = std::env::var_os("HOME").ok_or("Save folder unavailable")?;
-    Ok(PathBuf::from(home).join("Library/Application Support/Klone Space Program/surface.ter"))
+    Ok(PathBuf::from(home).join("Library/Application Support/Astral Explorers/surface.ter"))
 }
 
 fn write(path: &Path, terrain: &Terrain) -> std::io::Result<()> {
@@ -402,7 +402,7 @@ fn t07_live_surface_menu_save_undo_reload_and_launch() {
         -0.5
     );
     let dir = std::env::temp_dir().join(format!(
-        "klone-surface-{}-{}",
+        "astral-explorers-surface-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

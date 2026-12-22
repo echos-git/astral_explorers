@@ -1,6 +1,6 @@
 //! cargo run --release --example physics_perf
 //! Median CPU costs for fixed live ticks and reusable presentation buffers.
-use klone::{
+use astral_explorers::{
     craft::{Craft, Part},
     encounter::{
         self, Path, Piece, Sweep,

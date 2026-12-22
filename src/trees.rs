@@ -1,9 +1,9 @@
 //! Fixed tree sites on Vale. Patches at every render resolution share one
 //! scatter grid, so changing the camera never resamples or relocates a tree.
 use super::*;
-use klone::terrain::{biome, grove};
+use astral_explorers::terrain::{biome, grove};
 
-pub use klone::render::Tree;
+pub use astral_explorers::render::Tree;
 
 #[derive(Debug, PartialEq)]
 struct Root {

@@ -2,7 +2,7 @@
 //! whole assembly is bounded for readability as the map zooms.
 use super::{Point, Tags, Vec3, map_camera::Projection};
 use crate::draw::*;
-use klone::flight::NodeState;
+use astral_explorers::flight::NodeState;
 
 const LENGTH: f64 = 51.;
 pub(super) const TRAVEL: f32 = 16.;

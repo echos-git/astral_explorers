@@ -28,7 +28,7 @@ impl UiScale {
 
     fn path() -> io::Result<PathBuf> {
         let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("No home folder"))?;
-        Ok(PathBuf::from(home).join("Library/Application Support/Klone Space Program/ui.settings"))
+        Ok(PathBuf::from(home).join("Library/Application Support/Astral Explorers/ui.settings"))
     }
 
     fn decode(s: &str) -> Option<Self> {
@@ -36,11 +36,11 @@ impl UiScale {
     }
 
     pub fn startup(interactive: bool) -> Result<Self, &'static str> {
-        if let Some(s) = std::env::var_os("KLONE_UI_SCALE") {
+        if let Some(s) = std::env::var_os("ASTRAL_EXPLORERS_UI_SCALE") {
             return s
                 .to_str()
                 .and_then(Self::parse)
-                .ok_or("KLONE_UI_SCALE expects 70, 80, 90, 100, 110 or 120");
+                .ok_or("ASTRAL_EXPLORERS_UI_SCALE expects 70, 80, 90, 100, 110 or 120");
         }
         if interactive && let Ok(s) = Self::path().and_then(fs::read_to_string) {
             return Ok(Self::decode(&s).unwrap_or_default());

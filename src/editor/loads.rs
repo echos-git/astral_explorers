@@ -1,7 +1,7 @@
 //! Optional wet-mass, full-throttle load case. Recompute only after an
 //! accepted edit. Camera motion and socket inspection only project it.
 use super::*;
-use klone::flight::{Actuator, IgnitionLoads, Loss, Vec3};
+use astral_explorers::flight::{Actuator, IgnitionLoads, Loss, Vec3};
 
 pub(super) struct Preview {
     loads: IgnitionLoads,
@@ -274,7 +274,7 @@ impl Preview {
 mod tests {
     use super::*;
     use crate::platform::{Frame, test_input};
-    use klone::flight::Flight;
+    use astral_explorers::flight::Flight;
 
     #[test]
     fn overload_bars_stop_before_the_uncapped_percentages() {

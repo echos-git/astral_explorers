@@ -18,7 +18,7 @@ mod node_geometry;
 #[path = "planner.rs"]
 mod planner;
 use crate::{draw::*, mission::MapAction};
-use klone::flight::{
+use astral_explorers::flight::{
     ATMOSPHERE, Body, Flight, LUNE_ORBIT, LUNE_RADIUS, LUNE_SOI, Maneuver, Sample, Status,
     VALE_RADIUS, Vec3, lune_pos,
 };
@@ -68,10 +68,10 @@ pub struct Chart {
     worker: forecast_worker::Worker,
     partner: Track,
     passes: map_pass::Passes,
-    partner_source: Option<(usize, klone::flight::Gear, Option<f64>, bool)>,
+    partner_source: Option<(usize, astral_explorers::flight::Gear, Option<f64>, bool)>,
     dirty: bool,
-    terrain: klone::terrain::Terrain,
-    forecast_source: Option<(usize, klone::flight::Gear, Option<f64>)>,
+    terrain: astral_explorers::terrain::Terrain,
+    forecast_source: Option<(usize, astral_explorers::flight::Gear, Option<f64>)>,
 }
 
 impl Default for Chart {
@@ -122,7 +122,7 @@ impl Chart {
         self.flown.push((now, f.coast_epoch()));
     }
 
-    pub fn coast(&self) -> &klone::flight::Forecast {
+    pub fn coast(&self) -> &astral_explorers::flight::Forecast {
         &self.coast.data
     }
     pub fn selected_node(&self) -> Option<(usize, Maneuver)> {

@@ -1,6 +1,6 @@
 //! Interpreter-only timing. Build and parse once. Run the same vehicle
 //! snapshot through independent controller instances with distinct memory.
-use klone::{
+use astral_explorers::{
     control::program::{Fault, Memory, Program},
     craft::Craft,
     flight::Flight,

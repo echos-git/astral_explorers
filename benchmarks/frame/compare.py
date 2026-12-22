@@ -24,11 +24,11 @@ def collect(args, work):
         rng.shuffle(first)
         schedule.extend((scene, i, order) for i, order in enumerate(first))
     rng.shuffle(schedule)
-    env = {k: v for k, v in os.environ.items() if not k.startswith("KLONE_")}
-    env["KLONE_PROFILE"] = str(args.frames)
+    env = {k: v for k, v in os.environ.items() if not k.startswith("ASTRAL_EXPLORERS_")}
+    env["ASTRAL_EXPLORERS_PROFILE"] = str(args.frames)
     fields = ["frame", *TIMES, "patches"]
     if args.cpu:
-        env["KLONE_PROFILE_CPU"] = "1"
+        env["ASTRAL_EXPLORERS_PROFILE_CPU"] = "1"
         fields.extend(CPU)
     mismatches = []
     with gzip.open(args.series, "xt", newline="") as f:
@@ -38,14 +38,14 @@ def collect(args, work):
             print(number, scene, pair, first, flush=True)
             patches = []
             for build in (first, 1 - first):
-                env["KLONE_RECORD_FRAME"] = str(work / f"{build}.kfr")
+                env["ASTRAL_EXPLORERS_RECORD_FRAME"] = str(work / f"{build}.kfr")
                 command = [args.compare[build], "--capture", work / f"{build}.png", *scene.split()]
                 result = subprocess.run(command, stdout=subprocess.PIPE, text=True, env=env, check=True)
                 rows = list(csv.DictReader(result.stdout.splitlines()))
                 if len(rows) != args.frames:
                     raise ValueError("incomplete profile")
                 if args.cpu and not all(k in rows[0] for k in CPU):
-                    raise ValueError("both executables must support KLONE_PROFILE_CPU")
+                    raise ValueError("both executables must support ASTRAL_EXPLORERS_PROFILE_CPU")
                 patches.append([row["patches"] for row in rows])
                 for i, row in enumerate(rows):
                     if int(row["frame"]) != i or row["in_flight"] != "1":

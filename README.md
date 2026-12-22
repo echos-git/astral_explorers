@@ -1,10 +1,10 @@
-# Klone Space Program
+# Astral Explorers
 
 **Current MVP · One spacecraft from assembly to lunar touchdown.** Build a vehicle in a 3D hangar, fly from Vale, enter orbit and land on its airless moon Lune. The native macOS app uses Rust, AppKit and Metal.
 
 ## Fly the first mission
 
-Run `cargo run --release` on macOS with Rust and the Apple command-line development tools. To build a double-clickable application, run `make app` and open `target/Klone Space Program.app`.
+Run `cargo run --release` on macOS with Rust and the Apple command-line development tools. To build a double-clickable application, run `make app` and open `target/Astral Explorers.app`.
 
 **Launch** takes the demonstration vehicle Kestrel to the pad. Leave **Pilot** on and press **Space**. In the 90 km parking orbit, choose **50×** in the upper left for faster coasts. The clock shows the effective rate, which drops automatically for burns and landing. Press **M** to watch the orbit, departure burn and transfer. Choose **Menu → Return to assembly** to return to your design.
 
@@ -32,7 +32,7 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 | Weld | V opens the seam preview. Toggle individual markers or select the batch. Enter applies, Esc cancels. |
 | Inspect | Right-click a part or staging icon for settings. Drag empty space or right-drag to orbit the camera. Scroll to zoom. Shift-scroll moves up and down the stack in the bay. C or **Reset** restores the north-facing view with east on the right. |
 | Edit | Click a staging icon to select, or pick up a part and press Escape to leave it selected. Up and Down shift a radial mount by 10 cm or move a part to an adjacent node. Q and E rotate a selection or preview by 15°. Delete removes a part and its side attachments. Z and Y undo and redo. |
-| Save and load | S and L in Place mode. One local slot in `~/Library/Application Support/Klone Space Program/kestrel.craft`. KSP6 stores weld pairs and liquid engine roles. Older craft files do not load. Unknown versions and incompatible mounts leave the current design untouched. |
+| Save and load | S and L in Place mode. One local slot in `~/Library/Application Support/Astral Explorers/kestrel.craft`. KSP6 stores weld pairs and liquid engine roles. Older craft files do not load. Unknown versions and incompatible mounts leave the current design untouched. |
 | Fly manually | H toggles the mission pilot. S pitches up and W pitches down. A/D yaw and Q/E roll about the vehicle axes. Steering cancels automatic pointing except in Stability, which holds your new attitude when you release the keys. |
 | Stabilize | T toggles SAS rate damping. With SAS off, releasing the keys leaves the craft spinning until a torque slows it. Click **DATA** at lower right to show turn rate, drag, fin deflections, temperature, joint load and flight computer hints. Heat, high joint load, damage and fin stalls automatically reveal telemetry. |
 | Set thrust | Shift/Ctrl and the up/down arrows change throttle. I/K also work on craft built without RCS. Drag the THR gauge, use Z for full thrust or X to cut thrust. |
@@ -42,8 +42,8 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 | Navigate | M toggles the orbital map. Drag to orbit the map pivot, scroll to zoom and use C to reset the camera to Self. Comma and period decrease and increase warp. Option-period selects or increases physics warp. |
 | Help and recovery | Click ? or press / for controls. P pauses. Escape or **Menu** opens the flight menu. Choose **Reset to launch pad** or **Return to assembly** there. B also opens it, as does R on craft built without RCS. |
 | Cloud quality | Choose **Menu → Clouds** in flight or on the map. **Balanced** is the default. **Fast** simplifies lighting, **High** resolves fine edges and shadows, and **Off** keeps the atmosphere clear. The choice lasts until you quit. |
-| Ground test | **Esc** then **G** pauses for a 48 m cross-section below the craft. Select a depth and click **Excavate** to cut a 16 m radius, with one level of **Undo** and **Redo**. Cutting the pad exposes the sea. Launch clamps hold until **Space**. **Save Ground** replaces `~/Library/Application Support/Klone Space Program/surface.ter` with the terrain edits for both worlds. Launches start with clean terrain. **Load Ground** restores the edits in the current flight. Press **Esc** twice to resume. |
-| UI scale | Use **UI − / +** in the assembly footer or **UI Scale** in the flight menu. Choose 70% to 120% in steps of 10%. **Default** resets it to 100%. The game remembers the setting across launches. Captures start at 100% unless you set `KLONE_UI_SCALE`, for example `KLONE_UI_SCALE=80`. |
+| Ground test | **Esc** then **G** pauses for a 48 m cross-section below the craft. Select a depth and click **Excavate** to cut a 16 m radius, with one level of **Undo** and **Redo**. Cutting the pad exposes the sea. Launch clamps hold until **Space**. **Save Ground** replaces `~/Library/Application Support/Astral Explorers/surface.ter` with the terrain edits for both worlds. Launches start with clean terrain. **Load Ground** restores the edits in the current flight. Press **Esc** twice to resume. |
+| UI scale | Use **UI − / +** in the assembly footer or **UI Scale** in the flight menu. Choose 70% to 120% in steps of 10%. **Default** resets it to 100%. The game remembers the setting across launches. Captures start at 100% unless you set `ASTRAL_EXPLORERS_UI_SCALE`, for example `ASTRAL_EXPLORERS_UI_SCALE=80`. |
 | Frame stats | Open the flight menu and click **Debug frame stats** or press **F** there. The setting starts off and lasts until you quit. |
 
 ## Try a design in orbit
@@ -110,7 +110,7 @@ Hold **W/S** to drive forward or reverse, **A/D** to steer, or use the arrows. R
 
 Choose **Esc → Paired run** to drive a second rover beside the step lane. Press **1** for amber, **2** for blue or **3** for both. The buttons above the two speeds also switch control. The lights beside each speed show which vehicles are linked. Unlinked rovers coast without drive or steering power. Losing a wheel interrupts that rover’s link. Select it again or press **3** to reconnect both. On a solo run, press **1** to reconnect. Both rovers can push each other and the ball. With both selected, amber supplies the detailed instruments and the camera widens to include blue while it is nearby.
 
-Press **Esc** to pause. Choose **Save run** (**S**) and wait for **Run saved**. All courses share one save in `~/Library/Application Support/Klone Space Program/Track`. **Load run** (**L**) restores the course, camera, vehicle damage and control links. Check the course and time above **Resume**. The run stays paused with the pedals and steering released. Resuming during a load cancels it. If the newest write was interrupted, the game can recover the previous save. A failed load leaves your current run intact.
+Press **Esc** to pause. Choose **Save run** (**S**) and wait for **Run saved**. All courses share one save in `~/Library/Application Support/Astral Explorers/Track`. **Load run** (**L**) restores the course, camera, vehicle damage and control links. Check the course and time above **Resume**. The run stays paused with the pedals and steering released. Resuming during a load cancels it. If the newest write was interrupted, the game can recover the previous save. A failed load leaves your current run intact.
 
 **Bent** means a suspension mount has taken a permanent set. **Drive out** disables the affected wheel motor, including its brake. **Detached** leaves the wheel rolling independently. The peak multiple compares the worst bracket load with the start of permanent bending. To see a failure, hold W down the step course through the loose ball and into the end barrier. Keep driving or restart from the menu.
 
@@ -154,7 +154,7 @@ Press **N** or click **Wind** beside the balance controls. The wind tunnel uses 
 
 Select a measurement in **Air Loads** to plot it for angles from −30° to +30°. Drag the graph to sample an angle. Red shading marks predicted fin stall. **Part forces** draws a vector at each physical part. **Heating** scales the markers by heat input. Click a copy to pin it, use the arrows to cycle through all parts, and click **x** to clear the pin. Right-drag to orbit. **N** or **Esc** returns to assembly without changing the craft.
 
-The display assumes steady flow over the undeformed shape, a 288 K skin and a uniform fraction of the selected stage's starting propellant. The moving streaks show air direction only. The graph describes the game model. It does not establish real-world aerodynamic or thermal accuracy. Use `target/release/klone --capture target/tunnel.png bay --wind` for a still frame.
+The display assumes steady flow over the undeformed shape, a 288 K skin and a uniform fraction of the selected stage's starting propellant. The moving streaks show air direction only. The graph describes the game model. It does not establish real-world aerodynamic or thermal accuracy. Use `target/release/astral-explorers --capture target/tunnel.png bay --wind` for a still frame.
 
 Run `cargo run --release --example wind_tunnel > target/wind.csv` for the default design or add `-- path/to/design.craft` before the redirection. The [exporter](examples/wind_tunnel.rs) samples each stage layout at 10 km over Vale, with its starting propellant, stationary controls and a 288 K skin. It sweeps Mach 0.3, 0.8, 1, 1.2, 2 and 5 at −20° to +20° in 2° steps. Stage indices count down to zero.
 
@@ -168,9 +168,9 @@ Drag to change the angle in any mode. The camera stays above the surface and eas
 
 ## Read the instruments
 
-In the flight menu, **Terrain** sets the angular size at which terrain features gain detail. Smaller angles show finer detail farther away. Select 1.2°, 0.8°, **0.5°** (default) or 0.35°. Flight, map and test track use the same setting. For startup or captures use `KLONE_TERRAIN=0.35 cargo run --release`. Cloud quality is independent.
+In the flight menu, **Terrain** sets the angular size at which terrain features gain detail. Smaller angles show finer detail farther away. Select 1.2°, 0.8°, **0.5°** (default) or 0.35°. Flight, map and test track use the same setting. For startup or captures use `ASTRAL_EXPLORERS_TERRAIN=0.35 cargo run --release`. Cloud quality is independent.
 
-To set the starting cloud quality, use `KLONE_CLOUDS=fast cargo run --release`. The values `off`, `fast`, `balanced` and `high` also work with [captures and frame profiling](benchmarks/frame/README.md).
+To set the starting cloud quality, use `ASTRAL_EXPLORERS_CLOUDS=fast cargo run --release`. The values `off`, `fast`, `balanced` and `high` also work with [captures and frame profiling](benchmarks/frame/README.md).
 
 Interactive rendering runs without a software FPS cap or display synchronization. Actual throughput depends on the GPU and available drawables. Hidden windows stop requesting frames. Physics runs on a dedicated 60 Hz clock, including when drawing slows or the window is hidden. Use **P** or the flight menu to pause. Losing keyboard focus releases the stick and throttle keys. Keyboard and instrument commands are applied in order. Each frame uses the most recent completed state for the vehicle, debris, map and gauges. Headless missions and single-frame captures use the same tick logic with explicit durations.
 
@@ -243,9 +243,9 @@ A vehicle carries bulk momentum as a rigid body while individual parts flex and 
 
 For a 3D snapshot of the suspension course, run `cargo run -- --capture target/range.png track 2.78 ramp`. Choose `steps`, `slick`, `ramp` or `pair` after the elapsed seconds. The rover starts at rest and drives straight ahead under full throttle. For a [restart check](benchmarks/restart/README.md#track-rendering), append `--save target/track-run` to capture a neutral input boundary. Run `cargo run -- --capture target/resumed.png track resume target/track-run` to render that checkpoint in a fresh process. Append `--menu` to either capture to see the pause menu.
 
-For a [portable single-frame replay](benchmarks/frame/FORMAT.md), set `KLONE_RECORD_FRAME=target/scene.kfr` on a capture. Add `KLONE_PANEL=1` for 3456 × 2234. Recreate the image with `target/release/klone --replay-frame target/scene.kfr target/replay.png`. The record includes final terrain, poses and UI. Use the same build for image comparisons.
+For a [portable single-frame replay](benchmarks/frame/FORMAT.md), set `ASTRAL_EXPLORERS_RECORD_FRAME=target/scene.kfr` on a capture. Add `ASTRAL_EXPLORERS_PANEL=1` for 3456 × 2234. Recreate the image with `target/release/astral-explorers --replay-frame target/scene.kfr target/replay.png`. The record includes final terrain, poses and UI. Use the same build for image comparisons.
 
-Run `cargo run --release -- --mission` to fly without a window. To render a single Metal frame, use `target/release/klone --capture target/transfer.png map 1500` after a release build. For a fast atmospheric return use `target/release/klone --capture target/entry.png entry 52`. This starts a single Aster at 65 km over Vale with 3,600 m/s eastward and 1,250 m/s downward airspeed. The [architecture](ARCHITECTURE.md), [coordinates](design/coordinates.md), [simulation rules](design/simulation.md), [validation plan](design/validation.md) and [work plan](WORK_PLAN.md) describe longer-term targets.
+Run `cargo run --release -- --mission` to fly without a window. To render a single Metal frame, use `target/release/astral-explorers --capture target/transfer.png map 1500` after a release build. For a fast atmospheric return use `target/release/astral-explorers --capture target/entry.png entry 52`. This starts a single Aster at 65 km over Vale with 3,600 m/s eastward and 1,250 m/s downward airspeed. The [architecture](ARCHITECTURE.md), [coordinates](design/coordinates.md), [simulation rules](design/simulation.md), [validation plan](design/validation.md) and [work plan](WORK_PLAN.md) describe longer-term targets.
 
 ## Run the offline simulation check
 
@@ -262,7 +262,7 @@ The [mission replay](benchmarks/mission/README.md) checks a guided landing, form
 ## Edit Metal shaders during play
 
 From the repository root, start a development build with
-`KLONE_SHADER_DIR="$PWD/native" cargo run --frozen --features dev-shaders`.
+`ASTRAL_EXPLORERS_SHADER_DIR="$PWD/native" cargo run --frozen --features dev-shaders`.
 Save your changes to the Metal sources, then press **Command–Option–R**
 or choose **Reload Shaders** in the application menu. The window subtitle
 reports progress. Failed builds leave the current view in place and

@@ -49,7 +49,7 @@ impl Default for Files {
         let dir = std::env::var_os("HOME")
             .filter(|v| !v.is_empty())
             .map(|home| {
-                PathBuf::from(home).join("Library/Application Support/Klone Space Program/Track")
+                PathBuf::from(home).join("Library/Application Support/Astral Explorers/Track")
             });
         Self {
             dir,
@@ -184,14 +184,17 @@ mod tests {
         draw::Canvas,
         platform::{self, Frame, test_input},
     };
-    use klone::checkpoint::CheckpointStore;
+    use astral_explorers::checkpoint::CheckpointStore;
     use std::{
         fs,
         time::{Duration, Instant},
     };
 
     fn with_store(name: &str, test: impl FnOnce(&Path)) {
-        let dir = std::env::temp_dir().join(format!("klone-track-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "astral-explorers-track-{name}-{}",
+            std::process::id()
+        ));
         fs::create_dir(&dir).unwrap();
         test(&dir);
         fs::remove_dir_all(dir).unwrap();
@@ -346,7 +349,7 @@ mod tests {
             t.files.dir = Some(dir.into());
             t.open(true);
             wait(&mut t, |t| t.view.suspended);
-            let count = std::env::var("KLONE_RELOADS")
+            let count = std::env::var("ASTRAL_EXPLORERS_RELOADS")
                 .map(|n| n.parse::<usize>().expect("reload count"))
                 .unwrap_or(100);
             assert!((1..=10_000).contains(&count));

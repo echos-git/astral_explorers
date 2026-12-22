@@ -1,6 +1,6 @@
 //! Work plan 23, T09. Record the real control loop, then change display schedules
 //! and replay worker counts. Each physical world retains a single writer.
-use klone::{
+use astral_explorers::{
     craft::Craft,
     flight::{Approach, Body, Collision, Gear, PartHeat, Sample, Status, Vec3},
     pilot::{Command, Run, Sticks, Warp, WarpMode, WarpStop},

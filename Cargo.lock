@@ -25,7 +25,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "klone-space-program"
+name = "astral-explorers"
 version = "0.1.0"
 dependencies = [
  "serde",

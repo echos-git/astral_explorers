@@ -3,8 +3,8 @@
 On macOS, build with `cargo build --release --locked`. The optional profile uses the regular capture arguments for the starting view. Run both tests with the same scene and build.
 
 ```sh
-KLONE_PROFILE=300 target/release/klone --capture target/ascent.png flight 45 >target/offscreen.csv
-KLONE_PROFILE=300 KLONE_PRESENT=1 target/release/klone --capture target/ascent.png flight 45 >target/present.csv
+ASTRAL_EXPLORERS_PROFILE=300 target/release/astral-explorers --capture target/ascent.png flight 45 >target/offscreen.csv
+ASTRAL_EXPLORERS_PROFILE=300 ASTRAL_EXPLORERS_PRESENT=1 target/release/astral-explorers --capture target/ascent.png flight 45 >target/present.csv
 ```
 
 Each of the two runs above advances the simulation by a fixed 1/60 s per callback, discards 30 warmup frames, then records 1–36,000 requested frames. Use `pad`, `flight 300`, or `map 1500` for other views. The logical canvas is 1728 × 1117 points. Each frame checks color, depth and output textures against 3456 × 2234. The serial test waits after every submission, then saves the last frame as a PNG outside the timed region. Presentation opens a temporary borderless window on the built-in display when available, requests 60 Hz, ignores manual flight controls, drains the asynchronous callbacks and closes automatically. Its capture path argument is unused. A stalled run with no progress for five seconds fails.
@@ -17,7 +17,7 @@ Use presentation intervals for cadence. CPU and GPU work overlap, so adding stag
 
 ### Render thread CPU time
 
-Set `KLONE_PROFILE_CPU=1` alongside `KLONE_PROFILE` to append
+Set `ASTRAL_EXPLORERS_PROFILE_CPU=1` alongside `ASTRAL_EXPLORERS_PROFILE` to append
 `callback_cpu_ms` and `submit_cpu_ms`. For a paired comparison, add
 `--cpu` to `compare.py`. Both executables must support these readings.
 Each sample uses the current thread's CPU clock at callback entry, after
@@ -28,7 +28,7 @@ time waiting for a buffer or another thread and time off CPU. A gap alone
 cannot identify its cause. Keep elapsed times for the acceptance criteria.
 
 ```sh
-KLONE_PROFILE=360 KLONE_PROFILE_CPU=1 target/release/klone --capture target/load.png flight 295 >target/load.csv
+ASTRAL_EXPLORERS_PROFILE=360 ASTRAL_EXPLORERS_PROFILE_CPU=1 target/release/astral-explorers --capture target/load.png flight 295 >target/load.csv
 ```
 
 For a transport check, pass the same build twice to the
@@ -40,7 +40,7 @@ columns stay in the same order when profiling without `--cpu`.
 
 ## Uncapped interactive path
 
-`KLONE_PROFILE=360 KLONE_PRESENT=uncapped target/release/klone --capture target/ascent.png flight 45 >target/live.csv` uses the manual Metal draw loop and live 60 Hz worker. The two fixed-rate comparison modes above remain available. The worker starts at the first callback. Standard error reports elapsed time, mission time, ticks and total physics time including warmup and the final drain. Keep at most two GPU submissions in flight. The normal window suspends drawing while occluded. This benchmark also requests drawables while occluded, so check the display state before interpreting the results.
+`ASTRAL_EXPLORERS_PROFILE=360 ASTRAL_EXPLORERS_PRESENT=uncapped target/release/astral-explorers --capture target/ascent.png flight 45 >target/live.csv` uses the manual Metal draw loop and live 60 Hz worker. The two fixed-rate comparison modes above remain available. The worker starts at the first callback. Standard error reports elapsed time, mission time, ticks and total physics time including warmup and the final drain. Keep at most two GPU submissions in flight. The normal window suspends drawing while occluded. This benchmark also requests drawables while occluded, so check the display state before interpreting the results.
 
 The M3 Max completed 360 measured frames at 119.97 GPU completions/s, from the first and last GPU timestamps. GPU p95 was 5.38 ms. The 197 physics ticks took 4.58 ms total and advanced the mission 3.283 s over 3.287 s wall time. The built-in panel was asleep, so there were no physical presentation samples. This measures rendering throughput only.
 
@@ -50,7 +50,7 @@ The 120 Hz panel can present successive frames 8.33 and 25 ms apart even when th
 
 On the built-in M3 Max panel, a paced High-quality trial with `flight 295` displayed all 300 measured frames in 5.00 s. The p99 interval was 16.67 ms. Three intervals were 25 ms and three were 8.33 ms. Median callback-to-presentation latency was 36.54 ms, including display queuing. GPU p95 was 7.86 ms and p99 readiness was 13.65 ms. This trial preceded the selector. The display was asleep during the final Balanced presentation check and no drawables arrived.
 
-For a repeatable offscreen run, use the same scene arguments in the serial command above with `KLONE_CLOUDS=balanced KLONE_PROFILE=600`. The Mac reported macOS 27.2.1 (26B131), 36 GiB, nominal thermal state, low power mode off and 3456 × 2234 color, depth and output with 4× MSAA.
+For a repeatable offscreen run, use the same scene arguments in the serial command above with `ASTRAL_EXPLORERS_CLOUDS=balanced ASTRAL_EXPLORERS_PROFILE=600`. The Mac reported macOS 27.2.1 (26B131), 36 GiB, nominal thermal state, low power mode off and 3456 × 2234 color, depth and output with 4× MSAA.
 
 | Start | GPU p95 | End-to-end p99 | Maximum |
 |---|---:|---:|---:|
@@ -61,7 +61,7 @@ For a repeatable offscreen run, use the same scene arguments in the serial comma
 | `flight 365` | 1.52 ms | 2.26 ms | 2.33 ms |
 | `map 540` | 0.98 ms | 1.68 ms | 1.71 ms |
 
-A longer serial launch with `KLONE_CLOUDS=balanced KLONE_PROFILE=10000 target/release/klone --capture target/launch.png flight 0 >target/launch.csv` had p99 GPU time of 3.75 ms, readiness of 5.42 ms and end-to-end time of 5.73 ms. One frame took 19.14 ms through the CPU wait. Its GPU work finished at 11.00 ms. No serial frame exceeded 33.33 ms. The serial results used the render paths at 0d3b972 and the deterministic capture clock. The live simulation worker, competing GPU loads and larger craft need separate timing.
+A longer serial launch with `ASTRAL_EXPLORERS_CLOUDS=balanced ASTRAL_EXPLORERS_PROFILE=10000 target/release/astral-explorers --capture target/launch.png flight 0 >target/launch.csv` had p99 GPU time of 3.75 ms, readiness of 5.42 ms and end-to-end time of 5.73 ms. One frame took 19.14 ms through the CPU wait. Its GPU work finished at 11.00 ms. No serial frame exceeded 33.33 ms. The serial results used the render paths at 0d3b972 and the deterministic capture clock. The live simulation worker, competing GPU loads and larger craft need separate timing.
 
 ## Upper-atmosphere map zoom
 
@@ -69,7 +69,7 @@ A fixed lens after warmup misses the cost of changing terrain levels. Run a rele
 
 ```sh
 for t in 85 100; do
-    KLONE_MAP_SWEEP=1 KLONE_PROFILE=120 target/release/klone --capture "target/zoom$t.png" map "$t" 0 21 1 >"target/zoom$t.csv"
+    ASTRAL_EXPLORERS_MAP_SWEEP=1 ASTRAL_EXPLORERS_PROFILE=120 target/release/astral-explorers --capture "target/zoom$t.png" map "$t" 0 21 1 >"target/zoom$t.csv"
 done
 ```
 
@@ -82,14 +82,14 @@ After the usual 30 warmup frames, the test puts the cursor over the map and repe
 | 100 s | Original | 77.77 | 11.17 | 87.72 | 148.73 | 7,399 |
 | 100 s | Streamed | 6.99 | 2.84 | 10.44 | 10.98 | 1,154 |
 
-The lens used to request fine grids across the foreshortened limb and generate every missing patch immediately. The map now estimates projected area using the local normal and builds up to 112 new grids per frame across both bodies, always allowing the six roots per visible body. Levels become visible together to keep shared edges closed. During a fast camera move the terrain can briefly look coarser. One-shot captures render the settled mesh. Run `cargo test --bin klone streamed_map` to check lower-edge coverage throughout refinement and exact convergence in a paused 48× view.
+The lens used to request fine grids across the foreshortened limb and generate every missing patch immediately. The map now estimates projected area using the local normal and builds up to 112 new grids per frame across both bodies, always allowing the six roots per visible body. Levels become visible together to keep shared edges closed. During a fast camera move the terrain can briefly look coarser. One-shot captures render the settled mesh. Run `cargo test --bin astral-explorers streamed_map` to check lower-edge coverage throughout refinement and exact convergence in a paused 48× view.
 
 ## T08 Metal draw and layout
 
 On a Mac with Metal and the SDK, run from the repository root.
 
 ```sh
-MTL_DEBUG_LAYER=1 RUSTC_WRAPPER= cargo test --frozen --release --bin klone t08_metal -- --ignored --nocapture
+MTL_DEBUG_LAYER=1 RUSTC_WRAPPER= cargo test --frozen --release --bin astral-explorers t08_metal -- --ignored --nocapture
 ```
 
 The [Rust check](../../src/metal_contract.rs) compiles an isolated
@@ -121,7 +121,7 @@ and 626 overlapping pixels had exact depth and zero channel error.
 With an awake Mac display, run
 
 ```sh
-MTL_DEBUG_LAYER=1 RUSTC_WRAPPER= cargo test --frozen --release --bin klone t08_window -- --ignored --nocapture
+MTL_DEBUG_LAYER=1 RUSTC_WRAPPER= cargo test --frozen --release --bin astral-explorers t08_window -- --ignored --nocapture
 ```
 
 [window.m](window.m) opens a small temporary AppKit window and runs
@@ -140,7 +140,7 @@ profiles above for timing.
 
 ### Pilot and map agreement
 
-Run `cargo test --frozen --bin klone t30_pilot -- --nocapture` at the
+Run `cargo test --frozen --bin astral-explorers t30_pilot -- --nocapture` at the
 repository root. At T+45.25, 540.375, 20,999.625 and 21,474.75 seconds,
 the test cycles the pilot view, switches to the tilted 12× map, then
 returns to flight and resets the camera. It reconstructs the mass center
@@ -161,7 +161,7 @@ flight camera to draw [Vernier](../../examples/vernier.craft) at
 T+24,000 s, roughly 67 km above Lune. The camera and craft travel
 together across a single-precision rounding boundary at a distance
 of over 12,000 km from the inertial origin. The CPU check also runs
-with `cargo test --frozen --bin klone t08_centimeter`. It checks the
+with `cargo test --frozen --bin astral-explorers t08_centimeter`. It checks the
 pilot sight line, the camera-relative basis and translation, and the
 centimeter of motion relative to the ground.
 
@@ -222,7 +222,7 @@ a new output path and run on macOS with Python 3 and Metal.
 
 ```sh
 python3 benchmarks/frame/compare.py target/frames.csv.gz \
-    --compare target/before/klone target/after/klone \
+    --compare target/before/astral-explorers target/after/astral-explorers \
     --scene 'track 8.6 pair' --scene 'flight 295' --scene 'flight 45' --scene 'map 540' \
     2>target/frames.log
 python3 benchmarks/frame/compare.py target/frames.csv.gz
@@ -231,7 +231,7 @@ python3 benchmarks/frame/compare.py target/frames.csv.gz
 The first command randomizes the order of 30 pairs per scene, with each
 build running first 15 times. The default seed is 481. Each fresh process
 uses default quality and the serial full-panel clock, with 30 warmup
-frames and 360 measured frames. The driver removes inherited `KLONE_*`
+frames and 360 measured frames. The driver removes inherited `ASTRAL_EXPLORERS_*`
 settings. Keep the log for OS, GPU, thermal state, power and attachment
 sizes. A short `--pairs 2 --frames 30` run is useful for setup checks.
 
@@ -281,27 +281,11 @@ The [paired frame timings](forecast.csv.gz) use commit `f7f7411` with
 `native/host.m` and `native/pipeline.metal` from `895fa05` in both builds.
 Build 1 adds only the drag change. This isolates the physics edit from
 concurrent work on landing gear and rendering. Use Rust 1.95.0 with default features,
-ThinLTO and one codegen unit. From the repository root on a Mac, this
-recipe reconstructs both versions. A one-line patch context keeps the
-change independent of nearby contact code.
-
-```sh
-mkdir -p target
-work=$(mktemp -d)
-git archive f7f7411 | tar -x -C "$work"
-git archive 895fa05 native/host.m native/pipeline.metal | tar -x -C "$work"
-drag=$(git log -1 --format=%H --diff-filter=A -- examples/forecast_perf.rs)
-git show "${drag}:examples/forecast_perf.rs" >"$work/examples/forecast_perf.rs"
-(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
-cp "$work/target/release/klone" "$work/before"
-git diff -U1 "$drag^" "$drag" -- src | (cd "$work" && git apply)
-(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
-python3 benchmarks/frame/compare.py target/forecast.csv.gz \
-    --compare "$work/before" "$work/target/release/klone" --seed 733 --pairs 40 \
-    --scene 'flight 295 --node 304.125 12 -7 5' --scene 'flight 295' \
-    --scene 'flight 45' --scene 'map 540' 2>target/forecast.log
-python3 benchmarks/frame/compare.py benchmarks/frame/forecast.csv.gz
-```
+ThinLTO and one codegen unit. To reconstruct the original builds, run
+`git show e65d933:benchmarks/frame/README.md` and find **Atmospheric
+forecasts**. Use the comparison driver from that revision. Run
+`git show e65d933:benchmarks/frame/compare.py > target/compare-historical.py`
+after creating `target`, then substitute that script in the recipe.
 
 Apple M3 Max, 36 GiB, macOS 27.2.1 (26B131), nominal thermal state,
 low power off. All 320 runs used 3456 × 2234 offscreen with 4× MSAA.
@@ -347,8 +331,8 @@ readback to the earlier shader on the same input, 2,346 pixels changed at
 Repeatability comparisons use the same shader for every frame.
 
 With Metal API validation on, every BGRA byte matched frame zero of its
-sequence. The four profiled inputs used `KLONE_PROFILE=360` to record the
-last frame. Other recordings used `KLONE_PANEL=1` and a single capture.
+sequence. The four profiled inputs used `ASTRAL_EXPLORERS_PROFILE=360` to record the
+last frame. Other recordings used `ASTRAL_EXPLORERS_PANEL=1` and a single capture.
 
 | Recording | Repeats including frame zero |
 |---|---:|
@@ -381,8 +365,8 @@ for that producer on the CPU. Fixed-frame replay forces a fresh sky pass
 so comparisons still include rendering the sky.
 
 ```sh
-cargo test --frozen --bin klone landscape::
-MTL_DEBUG_LAYER=1 cargo test --frozen --release --bin klone t08_metal_resource_turnover -- --ignored --nocapture
+cargo test --frozen --bin astral-explorers landscape::
+MTL_DEBUG_LAYER=1 cargo test --frozen --release --bin astral-explorers t08_metal_resource_turnover -- --ignored --nocapture
 ```
 
 The turnover check covers each of the 92 scene words, an unsubmitted
@@ -390,28 +374,9 @@ producer, in-flight and completed producers, resizing and forced
 regeneration. It compares resolved images at 1× and 4× MSAA.
 
 For the [paired measurements](world.csv.gz), both builds used the same
-physics and CPU timing instrumentation. From the repository root use
-Rust 1.95.0, the default features and the release profile. Keep the
-temporary directory outside the checkout.
-
-```sh
-mkdir -p target
-work=$(mktemp -d)
-git archive f7f7411 | tar -x -C "$work"
-git archive a19e71f native/host.m native/pipeline.metal | tar -x -C "$work"
-git diff -U1 c9c15cc^ c9c15cc -- src | (cd "$work" && git apply)
-(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
-cp "$work/target/release/klone" "$work/before"
-world=$(git log -1 --format=%H --diff-filter=A -- benchmarks/frame/world.csv.gz)
-git diff -U2 "$world^" "$world" -- native src | (cd "$work" && git apply)
-(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
-cp "$work/target/release/klone" "$work/world"
-python3 benchmarks/frame/compare.py target/world.csv.gz \
-    --compare "$work/before" "$work/world" --seed 2371 --pairs 60 --cpu \
-    --scene 'track 8.6 pair' --scene 'flight 295' --scene 'flight 45' \
-    --scene 'map 540' 2>target/world.log
-python3 benchmarks/frame/compare.py benchmarks/frame/world.csv.gz
-```
+physics and CPU timing instrumentation. Use the original commands under
+**Repeated terrain and sky views** in
+[`e65d933`’s benchmark instructions](#atmospheric-forecasts).
 
 M3 Max, 36 GiB, macOS 27.2.1 (26B131), nominal thermal state, low power
 off. All 480 processes used 3456 × 2234 with 4× MSAA. Each build had
@@ -437,20 +402,9 @@ the cause of the remaining delay.
 
 On the same Mac with the built-in 120 Hz display awake, the two runs
 below used the terrain and sky change on the mission at `c9c15cc`
-with the same native host and shader as the paired test. Use the same
-`world` revision from above to reproduce these builds.
-
-```sh
-panel=$(mktemp -d)
-git archive c9c15cc | tar -x -C "$panel"
-git archive "$world" native/host.m native/pipeline.metal | tar -x -C "$panel"
-git diff -U2 "$world^" "$world" -- src | (cd "$panel" && git apply)
-(cd "$panel" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
-KLONE_PROFILE_CPU=1 KLONE_PROFILE=360 KLONE_PRESENT=1 "$panel/target/release/klone" \
-    --capture target/paced.png flight 295 >target/paced.csv
-KLONE_PROFILE_CPU=1 KLONE_PROFILE=600 KLONE_PRESENT=uncapped "$panel/target/release/klone" \
-    --capture target/live.png flight 295 --node 304.125 12 -7 5 >target/live.csv
-```
+with the same native host and shader as the paired test. Use the original
+commands under **Physical panel under motion** in
+[`e65d933`’s benchmark instructions](#atmospheric-forecasts).
 
 | Mode | Displayed | Display rate | GPU p95 | Ready p99 | Interval p99 | Longest interval |
 |---|---:|---:|---:|---:|---:|---:|
@@ -476,25 +430,11 @@ Failure to start or receive falls back to local computation.
 
 ```sh
 cargo test --frozen --lib forecast_input_keeps_one_instant
-cargo test --frozen --bin klone forecast_worker::
+cargo test --frozen --bin astral-explorers forecast_worker::
 ```
 
-Use the `work` directory and `world` binary from
-[the terrain and sky comparison](#repeated-terrain-and-sky-views).
-Apply only the next change under test.
-
-```sh
-worker=$(git log -1 --format=%H --diff-filter=A -- benchmarks/frame/worker.csv.gz)
-git diff -U2 "$worker^" "$worker" -- src | (cd "$work" && git apply)
-(cd "$work" && RUSTC_WRAPPER= CARGO_TARGET_DIR=target cargo build --release --frozen --bin klone)
-cp "$work/target/release/klone" "$work/worker"
-python3 benchmarks/frame/compare.py target/worker.csv.gz \
-    --compare "$work/world" "$work/worker" --seed 1751 --pairs 50 --cpu \
-    --scene 'flight 295 --node 304.125 12 -7 5' --scene 'flight 295' \
-    --scene 'flight 45' --scene 'map 540' \
-    --scene 'map 295 71 38 12 --node 304.125 12 -7 5' 2>target/worker.log
-python3 benchmarks/frame/compare.py benchmarks/frame/worker.csv.gz
-```
+Use the original commands under **Concurrent forecasts** in
+[`e65d933`’s benchmark instructions](#atmospheric-forecasts).
 
 [Full-panel comparison](worker.csv.gz) on the same M3 Max, macOS 27.2.1
 (26B131), 3456 × 2234, 4× MSAA. Each scene used 50 randomized pairs
@@ -547,11 +487,11 @@ return to the embedded sources are checked.
 
 ```sh
 export RUSTC_WRAPPER=
-MTL_DEBUG_LAYER=1 cargo test --release --frozen --bin klone t08_metal_shader_replacement -- --ignored --nocapture
-cargo test --release --frozen --bin klone t09_shader_replacement_stress -- --ignored --nocapture
-KLONE_REUSE_SHADERS=1 cargo test --release --frozen --bin klone t09_shader_replacement_stress -- --ignored --nocapture
-cargo build --release --frozen --features dev-shaders --bin klone
-! strings "${CARGO_TARGET_DIR:-target}/release/klone" | grep -E 'KLONE_SHADER_DIR|reloadShaders:|publishShaders|buildRequestedShaders'
+MTL_DEBUG_LAYER=1 cargo test --release --frozen --bin astral-explorers t08_metal_shader_replacement -- --ignored --nocapture
+cargo test --release --frozen --bin astral-explorers t09_shader_replacement_stress -- --ignored --nocapture
+ASTRAL_EXPLORERS_REUSE_SHADERS=1 cargo test --release --frozen --bin astral-explorers t09_shader_replacement_stress -- --ignored --nocapture
+cargo build --release --frozen --features dev-shaders --bin astral-explorers
+! strings "${CARGO_TARGET_DIR:-target}/release/astral-explorers" | grep -E 'ASTRAL_EXPLORERS_SHADER_DIR|reloadShaders:|publishShaders|buildRequestedShaders'
 ```
 
 The [stress check](reload_trials.h) alternates the first renderer to see

@@ -1,6 +1,6 @@
 //! View-dependent cube-sphere patches. Heights, normals and materials are
 //! cached in the rotating frame. Only camera-relative vertices reach Metal.
-use klone::{
+use astral_explorers::{
     flight::{Body, Vec3},
     terrain::{MAX_HEIGHT, Terrain},
 };
@@ -14,9 +14,9 @@ const N: usize = 8;
 const ROW: usize = N + 1;
 const SPLIT: f64 = 2.65;
 pub const COUNT: usize = ROW * ROW;
-const _: () = assert!(COUNT == klone::render::PATCH_VERTICES);
+const _: () = assert!(COUNT == astral_explorers::render::PATCH_VERTICES);
 
-pub use klone::render::GroundVertex as Vertex;
+pub use astral_explorers::render::GroundVertex as Vertex;
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
 struct Tile {
@@ -1005,8 +1005,10 @@ mod tests {
             for height in [20., 5000., 90000., 700000., 12000000.] {
                 let mut mesh = Landscape::default();
                 let mut view = view();
-                let eye =
-                    Vec3::Y * (body.radius() + klone::terrain::height(body, Vec3::Y, 0.) + height);
+                let eye = Vec3::Y
+                    * (body.radius()
+                        + astral_explorers::terrain::height(body, Vec3::Y, 0.)
+                        + height);
                 let start = Instant::now();
                 mesh.begin();
                 mesh.draw(&Terrain::default(), body, eye, &view);

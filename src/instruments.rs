@@ -4,7 +4,7 @@ use super::{Action, CloudQuality, Command, FrameStats, Mission, View, Warp, Warp
 use crate::draw::*;
 #[cfg(test)]
 use crate::editor::Editor;
-use klone::flight::{self, Body, Gear, Hold, Reference, Status};
+use astral_explorers::flight::{self, Body, Gear, Hold, Reference, Status};
 use std::f32::consts::PI;
 #[path = "instruments/forces.rs"]
 mod forces;

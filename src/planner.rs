@@ -1,7 +1,7 @@
 //! Editor state lives with the map. The flight controller only receives a
 //! time target and a direction cue, never the preview impulse itself.
 use super::*;
-use klone::flight::Maneuver;
+use astral_explorers::flight::Maneuver;
 use map_camera::Projection;
 use node_controls::{Action, Controls};
 use node_geometry::Marker;

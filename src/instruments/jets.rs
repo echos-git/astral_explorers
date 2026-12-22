@@ -1,7 +1,7 @@
 //! Jet indications are based on the last accepted allocation. They show
 //! the residual *before* reaction wheels and aerodynamic control take over.
 use super::*;
-use klone::control::Priority;
+use astral_explorers::control::Priority;
 
 pub(super) fn bounds(width: f32) -> Rect {
     rect(width - 264., 101., 272., 132.)

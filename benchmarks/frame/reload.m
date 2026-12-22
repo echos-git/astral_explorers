@@ -1,6 +1,6 @@
 // T08 and T09. Exercise the development path against copies of the actual
 // shader files. A new renderer always starts from the exact same frame.
-#define KLONE_DEV_SHADERS 1
+#define ASTRAL_EXPLORERS_DEV_SHADERS 1
 #import "../../native/host.m"
 
 static void require(BOOL ok,const char *where){

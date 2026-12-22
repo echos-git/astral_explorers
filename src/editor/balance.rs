@@ -1,7 +1,7 @@
 //! Wet mass for the assembled vehicle and the thrust line on first ignition.
 //! The pad can include hardware that separates on the first activation.
 use super::*;
-use klone::flight::Vec3;
+use astral_explorers::flight::Vec3;
 use std::f32::consts::PI;
 
 #[derive(Default)]
@@ -173,7 +173,7 @@ impl Balance {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use klone::craft::{Part, Pose};
+    use astral_explorers::craft::{Part, Pose};
 
     #[test]
     fn balance_uses_wet_mass_and_only_mounted_firing_engines() {
@@ -200,7 +200,7 @@ mod tests {
         drained
             .set_config(
                 0,
-                klone::craft::Config {
+                astral_explorers::craft::Config {
                     fuel: 0,
                     oxidizer: 0,
                     ..Default::default()

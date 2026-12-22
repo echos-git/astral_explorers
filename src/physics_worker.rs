@@ -177,7 +177,7 @@ fn simulate<S: Simulation>(
     let mut tick = 1_u64;
     loop {
         let active = world.running();
-        let due = epoch + klone::epoch::Epoch::tick_offset(tick, 60).unwrap();
+        let due = epoch + astral_explorers::epoch::Epoch::tick_offset(tick, 60).unwrap();
         let first = if active {
             match input.recv_timeout(due.saturating_duration_since(Instant::now())) {
                 Ok(command) => Some(command),
@@ -237,7 +237,7 @@ mod tests {
             pilot::{Command, Sticks},
         },
     };
-    use klone::flight::Status;
+    use astral_explorers::flight::Status;
     use std::hint::black_box;
 
     #[test]

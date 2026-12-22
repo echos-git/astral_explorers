@@ -1,6 +1,6 @@
 //! Run with cargo run --release --example control_perf.
 //! One reused allocation workspace. Timing excludes demand synthesis.
-use klone::{
+use astral_explorers::{
     control::{Jet, Mixer, Priority, Wrench},
     flight::Vec3,
 };

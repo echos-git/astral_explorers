@@ -3,7 +3,7 @@
 //! Omit --cpu for elapsed timing. Details in benchmarks/encounters.
 #[path = "common/thread_clock.rs"]
 mod thread_clock;
-use klone::{
+use astral_explorers::{
     craft::Craft,
     flight::{Approach, Flight},
 };

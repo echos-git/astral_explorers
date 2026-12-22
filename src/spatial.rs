@@ -5,7 +5,7 @@ use crate::{
     draw::{Canvas, Rect, handle::Perspective},
     vehicle::{self, Mesh, Plume, Vertex},
 };
-use klone::{
+use astral_explorers::{
     craft::{Group, Instance, MAX_PARTS, StackSize},
     flight::{self, Body, Debris, Flight, Gear, Status, Vec3},
 };
@@ -17,7 +17,7 @@ pub(crate) use flight_camera::{FlightCamera, Follow};
 mod track_view;
 pub(crate) use track_view::TrackCamera;
 
-pub use klone::render::Draw as DebrisDraw;
+pub use astral_explorers::render::Draw as DebrisDraw;
 
 #[derive(Default)]
 struct DebrisMesh {
@@ -772,7 +772,7 @@ pub fn pilot(
 mod tests {
     use super::*;
     use crate::draw::rect;
-    use klone::craft::{Craft, Part};
+    use astral_explorers::craft::{Craft, Part};
 
     #[test]
     fn ground_grain_tracks_a_fixed_site_across_camera_wraps_on_both_bodies() {
@@ -935,7 +935,7 @@ mod tests {
 
     #[test]
     fn jet_valves_update_in_place_with_the_throttle_closed() {
-        use klone::craft::EngineRole;
+        use astral_explorers::craft::EngineRole;
         let mut craft = Craft::empty();
         for (i, p) in [Part::Capsule, Part::Tank, Part::Engine]
             .into_iter()

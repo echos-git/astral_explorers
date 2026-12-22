@@ -62,15 +62,15 @@ on encoding. An incompatible version or a nonempty trailing payload fails.
 ```sh
 set -e
 export RUSTC_WRAPPER=
-cargo build --frozen --release --bin klone
-bin=target/release/klone
-KLONE_PANEL=1 KLONE_RECORD_FRAME=target/scene.kfr "$bin" --capture target/scene.png track 8.6 pair
+cargo build --frozen --release --bin astral-explorers
+bin=target/release/astral-explorers
+ASTRAL_EXPLORERS_PANEL=1 ASTRAL_EXPLORERS_RECORD_FRAME=target/scene.kfr "$bin" --capture target/scene.png track 8.6 pair
 "$bin" --replay-frame target/scene.kfr target/replay.png
 cmp target/scene.png target/replay.png
-KLONE_PROFILE=360 "$bin" --replay-frame target/scene.kfr target/profile.png >target/replay.csv
+ASTRAL_EXPLORERS_PROFILE=360 "$bin" --replay-frame target/scene.kfr target/profile.png >target/replay.csv
 ```
 
-Without `KLONE_PANEL=1`, a normal capture is 1440 × 900 in pixels and
+Without `ASTRAL_EXPLORERS_PANEL=1`, a normal capture is 1440 × 900 in pixels and
 points. The panel setting uses 3456 × 2234 pixels and 1728 × 1117 points.
 Replay takes both sizes from the file. Profiling always needs a panel-size
 record. For a profiled capture, only the last complete frame is recorded.
@@ -92,11 +92,11 @@ Use the offscreen replay path to check repeatability on one GPU. For a
 moving capture, record the last frame at the end of the profiling run.
 
 ```sh
-KLONE_PROFILE=360 KLONE_RECORD_FRAME=target/ascent.kfr "$bin" --capture target/ascent.png flight 45 >target/ascent.csv
-MTL_DEBUG_LAYER=1 KLONE_VERIFY_REPLAY=1000 "$bin" --replay-frame target/ascent.kfr target/repeat.png
+ASTRAL_EXPLORERS_PROFILE=360 ASTRAL_EXPLORERS_RECORD_FRAME=target/ascent.kfr "$bin" --capture target/ascent.png flight 45 >target/ascent.csv
+MTL_DEBUG_LAYER=1 ASTRAL_EXPLORERS_VERIFY_REPLAY=1000 "$bin" --replay-frame target/ascent.kfr target/repeat.png
 ```
 
-`KLONE_VERIFY_REPLAY` accepts 2 to 36,000 frames. It requires a replay
+`ASTRAL_EXPLORERS_VERIFY_REPLAY` accepts 2 to 36,000 frames. It requires a replay
 without profiling. Each draw uses the same scene data, cycles the normal
 upload slots and waits for GPU completion. A single reusable readback is
 compared against the first resolved BGRA8 image, including alpha. The first

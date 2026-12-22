@@ -1,7 +1,7 @@
 //! T09. Exercise the real desktop executable in separate processes. Time
 //! the first offscreen Metal frame and qualify it against an uninterrupted
 //! track, the full checked motion record and the original BGRA readback.
-use klone::{
+use astral_explorers::{
     checkpoint::CheckpointStore,
     flight::road::{Input, Pedal, Road},
 };
@@ -17,14 +17,14 @@ const LIMIT: usize = 64 * 1024;
 
 fn capture(game: &Path, out: &Path) -> Command {
     let mut cmd = Command::new(game);
-    cmd.env_remove("KLONE_PANEL")
-        .env_remove("KLONE_RECORD_FRAME")
-        .env_remove("KLONE_PROFILE")
-        .env_remove("KLONE_PRESENT")
-        .env_remove("KLONE_CLOUDS")
-        .env_remove("KLONE_TERRAIN")
-        .env_remove("KLONE_UI_SCALE")
-        .env("KLONE_FIRST_FRAME", "bgra")
+    cmd.env_remove("ASTRAL_EXPLORERS_PANEL")
+        .env_remove("ASTRAL_EXPLORERS_RECORD_FRAME")
+        .env_remove("ASTRAL_EXPLORERS_PROFILE")
+        .env_remove("ASTRAL_EXPLORERS_PRESENT")
+        .env_remove("ASTRAL_EXPLORERS_CLOUDS")
+        .env_remove("ASTRAL_EXPLORERS_TERRAIN")
+        .env_remove("ASTRAL_EXPLORERS_UI_SCALE")
+        .env("ASTRAL_EXPLORERS_FIRST_FRAME", "bgra")
         .arg("--capture")
         .arg(out)
         .arg("track");
@@ -76,7 +76,7 @@ fn render(cmd: &mut Command) -> io::Result<Frame> {
     let mut state = None;
     for line in BufReader::new(child.stderr.take().unwrap()).lines() {
         let line = line?;
-        if let Some(rss) = line.strip_prefix("KLONE_FIRST_FRAME ") {
+        if let Some(rss) = line.strip_prefix("ASTRAL_EXPLORERS_FIRST_FRAME ") {
             assert!(frame.is_none());
             frame = Some((start.elapsed(), rss.parse::<u64>().unwrap()));
             child.stdout.take().unwrap().read_exact(&mut pixels)?;
@@ -151,19 +151,22 @@ fn reject_units(game: &Path, dir: &Path, run: &Path) -> io::Result<()> {
     let log = String::from_utf8_lossy(&failed.stderr);
     assert_eq!(failed.status.code(), Some(1), "{log}");
     assert!(log.contains("incompatible test track checkpoint"), "{log}");
-    assert!(!log.contains("KLONE_FIRST_FRAME") && !out.try_exists()?);
+    assert!(!log.contains("ASTRAL_EXPLORERS_FIRST_FRAME") && !out.try_exists()?);
     Ok(())
 }
 
 fn main() -> io::Result<()> {
     let mut args = env::args_os().skip(1);
-    let game = args.next().expect("usage: track_restart KLONE [RESTARTS]");
+    let game = args.next().expect("usage: track_restart GAME [RESTARTS]");
     let game = Path::new(&game);
     let count = args
         .next()
         .map_or(10, |s| s.to_str().unwrap().parse::<u32>().unwrap());
     assert!(args.next().is_none() && (1..=1000).contains(&count));
-    let dir = env::temp_dir().join(format!("klone-track-restart-{}", std::process::id()));
+    let dir = env::temp_dir().join(format!(
+        "astral-explorers-track-restart-{}",
+        std::process::id()
+    ));
     fs::create_dir(&dir)?;
     let run = dir.join("run");
     let first = dir.join("first.png");

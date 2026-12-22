@@ -1,6 +1,6 @@
 //! Small profile icons used only in the catalogue and drag cursor.
 use crate::draw::*;
-use klone::craft::{Part, Profile, Spec};
+use astral_explorers::craft::{Part, Profile, Spec};
 const SHELL: Color = 0xe2e5e3ff;
 const PAINT: Color = 0xf4a429ff;
 const DARK: Color = 0x465464ff;

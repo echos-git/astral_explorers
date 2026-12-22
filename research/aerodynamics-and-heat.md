@@ -1,6 +1,6 @@
-# Aerodynamics and heat in Klone Space Program
+# Aerodynamics and heat in Astral Explorers
 
-Klone Space Program is a spacecraft construction and flight game. In the current single-craft prototype, the player builds a vehicle from parts, launches from Vale, and can transfer to and land on its airless moon, Lune. Vale's atmosphere ends at 70 km in the game. The expanded model should make choices like fin placement, fairing separation and heat shielding matter while keeping flight simulation fast enough for interactive play. [Playable mission and current physics](../README.md)
+Astral Explorers is a spacecraft construction and flight game. In the current single-craft prototype, the player builds a vehicle from parts, launches from Vale, and can transfer to and land on its airless moon, Lune. Vale's atmosphere ends at 70 km in the game. The expanded model should make choices like fin placement, fairing separation and heat shielding matter while keeping flight simulation fast enough for interactive play. [Playable mission and current physics](../README.md)
 
 Today, each part computes drag from its air-relative velocity. Adjacent axial faces shield their shared area, and the Atlas engine's movable fins use a simple pressure approximation. The model below is the **planned post-MVP baseline**. Its aerodynamic tables and heating curves still need to be chosen and validated. [Current airframe code](../src/airframe.rs) · [Simulation rules §7](../design/simulation.md) · [Work plan, tasks 22 and 42](../WORK_PLAN.md)
 

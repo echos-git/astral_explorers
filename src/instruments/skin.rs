@@ -117,7 +117,7 @@ pub(super) fn quadrant(g: &mut Canvas, x: f32, y: f32, side: f32, amount: f32) {
         }
     };
     let throttle = side < 0.;
-    let limit = klone::flight::SAFE_G as f32 / 7.;
+    let limit = astral_explorers::flight::SAFE_G as f32 / 7.;
     if throttle {
         fill(0., amount, AMBER);
     } else {

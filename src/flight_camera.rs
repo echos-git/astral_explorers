@@ -117,7 +117,7 @@ impl Look {
         while d > 0.4 {
             let s = sine.max(limit);
             let at = target + (up * s + side * (1. - s * s).max(0.).sqrt()) * d;
-            if at.len() < radius + klone::terrain::MAX_HEIGHT + 1. {
+            if at.len() < radius + astral_explorers::terrain::MAX_HEIGHT + 1. {
                 let floor = radius + f.terrain().height(f.body, at.normalized(), f.time) + 0.55;
                 limit = limit
                     .max(((floor - r) * (floor + r) - d * d) / (2. * r * d))
@@ -385,7 +385,7 @@ impl FlightCamera {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use klone::craft::Craft;
+    use astral_explorers::craft::Craft;
 
     const AREA: Rect = rect(0., 77., 1340., 520.);
 

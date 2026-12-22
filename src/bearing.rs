@@ -1,7 +1,7 @@
 //! The same pair of opposing markers represents an unbonded tank span
 //! in the ignition preview and the live joint graph.
 use super::*;
-use klone::flight::{WallBand, WallLoad};
+use astral_explorers::flight::{WallBand, WallLoad};
 
 const PRESS: Color = 0xffb844ff;
 

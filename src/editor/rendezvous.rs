@@ -2,7 +2,7 @@
 //! build a new preview. Camera and pointer updates reuse the actual flight.
 use super::*;
 use crate::draw::handle::Perspective;
-use klone::flight::{Approach, Flight, Vec3};
+use astral_explorers::flight::{Approach, Flight, Vec3};
 
 const VIOLET: Color = 0xe2a4ffff;
 const MODES: [Approach; 3] = [Approach::Formation, Approach::Closing, Approach::Impact];
@@ -347,7 +347,7 @@ fn rendezvous_bay_keeps_both_designs_through_edit_and_launch() {
     assert_eq!(game.mission().camera.active(), spatial::Follow::Free);
     act(&mut game, b'C', 0., 0.);
     assert_eq!(game.mission().camera.active(), spatial::Follow::Pair);
-    use klone::flight::{Hold, Reference};
+    use astral_explorers::flight::{Hold, Reference};
     for (x, mode) in [(455., Hold::Target), (489., Hold::AntiTarget)] {
         act(&mut game, 0, x, 785.);
         assert_eq!(game.mission().run.sim.hold(), mode);

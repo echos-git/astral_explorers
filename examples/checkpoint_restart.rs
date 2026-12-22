@@ -1,7 +1,7 @@
 //! T09 headless supervisor. A worker runs out of capacity between two
 //! impacts. Restart from the last published record in a new process and
 //! compare every subsequent motion record with an uninterrupted run.
-use klone::{
+use astral_explorers::{
     checkpoint::MotionStore,
     encounter::Piece,
     epoch::Epoch,
@@ -133,7 +133,7 @@ fn publish(dir: &Path) -> io::Result<ExitCode> {
 }
 
 fn recover() -> io::Result<Vec<u8>> {
-    let dir = env::temp_dir().join(format!("klone-restart-{}", std::process::id()));
+    let dir = env::temp_dir().join(format!("astral-explorers-restart-{}", std::process::id()));
     let status = Command::new(env::current_exe()?)
         .arg("--publish")
         .arg(&dir)

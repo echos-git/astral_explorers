@@ -24,13 +24,13 @@ impl TerrainQuality {
     }
 
     pub fn startup() -> Result<Self, &'static str> {
-        let Some(value) = std::env::var_os("KLONE_TERRAIN") else {
+        let Some(value) = std::env::var_os("ASTRAL_EXPLORERS_TERRAIN") else {
             return Ok(Self::default());
         };
         value
             .to_str()
             .and_then(Self::parse)
-            .ok_or("KLONE_TERRAIN expects 1.2, 0.8, 0.5 or 0.35 degrees")
+            .ok_or("ASTRAL_EXPLORERS_TERRAIN expects 1.2, 0.8, 0.5 or 0.35 degrees")
     }
 }
 

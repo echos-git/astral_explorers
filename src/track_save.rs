@@ -2,7 +2,7 @@
 //! Keep the view and link choices. Leases and pending commands belong
 //! exclusively to the worker that issued them.
 use super::{Lane, Target, TrackCamera, Trial};
-use klone::{checkpoint::CheckpointStore, flight::road::Road};
+use astral_explorers::{checkpoint::CheckpointStore, flight::road::Road};
 use std::{io, path::Path};
 
 const TAG: &[u8; 4] = b"KTS\x01";
@@ -106,7 +106,7 @@ pub(super) fn load(dir: &Path, session: u64) -> io::Result<(u64, Restored)> {
 mod tests {
     use super::super::{Command, Input, Pedal, Simulation, captured_trial};
     use super::*;
-    use klone::control::authority::{Order, Rejection};
+    use astral_explorers::control::authority::{Order, Rejection};
 
     #[test]
     fn t09_fresh_worker_keeps_the_view_and_neutralizes_old_authority() {

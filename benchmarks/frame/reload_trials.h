@@ -27,7 +27,7 @@ static void repeat(id<MTLDevice> dev,NSString *root,NSUInteger samples){
     r->_shaderDirectory=root;
     // Alternate the same two revisions as a control for compiling a
     // different library every time. Still restart the reference each time.
-    BOOL reuse=getenv("KLONE_REUSE_SHADERS")!=NULL;
+    BOOL reuse=getenv("ASTRAL_EXPLORERS_REUSE_SHADERS")!=NULL;
     NSData *previous;
     @autoreleasepool {
         previous=output(r);

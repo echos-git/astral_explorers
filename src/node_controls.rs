@@ -5,7 +5,7 @@ use super::{
     node_geometry::{Ball, Marker, TRAVEL},
 };
 use crate::draw::*;
-use klone::flight::Maneuver;
+use astral_explorers::flight::Maneuver;
 
 pub(super) const PANEL: Rect = rect(12., 102., 228., 386.);
 const COLORS: [Color; 4] = [0xb0ed62ff, 0xf592e0ff, 0x62caffff, GOLD];

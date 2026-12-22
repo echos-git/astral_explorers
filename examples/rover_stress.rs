@@ -4,7 +4,7 @@
 //! --trace FILE writes a length-prefixed KTR checkpoint after every tick.
 //! Use - for stdout to pipe directly to cmp. Time runs without trace I/O.
 //! On macOS, add --cpu to record the current thread and report hitches.
-use klone::flight::{
+use astral_explorers::flight::{
     mechanism::RunningGear,
     road::{BALL, Input, MountState, Pedal, Road},
 };

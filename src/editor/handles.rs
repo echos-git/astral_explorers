@@ -2,8 +2,8 @@
 //! A single scale bound keeps the whole tool usable at extreme zoom. Each
 //! vertex still has its own depth, including the sides of shafts and rings.
 use super::*;
+use astral_explorers::flight::Vec3;
 use handle::{Ball, Perspective};
-use klone::flight::Vec3;
 use std::f64::consts::TAU;
 
 const UNIT: [[f32; 3]; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];

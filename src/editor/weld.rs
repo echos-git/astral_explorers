@@ -1,8 +1,8 @@
 //! A weld preview owns input until Apply or Cancel. Camera motion is
 //! independent of the frozen assembly. No scene mutation during hover.
 use super::*;
-use klone::craft::WeldSite;
-use klone::flight::Vec3;
+use astral_explorers::craft::WeldSite;
+use astral_explorers::flight::Vec3;
 
 const WIDTH: f32 = 270.;
 const PAGE: usize = 10;

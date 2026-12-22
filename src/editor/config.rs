@@ -1,7 +1,7 @@
 //! The part window edits one logical part, including its symmetry copies.
 //! A slider previews the live report, but records only one undo on release.
 use super::*;
-use klone::craft::{Config, EngineRole};
+use astral_explorers::craft::{Config, EngineRole};
 
 pub(super) fn title(part: Part, config: Config) -> &'static str {
     let spec = part.spec();
@@ -457,7 +457,7 @@ impl Field {
 mod tests {
     use super::*;
     use crate::platform::{Frame, Input, test_input};
-    use klone::craft::{
+    use astral_explorers::craft::{
         Placement,
         stock::{Booster, Split, Tank},
     };

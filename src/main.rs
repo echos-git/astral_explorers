@@ -1,4 +1,4 @@
-//! Klone • first playable lunar expedition
+//! Astral Explorers • first playable lunar expedition
 mod chart;
 mod clouds;
 mod draw;
@@ -13,9 +13,9 @@ mod terrain_quality;
 mod ui_scale;
 mod vehicle;
 
+use astral_explorers::flight::Status;
 use draw::Canvas;
 use editor::{Departure, Destination, Editor};
-use klone::flight::Status;
 use mission::{Action, Mission, View, drive};
 use platform::{Frame, Input};
 
@@ -175,9 +175,7 @@ fn main() -> Result<(), &'static str> {
     match mode.as_deref() {
         None => {
             game.realtime = true;
-            platform::run("Klone Space Program", 1440, 900, move |i, f| {
-                game.render(i, f)
-            })
+            platform::run("Astral Explorers", 1440, 900, move |i, f| game.render(i, f))
         }
         Some("--mission") => {
             let seconds = seconds(args.next(), 60_000.)?;
@@ -208,7 +206,7 @@ fn main() -> Result<(), &'static str> {
                 sim.fuel_fraction() * 100.,
                 sim.delta_v()
             );
-            if sim.status != Status::Landed || sim.body != klone::flight::Body::Lune {
+            if sim.status != Status::Landed || sim.body != astral_explorers::flight::Body::Lune {
                 std::process::exit(1)
             }
             println!(
@@ -253,7 +251,7 @@ fn main() -> Result<(), &'static str> {
                     "--jets" => game.editor.load_jets(),
                     "--legs" | "--blocked-legs" => {
                         if option == "--blocked-legs" {
-                            let craft = klone::craft::Craft::decode(include_str!(
+                            let craft = astral_explorers::craft::Craft::decode(include_str!(
                                 "../examples/gear-fit.craft"
                             ))?;
                             game.editor.report = craft.check();
@@ -267,7 +265,7 @@ fn main() -> Result<(), &'static str> {
                     }
                     "--wind" => game.editor.open_wind()?,
                     "--welds" | "--loads" => {
-                        let mut craft = klone::craft::Craft::decode(include_str!(
+                        let mut craft = astral_explorers::craft::Craft::decode(include_str!(
                             "../examples/weld-yard.craft"
                         ))?;
                         if option == "--loads" {
@@ -294,7 +292,7 @@ fn main() -> Result<(), &'static str> {
                 }
             }
             if matches!(mode.as_str(), "entry" | "splash") {
-                let craft = klone::craft::Craft::decode("KSP6 0 Aa")?;
+                let craft = astral_explorers::craft::Craft::decode("KSP6 0 Aa")?;
                 game.editor.report = craft.check();
                 game.editor.craft = craft;
             }
@@ -316,9 +314,9 @@ fn main() -> Result<(), &'static str> {
                             args.as_slice().first().map(String::as_str)
                         {
                             game.editor.set_approach(if flag == "--impact" {
-                                klone::flight::Approach::Impact
+                                astral_explorers::flight::Approach::Impact
                             } else {
-                                klone::flight::Approach::Formation
+                                astral_explorers::flight::Approach::Formation
                             });
                             args.next();
                         }
@@ -348,7 +346,7 @@ fn main() -> Result<(), &'static str> {
                     }
                     let returning = mode == "entry";
                     if returning {
-                        use klone::flight::{VALE_RADIUS, Vec3};
+                        use astral_explorers::flight::{VALE_RADIUS, Vec3};
                         let f = &mut m.run.sim;
                         f.set_autopilot(false);
                         f.set_throttle(0.);
@@ -444,7 +442,7 @@ fn main() -> Result<(), &'static str> {
                         return Err("Expected --node followed by time and three velocity changes");
                     }
                     let mut field = || number(args.next().ok_or("Missing maneuver value")?);
-                    let node = klone::flight::Maneuver {
+                    let node = astral_explorers::flight::Maneuver {
                         time: field()?,
                         prograde: field()?,
                         normal: field()?,
@@ -463,8 +461,8 @@ fn main() -> Result<(), &'static str> {
             }
             // A live presentation profile starts the worker on the first
             // drawable, after shader compilation and scene setup.
-            let profile_live = std::env::var_os("KLONE_PROFILE").is_some()
-                && std::env::var("KLONE_PRESENT").is_ok_and(|s| s == "uncapped");
+            let profile_live = std::env::var_os("ASTRAL_EXPLORERS_PROFILE").is_some()
+                && std::env::var("ASTRAL_EXPLORERS_PRESENT").is_ok_and(|s| s == "uncapped");
             let mut timing = None;
             if !platform::screenshot(&path, 1440, 900, |i, f| {
                 if profile_live
@@ -501,7 +499,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

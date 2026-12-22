@@ -10,7 +10,7 @@
 mod crash_trace;
 #[path = "common/thread_clock.rs"]
 mod thread_clock;
-use klone::{
+use astral_explorers::{
     craft::{Craft, Part, Placement, SYMMETRY, Source},
     flight::Flight,
 };

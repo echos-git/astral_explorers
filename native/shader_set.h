@@ -1,4 +1,4 @@
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
 #import "bindings.h"
 #endif
 
@@ -9,7 +9,7 @@
 @public
     id<MTLRenderPipelineState> _pipelines[9];
     id<MTLComputePipelineState> _sky;
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
     NSMutableDictionary *_layout;
     NSDictionary *_expected;
 #endif
@@ -20,7 +20,7 @@
 @end
 
 @implementation ShaderSet
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
 -(BOOL)bindings:(NSArray<id<MTLBinding>>*)bindings forFunction:(NSString*)name {
     NSDictionary *layout=bindingLayout(bindings);
     if(!layout || (_expected && ![layout isEqual:_expected[name]])){
@@ -39,7 +39,7 @@
         return nil;
     }
     NSError *err=nil;
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
     MTLComputePipelineReflection *reflection=nil;
     id<MTLComputePipelineState> state=[device newComputePipelineStateWithFunction:fn options:Reflection
                                                       reflection:&reflection error:&err];
@@ -57,7 +57,7 @@
 -(BOOL)build:(NSString*)code device:(id<MTLDevice>)device queue:(id<MTLCommandQueue>)queue
     samples:(NSUInteger)samples {
     NSError *err=nil;
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
     _layout=[NSMutableDictionary dictionary];
 #endif
     id<MTLLibrary> library=[device newLibraryWithSource:code options:nil error:&err];
@@ -144,7 +144,7 @@
         color.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
         color.sourceAlphaBlendFactor=MTLBlendFactorOne;
         color.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
         MTLRenderPipelineReflection *reflection=nil;
         _pipelines[j]=[device newRenderPipelineStateWithDescriptor:pd options:Reflection
                                                reflection:&reflection error:&err];
@@ -155,7 +155,7 @@
 #endif
         if(!_pipelines[j]){NSLog(@"Metal pipeline error: %@",err);return NO;}
     }
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
     if(_expected){
         // A replacement bakes on its own queue. Only the compiler thread
         // waits, and no partially written textures can become resident.

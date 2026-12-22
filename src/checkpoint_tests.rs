@@ -11,7 +11,7 @@ use std::{fs, path::Path};
 const KEY: FrameKey = FrameKey { id: 6, revision: 7 };
 
 fn in_directory(name: &str, test: impl FnOnce(&Path)) {
-    let root = std::env::temp_dir().join(format!("klone-{name}-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("astral-explorers-{name}-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     test(&root.join("checkpoints"));
     fs::remove_dir_all(root).unwrap();

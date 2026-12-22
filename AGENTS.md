@@ -1,4 +1,4 @@
-# Klone Space Program
+# Astral Explorers
 
 ## Understand the plan
 

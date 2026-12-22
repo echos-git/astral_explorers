@@ -1,6 +1,6 @@
 //! Retained, local-space vehicle mesh. All dimensions are in metres.
-use klone::craft::{Instance, Profile};
-use klone::flight::gear::{FOLDED_DEPTH, FOLDED_RADIUS, HINGE_DEPTH, HINGE_RADIUS};
+use astral_explorers::craft::{Instance, Profile};
+use astral_explorers::flight::gear::{FOLDED_DEPTH, FOLDED_RADIUS, HINGE_DEPTH, HINGE_RADIUS};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 #[path = "rover_mesh.rs"]
 pub mod rover;
@@ -11,7 +11,7 @@ pub struct Mesh {
     pub indices: Vec<u32>,
 }
 
-pub use klone::render::HullVertex as Vertex;
+pub use astral_explorers::render::HullVertex as Vertex;
 
 const HULL: u32 = 0xebece6ff;
 // Bits 0..7 hold the logical pick ID, including parked assemblies.
@@ -796,7 +796,7 @@ fn generate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use klone::craft::stock::{Booster, Engine, Main, Radial};
+    use astral_explorers::craft::stock::{Booster, Engine, Main, Radial};
     const FULL: Plume = Plume {
         power: 1.,
         fixed: false,
@@ -920,7 +920,7 @@ mod tests {
             exposed: true,
             firing: true,
             column: 0,
-            pose: klone::craft::Pose {
+            pose: astral_explorers::craft::Pose {
                 offset: [50, 10, -25],
                 rotation: [0, 90, 90],
             },

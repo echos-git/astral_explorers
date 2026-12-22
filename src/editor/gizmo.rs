@@ -1,7 +1,7 @@
 //! Project attachment axes through the same camera used to pick the mesh.
 //! A drag measures from its initial pose. Only mouse-up enters history.
 use super::*;
-use klone::craft::{Instance, Pose};
+use astral_explorers::craft::{Instance, Pose};
 use spatial::Camera;
 #[path = "handles.rs"]
 mod handles;

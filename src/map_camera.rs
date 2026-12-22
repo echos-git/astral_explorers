@@ -538,7 +538,7 @@ impl Projection {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use klone::{
+    use astral_explorers::{
         craft::Craft,
         flight::{LUNE_G, lune_vel},
     };
@@ -613,7 +613,9 @@ mod tests {
     fn tilted_lunar_apsides_share_one_projected_focus() {
         // This fixture needs a coast even if the demo has solid motors.
         let mut craft = Craft::empty();
-        craft.insert(klone::craft::Part::Capsule, 0).unwrap();
+        craft
+            .insert(astral_explorers::craft::Part::Capsule, 0)
+            .unwrap();
         let mut f = Flight::try_new(&craft).unwrap();
         f.launch();
         f.set_throttle(0.);

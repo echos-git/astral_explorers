@@ -4,7 +4,7 @@ use super::*;
 #[path = "aero.rs"]
 mod aero;
 use crate::{draw::handle::Perspective, spatial::Camera};
-use klone::{
+use astral_explorers::{
     craft::Group,
     flight::{Actuator, AttachmentLoad, Flight, PartPose, Vec3},
 };

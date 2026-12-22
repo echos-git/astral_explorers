@@ -1,6 +1,6 @@
 //! Inspect a single captured draw without a window, graphics libraries or
 //! simulation. Build with --no-default-features on the checking machine.
-use klone::render::{PATCH_VERTICES, RecordedFrame};
+use astral_explorers::render::{PATCH_VERTICES, RecordedFrame};
 use std::{env, io, time::Instant};
 
 fn main() -> io::Result<()> {

@@ -2,7 +2,7 @@
 //! maneuver endpoints belong to both adjacent patches, so no line ever
 //! interpolates across a change of reference frame or velocity.
 use super::*;
-use klone::flight::Forecast;
+use astral_explorers::flight::Forecast;
 use map_camera::{CurvePoint, Projection};
 
 #[derive(Default)]
@@ -114,8 +114,8 @@ impl Track {
     }
     pub fn forecast_target(
         &mut self,
-        t: &klone::flight::Debris,
-        terrain: &klone::terrain::Terrain,
+        t: &astral_explorers::flight::Debris,
+        terrain: &astral_explorers::terrain::Terrain,
     ) {
         t.forecast_into(&mut self.data, terrain);
         self.invalidate_projection();
@@ -366,11 +366,11 @@ fn dashed(g: &mut Canvas, a: Point, b: Point, color: Color, phase: &mut f32, hid
 mod tests {
     use super::*;
     use crate::platform::{Frame, test_input};
-    use klone::{craft::Craft, flight::VALE_G};
+    use astral_explorers::{craft::Craft, flight::VALE_G};
 
     #[test]
     fn rendezvous_map_refreshes_both_coasts_at_contact() {
-        use klone::flight::Approach;
+        use astral_explorers::flight::Approach;
         let pilot = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
         let mut f = Flight::try_new(&pilot).unwrap();
         f.rendezvous_test(&Craft::decode("KSP6 0 AaBaDa").unwrap(), Approach::Closing)

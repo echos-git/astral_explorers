@@ -2,8 +2,10 @@
 //! cross from physics to Metal. The rocket editor never enters this world.
 use super::physics_worker::{Simulation, Visible, Worker};
 use crate::{draw::*, platform, spatial::TrackCamera};
-use klone::control::authority::{Order, Port, Session};
-use klone::flight::road::{Input, InputLog, InputLogError, Pedal, Road, TICK, Telemetry};
+use astral_explorers::control::authority::{Order, Port, Session};
+use astral_explorers::flight::road::{
+    Input, InputLog, InputLogError, Pedal, Road, TICK, Telemetry,
+};
 #[path = "track_files.rs"]
 mod files;
 #[path = "road_panel.rs"]
@@ -639,7 +641,7 @@ mod tests {
 
     #[test]
     fn t06_shared_inputs_expire_independently_while_rolling_and_after_a_split() {
-        use klone::control::authority::Rejection;
+        use astral_explorers::control::authority::Rejection;
         let go = Input {
             pedal: Pedal::Forward,
             steering: 0,

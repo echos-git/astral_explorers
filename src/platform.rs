@@ -1,7 +1,7 @@
 //! All platform pointers stay inside this module. AppKit drives the event loop on
 //! the main thread. Metal copies our slices synchronously before returning.
-use klone::render::{Glyph, Header, RecordedFrame};
-pub use klone::render::{Scene, Shape as Vertex};
+use astral_explorers::render::{Glyph, Header, RecordedFrame};
+pub use astral_explorers::render::{Scene, Shape as Vertex};
 use std::{
     ffi::{CString, c_char, c_void},
     panic::{AssertUnwindSafe, catch_unwind},
@@ -116,7 +116,7 @@ const _: () = {
     assert!(std::mem::offset_of!(Packet, trees) == 496);
     assert!(size_of::<crate::landscape::Tree>() == 32);
     assert!(std::mem::offset_of!(Packet, flex) == 480);
-    assert!(klone::craft::MAX_PARTS <= 64);
+    assert!(astral_explorers::craft::MAX_PARTS <= 64);
     assert!(std::mem::offset_of!(Packet, terrain) == 464);
     assert!(size_of::<crate::landscape::Vertex>() == 32);
     assert!(crate::landscape::COUNT == 81);
@@ -396,7 +396,7 @@ fn invoke<F: FnMut(&Input, &mut Frame)>(
     mut host: Host<F>,
 ) -> bool {
     let record = (mode == Output::Capture)
-        .then(|| std::env::var_os("KLONE_RECORD_FRAME"))
+        .then(|| std::env::var_os("ASTRAL_EXPLORERS_RECORD_FRAME"))
         .flatten();
     if record.as_deref().is_some_and(|path| same_file(path, name)) {
         eprintln!("Choose separate paths for the PNG and frame record");

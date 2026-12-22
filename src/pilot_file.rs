@@ -3,7 +3,7 @@
 //! and no later manual input has withdrawn that request.
 use super::{Command, Mission, Sticks};
 use crate::platform::Input;
-use klone::{
+use astral_explorers::{
     control::program::{Error, Fault, Program, SOURCE_LIMIT},
     flight::Status,
 };

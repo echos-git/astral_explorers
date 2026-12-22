@@ -16,7 +16,7 @@ impl Projection {
             Body::Vale => (s.pos, s.vel),
             Body::Lune => (
                 s.pos - lune_pos(s.time),
-                s.vel - klone::flight::lune_vel(s.time),
+                s.vel - astral_explorers::flight::lune_vel(s.time),
             ),
         };
         CurvePoint {

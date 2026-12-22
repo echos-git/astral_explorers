@@ -6,7 +6,7 @@ check with the locked dependencies already cached, use Rust and Cargo 1.95.0.
 ```sh
 set -e
 export RUSTC_WRAPPER=
-export CARGO_TARGET_DIR="$(mktemp -d "${TMPDIR:-/tmp}/klone-restart.XXXXXXXX")"
+export CARGO_TARGET_DIR="$(mktemp -d "${TMPDIR:-/tmp}/astral-explorers-restart.XXXXXXXX")"
 /usr/bin/time -p cargo build --frozen --release --no-default-features --example checkpoint_restart
 /usr/bin/time -p cargo build --frozen --release --no-default-features --example checkpoint_restart
 probe="$CARGO_TARGET_DIR/release/examples/checkpoint_restart"
@@ -76,17 +76,17 @@ Neither command needs an interactive window or an existing save.
 
 ```sh
 set -e
-RUSTC_WRAPPER= cargo build --frozen --release --bin klone
-dir="$(mktemp -d "${TMPDIR:-/tmp}/klone-test-track.XXXXXXXX")"
-target/release/klone --capture "$dir/first.png" track 8.6 pair --save "$dir/run"
-target/release/klone --capture "$dir/resumed.png" track resume "$dir/run"
+RUSTC_WRAPPER= cargo build --frozen --release --bin astral-explorers
+dir="$(mktemp -d "${TMPDIR:-/tmp}/astral-explorers-test-track.XXXXXXXX")"
+target/release/astral-explorers --capture "$dir/first.png" track 8.6 pair --save "$dir/run"
+target/release/astral-explorers --capture "$dir/resumed.png" track resume "$dir/run"
 cmp "$dir/first.png" "$dir/resumed.png"
 ```
 
 On the M3 Max both commands reported generation 1, tick 516, time 8.6 s,
 impact cursor 527, topology revisions [1, 1] and both links disconnected.
 The 15,910-byte KMS slot includes the view and driver state. Both 1440 × 900
-Metal PNGs matched byte for byte. `cargo test --frozen --bin klone drive::`
+Metal PNGs matched byte for byte. `cargo test --frozen --bin astral-explorers drive::`
 also checks different camera angles and zoom, four lanes, stale authority,
 a same-size unit change and 13 more control samples.
 
@@ -96,7 +96,7 @@ Run the menu's [worker handoff test](../../src/track_files.rs) by itself to
 keep the other tests out of the resident memory readings.
 
 ```sh
-RUSTC_WRAPPER= cargo test --frozen --release --bin klone t09_live_track_reloads -- --ignored --nocapture --test-threads=1
+RUSTC_WRAPPER= cargo test --frozen --release --bin astral-explorers t09_live_track_reloads -- --ignored --nocapture --test-threads=1
 ```
 
 The test alternates the paired course at 2.78 and 8.60 s for 100 loads.
@@ -121,7 +121,7 @@ loop, 9,519,104 after 20, 9,551,872 after 100 and at most 9,584,640 in
 post-load samples. These are process samples at the end of each iteration.
 Transient allocations between samples can be higher. A repeat observed a
 whole-load p99 of 936.38 µs with a maximum of 965.04 µs and 9,601,024 bytes
-resident at the end. To extend the loop, set `KLONE_RELOADS=1000`.
+resident at the end. To extend the loop, set `ASTRAL_EXPLORERS_RELOADS=1000`.
 
 In a 1,000-load run, all 1,000 checkpoints matched. Whole load p95, p99
 and maximum rose to 1.815, 7.274 and 15.821 ms. Acceptance took 0.013,
@@ -138,11 +138,11 @@ features. Run on macOS with a Metal device.
 ```sh
 set -e
 export RUSTC_WRAPPER=
-/usr/bin/time -p cargo build --frozen --release --bin klone
-/usr/bin/time -p cargo build --frozen --release --bin klone
-codesign --verify --verbose target/release/klone
+/usr/bin/time -p cargo build --frozen --release --bin astral-explorers
+/usr/bin/time -p cargo build --frozen --release --bin astral-explorers
+codesign --verify --verbose target/release/astral-explorers
 cargo build --frozen --release --no-default-features --example track_restart
-target/release/examples/track_restart target/release/klone 100 >target/track-restarts.csv
+target/release/examples/track_restart target/release/astral-explorers 100 >target/track-restarts.csv
 ```
 
 The first process saves and renders the paired course at 8.6 s. The

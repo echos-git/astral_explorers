@@ -2,7 +2,7 @@
 //! zero support even with its drive motor running.
 use super::{Choice, Display, Lane, Pedal, Target, files::Notice};
 use crate::draw::*;
-use klone::flight::road::MountState;
+use astral_explorers::flight::road::MountState;
 
 const LIT: Color = 0x7df8bdff;
 const SHADE: Color = 0x576879ff;

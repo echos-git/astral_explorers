@@ -90,7 +90,7 @@ int main(int argc,char **argv){
         NSWindow *win=[[NSWindow alloc]initWithContentRect:bounds styleMask:NSWindowStyleMaskTitled|
             NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
         win.releasedWhenClosed=NO;
-        win.title=@"Klone · Display check";
+        win.title=@"Astral Explorers · Display check";
         GameView *view=[[GameView alloc]initWithFrame:bounds device:device];
         view.paused=YES;view.enableSetNeedsDisplay=NO;
         view.sampleCount=samples;view.clearDepth=0.;

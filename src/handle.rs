@@ -2,7 +2,7 @@
 //! Camera coordinates are right, up, depth. Keep the perspective divide
 //! until the last step, including the edges of the shaded grip.
 use super::*;
-use klone::flight::Vec3;
+use astral_explorers::flight::Vec3;
 type Point = (f32, f32);
 const EDGE: Color = 0x06111bff;
 

@@ -27,13 +27,13 @@ impl CloudQuality {
     }
 
     pub fn startup() -> Result<Self, &'static str> {
-        let Some(value) = std::env::var_os("KLONE_CLOUDS") else {
+        let Some(value) = std::env::var_os("ASTRAL_EXPLORERS_CLOUDS") else {
             return Ok(Self::default());
         };
         value
             .to_str()
             .and_then(Self::parse)
-            .ok_or("KLONE_CLOUDS expects off, fast, balanced or high")
+            .ok_or("ASTRAL_EXPLORERS_CLOUDS expects off, fast, balanced or high")
     }
 
     pub fn selector(&mut self, g: &mut Canvas, row: Rect) {

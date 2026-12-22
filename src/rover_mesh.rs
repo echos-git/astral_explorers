@@ -1,7 +1,7 @@
 //! A single retained index buffer for the test course. The four tires
 //! reuse one mesh and the two halves of each shock move with their mounts.
 use super::*;
-use klone::flight::{
+use astral_explorers::flight::{
     Vec3,
     mechanism::RunningGear,
     road::{BALL, COURSE, Finish},

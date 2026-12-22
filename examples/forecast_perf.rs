@@ -1,6 +1,6 @@
 //! Recompute a moving Kestrel forecast each tick. Use --trace to compare
 //! every knot, turn, patch and impulse between two builds without Metal.
-use klone::{
+use astral_explorers::{
     craft::Craft,
     flight::{Flight, Forecast, Maneuver},
 };

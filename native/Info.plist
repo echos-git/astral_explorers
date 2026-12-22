@@ -2,9 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleExecutable</key><string>klone</string>
-    <key>CFBundleIdentifier</key><string>local.klone.spaceprogram</string>
-    <key>CFBundleName</key><string>Klone Space Program</string>
+    <key>CFBundleExecutable</key><string>astral-explorers</string>
+    <key>CFBundleIdentifier</key><string>local.astralexplorers</string>
+    <key>CFBundleName</key><string>Astral Explorers</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.1.0</string>
     <key>CFBundleVersion</key><string>1</string>

@@ -11,7 +11,7 @@ mod rendezvous;
 mod stages;
 mod weld;
 mod wind;
-use klone::craft::{Craft, PARTS, Part, PlacementError, Profile, Report, Source};
+use astral_explorers::craft::{Craft, PARTS, Part, PlacementError, Profile, Report, Source};
 use placement::{Candidate, Tools};
 use std::collections::VecDeque;
 use std::{fs, io, path::PathBuf};
@@ -172,7 +172,7 @@ impl Default for Editor {
 }
 fn path() -> io::Result<PathBuf> {
     let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("No home folder"))?;
-    Ok(PathBuf::from(home).join("Library/Application Support/Klone Space Program/kestrel.craft"))
+    Ok(PathBuf::from(home).join("Library/Application Support/Astral Explorers/kestrel.craft"))
 }
 fn save(c: &Craft) -> io::Result<()> {
     let dest = path()?;
@@ -1153,7 +1153,7 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
         16.,
         WHITE,
         BOLD,
-        config::title(p, klone::craft::Config::for_part(p)),
+        config::title(p, astral_explorers::craft::Config::for_part(p)),
     );
     g.txt(x, y + 33., 12., AMBER, MONO, spec.kind);
     well(g, rect(r.x + 7., y + 56., r.w - 14., r.h - 63.));
@@ -1254,7 +1254,7 @@ fn toolbar_icon(g: &mut Canvas, i: usize, x: f32, y: f32, c: Color) {
 mod tests {
     use super::*;
     use crate::platform::{self, Frame, Input, test_input};
-    use klone::craft::stock::{Booster, Core, Engine, Gear, Radial, Split, Tank};
+    use astral_explorers::craft::stock::{Booster, Core, Engine, Gear, Radial, Split, Tank};
 
     fn draw(e: &mut Editor, input: Input) -> Frame {
         let mut frame = Frame::default();

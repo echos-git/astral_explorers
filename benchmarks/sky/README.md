@@ -14,7 +14,7 @@ White noise and weather textures force a solid cloud layer for the same rays. Ch
 
 Three surface checks dispatch the production sky kernel into one-pixel RGBA16Float, RGBA8Unorm and R8Unorm targets. A green swatch viewed from 90 km at noon must retain at least 0.08 more green than red or blue in display space. A 1 km observer looks at a ridge 20 km away along a ray that misses sea level. The shader must match transmittance from 512 reference steps up to the ridge within 0.005. Toggling an opaque cloud behind the ridge should change the sky while leaving the ridge color within 0.001.
 
-From 6.5 km, a ray through the cloud layer hits a 1.85 km peak after 45 km. With clouds off, the foreground optical column is 22.67 km and the entire ray measures 121.19 km. The same 0.005 transmittance limit applies. The green swatch should retain at least 0.06 more green than red or blue. Adding an opaque cloud in front must bring red transmission below 2%. For a visual check, run `KLONE_CLOUDS=off target/release/klone --capture target/ridge.png pad --camera free 0.001` and repeat with `KLONE_CLOUDS=high`. Look for the peaks through gaps in the clouds at the center of the frame.
+From 6.5 km, a ray through the cloud layer hits a 1.85 km peak after 45 km. With clouds off, the foreground optical column is 22.67 km and the entire ray measures 121.19 km. The same 0.005 transmittance limit applies. The green swatch should retain at least 0.06 more green than red or blue. Adding an opaque cloud in front must bring red transmission below 2%. For a visual check, run `ASTRAL_EXPLORERS_CLOUDS=off target/release/astral-explorers --capture target/ridge.png pad --camera free 0.001` and repeat with `ASTRAL_EXPLORERS_CLOUDS=high`. Look for the peaks through gaps in the clouds at the center of the frame.
 
 Three additional rays at 1 km check horizon filtering. Below the horizon the ground hides the far cloud layer. The tangent ray should transmit about half the light, and the ray above the horizon should transmit under 2%.
 
@@ -32,15 +32,15 @@ To catch a repeating grid, sample density at the ends of 31, 37 and 43 km chords
 
 ```sh
 cargo build --release --locked
-target/release/klone --capture target/horizon.png pad --camera auto 0.001
-target/release/klone --capture target/below.png flight 22
-target/release/klone --capture target/inside.png flight 29
-target/release/klone --capture target/above.png flight 45
-target/release/klone --capture target/low-orbit.png flight 90
-target/release/klone --capture target/limb.png flight 300
-target/release/klone --capture target/dusk.png flight 370
-target/release/klone --capture target/globe.png map 540
-target/release/klone --capture target/fronts.png map 540 20 70 1.4
+target/release/astral-explorers --capture target/horizon.png pad --camera auto 0.001
+target/release/astral-explorers --capture target/below.png flight 22
+target/release/astral-explorers --capture target/inside.png flight 29
+target/release/astral-explorers --capture target/above.png flight 45
+target/release/astral-explorers --capture target/low-orbit.png flight 90
+target/release/astral-explorers --capture target/limb.png flight 300
+target/release/astral-explorers --capture target/dusk.png flight 370
+target/release/astral-explorers --capture target/globe.png map 540
+target/release/astral-explorers --capture target/fronts.png map 540 20 70 1.4
 ```
 
 Follow cloud bases through the ascent, check the blue limb against the stars and inspect the terminator. The cloud shell spans 3.1–5.8 km. At startup, four circulation centers curl a noisy pressure field into broken fronts. A 256² RGBA8 cube face stores moisture, relative cloud height and two displacement components. Sampling by direction gives continuous coverage at the poles. The displacement bends the 37 km formation texture so nearby copies have different outlines. The 96³ volume still supplies local billows and 4.7 km erosion on separate axes. Each density sample trades the old 371 km coverage lookup for one cube lookup. Nearby lighting probes reuse that result.
@@ -57,7 +57,7 @@ The sky pass reruns without history or camera-cut dependencies. At 3456 × 2234 
 
 ## Quality and cost
 
-Select **Menu → Clouds** or set `KLONE_CLOUDS` before launch. These settings control only the cloud layer. All use the same Rayleigh integration, sky texture dimensions, native scene resolution and MSAA.
+Select **Menu → Clouds** or set `ASTRAL_EXPLORERS_CLOUDS` before launch. These settings control only the cloud layer. All use the same Rayleigh integration, sky texture dimensions, native scene resolution and MSAA.
 
 | Setting | Spacing | Lighting | Median GPU | p95 GPU |
 |---|---|---|---:|---:|
@@ -70,7 +70,7 @@ These are full command buffer times for one short serial run per mode before the
 
 ```sh
 for mode in off fast balanced high; do
-    KLONE_CLOUDS=$mode KLONE_PROFILE=150 target/release/klone --capture target/$mode.png flight 27 >target/$mode.csv
+    ASTRAL_EXPLORERS_CLOUDS=$mode ASTRAL_EXPLORERS_PROFILE=150 target/release/astral-explorers --capture target/$mode.png flight 27 >target/$mode.csv
 done
 ```
 
@@ -80,7 +80,7 @@ To isolate clouds, build two release copies of `8ceb0bd`. In the second copy use
 
 ```sh
 profile_sky() {
-    KLONE_CLOUDS=balanced KLONE_PROFILE=150 target/release/klone --capture "target/$1$2.png" "$@" >"target/$1$2.csv"
+    ASTRAL_EXPLORERS_CLOUDS=balanced ASTRAL_EXPLORERS_PROFILE=150 target/release/astral-explorers --capture "target/$1$2.png" "$@" >"target/$1$2.csv"
 }
 profile_sky pad
 for t in 27 42 87 297; do profile_sky flight "$t"; done

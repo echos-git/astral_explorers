@@ -1,7 +1,7 @@
 //! Screen-space sockets use the same projection as the mesh. Only a finite
 //! capture radius can acquire a node. A hull wall uses an actual camera ray.
 use super::*;
-use klone::craft::{Instance, Placement, RAIL_DEPTH, SYMMETRY};
+use astral_explorers::craft::{Instance, Placement, RAIL_DEPTH, SYMMETRY};
 use spatial::Camera;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -182,7 +182,7 @@ fn wall(
     tank: Instance,
     tools: Tools,
 ) -> Option<(f64, Placement)> {
-    use klone::flight::Vec3;
+    use astral_explorers::flight::Vec3;
     let (origin, ray) = camera.ray(cursor.0, cursor.1);
     // Rotate the ray into the actual tank frame. The ray parameter stays
     // in camera metres for comparison with other candidate surfaces.
@@ -504,7 +504,7 @@ mod tests {
     #[test]
     fn wall_hit_is_local_to_the_translated_and_rotated_tank() {
         let mut craft = Craft::decode("KSP6 0 Fb").unwrap();
-        let pose = klone::craft::Pose {
+        let pose = astral_explorers::craft::Pose {
             offset: [120, 35, -70],
             rotation: [-8, 5, 18],
         };

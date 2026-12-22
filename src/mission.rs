@@ -6,7 +6,7 @@ use crate::{
     platform,
     spatial::{self, FlightCamera},
 };
-use klone::flight::{Flight, Status, Vec3};
+use astral_explorers::flight::{Flight, Status, Vec3};
 use std::time::Instant;
 #[path = "ground_tools.rs"]
 mod ground_tools;
@@ -24,8 +24,8 @@ pub enum Action {
     Revert,
     Retry,
 }
-pub(crate) use klone::pilot::MapAction;
-use klone::pilot::{self, Command, Run, Sticks, Warp, WarpMode};
+pub(crate) use astral_explorers::pilot::MapAction;
+use astral_explorers::pilot::{self, Command, Run, Sticks, Warp, WarpMode};
 
 #[path = "drive.rs"]
 pub(crate) mod drive;
@@ -105,9 +105,10 @@ impl Mission {
     }
 
     pub(crate) fn slide_program(&mut self) {
-        let code =
-            klone::control::program::Program::compile(include_str!("../examples/vernier.pilot"))
-                .expect("built-in slide program");
+        let code = astral_explorers::control::program::Program::compile(include_str!(
+            "../examples/vernier.pilot"
+        ))
+        .expect("built-in slide program");
         self.command(Command::Program {
             revision: self.run.sim.topology_revision(),
             code: code.into(),
@@ -446,7 +447,7 @@ fn warp_fixture() -> Mission {
 
 #[test]
 fn t30_pilot_and_chart_agree_at_the_same_instant_on_both_bodies() {
-    use klone::flight::{Body, lune_pos};
+    use astral_explorers::flight::{Body, lune_pos};
     let vector =
         |s: &platform::Scene, i: usize| Vec3::new(s[i] as f64, s[i + 1] as f64, s[i + 2] as f64);
     let mut game = crate::Game::default();
@@ -547,7 +548,7 @@ fn flight_pitch_keys_move_the_nose_up_and_down() {
 
 #[test]
 fn orbit_test_from_the_bay_keeps_the_edited_vehicle_and_pilot_controls() {
-    use klone::flight::VALE_RADIUS;
+    use astral_explorers::flight::VALE_RADIUS;
     let mut game = crate::Game {
         ui_scale: crate::ui_scale::UiScale::MAX,
         ..Default::default()
@@ -594,7 +595,7 @@ fn orbit_test_from_the_bay_keeps_the_edited_vehicle_and_pilot_controls() {
 
 #[test]
 fn rcs_flight_deck_releases_keys_and_never_maps_a_held_jet_to_throttle() {
-    use klone::{
+    use astral_explorers::{
         control::Priority,
         craft::{Craft, EngineRole},
         flight::{VALE_RADIUS, Vec3},
@@ -661,7 +662,7 @@ fn rcs_flight_deck_releases_keys_and_never_maps_a_held_jet_to_throttle() {
 
 #[test]
 fn warp_keys_follow_atmosphere_and_option_with_distinct_ladders() {
-    use klone::flight::{ATMOSPHERE, VALE_G, VALE_RADIUS, Vec3};
+    use astral_explorers::flight::{ATMOSPHERE, VALE_G, VALE_RADIUS, Vec3};
 
     let mut mission = warp_fixture();
     // Invalidate the parking coast before prescribing a new orbit.
@@ -719,7 +720,7 @@ fn warp_thrust_interlock_allows_powered_physics_warp() {
 
 #[test]
 fn warp_stops_time_warp_at_atmosphere_entry() {
-    use klone::flight::{ATMOSPHERE, VALE_RADIUS, Vec3};
+    use astral_explorers::flight::{ATMOSPHERE, VALE_RADIUS, Vec3};
     let mut mission = warp_fixture();
     // A finite burn invalidates the old coast before placing the entry fixture.
     mission.run.sim.set_throttle(1.);
@@ -744,7 +745,7 @@ fn warp_blocks_time_warp_for_lit_solids_with_throttle_cut() {
     let mut mission = Mission::new(&Editor::default()).unwrap();
     mission.run.sim.launch();
     mission.run.sim.set_throttle(0.);
-    mission.run.sim.pos = klone::flight::Vec3::Y * 700_000.;
+    mission.run.sim.pos = astral_explorers::flight::Vec3::Y * 700_000.;
     assert!(mission.run.sim.under_thrust());
     press_warp(&mut mission, b'.', false);
     assert_eq!(mission.run.warp(), Warp::REALTIME);
@@ -804,12 +805,12 @@ fn t01_display_cadence_does_not_move_cutoff() {
     let mut bay = Editor::default();
     // Replace the solid charge so a throttle cut stops every motor.
     bay.craft
-        .set_config(8, klone::craft::Config::default())
+        .set_config(8, astral_explorers::craft::Config::default())
         .unwrap();
     let replay = |hz| {
         let mut mission = Mission::new(&bay).unwrap();
         mission.run.sim.orbit_test();
-        let mut map = klone::flight::Forecast::default();
+        let mut map = astral_explorers::flight::Forecast::default();
         for throttle in [1., 0.] {
             mission.command(Command::Throttle(throttle));
             for frame in 0..hz {
@@ -840,7 +841,7 @@ fn t01_display_cadence_does_not_move_cutoff() {
 
 #[test]
 fn t06_control_replay_through_starvation_and_a_moving_center() {
-    use klone::control::program::Program;
+    use astral_explorers::control::program::Program;
     let mut bay = Editor::default();
     bay.load_jets();
     let trial = |fps: u32| {

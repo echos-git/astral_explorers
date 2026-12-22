@@ -1,7 +1,7 @@
 //! Retained 3D course and an orbit camera in the rotating launch frame.
 use super::*;
 use crate::drive::Target;
-use klone::flight::road::{COURSE, Finish, Pose, Telemetry};
+use astral_explorers::flight::road::{COURSE, Finish, Pose, Telemetry};
 
 #[derive(Clone, Copy)]
 pub(crate) struct TrackCamera {
@@ -115,7 +115,7 @@ impl TrackCamera {
         let up = Vec3::new(a, b, 0.);
         let local = |p: Vec3| Vec3::new(p.dot(east), p.dot(up), p.z);
         let inertial = |p: Vec3| east * p.x + up * p.y + Vec3::Z * p.z;
-        let deck = klone::flight::road::DECK_HEIGHT;
+        let deck = astral_explorers::flight::road::DECK_HEIGHT;
         let center = up * (flight::VALE_RADIUS + deck);
         let eye = center + inertial(cam.eye);
         let view = crate::landscape::View {
@@ -127,7 +127,7 @@ impl TrackCamera {
             time: data.time,
         };
         let lune = flight::lune_pos(data.time);
-        let terrain = klone::terrain::Terrain::default();
+        let terrain = astral_explorers::terrain::Terrain::default();
         g.f.terrain.draw_system(&terrain, [eye, eye - lune], &view);
         let s = &mut g.f.scene;
         s[8] = deck as f32;
@@ -141,7 +141,7 @@ impl TrackCamera {
         let mut detached = 0u32;
         for (rig, t) in std::iter::once(data).chain(peer).enumerate() {
             for (i, tire) in t.wheels.iter().enumerate() {
-                if tire.mount == klone::flight::road::MountState::Detached {
+                if tire.mount == astral_explorers::flight::road::MountState::Detached {
                     let bit = rig * 4 + i;
                     detached |= 1 << bit;
                     if tire.pose.center.y < 0.37 {
@@ -210,7 +210,7 @@ impl Model {
             let across = frame.ahead.cross(frame.up);
             for (i, tire) in data.wheels.iter().enumerate() {
                 draw(parts.wheel, tire.pose);
-                if tire.mount == klone::flight::road::MountState::Detached {
+                if tire.mount == astral_explorers::flight::road::MountState::Detached {
                     continue;
                 }
                 let side = if i % 2 == 0 { -1. } else { 1. };

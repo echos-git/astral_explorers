@@ -2,7 +2,7 @@
 //! preview until exit. Stage and control changes never edit the craft.
 use super::*;
 use crate::draw::handle::Perspective;
-use klone::{
+use astral_explorers::{
     craft::{Group, Instance},
     flight::{
         Vec3,

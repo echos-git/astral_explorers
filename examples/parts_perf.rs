@@ -1,7 +1,7 @@
 //! cargo run --release --example parts_perf
 //! Keep the same ten handles and Kestrel workload when comparing catalogues.
-use klone::craft::{Craft, Instance, Part};
-use klone::flight::Flight;
+use astral_explorers::craft::{Craft, Instance, Part};
+use astral_explorers::flight::Flight;
 use std::{hint::black_box, time::Instant};
 
 fn bench<R>(name: &str, n: usize, mut f: impl FnMut() -> R) {

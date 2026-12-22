@@ -138,7 +138,7 @@ impl OrbitMenu {
 mod tests {
     use super::*;
     use crate::platform::{Frame, Input, test_input};
-    use klone::{craft::Craft, flight::VALE_G};
+    use astral_explorers::{craft::Craft, flight::VALE_G};
     use std::f64::consts::TAU;
 
     const RADIUS: f64 = 690_000.;

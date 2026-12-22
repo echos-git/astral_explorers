@@ -23,7 +23,7 @@ fn main() {
     if env::var_os("CARGO_FEATURE_DEV_SHADERS").is_some()
         && env::var("PROFILE").as_deref() == Ok("debug")
     {
-        clang.arg("-DKLONE_DEV_SHADERS");
+        clang.arg("-DASTRAL_EXPLORERS_DEV_SHADERS");
     }
     let ok = clang
         .args([

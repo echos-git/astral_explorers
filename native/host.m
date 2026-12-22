@@ -80,11 +80,11 @@ typedef struct {
 @implementation FrameProfile
 -(instancetype)init {
     if(!(self=[super init]))return nil;
-    const char *arg=getenv("KLONE_PROFILE");
+    const char *arg=getenv("ASTRAL_EXPLORERS_PROFILE");
     char *tail;
     long frames=strtol(arg,&tail,10);
     if(*tail||frames<1||frames>36000){
-        NSLog(@"KLONE_PROFILE expects 1 to 36000 measured frames");
+        NSLog(@"ASTRAL_EXPLORERS_PROFILE expects 1 to 36000 measured frames");
         return nil;
     }
     NSProcessInfo *info=NSProcessInfo.processInfo;
@@ -94,9 +94,9 @@ typedef struct {
     rows=calloc(count,sizeof(*rows));
     if(!rows)return nil;
     pending=dispatch_group_create();
-    const char *mode=getenv("KLONE_PRESENT");
-    const char *sweep=getenv("KLONE_MAP_SWEEP");
-    const char *cpu=getenv("KLONE_PROFILE_CPU");
+    const char *mode=getenv("ASTRAL_EXPLORERS_PRESENT");
+    const char *sweep=getenv("ASTRAL_EXPLORERS_MAP_SWEEP");
+    const char *cpu=getenv("ASTRAL_EXPLORERS_PROFILE_CPU");
     threadCPU=cpu && !strcmp(cpu,"1");
     mapSweep=sweep && !strcmp(sweep,"1");
     uncapped=mode && !strcmp(mode,"uncapped");
@@ -323,7 +323,7 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     Callback _callback;
     void *_context;
     BOOL _drawing;
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
     NSString *_shaderDirectory;
     ShaderSet *_pending;
     NSUInteger _request, _generation;
@@ -334,7 +334,7 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
 -(BOOL)setup:(id<MTLDevice>)device shader:(NSString*)code cb:(Callback)cb host:(void*)host samples:(NSUInteger)samples;
 -(BOOL)capture:(NSString*)path surface:(Surface)surface repetitions:(NSUInteger)repetitions;
 @end
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
 #import "reload.h"
 #endif
 
@@ -419,7 +419,7 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
 // handles. Ordinary capture and recording always wait before reading pixels.
 -(BOOL)render:(MTLRenderPassDescriptor*)pass drawable:(id<CAMetalDrawable>)drawable
        queued:(id<MTLCommandBuffer>*)queued {
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
     [self publishShaders];
 #endif
     Packet p={0};
@@ -646,11 +646,11 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
         else [cmd presentDrawable:drawable];
     }
     // No context, input or Rust memory escapes this callback.
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
     ShaderSet *submitted=_shaders;
 #endif
     [cmd addCompletedHandler:^(id<MTLCommandBuffer> done){
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
         // Keep the entire generation alive through its last use, even
         // if a replacement is published while this draw is queued.
         (void)submitted;
@@ -781,11 +781,11 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     do {
         @autoreleasepool {if(![self render:pass drawable:nil queued:NULL])return NO;}
     } while(_profile && _profile->next<_profile->count);
-    const char *report=_profile ? NULL : getenv("KLONE_FIRST_FRAME");
+    const char *report=_profile ? NULL : getenv("ASTRAL_EXPLORERS_FIRST_FRAME");
     if(report){
         // The offscreen render waits for successful GPU completion.
         // Report before PNG readback, color conversion and encoding.
-        fprintf(stderr,"KLONE_FIRST_FRAME %llu\n",(unsigned long long)kl_resident_bytes());
+        fprintf(stderr,"ASTRAL_EXPLORERS_FIRST_FRAME %llu\n",(unsigned long long)kl_resident_bytes());
         fflush(stderr);
     }
     if(_profile && ![_profile report])return NO;
@@ -820,12 +820,12 @@ bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint3
     @autoreleasepool {
         if(![NSThread isMainThread])return false;
         NSUInteger repetitions=1;
-        const char *repeat=getenv("KLONE_VERIFY_REPLAY");
+        const char *repeat=getenv("ASTRAL_EXPLORERS_VERIFY_REPLAY");
         if(repeat){
             char *tail;
             long n=strtol(repeat,&tail,10);
-            if(mode!=ReplayOutput || getenv("KLONE_PROFILE") || *tail || n<2 || n>36000){
-                NSLog(@"KLONE_VERIFY_REPLAY needs --replay-frame, 2 to 36000 frames and no KLONE_PROFILE");
+            if(mode!=ReplayOutput || getenv("ASTRAL_EXPLORERS_PROFILE") || *tail || n<2 || n>36000){
+                NSLog(@"ASTRAL_EXPLORERS_VERIFY_REPLAY needs --replay-frame, 2 to 36000 frames and no ASTRAL_EXPLORERS_PROFILE");
                 return false;
             }
             repetitions=(NSUInteger)n;
@@ -840,8 +840,8 @@ bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint3
         NSString *name=[NSString stringWithUTF8String:title];
         FrameProfile *profile=nil;
         if(mode!=WindowOutput){
-            const char *panel=getenv("KLONE_PANEL");
-            if(getenv("KLONE_PROFILE")){
+            const char *panel=getenv("ASTRAL_EXPLORERS_PANEL");
+            if(getenv("ASTRAL_EXPLORERS_PROFILE")){
                 profile=[FrameProfile new];
                 if(!profile)return false;
                 renderer->_profile=profile;
@@ -862,8 +862,8 @@ bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint3
         NSMenu *menu=[NSMenu new];
         NSMenuItem *appItem=[NSMenuItem new];[menu addItem:appItem];
         NSMenu *submenu=[NSMenu new];
-#ifdef KLONE_DEV_SHADERS
-        NSString *root=NSProcessInfo.processInfo.environment[@"KLONE_SHADER_DIR"];
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
+        NSString *root=NSProcessInfo.processInfo.environment[@"ASTRAL_EXPLORERS_SHADER_DIR"];
         if(!profile && root.length){
             renderer->_shaderDirectory=root;
             NSMenuItem *reload=[submenu addItemWithTitle:@"Reload Shaders"
@@ -873,7 +873,7 @@ bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint3
             [submenu addItem:NSMenuItem.separatorItem];
         }
 #endif
-        [submenu addItemWithTitle:@"Quit Klone" action:@selector(terminate:) keyEquivalent:@"q"];
+        [submenu addItemWithTitle:@"Quit Astral Explorers" action:@selector(terminate:) keyEquivalent:@"q"];
         appItem.submenu=submenu;app.mainMenu=menu;
         NSRect bounds=NSScreen.mainScreen.visibleFrame;
         NSRect rect=NSMakeRect(0,0,MIN(surface->width,bounds.size.width-24),MIN(surface->height,bounds.size.height-48));
@@ -950,7 +950,7 @@ bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint3
         view.continuous=NO;
         renderer->_continuousView=nil;
         view.paused=YES;view.delegate=nil;view.controls=NULL;window.delegate=nil;app.delegate=nil;
-#ifdef KLONE_DEV_SHADERS
+#ifdef ASTRAL_EXPLORERS_DEV_SHADERS
         renderer->_shaderDirectory=nil;
         renderer->_pending=nil;
 #endif

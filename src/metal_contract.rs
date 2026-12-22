@@ -145,7 +145,10 @@ fn metal_helper(name: &str, extra_shader: &str) -> (Command, PathBuf) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("klone-t08-{name}-{}-{id}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "astral-explorers-t08-{name}-{}-{id}",
+        std::process::id()
+    ));
     fs::create_dir(&dir).unwrap();
     let program = dir.join("check");
     let shader = dir.join("shader.metal");
@@ -187,7 +190,7 @@ fn lunar_views() -> (super::Frame, [super::Scene; 3]) {
         draw::{Canvas, rect},
         spatial::{FlightCamera, pilot},
     };
-    use klone::{
+    use astral_explorers::{
         craft::Craft,
         flight::{Body, Flight, LUNE_RADIUS, Vec3, lune_pos},
     };

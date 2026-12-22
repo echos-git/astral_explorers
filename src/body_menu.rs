@@ -97,7 +97,7 @@ impl Chart {
 mod tests {
     use super::*;
     use crate::platform::{Frame, Input, test_input};
-    use klone::craft::Craft;
+    use astral_explorers::craft::Craft;
 
     fn area() -> Rect {
         rect(210., 105., 925., 500.)

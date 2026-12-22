@@ -1,7 +1,7 @@
 //! Only refresh the numerical search when a path changes or the minimum
 //! has gone by. Camera and countdown updates only project two positions.
 use super::*;
-use klone::flight::{ClosestPass, PassError};
+use astral_explorers::flight::{ClosestPass, PassError};
 use map_camera::Projection;
 
 struct Saved {
@@ -207,7 +207,7 @@ impl Passes {
 #[test]
 fn rendezvous_passes_follow_node_edits_and_expire_on_contact() {
     use crate::platform::{Frame, test_input};
-    use klone::{craft::Craft, flight::Approach};
+    use astral_explorers::{craft::Craft, flight::Approach};
     let mut f = Flight::try_new(&Craft::decode(include_str!("../examples/vernier.craft")).unwrap())
         .unwrap();
     f.rendezvous_test(&Craft::decode("KSP6 0 AaBaDa").unwrap(), Approach::Closing)

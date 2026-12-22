@@ -1,7 +1,7 @@
 //! Trace an alternate route through the actual sockets and member
 //! centres. Leave socket colours visible inside the blue rings.
 use super::*;
-use klone::{
+use astral_explorers::{
     craft::Group,
     flight::{AttachmentLoad, PartPose, PathLink, Vec3},
 };

@@ -2,7 +2,7 @@
 //! the maneuver path and prepares the pilot view while the coast runs.
 //! Only the forecast buffers and an owned input cross the thread boundary.
 use super::Track;
-use klone::flight::{Flight, Forecast, ForecastInput};
+use astral_explorers::flight::{Flight, Forecast, ForecastInput};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 struct Job {
@@ -102,7 +102,7 @@ impl Worker {
 mod tests {
     use super::*;
     use crate::chart::{Chart, Focus, Reference};
-    use klone::{craft::Craft, flight::Maneuver};
+    use astral_explorers::{craft::Craft, flight::Maneuver};
 
     #[test]
     fn overlapping_forecasts_match_serial_through_a_maneuver_and_stage_cut() {

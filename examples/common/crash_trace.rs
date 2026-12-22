@@ -1,7 +1,7 @@
 //! Compare the same crash with different solver implementations.
 //! One fresh digest per tick locates a first difference. This depends on
 //! the Rust toolchain and is deliberately independent of timing counters.
-use klone::flight::{Flight, PartHeat, Vec3};
+use astral_explorers::flight::{Flight, PartHeat, Vec3};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 fn vectors(h: &mut DefaultHasher, values: impl IntoIterator<Item = Vec3>) {

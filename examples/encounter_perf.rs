@@ -1,7 +1,7 @@
 //! Optional independent closed-form casts. Run in release mode, outside
 //! the regular test loop. The reference expands a box or a cylinder
 //! by the projectile radius and solves the cross-section at fixed Y, Z.
-use klone::{
+use astral_explorers::{
     encounter::{Path, Piece, Sweep, sweep},
     flight::Vec3,
 };

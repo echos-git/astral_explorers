@@ -1,7 +1,7 @@
 //! Run with cargo run --release --example jet_perf. This times complete
 //! 60 Hz flight intervals, including fuel, flex and orbital dynamics.
 //! No frame queue, presentation work or per-tick logging in the sample.
-use klone::{
+use astral_explorers::{
     control::{Priority, Wrench},
     craft::Craft,
     flight::{Flight, Status, Vec3},

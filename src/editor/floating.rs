@@ -1,7 +1,7 @@
 //! Free positions use a camera-facing plane through the bay. Once dropped,
 //! each group stays in that 3D location as the player orbits the camera.
 use super::*;
-use klone::{
+use astral_explorers::{
     craft::{Instance, StackSize},
     flight::Vec3,
 };

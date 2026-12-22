@@ -1,5 +1,5 @@
 //! Deterministic Kestrel scene. Run `make headless` for the offline check.
-use klone::{
+use astral_explorers::{
     craft::Craft,
     flight::{Body, Flight, Status},
 };
