@@ -549,7 +549,8 @@ impl Debris {
                     .predict(0, self.feed.masses(), exposure, old.time..end)
             };
             let trial = predict(until);
-            arc.advance_to(trial.end, burn, CONTROL_DT, &sweep, None)
+            let mut boundary = arc
+                .advance_to(trial.end, burn, CONTROL_DT, &sweep, None)
                 .expect("valid detached trajectory");
             let mut dt = arc.time - start;
             // Compute loads at the same mass and pose used by the bulk
@@ -583,7 +584,8 @@ impl Debris {
                         self.props.inertia,
                         Some(torque),
                     );
-                    arc.advance_to(start + accepted, burn, CONTROL_DT, &sweep, None)
+                    boundary = arc
+                        .advance_to(start + accepted, burn, CONTROL_DT, &sweep, None)
                         .expect("valid shortened fragment trajectory");
                     dt = arc.time - start;
                 }
@@ -631,6 +633,9 @@ impl Debris {
                 }
             }
             debug_assert!(dt > 0.);
+            if boundary == Some(Boundary::Ground) {
+                self.hull.probed(arc.time);
+            }
             let settled = self.contact(&mut arc, dt, terrain);
             if self.failed() {
                 break;

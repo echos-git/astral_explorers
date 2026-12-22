@@ -14,7 +14,7 @@ use crate::{
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 // Include coplanar contacts across a foot, even on the smaller primary.
-const SKIN: f64 = 0.00018;
+pub(super) const SKIN: f64 = 0.00018;
 
 /// The profile solver uses an analytic sphere. Translate its center to match
 /// the height and tangent of the ground under this craft. This resolves a
@@ -169,6 +169,7 @@ pub(super) struct Hull {
     points: Vec<Point>,
     stamp: Option<Stamp>,
     last_push: f64,
+    last_probe: f64,
     poses: Vec<PartPose>,
     growth: f64,
 }
@@ -181,6 +182,7 @@ reuse_clone!(Hull {
     points,
     stamp,
     last_push,
+    last_probe,
     poses,
     growth,
 });
@@ -478,6 +480,7 @@ impl Hull {
             points: Vec::with_capacity(capacity),
             stamp: None,
             last_push: f64::NEG_INFINITY,
+            last_probe: f64::NEG_INFINITY,
             poses: Vec::new(),
             growth: 0.,
         }
@@ -635,6 +638,7 @@ impl Hull {
     pub fn invalidate_contact(&mut self) {
         self.stamp = None;
         self.last_push = f64::NEG_INFINITY;
+        self.last_probe = f64::NEG_INFINITY;
         self.points.clear();
     }
 
@@ -642,6 +646,17 @@ impl Hull {
     /// contact. Neither a close flyby nor a new shape can claim it.
     pub fn in_contact(&self, time: f64, gap: f64) -> bool {
         gap <= 1e-7 || gap <= SKIN && (time - self.last_push).abs() <= 1e-9
+    }
+
+    /// A predicted touch can withdraw as the structure advances to
+    /// the same epoch. This hint can only shorten the next integration.
+    /// It never admits an impulse or reuses a previous support.
+    pub fn probed(&mut self, time: f64) {
+        self.last_probe = time;
+    }
+
+    pub fn rechecking(&self, time: f64, gap: f64) -> bool {
+        gap <= SKIN && time == self.last_probe && !self.poses.is_empty()
     }
 
     pub fn clearance(

@@ -309,6 +309,20 @@ impl<'a> Sweep<'a> {
             return Ok((end, (b < 0.).then_some(Boundary::Ground)));
         }
         let envelope = self.envelope(start, end);
+        if b < 0. && self.torque.is_some() && self.hull.rechecking(start.time, a) {
+            // The previous rigid prediction arrived before the flexing
+            // member. Bound the loss of clearance by the initial slope
+            // of the lower chord envelope, including its curvature
+            // allowance. Check the updated shape within one contact
+            // skin or one structural substep, whichever comes first.
+            let speed = (a - b) / dt + 2. * envelope.rate + 0.5 * dt * envelope.curvature;
+            let step = (contact::SKIN / speed).min(CONTROL_DT / 16.);
+            let t = start.time + step;
+            if t > start.time {
+                let at = if t >= end.time { end } else { sample(t)? };
+                return Ok((at, Some(Boundary::Ground)));
+            }
+        }
         let event = envelope.search((start.time, a), (end.time, b), |time| {
             Ok::<_, InvalidCoast>(self.gap(sample(time)?, time - start.time))
         })?;
