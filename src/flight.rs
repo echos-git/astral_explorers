@@ -1862,7 +1862,7 @@ mod tests {
     #[test]
     fn t07_entry_history_converges_and_respects_the_drag_budget() {
         fn sample(steps: usize, horizontal: f64, vertical: f64) -> ([f64; 6], f64) {
-            let mut f = Flight::try_new(&Craft::decode("KSP5 0 Aa").unwrap()).unwrap();
+            let mut f = Flight::try_new(&Craft::decode("KSP6 0 Aa").unwrap()).unwrap();
             f.launch();
             f.set_throttle(0.);
             f.ground.release();
@@ -1921,7 +1921,7 @@ mod tests {
 
     #[test]
     fn thermal_cutoff_spends_only_the_hot_motors_remaining_time() {
-        let c = Craft::decode("KSP5 0 BaDaEaFaHa").unwrap();
+        let c = Craft::decode("KSP6 0 BaDaEaFaHa").unwrap();
         let mut f = Flight::try_new(&c).unwrap();
         f.launch();
         f.ground.release();
@@ -1954,7 +1954,7 @@ mod tests {
 
     #[test]
     fn isolated_hot_tank_keeps_its_contents_until_control_loss() {
-        let craft = Craft::decode("KSP5 0 AaBaBaDa").unwrap();
+        let craft = Craft::decode("KSP6 0 AaBaBaDa").unwrap();
         let mut f = Flight::try_new(&craft).unwrap();
         f.launch();
         f.ground.release();
@@ -1981,7 +1981,7 @@ mod tests {
 
     #[test]
     fn hot_stage_keeps_its_own_damage_and_cools_separately() {
-        let c = Craft::decode("KSP5 0 BaDaEaFaHa").unwrap();
+        let c = Craft::decode("KSP6 0 BaDaEaFaHa").unwrap();
         let mut f = Flight::try_new(&c).unwrap();
         f.launch();
         f.ground.release();
@@ -2014,7 +2014,7 @@ mod tests {
 
     #[test]
     fn a_loaded_cut_converts_local_flex_rates_once_and_preserves_both_momenta() {
-        let c = Craft::decode("KSP5 0 BaDaEaFaHa").unwrap();
+        let c = Craft::decode("KSP6 0 BaDaEaFaHa").unwrap();
         let mut f = Flight::try_new(&c).unwrap();
         f.launch();
         f.ground.release();

@@ -245,7 +245,7 @@ mod tests {
         // The stock wire codes predate the catalogue. Tile order may change.
         assert_eq!(
             Craft::default().encode(),
-            "KSP5 0 AaBaCaDaEaIaFaHa 6,90,152,2,0,0,Ga"
+            "KSP6 0 AaBaCaDaEaIaFaHa 6,90,152,2,0,0,Ga"
         );
     }
 
@@ -256,7 +256,7 @@ mod tests {
         craft.insert(Engine, 1).unwrap();
         let rail = craft.attach(TestRail, 0, 90, 0, 2).unwrap();
         craft.mount(TestTank, rail).unwrap();
-        let text = "KSP5 0 ~FEaDa 0,90,0,2,~FF,0,~FEa";
+        let text = "KSP6 0 ~FEaDa 0,90,0,2,~FF,0,~FEa";
         assert_eq!(craft.encode(), text);
         assert_eq!(Craft::decode(text), Ok(craft.clone()));
         let report = craft.check();

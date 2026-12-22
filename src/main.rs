@@ -223,7 +223,7 @@ fn main() -> Result<(), &'static str> {
                 }
             }
             if matches!(mode.as_str(), "entry" | "splash") {
-                let craft = klone::craft::Craft::decode("KSP5 0 Aa")?;
+                let craft = klone::craft::Craft::decode("KSP6 0 Aa")?;
                 game.editor.report = craft.check();
                 game.editor.craft = craft;
             }

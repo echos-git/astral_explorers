@@ -270,7 +270,7 @@ mod tests {
 
     #[test]
     fn splitting_symmetry_preserves_only_the_installed_physical_pairs() {
-        let c = Craft::decode("KSP5 0 BaBaDa 0,0,0,4,0,0,BaBa|1,6 1,8").unwrap();
+        let c = Craft::decode("KSP6 0 BaBaDa 0,0,0,4,0,0,BaBa|1,6 1,8").unwrap();
         let points = |c: &Craft| {
             c.weld_sites()
                 .into_iter()
@@ -295,7 +295,7 @@ mod tests {
 
     #[test]
     fn adjacent_tank_pairs_follow_their_parts_and_never_bridge_a_release() {
-        let design = "KSP5 0 BaBaDa 0,90,0,2,0,0,BaBa";
+        let design = "KSP6 0 BaBaDa 0,90,0,2,0,0,BaBa";
         let c = Craft::decode(design).unwrap();
         let sites = c.weld_sites();
         assert_eq!(
@@ -328,7 +328,7 @@ mod tests {
         assert!(reused.welds().is_empty());
         assert_eq!(reused.weld_sites().len(), 2);
 
-        let blocked = Craft::decode("KSP5 0 BaEaBaDa 0,90,0,1,0,0,BaBa").unwrap();
+        let blocked = Craft::decode("KSP6 0 BaEaBaDa 0,90,0,1,0,0,BaBa").unwrap();
         let sites = blocked.weld_sites();
         assert_eq!(sites.len(), 1);
         assert!(sites[0].blocked);

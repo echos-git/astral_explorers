@@ -1,5 +1,5 @@
-//! Edited pieces store a stage, pose and optional propellant settings, followed by
-//! detached groups on separate lines. The KSP5 record stores a stage count, the central
+//! Edited pieces store a stage, pose and optional propellant and engine settings, followed by
+//! detached groups on separate lines. The KSP6 record stores a stage count, the central
 //! stack and one space-delimited record per ring. A final optional list
 //! after | holds physical slot pairs for the accepted mechanical seams.
 //! Each ring stores host index, degrees, offset (cm), copies, rail code (0 for none),
@@ -92,7 +92,7 @@ impl Craft {
     }
 
     pub(super) fn encode_attached(&self) -> String {
-        let mut text = format!("KSP5 {} ", self.stage_count);
+        let mut text = format!("KSP6 {} ", self.stage_count);
         write_stack(&mut text, &self.stack);
         for r in &self.rings {
             write!(text, " {},{},{},{},", r.host, r.degrees, r.offset, r.copies).unwrap();
@@ -118,8 +118,18 @@ impl Craft {
             if let Some(c) = config {
                 write!(
                     text,
-                    ",{},{},{},{},{},{}",
-                    c.crossfeed, c.solid, c.fuel, c.oxidizer, c.limit, c.priority
+                    ",{},{},{},{},{},{},{}",
+                    c.crossfeed,
+                    c.solid,
+                    c.fuel,
+                    c.oxidizer,
+                    c.limit,
+                    c.priority,
+                    match c.role {
+                        EngineRole::Main => 'M',
+                        EngineRole::Reaction => 'R',
+                        EngineRole::Shared => 'B',
+                    }
                 )
                 .unwrap();
             }
@@ -146,7 +156,7 @@ impl Craft {
         }
     }
     pub(super) fn decode_attached(text: &str) -> Result<Self, &'static str> {
-        let data = text.strip_prefix("KSP5 ").ok_or("Unknown design version")?;
+        let data = text.strip_prefix("KSP6 ").ok_or("Unknown design version")?;
         let (data, welds) = data
             .split_once('|')
             .map_or((data, None), |(base, list)| (base, Some(list)));
@@ -180,6 +190,12 @@ impl Craft {
                         oxidizer: number(fields.next())?,
                         limit: number(fields.next())?,
                         priority: number(fields.next())?,
+                        role: match fields.next() {
+                            Some("M") => EngineRole::Main,
+                            Some("R") => EngineRole::Reaction,
+                            Some("B") => EngineRole::Shared,
+                            _ => return Err(INVALID),
+                        },
                     },
                 )?;
                 if fields.next().is_some() {
@@ -272,7 +288,7 @@ mod tests {
 
     #[test]
     fn side_stacks_empty_rails_and_rotations_round_trip() {
-        let design = "KSP5 0 FbHa 0,271,-41,4,1,1,AaBkDb 0,315,15,1,1,0,-";
+        let design = "KSP6 0 FbHa 0,271,-41,4,1,1,AaBkDb 0,315,15,1,1,0,-";
         let craft = Craft::decode(design).unwrap();
         assert_eq!(craft.encode(), design);
         assert_eq!(craft.count(), 19);
@@ -284,25 +300,25 @@ mod tests {
     #[test]
     fn reject_bad_codes_missing_hosts_and_invalid_attachments() {
         for bad in [
-            "KSP4 0 Aa",
-            "KSP5 0 Ay",
-            "KSP5 0 AaF",
-            "KSP5 0 Ga",
-            "KSP5 0 ~",
-            "KSP5 0 ~A",
-            "KSP5 0 ~Z0a",
-            "KSP5 0 ~FFa",
-            "KSP5 0 ~FEa 0,0,0,1,B,0,-",
-            "KSP5 0 ~FEa 0,0,0,1,~FFR,0,-",
-            "KSP5 0 Fa 0,90,0,2,1,0,",
-            "KSP5 0 Fa 1,90,0,2,1,0,-",
-            "KSP5 0 Fa 0,360,0,2,1,0,-",
-            "KSP5 0 Fa 0,90,-286,2,1,0,-",
-            "KSP5 0 Fa 0,90,0,0,1,0,-",
-            "KSP5 0 Fa 0,90,0,2,2,0,Ga",
-            "KSP5 0 Fa 0,90,0,2,1,1,Ga",
-            "KSP5 0 Fa 0,90,0,2,1,0,Ga,extra",
-            "KSP5 0 Fa 0,90,0,2,0,0,Ga 0,90,0,2,0,0,Ga",
+            "KSP5 0 Aa",
+            "KSP6 0 Ay",
+            "KSP6 0 AaF",
+            "KSP6 0 Ga",
+            "KSP6 0 ~",
+            "KSP6 0 ~A",
+            "KSP6 0 ~Z0a",
+            "KSP6 0 ~FFa",
+            "KSP6 0 ~FEa 0,0,0,1,B,0,-",
+            "KSP6 0 ~FEa 0,0,0,1,~FFR,0,-",
+            "KSP6 0 Fa 0,90,0,2,1,0,",
+            "KSP6 0 Fa 1,90,0,2,1,0,-",
+            "KSP6 0 Fa 0,360,0,2,1,0,-",
+            "KSP6 0 Fa 0,90,-286,2,1,0,-",
+            "KSP6 0 Fa 0,90,0,0,1,0,-",
+            "KSP6 0 Fa 0,90,0,2,2,0,Ga",
+            "KSP6 0 Fa 0,90,0,2,1,1,Ga",
+            "KSP6 0 Fa 0,90,0,2,1,0,Ga,extra",
+            "KSP6 0 Fa 0,90,0,2,0,0,Ga 0,90,0,2,0,0,Ga",
         ] {
             assert!(Craft::decode(bad).is_err(), "{bad}");
         }
@@ -310,11 +326,11 @@ mod tests {
 
     #[test]
     fn limits_cover_file_bytes_and_symmetry_expansion() {
-        let oversized = format!("KSP5 0 -{}", "\n".repeat(Craft::MAX_SAVE_BYTES));
+        let oversized = format!("KSP6 0 -{}", "\n".repeat(Craft::MAX_SAVE_BYTES));
         assert!(Craft::decode(&oversized).is_err());
-        let max = format!("KSP5 0 {}", "Ba".repeat(MAX_PARTS));
+        let max = format!("KSP6 0 {}", "Ba".repeat(MAX_PARTS));
         assert_eq!(Craft::decode(&max).unwrap().count(), MAX_PARTS);
-        let excess = format!("KSP5 0 Fa 0,0,0,8,1,0,{}", "Ba".repeat(MAX_PARTS / 8 - 1));
+        let excess = format!("KSP6 0 Fa 0,0,0,8,1,0,{}", "Ba".repeat(MAX_PARTS / 8 - 1));
         assert_eq!(Craft::decode(&excess), Err(LIMIT));
     }
 }

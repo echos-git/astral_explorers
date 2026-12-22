@@ -4,7 +4,7 @@
 mod assembly;
 mod catalog;
 mod config;
-pub use config::Config;
+pub use config::{Config, EngineRole};
 mod floating;
 pub(crate) mod routing;
 mod save;

@@ -15,6 +15,7 @@ struct Site {
     cut: usize,
     ignition: Option<usize>,
     solid: bool,
+    role: EngineRole,
     thrust: f64,
     isp: f64,
     axis: Vec3,
@@ -301,6 +302,7 @@ impl Routing {
                 cut: cut[index],
                 ignition,
                 solid: config.solid,
+                role: config.role,
                 thrust: s.thrust * f64::from(config.limit) * 0.01,
                 isp: s.isp,
                 axis: Vec3::new(x.into(), y.into(), z.into()),
@@ -424,7 +426,7 @@ impl Routing {
             usable: 0.,
         };
         for (i, (id, p, tank)) in connected.clone().enumerate() {
-            if p.isolated || p.ignition.is_none_or(|at| at < row) {
+            if p.isolated || !p.role.main() || p.ignition.is_none_or(|at| at < row) {
                 continue;
             }
             let circuit = &mut circuits[p.network];
@@ -610,6 +612,31 @@ mod tests {
         edit(&mut config);
         c.set_config(i, config).unwrap();
     }
+    #[test]
+    fn t06_role_preserves_propellant_and_throttle_identity() {
+        let mut c = stack(&[Capsule, Tank, Engine]);
+        let main = c.check();
+        let fuel = main.groups[0].stage.fuel;
+        let mut config = c.config(1).unwrap();
+        config.role = EngineRole::Reaction;
+        assert!(c.set_config(1, config).is_err());
+        for role in [EngineRole::Reaction, EngineRole::Shared, EngineRole::Main] {
+            set(&mut c, 2, |p| p.role = role);
+            let saved = Craft::decode(&c.encode()).unwrap();
+            assert_eq!(saved, c);
+            let report = saved.check();
+            let thrust = if role.main() {
+                Engine.spec().thrust
+            } else {
+                0.
+            };
+            close(report.mass, main.mass);
+            close(report.groups[0].stage.engine_output(2, 0.6), thrust * 0.6);
+            close(report.routing.amounts(0, 1).unwrap().iter().sum(), fuel);
+            close(report.dv, if role.main() { main.dv } else { 0. });
+        }
+    }
+
     #[test]
     fn maneuver_timing_matches_flight_through_solid_burnout() {
         let mut c = Craft::default();

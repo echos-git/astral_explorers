@@ -2,6 +2,26 @@
 //! staging never changes its fill levels or opens a separation boundary.
 use super::{assembly::Location::*, *};
 
+/// A shared motor has one throttle valve and a single physical limit.
+/// Solid charges cannot be used as proportional reaction jets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EngineRole {
+    #[default]
+    Main,
+    Reaction,
+    Shared,
+}
+
+impl EngineRole {
+    pub fn main(self) -> bool {
+        self != Self::Reaction
+    }
+
+    pub fn reaction(self) -> bool {
+        self != Self::Main
+    }
+}
+
 /// Percentages are integer control positions. Liquid mixtures use a
 /// 45:55 mass split at full capacity. Each side can be drained independently.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -12,6 +32,7 @@ pub struct Config {
     pub oxidizer: u8,
     pub limit: u8,
     pub priority: i8,
+    pub role: EngineRole,
 }
 
 impl Default for Config {
@@ -23,6 +44,7 @@ impl Default for Config {
             oxidizer: 100,
             limit: 100,
             priority: 0,
+            role: EngineRole::Main,
         }
     }
 }
@@ -44,6 +66,7 @@ impl Config {
             && (-10..=10).contains(&self.priority)
             && (!self.crossfeed || part.rail() || part.separator())
             && (!self.solid || part.booster())
+            && (!self.role.reaction() || s.thrust > 0. && !self.solid)
             && (s.thrust > 0. || self.limit == 100)
             && (s.fuel > 0. || self.fuel == 100)
             && (s.fuel > 0. && !self.solid || self.oxidizer == 100 && self.priority == 0)
@@ -157,6 +180,7 @@ mod tests {
             oxidizer: 45,
             priority: 3,
             limit: 76,
+            role: EngineRole::Shared,
             ..Config::default()
         };
         c.set_config(rail + 1, liquid).unwrap();
@@ -167,6 +191,7 @@ mod tests {
         };
         parked.set_config(id, open).unwrap();
         let saved = parked.encode();
+        assert!(Craft::decode(&saved.replace(",76,3,B", ",76,3,Z")).is_err());
         assert!(Craft::decode(&saved.replace(",76,3", ",101,3")).is_err());
         let loaded = Craft::decode(&saved).unwrap();
         assert_eq!(loaded, parked);

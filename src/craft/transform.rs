@@ -287,7 +287,7 @@ mod tests {
 
     #[test]
     fn tilted_rail_keeps_both_ends_of_side_stack_connected() {
-        let mut craft = Craft::decode("KSP5 0 Fb 0,45,0,2,1,1,AaBaDb").unwrap();
+        let mut craft = Craft::decode("KSP6 0 Fb 0,45,0,2,1,1,AaBaDb").unwrap();
         let pose = Pose {
             offset: [20, -30, 40],
             rotation: [15, -30, 10],
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn stack_sockets_and_transforms_survive_save_and_insertion() {
-        let mut craft = Craft::decode("KSP5 0 AaBaDa").unwrap();
+        let mut craft = Craft::decode("KSP6 0 AaBaDa").unwrap();
         let pose = Pose {
             offset: [-125, 40, 0],
             rotation: [-20, 35, 15],
@@ -335,7 +335,7 @@ mod tests {
                 out[i + 1].point([0.; 3]),
             );
         }
-        assert!(Craft::decode("KSP5 0 Fa;0,-1,1001,0,0,0,0,0").is_err());
-        assert!(Craft::decode("KSP5 0 Fa;0,-1,0,0,0,181,0,0").is_err());
+        assert!(Craft::decode("KSP6 0 Fa;0,-1,1001,0,0,0,0,0").is_err());
+        assert!(Craft::decode("KSP6 0 Fa;0,-1,0,0,0,181,0,0").is_err());
     }
 }

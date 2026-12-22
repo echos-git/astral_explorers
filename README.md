@@ -30,7 +30,7 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 | Weld | V opens the seam preview. Toggle individual markers or select the batch. Enter applies, Esc cancels. |
 | Inspect | Right-click a part or staging icon for settings. Drag empty space or right-drag to orbit the camera. Scroll to zoom. Shift-scroll moves up and down the stack in the bay. C resets the view. |
 | Edit | Click geometry or a staging icon to select. Drag to move. Up and Down shift a radial mount by 10 cm or move a part to an adjacent node. Q and E rotate a selection or preview by 15°. Delete removes a part and its side attachments. Z and Y undo and redo. |
-| Save and load | S and L in Place mode. One local slot in `~/Library/Application Support/Klone Space Program/kestrel.craft`. Format KSP5 stores each physical weld pair. Unknown versions and incompatible mounts leave the current design untouched. |
+| Save and load | S and L in Place mode. One local slot in `~/Library/Application Support/Klone Space Program/kestrel.craft`. KSP6 stores weld pairs and liquid engine roles. Older craft files do not load. Unknown versions and incompatible mounts leave the current design untouched. |
 | Fly manually | H toggles the mission pilot. W/S pitch, A/D yaw and Q/E roll about vehicle axes. Steering cancels automatic pointing. |
 | Stabilize | T toggles SAS rate damping. With SAS off, releasing the keys leaves the craft spinning until a torque slows it. The flight panel shows turn rate, drag and the four fin deflections. |
 | Set thrust | Shift/Ctrl or I/K change throttle. Drag the THR gauge, use Z for full thrust or X to cut thrust. |
