@@ -50,7 +50,7 @@ impl Editor {
         let bounds = |scroll| {
             let cards = window(scroll).count();
             let h = HEADER + ROW * cards as f32 + WRAP * (n - cards) as f32 + FOOTER;
-            rect(g.w - RIGHT + 4., g.h - FOOT - 14. - h, RIGHT - 16., h)
+            rect(g.w - RIGHT + 6., g.h - FOOT - 8. - h, RIGHT - 6., h)
         };
         let mut rack = bounds(scroll);
         if enabled && g.over(rack) && g.i.scroll != 0. {
@@ -59,7 +59,12 @@ impl Editor {
             rack = bounds(scroll);
         }
         let visible = window(scroll);
-        panel(g, rack);
+        panel(g, rect(rack.x, rack.y, rack.w, rack.h + 8.));
+        g.gradient(
+            rect(rack.x + 2., rack.y + 2., rack.w - 4., HEADER - 5.),
+            0x485158ff,
+            0x30373cff,
+        );
         g.txt(rack.x + 13., rack.y + 12., 14., WHITE, BOLD, "STAGING");
         let mut edit = None;
         let mut inspect = None;
@@ -119,19 +124,13 @@ impl Editor {
                 well(g, r);
             }
             let badge = rect(r.x + 6., y + 6., 32., 36.);
-            let tint = if g.over(badge) { 0.42 } else { 0.16 };
-            bevel(
-                g,
-                badge,
-                3.,
-                mix(BLACK, c, tint),
-                mix(BLACK, c, tint * 0.65),
-            );
+            let tint = if g.over(badge) { GOLD } else { 0xe39a39ff };
+            bevel(g, badge, 4., tint, mix(tint, BLACK, 0.24));
             g.center(
                 badge.cx(),
                 badge.y + 7.,
                 16.,
-                c,
+                BLACK,
                 MONO,
                 format_args!("{row:02}"),
             );

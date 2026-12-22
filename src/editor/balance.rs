@@ -80,71 +80,82 @@ fn arrow(g: &mut Canvas, (x, y): (f32, f32), (u, v): (f32, f32), r: f32) {
 }
 impl Balance {
     pub(super) fn bounds(h: f32) -> Rect {
-        rect(LEFT + 10., h - FOOT - 60., 529., 46.)
+        rect(0., h - DIAL_HEIGHT - 57., LEFT, 57.)
+    }
+    fn button(h: f32, index: usize) -> Rect {
+        let r = Self::bounds(h);
+        let pitch = (r.w - 9.) / 5.;
+        rect(
+            r.x + 6. + pitch * index as f32,
+            r.y + 6.,
+            pitch - 3.,
+            r.h - 12.,
+        )
     }
     pub(super) fn wind_button(h: f32) -> Rect {
-        let r = Self::bounds(h);
-        rect(r.x + 340., r.y + 7., 77., 32.)
+        Self::button(h, 3)
     }
     pub(super) fn leg_button(h: f32) -> Rect {
-        let r = Self::bounds(h);
-        rect(r.x + 444., r.y + 7., 77., 32.)
+        Self::button(h, 4)
     }
-    pub(super) fn switches(&mut self, g: &mut Canvas, report: &Report) {
+    pub(super) fn hint(&self, g: &Canvas, report: &Report) -> Option<&'static str> {
+        let i = (0..5).find(|&i| g.over(Self::button(g.h, i)))?;
+        Some(match i {
+            0 => "M   Wet center of mass",
+            1 if thrust_line(report).is_none() => "J   No thrust at ignition",
+            1 => "J   Thrust at ignition",
+            2 => "U   Fitting and wall loads",
+            3 => "N   Wind tunnel",
+            _ => "H   Landing gear clearance",
+        })
+    }
+    pub(super) fn switches(&mut self, g: &mut Canvas) {
         let r = Self::bounds(g.h);
-        panel(g, r);
-        mass_icon(g, (r.x + 18., r.cy()), 7.);
-        arrow(g, (r.x + 119., r.cy() + 6.), (r.x + 119., r.cy() - 10.), 5.);
-        let a = rect(r.x + 32., r.y + 7., 71., 32.);
-        let b = rect(r.x + 132., r.y + 7., 81., 32.);
-        let c = rect(r.x + 234., r.y + 7., 78., 32.);
-        g.line(
-            (c.x - 11., c.cy() - 9.),
-            (c.x - 11., c.cy() + 9.),
-            3.,
-            BLACK,
-        );
-        g.circle(c.x - 11., c.cy(), 7., BLACK);
-        g.ring(c.x - 11., c.cy(), 5., 2., MINT);
-        if g.hit(b'M') || g.clicked(a) {
-            self.mass = !self.mass;
+        g.gradient(r, 0x424b52ff, 0x2b333aff);
+        for (i, (label, shortcut, active)) in [
+            ("Mass", b'M', &mut self.mass),
+            ("Thrust", b'J', &mut self.thrust),
+            ("Loads", b'U', &mut self.loads),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let b = Self::button(g.h, i);
+            if g.hit(shortcut) || g.clicked(b) {
+                *active = !*active;
+            }
+            Self::switch(g, b, label, *active);
         }
-        if g.hit(b'J') || g.clicked(b) {
-            self.thrust = !self.thrust;
-        }
-        if g.hit(b'U') || g.clicked(c) {
-            self.loads = !self.loads;
-        }
-        key(g, a, "M  Mass", self.mass);
-        key(g, b, "J  Thrust", self.thrust);
-        key(g, c, "U  Loads", self.loads);
-        let wind = Self::wind_button(g.h);
+        Self::switch(g, Self::wind_button(g.h), "Wind", false);
+        Self::switch(g, Self::leg_button(g.h), "Legs", false);
+        let h = g.h;
+        let center = |i| Self::button(h, i).cx();
+        let y = r.y + 21.;
+        mass_icon(g, (center(0), y), 9.);
+        arrow(g, (center(1), y + 5.), (center(1), y - 10.), 5.);
+        g.line((center(2), y - 11.), (center(2), y + 11.), 4., BLACK);
+        g.circle(center(2), y, 9., BLACK);
+        g.ring(center(2), y, 6., 2., MINT);
         for (dy, pad) in [(-5., 3.), (0., 0.), (5., 3.)] {
-            let x = wind.x - 14.;
-            let y = wind.cy() + dy;
-            g.line((x - 8. + pad, y), (x + 6., y), 2., BLUE);
+            g.line(
+                (center(3) - 10. + pad, y + dy),
+                (center(3) + 10. - pad, y + dy),
+                2.,
+                BLUE,
+            );
         }
-        key(g, wind, "N  Wind", false);
-        let legs = Self::leg_button(g.h);
-        super::legs::icon(g, legs.x - 14., legs.cy(), 8.);
-        key(g, legs, "H  Legs", false);
-        if !self.loads && (g.over(a) || g.over(b) || g.over(c) || g.over(wind) || g.over(legs)) {
-            let hint = if g.over(legs) {
-                "Check landing gear travel before and after staging"
-            } else if g.over(wind) {
-                "Test lift, drag and heating in the wind tunnel"
-            } else if g.over(a) {
-                "Wet center of mass"
-            } else if g.over(c) {
-                "Fitting and wall loads at ignition"
-            } else if thrust_line(report).is_none() {
-                "No thrust at ignition"
-            } else {
-                "Thrust at ignition"
-            };
-            g.rounded(rect(r.x, r.y - 27., r.w, 25.), 4., 0x0a141dee);
-            g.center(r.cx(), r.y - 22., 12., WHITE, BOLD, hint);
-        }
+        super::legs::icon(g, center(4), y, 11.);
+    }
+    fn switch(g: &mut Canvas, b: Rect, label: &str, active: bool) {
+        key(g, b, "", active);
+        g.center(
+            b.cx(),
+            b.bottom() - 16.,
+            10.,
+            if active { MINT } else { WHITE },
+            BOLD,
+            label,
+        );
     }
 
     pub(super) fn markers(

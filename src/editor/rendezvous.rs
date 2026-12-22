@@ -7,8 +7,8 @@ use astral_explorers::flight::{Approach, Flight, Vec3};
 const VIOLET: Color = 0xe2a4ffff;
 const MODES: [Approach; 3] = [Approach::Formation, Approach::Closing, Approach::Impact];
 
-pub(super) fn button(w: f32) -> Rect {
-    rect(w * 0.5 + 3., 11., 115., 40.)
+pub(super) fn button() -> Rect {
+    rect(LEFT + 156., 11., 115., 40.)
 }
 
 fn station() -> Craft {
@@ -320,7 +320,7 @@ fn rendezvous_bay_keeps_both_designs_through_edit_and_launch() {
         game.render(&input, &mut frame);
         frame.scene[2]
     };
-    assert_eq!(act(&mut game, 0, 730., 30.), 1.);
+    assert_eq!(act(&mut game, 0, button().cx(), button().cy()), 1.);
     assert!(game.editor.rendezvous.open());
     act(&mut game, 0, 550., 740.); // Copy
     act(&mut game, 0, 210., 740.); // Jets

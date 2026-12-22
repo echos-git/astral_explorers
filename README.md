@@ -119,6 +119,8 @@ Press **Esc** to pause. Choose **Save run** (**S**) and wait for **Run saved**. 
 
 **Any nonempty design can go to the pad.** Try a tank on its own. A stage with no fuel or no exposed motor stays on the rotating pad. An underpowered motor can burn fuel until the craft becomes light enough to lift off. You can still stage on the pad and press **Z** to throttle up.
 
+The tabs down the left side filter the parts list. The grid tab shows **All parts**. Number keys follow the current page. The top-left tools select placement, translation, rotation and welding. Use the row above the symmetry wheel to check mass, thrust, loads, aerodynamics and landing gear. The bottom bar shows vehicle totals and previews changes while you place a part.
+
 **Demo** restores Kestrel. To rebuild it, choose **New**, **Auto** and **2×**, then press **1 2 3 4 5 9 6 7 8**. The stack decoupler (5) creates a stage break. The fixed adaptor (9) widens the stack from 2.65 to 3.40 m. Each can be used on its own.
 
 - **Stack nodes.** Start with a stack part. Pick up another part and click a green socket. Hold **Ctrl** to reveal gold insertion points for tanks, landing gear, stack decouplers and adaptors. With a part selected, Ctrl plus an inline part’s tile key tries the joint above the selection. Engines fit below a stack and can be shrouded by a decoupler or adaptor.

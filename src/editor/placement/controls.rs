@@ -18,7 +18,7 @@ fn mode_button() -> Rect {
 }
 
 fn wheel(h: f32) -> Rect {
-    rect(5., h - 93., LEFT * 0.52 - 5., 89.)
+    rect(5., h - DIAL_HEIGHT + 4., LEFT * 0.52 - 5., DIAL_HEIGHT - 8.)
 }
 
 fn snap(h: f32) -> Rect {

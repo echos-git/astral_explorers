@@ -646,10 +646,20 @@ fn orbit_test_from_the_bay_keeps_the_edited_vehicle_and_pilot_controls() {
     let original = game.editor.craft.encode();
     let mut frame = platform::Frame::default();
     let mut input = platform::test_input();
-    input.pressed = true;
-    input.mx = 361.;
-    input.my = 30.;
+    let click = |frame: &platform::Frame, label: &str| {
+        let text = frame.texts[..frame.active_labels]
+            .iter()
+            .find(|t| t.text == label)
+            .unwrap();
+        platform::Input {
+            mx: text.x + platform::measure(label, text.size, text.font) * 0.5,
+            my: text.y + text.size * 0.5,
+            pressed: true,
+            ..platform::test_input()
+        }
+    };
     game.render(&input, &mut frame);
+    game.render(&click(&frame, "Jets"), &mut frame);
     assert_eq!(game.editor.craft.count(), 19);
     for key in [b'Z', b'Y'] {
         input = platform::test_input();
@@ -657,11 +667,7 @@ fn orbit_test_from_the_bay_keeps_the_edited_vehicle_and_pilot_controls() {
         game.render(&input, &mut frame);
         assert_eq!(game.editor.craft.encode() == original, key == b'Z');
     }
-    input = platform::test_input();
-    input.pressed = true;
-    input.mx = 1116.;
-    input.my = 30.;
-    game.render(&input, &mut frame);
+    game.render(&click(&frame, "I   Orbit"), &mut frame);
     let m = game.mission();
     m.advance(0.125);
     let sim = &m.run.sim;

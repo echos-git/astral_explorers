@@ -9,8 +9,7 @@ pub(super) struct Preview {
 }
 
 pub(super) fn bounds(h: f32) -> Rect {
-    let strip = balance::Balance::bounds(h);
-    rect(strip.x, strip.y - 212., strip.w, 204.)
+    rect(LEFT + 10., h - FOOT - 218., 529., 204.)
 }
 
 fn color(ratio: f64) -> Color {
@@ -52,10 +51,9 @@ impl Preview {
     ) {
         let r = bounds(g.h);
         let view = rect(work.x, TOP + 75., work.w, work.h - 75.).inset(13.);
-        let switches = balance::Balance::bounds(g.h);
         let visible = |p| {
             let (x, y) = point(c, p);
-            view.has(x, y) && !r.has(x, y) && !switches.has(x, y) && c.view_point(p).z > 0.1
+            view.has(x, y) && !r.has(x, y) && c.view_point(p).z > 0.1
         };
         let joints = &self.loads.joints;
         let walls = &self.loads.walls;

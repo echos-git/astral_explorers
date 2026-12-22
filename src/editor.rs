@@ -1,5 +1,6 @@
 use crate::{draw::*, model, spatial};
 mod balance;
+mod catalogue;
 mod config;
 mod floating;
 mod gizmo;
@@ -16,13 +17,13 @@ use placement::{Candidate, Tools};
 use std::collections::VecDeque;
 use std::{fs, io, path::PathBuf};
 
-const LEFT: f32 = 214.;
+const LEFT: f32 = 252.;
 const RIGHT: f32 = 248.;
 const TOP: f32 = 64.;
 const FOOT: f32 = 44.;
 const SHORTCUTS: &[u8] = b"1234567890-=";
 const PAGE_SIZE: usize = SHORTCUTS.len();
-const TILE_PITCH: f32 = 76.;
+const DIAL_HEIGHT: f32 = 97.;
 // Reserved mesh ID shared with vehicleVertex. Attached and parked IDs
 // together occupy only 0..128, leaving this outside the pickable range.
 const BLOCKED: usize = 254;
@@ -52,16 +53,6 @@ fn toolbar_color(g: &mut Canvas, r: Rect, enabled: bool) -> Color {
     }
 }
 
-// Both tiles and key bindings use the same page-local indices.
-fn tiles(parts: &[Part], page: usize) -> impl ExactSizeIterator<Item = (usize, Part)> {
-    parts
-        .iter()
-        .skip(page * PAGE_SIZE)
-        .take(PAGE_SIZE)
-        .copied()
-        .enumerate()
-}
-
 fn control(g: &Canvas) -> bool {
     if g.i.pressed {
         g.i.press_control
@@ -70,15 +61,6 @@ fn control(g: &Canvas) -> bool {
     }
 }
 
-fn part_tile(panel: Rect, j: usize, count: usize) -> Rect {
-    let wide = j.is_multiple_of(2) && j + 1 == count;
-    rect(
-        panel.x + 9. + 92. * (j % 2) as f32,
-        panel.y + 38. + TILE_PITCH * (j / 2) as f32,
-        if wide { 180. } else { 88. },
-        TILE_PITCH - 4.,
-    )
-}
 // A pickup is a draft. Only the second click may change the design or history.
 struct Grip {
     source: Source,
@@ -132,6 +114,7 @@ pub struct Editor {
     loads: Option<loads::Preview>,
     handle: Option<gizmo::Drag>,
     copy: usize,
+    category: catalogue::Category,
     catalogue_page: usize,
     stage_scroll: usize,
     stage_drag: Option<stages::Drag>,
@@ -161,6 +144,7 @@ impl Default for Editor {
             loads: None,
             handle: None,
             copy: 0,
+            category: catalogue::Category::All,
             catalogue_page: 0,
             stage_scroll: 0,
             stage_drag: None,
@@ -243,6 +227,7 @@ impl Editor {
     }
     fn replace(&mut self, c: Craft) {
         self.orbit = spatial::Orbit::bay();
+        self.category = catalogue::Category::All;
         self.catalogue_page = 0;
         let report = c.check();
         self.commit(c, report, None);
@@ -408,123 +393,12 @@ impl Editor {
                 }
             }
         }
-        for (j, p) in tiles(parts, self.catalogue_page) {
+        for (j, p) in self.category.tiles(parts, self.catalogue_page) {
             if g.hit(SHORTCUTS[j]) {
                 self.auto_add(p, control(g))
             }
         }
     }
-    fn catalogue(&mut self, g: &mut Canvas, parts: &[Part]) -> Option<(Part, f32)> {
-        let pages = parts.len().div_ceil(PAGE_SIZE);
-        let mut r = rect(12., TOP + 14., LEFT - 16., 69.);
-        let x = r.right() - 70.;
-        let prev = rect(x - 48., r.y + 6., 25., 26.);
-        let next = rect(x + 23., r.y + 6., 25., 26.);
-        let holding = self.grip.is_some();
-        if pages > 1 && !holding {
-            if g.clicked(prev) {
-                self.catalogue_page = (self.catalogue_page + pages - 1) % pages;
-            } else if g.clicked(next) {
-                self.catalogue_page = (self.catalogue_page + 1) % pages;
-            }
-        }
-        let visible = tiles(parts, self.catalogue_page);
-        let count = visible.len();
-        r.h += TILE_PITCH * count.div_ceil(2) as f32;
-        let discard = holding && g.over(r);
-        if discard && g.i.pressed {
-            self.discard_held();
-        }
-        panel(g, r);
-        if discard {
-            g.line((r.x, r.y + 1.), (r.right(), r.y + 1.), 2., AMBER);
-        }
-        g.txt(r.x + 13., r.y + 10., 14., WHITE, BOLD, "PARTS");
-        if pages > 1 {
-            key(g, prev, "<", false);
-            key(g, next, ">", false);
-            g.center(
-                x,
-                r.y + 12.,
-                11.,
-                WHITE,
-                MONO,
-                format_args!("{}/{pages}", self.catalogue_page + 1),
-            );
-        }
-        let mut tooltip = None;
-        for (j, p) in visible {
-            let tile = part_tile(r, j, count);
-            let wide = tile.w > 100.;
-            let hot = !holding && g.over(tile);
-            let c = if hot { AMBER } else { WHITE };
-            if hot {
-                bevel(g, tile, 3., AMBER, AMBER);
-                bevel(g, tile.inset(1.), 2., 0x394148ff, 0x47515aff);
-            } else {
-                bevel(g, tile, 3., 0x14191eff, 0x242a30ff);
-            }
-            let icon = rect(tile.x + 4., tile.y + 4., 80., if wide { 64. } else { 44. });
-            model::icon(g, p, icon.cx(), icon.cy(), icon.h - 6.);
-            g.txt(
-                tile.x + 8.,
-                tile.y + 7.,
-                11.,
-                if hot { AMBER } else { STEEL },
-                MONO,
-                SHORTCUTS[j] as char,
-            );
-            if wide {
-                let spec = p.spec();
-                let x = tile.x + 94.;
-                g.txt(x, tile.y + 12., 14., c, BOLD, spec.label);
-                if spec.thrust > 0. {
-                    g.txt(
-                        x,
-                        tile.y + 34.,
-                        12.,
-                        MINT,
-                        MONO,
-                        format_args!("{:.0} kN", spec.thrust / 1000.),
-                    );
-                }
-                g.txt(
-                    x,
-                    tile.y + 49.,
-                    12.,
-                    STEEL,
-                    MONO,
-                    format_args!("{:.0} kg", spec.dry),
-                );
-            } else {
-                g.center(tile.cx(), tile.y + 51., 13., c, BOLD, p.spec().label);
-            }
-            if !holding && g.clicked(tile) {
-                self.tools.tool = Tool::Place;
-                match self.craft.loose_part(p) {
-                    Ok((craft, id)) => self.grip = Some(Grip::new(Source::New(p), craft, id)),
-                    Err(reason) => self.notify(reason),
-                }
-            }
-            if hot && self.grip.is_none() {
-                tooltip = Some((p, tile.y));
-            }
-        }
-        g.center(
-            r.cx(),
-            r.bottom() - 24.,
-            12.,
-            if discard { AMBER } else { STEEL },
-            NORMAL,
-            match self.grip.as_ref().map(|g| g.source) {
-                Some(Source::Existing(_)) => "Click here to delete",
-                Some(Source::New(_)) => "Click here to cancel",
-                None => "Click to pick up",
-            },
-        );
-        tooltip
-    }
-
     fn telemetry(&self, g: &mut Canvas, preview: Option<&Candidate>) {
         let y = g.h - FOOT;
         let x = LEFT + 11.;
@@ -564,7 +438,6 @@ impl Editor {
     fn in_bay(&mut self, g: &mut Canvas, bay: Rect, show_ruler: bool) -> Option<Candidate> {
         let work = rect(LEFT, bay.y, bay.w - LEFT - RIGHT, bay.h);
         let over_tools = g.over(Tools::bounds())
-            || g.over(balance::Balance::bounds(g.h))
             || (self.balance.loads && self.part_window.is_none() && g.over(loads::bounds(g.h)));
         // Keep the camera used to establish the drag until the release.
         if self.handle.is_none() {
@@ -857,19 +730,36 @@ impl Editor {
         }
     }
     fn toolbar(&mut self, g: &mut Canvas) -> Option<Destination> {
+        g.gradient(rect(0., 0., LEFT, TOP - 1.), 0x303940ff, 0x1b2228ff);
+        g.fill(rect(LEFT - 2., 0., 2., TOP), BLACK);
         g.triangle((24., 46.), (43., 13.), (40., 36.), AMBER);
         g.triangle((43., 13.), (59., 46.), (45., 37.), AMBER);
         g.line((28., 40.), (54., 23.), 2., AMBER);
-        g.txt(68., 10., 18., WHITE, BOLD, "ASSEMBLY");
-        g.txt(69., 33., 12., STEEL, MONO, "BAY  01");
-        for (j, label) in ["New", "Demo", "Jets", "Save", "Load"]
-            .into_iter()
-            .enumerate()
-        {
-            let r = rect(181. + j as f32 * 73., 11., 70., 40.);
-            let c = toolbar_color(g, r, true);
-            toolbar_icon(g, j, r.x + 15., r.cy(), c);
-            g.txt(r.x + 28., r.cy() - 8., 13., c, BOLD, label);
+        g.txt(68., 12., 16., WHITE, BOLD, "VEHICLE ASSEMBLY");
+        g.txt(69., 34., 12., STEEL, MONO, "BAY  01");
+        let launch = rect(g.w - 173., 8., 159., 46.);
+        let files = launch.x - 157.;
+        for (j, label, slot) in [
+            (1, "Demo", 0.),
+            (2, "Jets", 1.),
+            (0, "New", 0.),
+            (4, "Load", 1.),
+            (3, "Save", 2.),
+        ] {
+            let r = if matches!(j, 1 | 2) {
+                let r = rect(LEFT + 8. + slot * 72., 11., 70., 40.);
+                let c = toolbar_color(g, r, true);
+                toolbar_icon(g, j, r.x + 15., r.cy(), c);
+                g.txt(r.x + 28., r.cy() - 8., 13., c, BOLD, label);
+                r
+            } else {
+                let r = rect(files + slot * 50., 8., 47., 46.);
+                key(g, r, "", false);
+                let c = if g.over(r) { GOLD } else { WHITE };
+                toolbar_icon(g, j, r.cx(), r.y + 15., c);
+                g.center(r.cx(), r.y + 29., 11., c, BOLD, label);
+                r
+            };
             if g.clicked(r) {
                 match j {
                     0 => self.replace(Craft::empty()),
@@ -880,7 +770,8 @@ impl Editor {
                 }
             }
         }
-        let plate = rect(g.w * 0.5 - 118., 10., 115., 42.);
+        let width = (g.w - 1184.).min(326.);
+        let plate = rect((g.w - width) * 0.5, 10., width, 42.);
         well(g, plate);
         let name = if self.report.instances().iter().any(|v| v.part.jet()) {
             "Vernier"
@@ -888,10 +779,14 @@ impl Editor {
             "Kestrel"
         };
         g.center(plate.cx(), plate.y + 8., 19., WHITE, BOLD, name);
-        key(g, rendezvous::button(g.w), "K   Rendezvous", false);
-        let tools = g.w * 0.5 + 118.;
+        key(g, rendezvous::button(), "K   Rendezvous", false);
         for j in 0..2 {
-            let r = rect(tools + 17. + j as f32 * 48., 11., 44., 40.);
+            let x = if j == 0 {
+                plate.x - 49.
+            } else {
+                plate.right() + 5.
+            };
+            let r = rect(x, 11., 44., 40.);
             let enabled = if j == 0 {
                 !self.undo.is_empty()
             } else {
@@ -915,18 +810,24 @@ impl Editor {
                 self.history(j == 0);
             }
         }
-        let launch = rect(g.w - 173., 8., 159., 46.);
-        let start = launch.x - 254.;
+        let start = files - 210.;
         let test = |g: &mut Canvas, i: f32, label: &str| {
-            self.notice.is_none() && key(g, rect(start + 82. * i, 11., 78., 40.), label, false)
+            self.notice.is_none() && key(g, rect(start + 67. * i, 11., 64., 40.), label, false)
         };
         let clicked = test(g, 0., "P   Track");
         let splash = test(g, 1., "O   Sea");
         let orbit = test(g, 2., "I   Orbit");
         if let Some((text, t)) = self.notice {
-            let xx = (tools + 126. + launch.x) * 0.5;
-            let size = if text.len() > 29 { 12. } else { 14. };
-            g.center(xx, 31. - size * 0.65, size, AMBER, BOLD, text);
+            let width = files - plate.right() - 54.;
+            let size = 14. * (width / crate::platform::measure(text, 14., BOLD)).min(1.);
+            g.center(
+                files - 5. - width * 0.5,
+                31. - size * 0.65,
+                size,
+                AMBER,
+                BOLD,
+                text,
+            );
             self.notice = (t > g.i.dt).then_some((text, t - g.i.dt));
         }
         let idle = !self.part_window.is_some_and(config::Window::dragging)
@@ -945,10 +846,19 @@ impl Editor {
         bevel(g, launch.inset(1.), 4., a, b);
         let x = launch.x + 29.;
         let y = launch.cy();
-        for dy in [-4., 3.] {
-            g.line((x - 8., y + dy + 4.), (x, y + dy - 3.), 3., label);
-            g.line((x, y + dy - 3.), (x + 8., y + dy + 4.), 3., label);
+        // Silhouette of a rocket lifting off the pad.
+        g.triangle((x, y - 16.), (x - 5., y - 6.), (x + 5., y - 6.), label);
+        g.fill(rect(x - 5., y - 6., 10., 13.), label);
+        for d in [-1., 1.] {
+            g.triangle(
+                (x + d * 4., y),
+                (x + d * 10., y + 11.),
+                (x + d * 4., y + 7.),
+                label,
+            );
         }
+        g.circle(x, y - 3., 2.3, b);
+        g.triangle((x - 3., y + 9.), (x + 3., y + 9.), (x, y + 16.), label);
         g.txt(x + 19., y - 12., 18., label, BOLD, "LAUNCH");
         if idle && (clicked || g.hit(b'P')) {
             Some(Destination::Track)
@@ -1029,10 +939,7 @@ impl Editor {
         if self.rendezvous.open() {
             return self.draw_rendezvous(g, time, true);
         }
-        if ready
-            && self.part_window.is_none()
-            && (g.hit(b'K') || g.clicked(rendezvous::button(g.w)))
-        {
+        if ready && self.part_window.is_none() && (g.hit(b'K') || g.clicked(rendezvous::button())) {
             match self.open_rendezvous() {
                 Ok(()) => return self.draw_rendezvous(g, time, false),
                 Err(error) => self.notify(error),
@@ -1086,7 +993,7 @@ impl Editor {
         // Text is composited after all plates, so hide the ruler behind the
         // open specification panel, including its floating height label.
         let preview = self.in_bay(g, bay, hover.is_none());
-        self.balance.switches(g, &self.report);
+        self.balance.switches(g);
         let had_selection = self.selected.is_some() && preview.is_none() && self.grip.is_none();
         self.stages(g, preview.as_ref());
         // A tall stage rack can occupy the inspector's space until selection.
@@ -1129,12 +1036,9 @@ impl Editor {
 fn info(g: &mut Canvas, p: Part, y: f32) {
     let spec = p.spec();
     let h = if spec.thrust > 0. { 211. } else { 156. };
-    let r = rect(
-        LEFT + 8.,
-        y,
-        244.,
-        h + if config::editable(p) { 28. } else { 0. },
-    );
+    let height = h + if config::editable(p) { 28. } else { 0. };
+    let y = y.min(g.h - FOOT - height - 6.);
+    let r = rect(LEFT + 8., y, 244., height);
     panel(g, r);
     let x = r.x + 14.;
     g.txt(
@@ -1286,14 +1190,14 @@ mod tests {
     fn grab(e: &mut Editor, part: Part) -> Frame {
         let index = PARTS.iter().position(|&p| p == part).unwrap();
         e.catalogue_page = index / PAGE_SIZE;
-        let j = index % PAGE_SIZE;
+        let tile = catalogue::tile(test_input().height, index % PAGE_SIZE);
         let frame = draw(
             e,
             Input {
                 pressed: true,
                 released: true,
-                mx: 65. + 92. * (j % 2) as f32,
-                my: TOP + 90. + TILE_PITCH * (j / 2) as f32,
+                mx: tile.cx(),
+                my: tile.cy(),
                 ..test_input()
             },
         );
@@ -1346,7 +1250,7 @@ mod tests {
         };
         let mut e = Editor::default();
         e.replace(Craft::empty());
-        let last = press(&mut e, 105., TOP + 33.); // Previous wraps to page three.
+        let last = press(&mut e, LEFT - 98., TOP + 23.); // Previous wraps to page three.
         assert!(last.texts.iter().any(|t| t.text == "3/3"));
         assert!(last.texts.iter().any(|t| t.text == Core.spec().label));
         assert!(!last.texts.iter().any(|t| t.text == Tank.spec().label));
@@ -1362,8 +1266,8 @@ mod tests {
         assert_eq!(e.craft.part(0), Some(Core));
         assert_eq!(e.craft.count(), 1);
 
-        press(&mut e, 175., TOP + 33.);
-        press(&mut e, 175., TOP + 33.);
+        press(&mut e, LEFT - 28., TOP + 23.);
+        press(&mut e, LEFT - 28., TOP + 23.);
         press(&mut e, 65., TOP + 90.);
         assert!(matches!(e.grip.unwrap().source, Source::New(p) if p == Gear));
     }
