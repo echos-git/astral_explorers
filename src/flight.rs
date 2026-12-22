@@ -1785,6 +1785,8 @@ mod tests {
         assert!((a + b).len() < 1e-7 && (total - old.2).len() < 1e-5);
         assert!((b - expected).len() < 1e-6, "{b:?} vs {expected:?}");
         assert!(f.cut_energy > 0.);
+        let released = d.stress().unwrap();
+        assert!(released.vibration_energy > 0. && released.elastic_energy > 0.);
     }
 
     #[test]

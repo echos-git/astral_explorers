@@ -629,6 +629,78 @@ impl Structure {
         }
     }
 
+    /// Rebuild one connected component in physical slot order. Only a
+    /// cut pays for remapping the fit and weld IDs and factoring the new
+    /// loops. A released body has no editor rows or future stage actions.
+    pub fn component(&self, row: usize, mask: u64) -> Self {
+        let old = &self.stacks[row];
+        let n = mask.count_ones() as usize;
+        let mut slots = [usize::MAX; MAX_PARTS];
+        let mut members = Vec::with_capacity(n);
+        let mut dry = Moments::default();
+        for (i, m) in old.members.iter().enumerate() {
+            if mask & (1 << i) != 0 {
+                slots[i] = members.len();
+                dry.add(m, m.dry);
+                members.push(Member { id: slots[i], ..*m });
+            }
+        }
+        assert_eq!(members.len(), n);
+        let mut joints = Vec::with_capacity(n - 1);
+        let mut ids = Vec::with_capacity(n - 1);
+        let mut links = n;
+        for j in &old.joints {
+            let (parent, child) = (slots[j.parent], slots[j.child]);
+            if parent == usize::MAX || child == usize::MAX || self.damage[j.id] >= 1. {
+                continue;
+            }
+            let id = if j.id < self.pose.len() {
+                // Rerooting can reverse a seam. Its physical owner is
+                // still the original child, even if it is now slot zero.
+                if j.reversed { parent } else { child }
+            } else {
+                links += 1;
+                links - 1
+            };
+            ids.push((id, j.id));
+            joints.push(Joint {
+                id,
+                parent,
+                child,
+                release: None,
+                ..*j
+            });
+        }
+        let mut stack = Stack {
+            members,
+            joints,
+            dry,
+            closure: Default::default(),
+            springs: Vec::new(),
+        };
+        stack.reconnect();
+        let mut new = Self::from_stacks(vec![stack], n, links);
+        for (dest, source) in ids {
+            new.damage[dest] = self.damage[source];
+            new.history[dest] = self.history[source];
+        }
+        if self.vibrating() {
+            new.rates.resize(n, Deflection::default());
+        }
+        for (&dest, p) in slots.iter().zip(&old.members) {
+            if dest != usize::MAX {
+                new.pose[dest] = self.pose[p.id];
+                if self.vibrating() {
+                    new.rates[dest] = self.rates[p.id];
+                }
+                if self.jammed & (1 << p.id) != 0 {
+                    new.jammed |= 1 << dest;
+                }
+            }
+        }
+        new
+    }
+
     pub fn damage(&self, stages: &[Stage]) -> f64 {
         self.stacks[stages.len() - 1]
             .joints

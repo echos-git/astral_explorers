@@ -3,7 +3,7 @@
 //! boundaries as the piloted craft whenever a contact may interrupt flight.
 use super::{contact::Hull, ground::Parked, *};
 use crate::{
-    airframe::Properties,
+    airframe::{Loads, Properties},
     craft::{Instance, routing::ReleasedFeed, structure::Release},
 };
 
@@ -11,6 +11,31 @@ use crate::{
 enum Motion {
     Free(Option<Coast>),
     Rest(Parked),
+}
+
+/// A singleton has no internal degrees of freedom. Only a released
+/// assembly needs to carry live material history and residual impulses.
+#[derive(Debug)]
+struct Frame {
+    structure: Structure,
+    stress: Stress,
+    pending: Vec<Loads>,
+    transmitting: bool,
+}
+
+reuse_clone!(Frame {
+    structure,
+    stress,
+    pending,
+    transmitting
+});
+
+fn inventory(feed: &ReleasedFeed) -> Stage {
+    let mut stage = Stage::new(false, false);
+    for (slot, kg) in stage.loads.iter_mut().zip(feed.masses()) {
+        *slot = kg;
+    }
+    stage
 }
 
 #[derive(Debug)]
@@ -27,6 +52,7 @@ pub struct Debris {
     feed: ReleasedFeed,
     hull: Hull,
     gear: Gear,
+    frame: Option<Box<Frame>>,
     loss: Vec<f64>,
     quiet: f64,
 }
@@ -44,6 +70,7 @@ reuse_clone!(Debris {
     feed,
     hull,
     gear,
+    frame,
     loss,
     quiet,
 });
@@ -51,7 +78,7 @@ reuse_clone!(Debris {
 impl Debris {
     // Mask bits refer to the physical slots *before* the cut. A logical
     // part index alone would merge copies on different radial columns.
-    fn split(f: &Flight, before: Properties, mut mask: u64) -> Self {
+    fn split(f: &Flight, before: Properties, mask: u64) -> Self {
         let row = f.stages.len() - 1;
         let (parent, center) = f.geometry(before);
         let (group, source) = if f.status == Status::Pad {
@@ -64,11 +91,14 @@ impl Debris {
         let count = mask.count_ones() as usize;
         let mut instances = Vec::with_capacity(count);
         let mut loss = Vec::with_capacity(count);
-        let mut flex = [Deflection::default(); MAX_PARTS];
-        while mask != 0 {
-            let i = mask.trailing_zeros() as usize;
-            mask &= mask - 1;
-            flex[loss.len()] = f.structure.poses()[parent.id(i)];
+        let mut pending = Vec::with_capacity(if count > 1 { count } else { 0 });
+        let mut slots = mask;
+        while slots != 0 {
+            let i = slots.trailing_zeros() as usize;
+            slots &= slots - 1;
+            if count > 1 {
+                pending.push(f.ground.pending[i]);
+            }
             loss.push(f.ground.loss[parent.id(i)]);
             instances.push(group.instances[i]);
         }
@@ -79,7 +109,22 @@ impl Debris {
         }
         let mut airframe = Airframe::fragment(&instances);
         let mut hull = Hull::new(&instances);
-        if hull.deform(&flex) {
+        let frame = (count > 1).then(|| {
+            let mut structure = f.structure.component(source, mask);
+            let stress = structure.retained(&[inventory(&feed)]);
+            Box::new(Frame {
+                structure,
+                stress,
+                pending,
+                transmitting: f.ground.transmitting,
+            })
+        });
+        let changed = if let Some(f) = &frame {
+            hull.deform(f.structure.poses())
+        } else {
+            hull.deform(&[f.structure.poses()[parent.id(mask.trailing_zeros() as usize)]])
+        };
+        if changed {
             hull.update_sites(&mut airframe, 0);
         }
         let props = airframe.moments(0, feed.masses());
@@ -118,6 +163,7 @@ impl Debris {
             feed,
             hull,
             gear,
+            frame,
             loss,
             quiet: 0.,
         };
@@ -135,6 +181,9 @@ impl Debris {
     }
     pub fn impact_damage(&self) -> &[u8] {
         &self.hull.damage
+    }
+    pub fn stress(&self) -> Option<Stress> {
+        self.frame.as_ref().map(|f| f.stress)
     }
     pub fn gear(&self) -> Gear {
         self.gear
