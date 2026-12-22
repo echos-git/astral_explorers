@@ -58,8 +58,11 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     }
     if(flame) {
         float flicker=1.f+.052f*sin(75.f*s[7])+.038f*sin(125.f*s[7]);
-        // n is the axial displacement from this nozzle's own exit plane.
-        p+=n*(flicker*sqrt(s[68])-1.f);
+        // s[68] gates the exhaust draw. s[83] throttles only liquid motors,
+        // leaving solid charges (bit 29) lit at zero throttle. Collapse
+        // inactive triangles completely to avoid glowing disks at the exits.
+        float throttle=(v.part & 0x20000000u)!=0u ? 1.f : s[83];
+        p=throttle>0.f ? p+n*(flicker*sqrt(throttle)-1.f) : float3(0.f);
     }
     float3x3 axes=float3x3(readAxis(s,59),readAxis(s,62),readAxis(s,65));
     float3 delta=deck ? readAxis(s,71)+p : readAxis(s,56)+axes*p;

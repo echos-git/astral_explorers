@@ -3,10 +3,10 @@
 //! in the bay, or the craft's base in flight. Only local transforms reach Metal.
 use crate::{
     draw::{Canvas, Rect},
-    vehicle::{self, Mesh, Vertex},
+    vehicle::{self, Mesh, Plume, Vertex},
 };
 use klone::{
-    craft::{Group, Instance, StackSize},
+    craft::{Group, Instance, MAX_PARTS, StackSize},
     flight::{self, Body, Flight, Gear, Status, Vec3},
 };
 use std::f32::consts::TAU;
@@ -22,18 +22,27 @@ pub struct Model {
     pub revision: u64,
     instances: Vec<Instance>,
     damage: Vec<u8>,
+    outputs: Vec<Plume>,
     pick_count: usize,
     deployed: bool,
     deck: bool,
     last_pick: Option<(Vec3, Vec3, Option<usize>)>,
 }
 impl Model {
-    fn update(&mut self, instances: &[Instance], deployed: bool, deck: bool, damage: &[u8]) {
+    fn update(
+        &mut self,
+        instances: &[Instance],
+        deployed: bool,
+        deck: bool,
+        damage: &[u8],
+        outputs: &[Plume],
+    ) {
         if self.revision != 0
             && self.instances == instances
             && self.deployed == deployed
             && self.deck == deck
             && self.damage == damage
+            && self.outputs == outputs
         {
             return;
         }
@@ -41,6 +50,8 @@ impl Model {
         self.instances.extend_from_slice(instances);
         self.damage.clear();
         self.damage.extend_from_slice(damage);
+        self.outputs.clear();
+        self.outputs.extend_from_slice(outputs);
         self.deployed = deployed;
         self.deck = deck;
         self.last_pick = None;
@@ -52,12 +63,43 @@ impl Model {
             platform(&mut self.mesh);
         }
         self.opaque_count = self.mesh.indices.len();
-        vehicle::exhaust(&mut self.plume, instances, damage);
+        if outputs.is_empty() {
+            return;
+        }
+        vehicle::exhaust(&mut self.plume, instances, outputs);
         let offset = self.mesh.vertices.len() as u32;
         self.mesh.vertices.extend_from_slice(&self.plume.vertices);
         self.mesh
             .indices
             .extend(self.plume.indices.iter().map(|i| i + offset));
+    }
+    /// Scale each physical nozzle to its available power. A throttle change
+    /// alone only changes the frame uniforms, never the retained mesh.
+    fn flight(&mut self, instances: &[Instance], deck: bool, f: &Flight) -> bool {
+        let mut outputs = [Plume::default(); MAX_PARTS];
+        let mut firing = false;
+        let count = if f.status == Status::Flying {
+            let stage = f.stages().last().unwrap();
+            for (slot, (v, plume)) in instances.iter().zip(&mut outputs).enumerate() {
+                let available = stage.engine_output(slot, 1.);
+                if available > 0. {
+                    plume.power = (available / v.part.spec().thrust) as f32;
+                    plume.solid = stage.engine_output(slot, 0.) > 0.;
+                    firing |= stage.engine_output(slot, f.throttle) > 0.;
+                }
+            }
+            instances.len()
+        } else {
+            0
+        };
+        self.update(
+            instances,
+            f.gear() == Gear::Deployed,
+            deck,
+            f.impact_damage(),
+            &outputs[..count],
+        );
+        firing
     }
     fn hit(&mut self, o: Vec3, d: Vec3) -> Option<usize> {
         if let Some((last, ray, hit)) = self.last_pick
@@ -333,7 +375,7 @@ pub fn bay(
     size: StackSize,
 ) -> Camera {
     let cam = bay_camera(bay, orbit, size);
-    g.f.model.update(instances, false, true, &[]);
+    g.f.model.update(instances, false, true, &[], &[]);
     let s = &mut g.f.scene;
     s[42] = size.axial;
     put(s, 39, Vec3::new(-0.43, 0.72, 0.62).normalized());
@@ -346,7 +388,6 @@ pub fn bay(
 pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Group, f: &Flight) {
     let height = group.size.axial;
     let cam = camera.compose(g, area, group.size, f);
-    let deployed = f.gear() == Gear::Deployed;
     let up = f.up();
     let east = f.east();
     let south = east.cross(up);
@@ -363,12 +404,9 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
     let (sv, cv) = (Body::Vale.angular_speed() * f.time).sin_cos();
     let (sl, cl) = (Body::Lune.angular_speed() * f.time).sin_cos();
     let pad = local(Vec3::new(sv, cv, 0.) * flight::VALE_RADIUS - f.pos);
-    g.f.model.update(
-        &group.instances,
-        deployed,
-        !moon && pad.len() < 260.,
-        f.impact_damage(),
-    );
+    let firing =
+        g.f.model
+            .flight(&group.instances, !moon && pad.len() < 260., f);
     let s = &mut g.f.scene;
     s[8] = altitude as f32;
     s[9] = f.body.radius() as f32;
@@ -385,9 +423,10 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
     put(s, 46, up);
     put(s, 49, south);
     s[52..56].copy_from_slice(&[sv as f32, cv as f32, sl as f32, cl as f32]);
-    if f.status == Status::Flying && f.fuel_fraction() > 0. {
-        s[68] = f.throttle as f32;
-    }
+    // The host skips the plume indices when 68 is zero. Metal applies
+    // 83 only to throttleable motors, even if a solid motor is still lit.
+    s[68] = if firing { 1. } else { 0. };
+    s[83] = f.throttle as f32;
     cam.submit(s, right, nose, pad);
 }
 
@@ -419,22 +458,58 @@ mod tests {
     }
 
     #[test]
+    fn throttle_uses_uniforms_but_solid_burnout_retires_its_plume() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Core, 0).unwrap();
+        craft.insert(Part::Main, 1).unwrap();
+        let side = craft.attach(Part::Booster, 0, 0, 0, 1).unwrap();
+        let mut config = craft.config(side).unwrap();
+        config.fuel = 1;
+        craft.set_config(side, config).unwrap();
+        let mut main = craft.config(1).unwrap();
+        main.limit = 40;
+        craft.set_config(1, main).unwrap();
+        let report = craft.check();
+        let mut f = Flight::try_new(&craft).unwrap();
+        let mut model = Model::default();
+        assert!(!model.flight(report.instances(), true, &f));
+        f.launch();
+        assert!(model.flight(report.instances(), true, &f));
+        assert_eq!(model.outputs[1].power, 0.4);
+        assert!(!model.outputs[1].solid);
+        assert!(model.outputs[2].solid);
+        let revision = model.revision;
+        f.set_throttle(0.);
+        assert!(model.flight(report.instances(), true, &f));
+        assert_eq!(model.revision, revision);
+        // After the solid is spent, the core is still fueled but shut down.
+        f.step(2.);
+        assert!(!model.flight(report.instances(), true, &f));
+        assert_eq!(model.revision, revision + 1);
+        assert_eq!(model.outputs[2].power, 0.);
+        assert!(model.plume.vertices.iter().all(|v| v.part == 1 << 31 | 1));
+        f.set_throttle(0.5);
+        assert!(model.flight(report.instances(), true, &f));
+        assert_eq!(model.revision, revision + 1);
+    }
+
+    #[test]
     fn either_copy_picks_the_ring_and_only_geometry_changes_rebuild_it() {
         let mut craft = Craft::empty();
         craft.insert(Part::Core, 0).unwrap();
         let ring = craft.attach(Part::Booster, 0, 90, 0, 2).unwrap();
         let report = craft.check();
         let mut model = Model::default();
-        model.update(report.instances(), false, true, &[]);
+        model.update(report.instances(), false, true, &[], &[]);
         let revision = model.revision;
         for side in [-1., 1.] {
             let origin = Vec3::new(side * 10., -2.9, 0.);
             assert_eq!(model.hit(origin, Vec3::X * -side), Some(ring));
         }
-        model.update(report.instances(), false, true, &[]);
+        model.update(report.instances(), false, true, &[], &[]);
         assert_eq!(model.revision, revision);
         for _ in 0..2 {
-            model.update(report.instances(), false, true, &[0, 100, 0]);
+            model.update(report.instances(), false, true, &[0, 100, 0], &[]);
         }
         assert_eq!(model.revision, revision + 1);
         let mut tail = [f32::INFINITY; 2];
@@ -446,7 +521,7 @@ mod tests {
         }
         assert!((tail[0] - tail[1] - Part::Booster.crush_depth()).abs() < 1e-5);
         let bare = craft.removed(ring).unwrap().check();
-        model.update(bare.instances(), false, true, &[]);
+        model.update(bare.instances(), false, true, &[], &[]);
         assert_eq!(model.hit(Vec3::new(10., -2.9, 0.), Vec3::X * -1.), Some(0));
         assert_eq!(model.revision, revision + 2);
     }

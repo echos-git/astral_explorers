@@ -607,17 +607,33 @@ impl Builder<'_> {
     }
 }
 
+/// The motor's available fraction at full throttle, including any damage,
+/// limiter or starvation. Liquid throttle is applied separately in Metal.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Plume {
+    pub power: f32,
+    pub solid: bool,
+}
+
 pub fn build(out: &mut Mesh, instances: &[Instance], deployed: bool, damage: &[u8]) {
-    generate(out, instances, deployed, false, damage)
+    generate(out, instances, deployed, None, damage)
 }
 
-pub fn exhaust(out: &mut Mesh, instances: &[Instance], damage: &[u8]) {
-    generate(out, instances, false, true, damage)
+pub fn exhaust(out: &mut Mesh, instances: &[Instance], outputs: &[Plume]) {
+    debug_assert_eq!(instances.len(), outputs.len());
+    generate(out, instances, false, Some(outputs), &[])
 }
 
-fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool, damage: &[u8]) {
+fn generate(
+    out: &mut Mesh,
+    instances: &[Instance],
+    deployed: bool,
+    outputs: Option<&[Plume]>,
+    damage: &[u8],
+) {
     out.vertices.clear();
     out.indices.clear();
+    let plume = outputs.is_some();
     // One Atlas can have moving fins. Keep four unindexed hinge records in
     // the same buffer as the neutral blades. The vertex shader reads them
     // by station, so a tilted engine still turns about its own bearings.
@@ -643,7 +659,8 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool,
     for (slot, instance) in instances.iter().enumerate() {
         let wear = damage.get(slot).copied().unwrap_or(0);
         let destroyed = wear == 100;
-        if plume && (!instance.firing || instance.floating || destroyed) {
+        let nozzle = outputs.map_or(Plume::default(), |data| data[slot]);
+        if plume && (nozzle.power <= 0. || instance.floating) {
             continue;
         }
         let part = instance.part;
@@ -653,6 +670,7 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool,
             origin: [0.; 3],
             part: instance.index as u32
                 | (u32::from(plume) << 31)
+                | (u32::from(nozzle.solid) << 29)
                 | (u32::from(instance.floating) << 28),
             sides: 48,
         };
@@ -700,11 +718,12 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool,
         }
         let transform = instance.transform();
         let severity = f32::from(wear) * 0.01;
+        let plume_scale = nozzle.power.sqrt();
         for v in &mut out.vertices[start..] {
             // For emissive geometry, store the axial displacement from the
             // exit plane instead of a normal. Throttle scales this vector.
             if plume {
-                let length = (v.pos[1] + h) * (1. - severity);
+                let length = (v.pos[1] + h) * plume_scale;
                 v.pos[1] = length - h;
                 v.normal = [0., length, 0.];
             } else if wear != 0 {
@@ -723,6 +742,10 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool,
 #[cfg(test)]
 mod tests {
     use super::*;
+    const FULL: Plume = Plume {
+        power: 1.,
+        solid: false,
+    };
 
     #[test]
     fn rotated_latch_spans_the_gap_and_follows_its_pick_id() {
@@ -772,9 +795,9 @@ mod tests {
             &[
                 motor(0, Main, 11., true),
                 motor(1, Booster, 3., true),
-                motor(2, Engine, 8., false),
+                motor(2, Engine, 8., true),
             ],
-            &[],
+            &[FULL, FULL, Plume::default()],
         );
         assert!(mesh.vertices.iter().all(|v| v.part != (1 << 31 | 2)));
         for (id, depth) in [(0, 13.05), (1, 9.86)] {
@@ -784,9 +807,20 @@ mod tests {
         }
         // Symmetric copies can lose different amounts of thrust.
         let pair = [motor(1, Booster, 0., true), motor(1, Booster, 10., true)];
-        exhaust(&mut mesh, &pair, &[100, 50]);
+        exhaust(
+            &mut mesh,
+            &pair,
+            &[
+                Plume::default(),
+                Plume {
+                    power: 0.25,
+                    solid: true,
+                },
+            ],
+        );
         let mut length = 0_f32;
         for v in &mesh.vertices {
+            assert_ne!(v.part & (1 << 29), 0);
             assert!((v.pos[1] - v.normal[1] + 16.86).abs() < 1e-5);
             length = length.max(-v.normal[1]);
         }
@@ -820,7 +854,7 @@ mod tests {
             assert!(dx.abs() + dy.abs() + dz.abs() < 1e-5);
             assert!(hinge.normal[0].abs() < 1e-5);
         }
-        exhaust(&mut mesh, &[atlas], &[]);
+        exhaust(&mut mesh, &[atlas], &[FULL]);
         assert!(mesh.vertices.iter().any(|v| v.normal[0] > 1.));
         for v in &mesh.vertices {
             assert!((v.pos[0] - v.normal[0] - 1.525).abs() < 1e-5);
@@ -829,7 +863,7 @@ mod tests {
         atlas.floating = true;
         build(&mut mesh, &[atlas], false, &[]);
         assert!(mesh.vertices.iter().all(|v| v.part & (1 << 28) != 0));
-        exhaust(&mut mesh, &[atlas], &[]);
+        exhaust(&mut mesh, &[atlas], &[FULL]);
         assert!(mesh.vertices.is_empty());
     }
 }

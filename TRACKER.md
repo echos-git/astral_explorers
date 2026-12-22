@@ -101,3 +101,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **13, 22, 31 · Shared fuel routing.** `cargo test --lib craft::routing` covers same-row ignition and release, independent radial feeds, mixture starvation, priorities, throttling and exact solid cutoff. `cargo run -- --mission` landed on Lune at 1.50 m/s with 47.9% fuel. Manual staging can depart from the full-power estimate. General plumbing and full T03, T04 and T06 checks remain.
 
 - **31 · VAB part settings.** `cargo test editor::config` passed five cases including right-click versus orbit, live adjustment, undo, symmetry, parking and decoupler settings. Inspected Metal captures of the solid, liquid, tank and stack panels. Load overlay and weld preview remain open.
+
+- **22 · Motor exhaust.** `cargo test throttle_uses_uniforms` passes. Metal flight captures at 42 s and 121 s show three lit engines followed by core thrust alone. Cutting the throttle at 42 s leaves only the two solid plumes. Wider T06 checks remain open.
