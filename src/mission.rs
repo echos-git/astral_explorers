@@ -36,9 +36,30 @@ mod pilot;
 use physics_worker::{Visible, Worker};
 use pilot::{Command, Run, Sticks, Warp, WarpMode};
 
+impl physics_worker::Simulation for Run {
+    type Command = Command;
+    type View = Run;
+    fn command(&mut self, command: Command) {
+        Run::command(self, command);
+    }
+    fn running(&self) -> bool {
+        Run::running(self)
+    }
+    fn tick(&mut self) -> bool {
+        let start = Instant::now();
+        let stop = Run::tick(self);
+        self.timing.elapsed += start.elapsed();
+        self.timing.steps += 1;
+        stop
+    }
+    fn publish(&self, into: &mut Run) {
+        into.clone_from(self);
+    }
+}
+
 pub struct Mission {
-    pub run: Visible,
-    worker: Option<Worker>,
+    pub run: Visible<Run>,
+    worker: Option<Worker<Run>>,
     sticks: Sticks,
     pub view: View,
     menu: bool,
@@ -66,7 +87,7 @@ impl Mission {
 
     pub fn start_live(&mut self) {
         assert!(self.worker.is_none());
-        self.worker = Some(Worker::start(&self.run));
+        self.worker = Some(Worker::<Run>::start(&self.run, (*self.run).clone()));
     }
 
     pub fn profile_ticks(&mut self) -> (u64, std::time::Duration) {

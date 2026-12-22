@@ -1,7 +1,6 @@
-//! Live flight has one simulation writer. The render thread takes the newest
+//! A live session has one simulation writer. The render thread takes the newest
 //! complete presentation at frame start and retains it until its next read.
 //! Frames may be skipped. Commands and physics ticks are never overwritten.
-use super::pilot::{Command, Run};
 use std::{
     ops::{Deref, DerefMut},
     sync::{
@@ -13,19 +12,32 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Keep authoritative state private. A session with a large solver can
+/// publish only the poses and instruments needed by the render thread.
+pub(super) trait Simulation: Send + 'static {
+    type Command: Send + 'static;
+    type View: Clone + Send + 'static;
+    fn command(&mut self, command: Self::Command);
+    fn running(&self) -> bool;
+    fn tick(&mut self) -> bool;
+    fn publish(&self, into: &mut Self::View);
+}
+
 /// Three owned buffers rotate through writer, mailbox and reader. Tag the
 /// mailbox pointer's low bit on publication. A separate dirty flag could race
 /// a second publication and cause the reader to swap an older frame back in.
-struct Mailbox(AtomicPtr<Run>);
+struct Mailbox<T: Send>(AtomicPtr<T>);
 const READY: usize = 1;
-const _: () = assert!(align_of::<Run>() > READY);
 
-impl Mailbox {
-    fn new(value: Box<Run>) -> Self {
+impl<T: Send> Mailbox<T> {
+    fn new(value: Box<T>) -> Self {
+        // Each buffer is a distinct, taggable allocation. Send is
+        // required even though AtomicPtr itself can hold any pointer.
+        const { assert!(align_of::<T>() > READY && size_of::<T>() > 0) }
         Self(AtomicPtr::new(Box::into_raw(value)))
     }
 
-    fn exchange(&self, next: Box<Run>, publish: bool) -> Box<Run> {
+    fn exchange(&self, next: Box<T>, publish: bool) -> Box<T> {
         let raw = Box::into_raw(next);
         let tagged = raw.map_addr(|a| a | usize::from(publish));
         let previous = self.0.swap(tagged, Ordering::AcqRel);
@@ -42,7 +54,7 @@ impl Mailbox {
     }
 }
 
-impl Drop for Mailbox {
+impl<T: Send> Drop for Mailbox<T> {
     fn drop(&mut self) {
         let ptr = *self.0.get_mut();
         // SAFETY: the last Arc owns the one remaining mailbox allocation
@@ -53,12 +65,12 @@ impl Drop for Mailbox {
 
 /// Ownership remains with the renderer for the entire draw call. No
 /// producer can access this box until the reader explicitly returns it.
-pub(crate) struct Visible(Option<Box<Run>>);
-impl Visible {
-    pub fn new(run: Run) -> Self {
+pub(crate) struct Visible<T: Send>(Option<Box<T>>);
+impl<T: Send> Visible<T> {
+    pub fn new(run: T) -> Self {
         Self(Some(Box::new(run)))
     }
-    fn refresh(&mut self, mailbox: &Mailbox) -> bool {
+    fn refresh(&mut self, mailbox: &Mailbox<T>) -> bool {
         if !mailbox.ready() {
             return false;
         }
@@ -68,35 +80,36 @@ impl Visible {
         true
     }
 }
-impl Deref for Visible {
-    type Target = Run;
+impl<T: Send> Deref for Visible<T> {
+    type Target = T;
     fn deref(&self) -> &Self::Target {
         self.0.as_deref().unwrap()
     }
 }
-impl DerefMut for Visible {
+impl<T: Send> DerefMut for Visible<T> {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.0.as_deref_mut().unwrap()
     }
 }
 
-pub(super) struct Worker {
-    mailbox: Arc<Mailbox>,
-    commands: Option<SyncSender<Command>>,
+pub(super) struct Worker<S: Simulation> {
+    mailbox: Arc<Mailbox<S::View>>,
+    commands: Option<SyncSender<S::Command>>,
     thread: Option<JoinHandle<()>>,
 }
 
-impl Worker {
-    pub fn start(initial: &Run) -> Self {
+impl<S: Simulation> Worker<S> {
+    pub fn start(initial: &S::View, world: S) -> Self {
         // A bounded FIFO preserves edges even when several arrive in one
         // tick. Held inputs publish only transitions, regardless of FPS.
         let (send, receive) = mpsc::sync_channel(128);
         let mailbox = Arc::new(Mailbox::new(Box::new(initial.clone())));
         let out = Arc::clone(&mailbox);
-        let world = Box::new(initial.clone());
+        let back = Box::new(initial.clone());
+        let mut world = Box::new(world);
         let handle = thread::Builder::new()
-            .name("flight-physics".into())
-            .spawn(move || simulate(world, receive, &out))
+            .name("simulation-physics".into())
+            .spawn(move || simulate(&mut *world, receive, &out, back))
             .expect("start live physics worker");
         Self {
             mailbox,
@@ -105,7 +118,7 @@ impl Worker {
         }
     }
 
-    pub fn send(&self, command: Command) {
+    pub fn send(&self, command: S::Command) {
         self.commands
             .as_ref()
             .unwrap()
@@ -113,7 +126,7 @@ impl Worker {
             .expect("live physics worker stopped");
     }
 
-    pub fn refresh(&mut self, visible: &mut Visible) -> bool {
+    pub fn refresh(&mut self, visible: &mut Visible<S::View>) -> bool {
         if self.thread.as_ref().unwrap().is_finished() {
             self.join();
             panic!("live physics worker exited while the mission was still open");
@@ -131,14 +144,18 @@ impl Worker {
         }
     }
 }
-impl Drop for Worker {
+impl<S: Simulation> Drop for Worker<S> {
     fn drop(&mut self) {
         self.join();
     }
 }
 
-fn simulate(mut world: Box<Run>, input: Receiver<Command>, out: &Mailbox) {
-    let mut back = world.clone();
+fn simulate<S: Simulation>(
+    world: &mut S,
+    input: Receiver<S::Command>,
+    out: &Mailbox<S::View>,
+    mut back: Box<S::View>,
+) {
     // Recompute from the epoch so rounding 1/60 second to nanoseconds
     // cannot accumulate. Neither a missing drawable nor a slow map pauses
     // physics. Paused missions park on the command queue without polling.
@@ -171,8 +188,6 @@ fn simulate(mut world: Box<Run>, input: Receiver<Command>, out: &Mailbox) {
         } else if world.running() && Instant::now() >= due {
             let start = Instant::now();
             let stop = world.tick();
-            world.timing.elapsed += start.elapsed();
-            world.timing.steps += 1;
             tick += 1;
             // Bound wall-clock debt after sleep or sustained overload.
             // Slow game time, never skip a physical interval.
@@ -181,7 +196,7 @@ fn simulate(mut world: Box<Run>, input: Receiver<Command>, out: &Mailbox) {
                 tick = 1;
             }
         }
-        back.clone_from(&world);
+        world.publish(&mut back);
         back = out.exchange(back, true);
     }
 }
@@ -191,7 +206,10 @@ mod tests {
     use super::*;
     use crate::{
         editor::Editor,
-        mission::{Mission, pilot::Sticks},
+        mission::{
+            Mission,
+            pilot::{Command, Sticks},
+        },
     };
     use klone::flight::Status;
     use std::hint::black_box;
