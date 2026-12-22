@@ -1,6 +1,9 @@
 //! Authoritative flight controls and fixed-rate stepping. No rendering or
 //! wall-clock dependencies. Live flight and headless missions use this path.
 use super::MapAction;
+#[path = "flight_program.rs"]
+mod flight_program;
+pub(crate) use flight_program::Computer;
 use klone::{
     control,
     flight::{Flight, Hold, Status, TIME_WARP_RATES, Vec3},
@@ -54,15 +57,22 @@ pub(super) struct Sticks {
 
 /// Edge commands are interpreted once, against the writer's current state.
 /// In particular a delayed "cancel warp" cannot accidentally stage the ship.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(super) enum Command {
+    Program {
+        revision: u64,
+        code: std::sync::Arc<control::program::Program>,
+    },
     Sticks(Sticks),
     Stage,
     CancelWarp,
     ResumeNode,
     Pause,
     Suspend(bool),
-    WarpStep { up: bool, physics: bool },
+    WarpStep {
+        up: bool,
+        physics: bool,
+    },
     Select(WarpMode, usize),
     Map(MapAction),
     Gear,
@@ -84,6 +94,7 @@ pub(super) struct Timing {
 /// Everything the renderer must observe at the same committed epoch.
 pub(crate) struct Run {
     pub sim: Flight,
+    pub(super) computer: Computer,
     pub(super) warp: Warp,
     pub(super) paused: bool,
     suspended: bool,
@@ -95,11 +106,13 @@ impl Clone for Run {
     fn clone(&self) -> Self {
         Self {
             sim: self.sim.clone(),
+            computer: self.computer.clone(),
             ..*self
         }
     }
     fn clone_from(&mut self, other: &Self) {
         self.sim.clone_from(&other.sim);
+        self.computer.clone_from(&other.computer);
         self.warp = other.warp;
         self.paused = other.paused;
         self.suspended = other.suspended;
@@ -112,6 +125,7 @@ impl Run {
     pub fn new(sim: Flight) -> Self {
         Self {
             sim,
+            computer: Computer::default(),
             warp: Warp::REALTIME,
             paused: false,
             suspended: false,
@@ -153,12 +167,19 @@ impl Run {
             self.warp = Warp::Manual(Some((mode, index)));
         }
     }
+    pub(super) fn warp_limit(&self, mode: WarpMode) -> (f64, &'static str) {
+        if self.computer.sampling() {
+            (1., "Flight program")
+        } else {
+            mode.limit(&self.sim)
+        }
+    }
     pub(super) fn warp_rate(&self) -> f64 {
         let (mode, index) = self.warp_selection();
         if index == 0 {
             return 1.;
         }
-        let limit = mode.limit(&self.sim).0;
+        let limit = self.warp_limit(mode).0;
         mode.rates()[..=index]
             .iter()
             .rev()
@@ -180,6 +201,7 @@ impl Run {
                     && time.is_finite()
                     && time > self.sim.time =>
             {
+                self.computer.cancel(&mut self.sim);
                 // Match the engines-off forecast. Keep manual wheel
                 // damping but disarm jets that could deflect the orbit.
                 if self.sim.autopilot {
@@ -210,6 +232,16 @@ impl Run {
     pub(super) fn command(&mut self, command: Command) {
         use Command::*;
         let parked = self.sim.status == Status::Landed;
+        // Direct pilot input takes authority back in FIFO order. Stage
+        // releases need the existing valve positions up to the actual cut.
+        if !self.paused()
+            && (matches!(
+                command,
+                Sas | Rcs | Priority | Autopilot | Hold(_) | Throttle(_)
+            ) || matches!(command,Sticks(s) if s!=Default::default()))
+        {
+            self.computer.cancel(&mut self.sim);
+        }
         match command {
             Suspend(on) => {
                 self.suspended = on;
@@ -264,7 +296,18 @@ impl Run {
                 self.sim.set_throttle(0.);
             }
             _ if self.sim.blacked_out() => return,
-            Stage => self.space(),
+            Stage => {
+                self.space();
+                self.computer.finish_step(&mut self.sim);
+            }
+            Program { revision, code } => {
+                if self.sticks == Default::default() {
+                    self.computer.install(&mut self.sim, revision, code);
+                    if self.computer.active() && revision == self.sim.topology_revision() {
+                        self.warp = Warp::REALTIME;
+                    }
+                }
+            }
             Gear => {
                 self.warp.cancel();
                 self.sim.toggle_gear();
@@ -317,7 +360,15 @@ impl Run {
     /// One fixed 60 Hz tick, including a possible fractional stop at a
     /// maneuver. Return whether a queued catch-up interval must end here.
     pub fn tick(&mut self) -> bool {
-        if !self.sim.blacked_out() && self.sim.status != Status::Crashed {
+        if self.computer.active() && self.sticks != Sticks::default() {
+            self.computer.cancel(&mut self.sim);
+        }
+        if self.computer.active() {
+            self.computer.sample(&mut self.sim);
+            if !self.computer.active() {
+                self.warp = Warp::REALTIME;
+            }
+        } else if !self.sim.blacked_out() && self.sim.status != Status::Crashed {
             let input = self.sticks;
             if input != Sticks::default() {
                 self.warp.cancel();
@@ -350,7 +401,7 @@ impl Run {
         let f = &mut self.sim;
         let was_flying = f.status == Status::Flying;
         let impacts = f.collision_count;
-        let target = f.time + rate / 60.;
+        let target = self.computer.target(f.time + rate / 60.);
         let stop = match self.warp {
             Warp::ToNode(time) => target.min(time),
             _ => target,
@@ -360,7 +411,12 @@ impl Run {
         } else {
             f.step_to(stop);
         }
-        if (was_flying && f.status != Status::Flying)
+        let boundary = self.computer.finish_step(f);
+        if boundary {
+            self.warp = Warp::REALTIME;
+        }
+        if boundary && rate > 1.
+            || (was_flying && f.status != Status::Flying)
             || impacts != f.collision_count
             || f.encounters.limited
         {

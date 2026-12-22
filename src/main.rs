@@ -192,10 +192,10 @@ fn main() -> Result<(), &'static str> {
             }
             if !matches!(
                 mode.as_str(),
-                "" | "bay" | "pad" | "flight" | "map" | "entry" | "splash" | "jets"
+                "" | "bay" | "pad" | "flight" | "map" | "entry" | "splash" | "jets" | "slide"
             ) {
                 return Err(
-                    "Unknown view. Use bay, pad, flight, entry, splash, jets, track or map",
+                    "Unknown view. Use bay, pad, flight, entry, splash, jets, slide, track or map",
                 );
             }
             if mode == "bay"
@@ -234,7 +234,7 @@ fn main() -> Result<(), &'static str> {
             if !mode.is_empty() && mode != "bay" {
                 let departure = match mode.as_str() {
                     "splash" => Departure::Splash,
-                    "jets" => {
+                    "jets" | "slide" => {
                         game.editor.load_jets();
                         Departure::Orbit
                     }
@@ -248,6 +248,8 @@ fn main() -> Result<(), &'static str> {
                 if mode != "pad" {
                     if mode == "jets" {
                         m.preview_translation();
+                    } else if mode == "slide" {
+                        m.slide_program();
                     } else if mode != "splash" {
                         m.run.sim.launch();
                     }
@@ -266,6 +268,7 @@ fn main() -> Result<(), &'static str> {
                             "entry" => 52.,
                             "splash" => 5.,
                             "jets" => 1.,
+                            "slide" => 6.,
                             _ => 115.,
                         },
                     )?;
@@ -280,7 +283,7 @@ fn main() -> Result<(), &'static str> {
             let mut args = args.peekable();
             if matches!(
                 mode.as_str(),
-                "flight" | "entry" | "map" | "pad" | "splash" | "jets"
+                "flight" | "entry" | "map" | "pad" | "splash" | "jets" | "slide"
             ) {
                 let number = |s: String| {
                     s.parse::<f64>()
@@ -378,7 +381,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--jets]|pad|flight|entry|splash|jets|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--jets]|pad|flight|entry|splash|jets|slide|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

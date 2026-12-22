@@ -181,7 +181,7 @@ impl Mission {
         let show_limit =
             effective_rate < rates[index] || mode == WarpMode::Time && self.run.sim.under_thrust();
         let (limit, reason) = if hovered.is_some() || show_limit {
-            mode.limit(&self.run.sim)
+            self.run.warp_limit(mode)
         } else {
             (f64::INFINITY, "")
         };
@@ -1142,6 +1142,7 @@ impl Mission {
     }
 
     fn readout(&mut self, g: &mut Canvas) {
+        use super::pilot::Computer;
         let f = &self.run.sim;
         let (warp_mode, warp_index) = self.warp_selection();
         let x = g.w - 244.;
@@ -1151,7 +1152,18 @@ impl Mission {
         g.txt(x + 24., y + 9., 11., WHITE, BOLD, "FLIGHT COMPUTER");
         g.fill(rect(x + 145., y + 15., 64., 1.), NIGHT);
         g.fill(rect(x + 145., y + 16., 64., 1.), METAL);
-        lamp(g, x + 222., y + 15., if f.autopilot { LAMP } else { AMBER });
+        lamp(
+            g,
+            x + 222.,
+            y + 15.,
+            if f.autopilot || self.run.computer.active() {
+                LAMP
+            } else if matches!(self.run.computer, Computer::Failed(_)) {
+                RED
+            } else {
+                AMBER
+            },
+        );
         well(g, rect(x + 11., y + 29., 222., 43.));
         let blackout = f.blacked_out() && f.status != Status::Crashed;
         let status = if self.run.warp == Warp::AtNode {
@@ -1162,6 +1174,16 @@ impl Mission {
             "Crew blackout"
         } else if matches!(self.run.warp, Warp::ToNode(_)) {
             "Warp to node"
+        } else if let Computer::Active(p) = &self.run.computer {
+            if p.sleeping() {
+                "Program waiting"
+            } else {
+                "Program running"
+            }
+        } else if matches!(self.run.computer, Computer::Finished) {
+            "Program complete"
+        } else if matches!(self.run.computer, Computer::Failed(_)) {
+            "Program stopped"
         } else if f.grounded() && matches!(f.status, Status::Pad | Status::Flying) {
             "On the pad"
         } else {
@@ -1171,7 +1193,11 @@ impl Mission {
             x + 122.,
             y + 40.,
             16.,
-            if blackout { RED } else { MINT },
+            if blackout || matches!(self.run.computer, Computer::Failed(_)) {
+                RED
+            } else {
+                MINT
+            },
             MONO,
             status,
         );
@@ -1188,6 +1214,10 @@ impl Mission {
             "SPACE   Cancel warp"
         } else if blackout {
             "X   Emergency engine cutoff"
+        } else if let Computer::Failed(e) = self.run.computer {
+            e.fault.message()
+        } else if self.run.computer.active() {
+            "X   Cut program     /     Steer to fly"
         } else if f.status == Status::Landed {
             match (f.stages().len() > 1, f.gear() != Gear::Missing) {
                 (true, true) => "Space   Stage     G   Gear",
@@ -1227,6 +1257,42 @@ impl Mission {
             );
             return;
         }
+        match &self.run.computer {
+            Computer::Active(p) if p.sleeping() => {
+                g.center(
+                    x + 122.,
+                    y + 101.,
+                    11.,
+                    AMBER,
+                    MONO,
+                    format_args!("WAKE IN {:.2} s", (p.boundary() - f.time).max(0.)),
+                );
+                return;
+            }
+            Computer::Active(p) => {
+                g.center(
+                    x + 122.,
+                    y + 101.,
+                    11.,
+                    MINT,
+                    MONO,
+                    format_args!("WORK {:4}/1024   READS {}", p.work.units, p.work.queries),
+                );
+                return;
+            }
+            Computer::Failed(e) if e.line != 0 => {
+                g.center(
+                    x + 122.,
+                    y + 101.,
+                    11.,
+                    AMBER,
+                    MONO,
+                    format_args!("LINE {}    X TO CLEAR", e.line),
+                );
+                return;
+            }
+            _ => {}
+        }
         g.center(
             x + 122.,
             y + 101.,
@@ -1235,6 +1301,8 @@ impl Mission {
             NORMAL,
             if self.run.warp == Warp::AtNode {
                 "Blue diamond    Maneuver direction"
+            } else if f.has_rcs() && f.status == Status::Flying {
+                "1  Slide program     X  Cut"
             } else {
                 "Drag  Orbit     Scroll  Zoom     C  Reset"
             },
@@ -1268,7 +1336,7 @@ impl Mission {
                 ("PRO / RET / UP", "Direction hold"),
                 ("Click path", "Add maneuver in map"),
                 ("Right-click node", "Shift orbit / delete"),
-                ("Blue diamond", "Maneuver direction"),
+                ("1 / X", "Slide program / cut"),
             ]
             .iter()
             .enumerate()

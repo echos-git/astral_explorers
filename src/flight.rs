@@ -694,6 +694,7 @@ pub struct Flight {
     /// Most recently broken mount and total parts shed by failures.
     pub last_break: Option<Part>,
     pub parts_lost: usize,
+    topology: u64,
     /// True if the most recent attachment failure had a surviving load path.
     pub supported_break: bool,
     /// Joules dissipated at opened seams throughout the flight.
@@ -736,6 +737,7 @@ reuse_clone!(Flight {
     layout,
     last_break,
     parts_lost,
+    topology,
     supported_break,
     cut_energy,
     debris,
@@ -782,6 +784,7 @@ impl Flight {
             layout: report,
             last_break: None,
             parts_lost: 0,
+            topology: 0,
             supported_break: false,
             cut_energy: 0.,
             debris: Vec::new(),
@@ -1115,7 +1118,14 @@ impl Flight {
         self.set_rcs(self.has_rcs());
     }
 
+    /// Session-local assembly revision. A failed redundant seam still
+    /// changes load paths and can sever feeds without releasing a body.
+    pub fn topology_revision(&self) -> u64 {
+        self.topology
+    }
+
     fn ignite(&mut self) {
+        self.topology += 1;
         // The first row can release hardware on ignition.
         let mut origin = None;
         if self.layout.pad.is_some() {
@@ -1188,6 +1198,7 @@ impl Flight {
         let cuts = self.structure.stage_release(self.stages.len() - 1);
         let retained = self.release_debris(&cuts, before);
         let released = self.stages.pop().unwrap();
+        self.topology += 1;
         self.ground.cut(&self.structure, self.stages.len());
         self.after_cut(before, seated, retained);
         self.check_control();

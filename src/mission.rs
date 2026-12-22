@@ -101,6 +101,16 @@ impl Mission {
         self.command(Command::Sticks(self.sticks));
     }
 
+    pub(crate) fn slide_program(&mut self) {
+        let code =
+            klone::control::program::Program::compile(include_str!("../examples/vernier.pilot"))
+                .expect("built-in slide program");
+        self.command(Command::Program {
+            revision: self.run.sim.topology_revision(),
+            code: code.into(),
+        });
+    }
+
     pub fn profile_ticks(&mut self) -> (u64, std::time::Duration) {
         self.refresh(None);
         (self.run.timing.steps, self.run.timing.elapsed)
@@ -281,6 +291,9 @@ impl Mission {
         }
         if self.paused() || self.run.sim.status == Status::Crashed {
             return;
+        }
+        if g.hit(b'1') && self.run.sim.status == Status::Flying && self.run.sim.has_rcs() {
+            self.slide_program();
         }
         if self.translation_keys {
             if g.hit(b'R') {

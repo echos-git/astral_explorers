@@ -48,6 +48,14 @@ Click **Jets** in the bay to load an editable maneuvering vehicle. **Z** restore
 
 On the Vernier, hold **L** to translate right, watch **FIRING** and check the tank flow. Release it to resume coasting. Press **M** for the trajectory. For a reproducible view, run `cargo run -- --capture target/vernier-flight.png jets 1 --camera free 1.48`.
 
+## Run the flight computer
+
+Choose **Jets → Orbit**, then press **1**. The [slide program](examples/vernier.pilot) waits five seconds, accelerates right for two seconds and brakes for two seconds. The flight computer shows time to wake, then work and reads per control tick. Try warp while it waits. The writer stops at the wake time and returns to 1× for continuous control.
+
+**X** cuts the program and throttle. Steering, throttle, pilot, SAS and RCS commands also take over. Successful completion restores the earlier SAS and RCS switches. A failed program clears its controls and reports the fault. A staging cut or broken connection invalidates its control of the remaining craft. Engines already released keep their physical settings.
+
+See [Flight programs](design/pilot.md) for command meanings and limits. For a repeatable test run `cargo run -- --capture target/slide.png slide 6`.
+
 ## Fly with reaction control
 
 Drag a **Vernier** onto a tank or press `-` for automatic placement. Each 4 kN jet points its exhaust outward and defaults to RCS. Aim with **Rotate**. A local X rotation of +90° gives forward thrust and −90° reverse. Fit pairs fore and aft of the mass center to translate without turning. A radial decoupler must have crossfeed enabled for a jet on the rail to use the tank. The [Vernier example](examples/vernier.craft) has 16 jets around a T-22.

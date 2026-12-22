@@ -522,6 +522,7 @@ impl Flight {
     }
 
     pub(super) fn break_attachments(&mut self) {
+        self.topology += 1;
         let row = self.stages.len() - 1;
         let before = self.airframe.properties(&self.stages);
         let mut pending = [Impact::default(); MAX_PARTS];
