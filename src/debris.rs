@@ -361,13 +361,33 @@ impl Flight {
         &self.debris
     }
 
-    pub(super) fn release_debris(&mut self, cuts: &Release, before: Properties) {
+    pub(super) fn release_debris(&mut self, cuts: &Release, before: Properties) -> Momentum {
         self.cut_energy += cuts.energy;
         self.debris.reserve(cuts.components().len());
+        let mut retained = Momentum::default();
         for &mask in cuts.components() {
-            let piece = Debris::split(self, before, mask);
+            let mut piece = Debris::split(self, before, mask);
+            if self.structure.vibrating() && !self.grounded() {
+                let row = self.stages.len() - 1;
+                let extra =
+                    self.structure
+                        .carried(row, &self.stages[row].loads, before.center, mask);
+                let arm = piece.props.center - before.center;
+                piece.vel =
+                    piece.vel + self.attitude.basis.world(extra.linear) * piece.props.mass.recip();
+                piece.attitude.momentum = piece.attitude.momentum
+                    + self
+                        .attitude
+                        .basis
+                        .world(extra.angular - arm.cross(extra.linear));
+                // Accumulate at the *same* origin. Shift the retained
+                // share only once its new mass center has been computed.
+                retained.linear = retained.linear - extra.linear;
+                retained.angular = retained.angular - extra.angular;
+            }
             self.debris.push(piece);
         }
+        retained
     }
 
     // Keep following the wreck as well if the pilot is lost while other

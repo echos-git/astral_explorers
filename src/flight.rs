@@ -23,7 +23,11 @@ mod rotation;
 pub use crate::craft::structure::{Deflection, PartPose, Stress};
 use crate::{
     airframe::Airframe,
-    craft::{Craft, Group, MAX_PARTS, Part, Report, routing::Pulse, structure::Structure},
+    craft::{
+        Craft, Group, MAX_PARTS, Part, Report,
+        routing::Pulse,
+        structure::{Momentum, Structure},
+    },
 };
 pub use prediction::{Apsides, Forecast, Maneuver, NodeState, Patch, Sample};
 use rotation::{Air, Attitude};
@@ -1075,16 +1079,16 @@ impl Flight {
         let seated = self.grounded();
         let before = self.airframe.properties(&self.stages);
         let cuts = self.structure.stage_release(self.stages.len() - 1);
-        self.release_debris(&cuts, before);
+        let retained = self.release_debris(&cuts, before);
         let released = self.stages.pop().unwrap();
         self.ground.cut(&self.structure, self.stages.len());
-        self.after_cut(before, seated);
+        self.after_cut(before, seated, retained);
         if released.cut_throttle {
             self.throttle = 0.;
         }
         true
     }
-    fn after_cut(&mut self, before: crate::airframe::Properties, seated: bool) {
+    fn after_cut(&mut self, before: crate::airframe::Properties, seated: bool, carry: Momentum) {
         // Recover the pre-cut mass distribution of the retained members
         // before their internal elastic strain unloads.
         self.update_geometry();
@@ -1118,6 +1122,15 @@ impl Flight {
         }
         if !seated {
             self.attitude.retain_rate(before.inertia, after.inertia);
+            self.vel = self.vel + self.attitude.basis.world(carry.linear) * after.mass.recip();
+            self.attitude.momentum = self.attitude.momentum
+                + self
+                    .attitude
+                    .basis
+                    .world(carry.angular - shift.cross(carry.linear));
+            if carry.linear != Vec3::ZERO {
+                self.coast = None;
+            }
         }
         self.attitude.fins = Vec3::ZERO;
         self.stress = self.structure.retained(&self.stages);
@@ -1739,6 +1752,39 @@ mod tests {
             + f.angular_momentum()
             + d.angular_momentum();
         assert!((a + b).len() < 1e-7 && (total - l).len() < 1e-5);
+    }
+
+    #[test]
+    fn a_loaded_cut_converts_local_flex_rates_once_and_preserves_both_momenta() {
+        let c = Craft::decode("KSP5 0 BaDaEaFaHa").unwrap();
+        let mut f = Flight::try_new(&c).unwrap();
+        f.launch();
+        f.ground.release();
+        f.pos = Vec3::Y * (VALE_RADIUS + 90_000.);
+        f.vel = Vec3::X * 1900.;
+        f.set_throttle(0.);
+        f.ground.pending[4].force = Vec3::X * 1500.;
+        f.ground.transmitting = true;
+        f.step(0.003);
+        let props = f.airframe.properties(&f.stages);
+        let old = (f.pos, f.vel, f.angular_momentum());
+        let motion = f
+            .structure
+            .carried(1, &f.stages[1].loads, props.center, 0b11100);
+        let expected = f.attitude.basis.world(motion.linear);
+        assert!(expected.len() > 0.1);
+        assert!(f.stress.vibration_energy > 0.);
+        assert!(f.stage());
+        let d = &f.debris[0];
+        let a = (f.vel - old.1) * f.mass();
+        let b = (d.vel - old.1) * d.mass();
+        let total = (f.pos - old.0).cross(a)
+            + (d.pos - old.0).cross(b)
+            + f.angular_momentum()
+            + d.angular_momentum();
+        assert!((a + b).len() < 1e-7 && (total - old.2).len() < 1e-5);
+        assert!((b - expected).len() < 1e-6, "{b:?} vs {expected:?}");
+        assert!(f.cut_energy > 0.);
     }
 
     #[test]

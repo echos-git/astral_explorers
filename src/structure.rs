@@ -763,6 +763,44 @@ impl Material<'_> {
     }
 }
 
+/// Momentum within a vibrating assembly, in body axes about the parent
+/// mass center at the cut. The rigid spin field is handled separately.
+#[derive(Default, Debug, Clone, Copy)]
+pub(crate) struct Momentum {
+    pub linear: Vec3,
+    pub angular: Vec3,
+}
+
+impl Structure {
+    pub fn carried(
+        &self,
+        row: usize,
+        fuel: &[f64; MAX_PARTS],
+        center: Vec3,
+        mut mask: u64,
+    ) -> Momentum {
+        let mut part = Momentum::default();
+        if self.rates.is_empty() {
+            return part;
+        }
+        // Sum the actual deformed positions and the rotated inertia of
+        // each cylinder, even when a single tank has left its column.
+        while mask != 0 {
+            let slot = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            let m = &self.stacks[row].members[slot];
+            let kg = m.dry + fuel[slot];
+            let v = self.rates[m.id];
+            let pose = PartPose::new(m.center, self.pose[m.id]);
+            let dp = v.translation * kg;
+            let spin = pose.direction(m.own.apply(pose.inverse_direction(v.rotation)));
+            part.linear = part.linear + dp;
+            part.angular = part.angular + (pose.point(m.center) - center).cross(dp) + spin * kg;
+        }
+        part
+    }
+}
+
 /// One mask per released rigid component in pre-cut physical slot order.
 /// Keep the union in permanent pad IDs for pruning future stage layouts.
 pub(crate) struct Release {

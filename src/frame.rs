@@ -92,6 +92,11 @@ impl PartPose {
         v + u.cross(u.cross(v) + v * self.scalar) * 2.
     }
 
+    pub(super) fn inverse_direction(self, v: Vec3) -> Vec3 {
+        let u = self.vector;
+        v + u.cross(u.cross(v) - v * self.scalar) * 2.
+    }
+
     pub fn point(self, p: Vec3) -> Vec3 {
         self.offset + self.direction(p)
     }

@@ -491,7 +491,7 @@ impl Flight {
         self.last_break = self.stress.part;
         let cuts = self.structure.failed_release(row);
         self.structure.cut_feeds(&mut self.layout, row);
-        self.release_debris(&cuts, before);
+        let retained = self.release_debris(&cuts, before);
         let lost = self.structure.detach_failed(&mut self.layout, row, &cuts);
         self.supported_break = lost == 0;
         self.parts_lost += lost;
@@ -532,7 +532,7 @@ impl Flight {
         };
         self.autopilot = false;
         self.coast = None;
-        self.after_cut(before, false);
+        self.after_cut(before, false, retained);
     }
 
     fn apply_wear(&mut self) {
