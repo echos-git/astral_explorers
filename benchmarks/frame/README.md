@@ -60,3 +60,35 @@ After the usual 30 warmup frames, the test puts the cursor over the map and repe
 | 100 s | Streamed | 6.99 | 2.84 | 10.44 | 10.98 | 1,154 |
 
 The lens used to request fine grids across the foreshortened limb and generate every missing patch immediately. The map now estimates projected area using the local normal and builds up to 112 new grids per frame across both bodies, always allowing the six roots per visible body. Levels become visible together to keep shared edges closed. During a fast camera move the terrain can briefly look coarser. One-shot captures render the settled mesh. Run `cargo test --bin klone streamed_map` to check lower-edge coverage throughout refinement and exact convergence in a paused 48× view.
+
+## T08 Metal draw and layout
+
+On a Mac with Metal and the SDK, run from the repository root.
+
+```sh
+MTL_DEBUG_LAYER=1 RUSTC_WRAPPER= cargo test --frozen --release --bin klone t08_metal -- --ignored --nocapture
+```
+
+The [Rust check](../../src/metal_contract.rs) compiles an isolated
+[Metal helper](contract.m) and passes it the game shader library plus a
+[test kernel](contract.metal). Neither the helper nor that kernel ships with
+the game. Color and depth use the production shape pipeline's shader
+functions, 64 × 64 linear RGBA8 and Depth32Float with one sample and no
+blending. The near triangle is drawn before a second overlapping triangle.
+Oriented edges and barycentric weights at pixel centers predict all four
+channels to within one level. Viewport depth must match exactly at every
+pixel. No edge crosses a sample center.
+
+The test sends 65,537 distinct 112-byte records containing the real Rust
+vehicle vertex, a column-major matrix and four integer tags. The input
+starts 256 bytes into its buffer and output starts 512 bytes in. There
+are 257 workgroups of 256 threads. The last group has one valid thread.
+The GPU reverses the order after record zero, multiplies by a fixed vector
+and writes 16 words per record. All words must match. Both ends of both
+buffers have guard bytes. A second dispatch swaps the color and part
+ID on every input after record zero while preserving stride.
+
+On the Apple M3 Max with Metal API validation enabled, both dispatches
+preserved every guard. All correct records passed and all 65,536 swapped
+records were detected. The 2,342 background, 602 near-only, 526 far-only
+and 626 overlapping pixels had exact depth and zero channel error.

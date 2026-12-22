@@ -136,9 +136,16 @@ const _: () = {
     assert!(std::mem::offset_of!(Packet, debris) == 448);
     assert!(size_of::<crate::spatial::DebrisDraw>() == 64);
     assert!(size_of::<crate::vehicle::Vertex>() == 32);
+    assert!(std::mem::offset_of!(crate::vehicle::Vertex, pos) == 0);
+    assert!(std::mem::offset_of!(crate::vehicle::Vertex, normal) == 12);
+    assert!(std::mem::offset_of!(crate::vehicle::Vertex, color) == 24);
+    assert!(std::mem::offset_of!(crate::vehicle::Vertex, part) == 28);
     assert!(std::mem::offset_of!(Packet, model) == 400);
     assert!(size_of::<Vertex>() == 12);
+    assert!(std::mem::offset_of!(Vertex, color) == 8);
     assert!(size_of::<Glyph>() == 20);
+    assert!(std::mem::offset_of!(Glyph, u) == 8);
+    assert!(std::mem::offset_of!(Glyph, color) == 16);
     assert!(std::mem::offset_of!(Input, keys) == 30);
     assert!(std::mem::offset_of!(Input, focus_lost) == 542);
     assert!(std::mem::offset_of!(Packet, scene) == 32);
@@ -272,6 +279,28 @@ extern "C" fn callback<F: FnMut(&Input, &mut Frame)>(
         }
     }
 }
+#[cfg(test)]
+#[path = "metal_contract.rs"]
+mod metal_contract;
+
+const SHADER: &str = concat!(
+    include_str!("../native/atmosphere.metal"),
+    "\n",
+    include_str!("../native/clouds.metal"),
+    "\n",
+    include_str!("../native/sky.metal"),
+    "\n",
+    include_str!("../native/scenery.metal"),
+    "\n",
+    include_str!("../native/navball.metal"),
+    "\n",
+    include_str!("../native/pipeline.metal"),
+    "\n",
+    include_str!("../native/terrain.metal"),
+    "\n",
+    include_str!("../native/trees.metal")
+);
+
 fn invoke<F: FnMut(&Input, &mut Frame)>(
     name: &str,
     w: u32,
@@ -282,24 +311,7 @@ fn invoke<F: FnMut(&Input, &mut Frame)>(
     let Ok(name) = CString::new(name) else {
         return false;
     };
-    let code = CString::new(concat!(
-        include_str!("../native/atmosphere.metal"),
-        "\n",
-        include_str!("../native/clouds.metal"),
-        "\n",
-        include_str!("../native/sky.metal"),
-        "\n",
-        include_str!("../native/scenery.metal"),
-        "\n",
-        include_str!("../native/navball.metal"),
-        "\n",
-        include_str!("../native/pipeline.metal"),
-        "\n",
-        include_str!("../native/terrain.metal"),
-        "\n",
-        include_str!("../native/trees.metal")
-    ))
-    .unwrap();
+    let code = CString::new(SHADER).unwrap();
     let mut host = Host {
         frame: Frame::default(),
         draw,
