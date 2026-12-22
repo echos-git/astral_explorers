@@ -330,6 +330,7 @@ impl Craft {
                             rail,
                             rail_pose: Pose::default(),
                             rail_stage: None,
+                            rail_config: Config::default(),
                             anchor: 0,
                             stack: if rail { vec![] } else { vec![Piece::new(part)] },
                         });

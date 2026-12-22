@@ -6,6 +6,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
+**Active · 13, 22, 31** · Configure per-part propellants and decoupler crossfeed. Share routing between the VAB estimate and flight.
+
 **Active · 30, 32** · Improve flight camera follow and staging, map scale and orbit rendering, in-flight events and maneuver editing.
 
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
@@ -23,15 +25,15 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Independent accuracy and cutoff fixtures T01 remain. |
 | 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
-| 13 | Partial | [Explicit stage actions](src/craft/staging.rs) and separate radial releases with shared fuel. Add independent weld and resource edges T03–04. |
+| 13 | Active | [Explicit stage actions](src/craft/staging.rs) and separate radial releases with shared fuel. Add independent weld and resource edges T03–04. |
 | 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts. Full frame, permanent deformation and transient oracle T03 remain. |
 | 15 | Partial | Rotating surface velocity and angular support on both bodies. Terrain, ridges and revision checks T07 remain. |
 | 20 | Partial | [Profile and foot contact](src/contact.rs), friction and [event timing](src/ground.rs). Grazing refinement, localized impact wear, collapsed legs and crushed nozzles. Certified sweeps, convex pairs, persistent manifolds and mechanisms T05 remain. |
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware across cuts. Verify simultaneous loaded cuts and fragment accounting T04. |
-| 22 | Partial | Per-site drag, fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
+| 22 | Active | Per-site drag, fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Active | [Local camera](src/spatial.rs), Metal geometry, per-instance impact wear and perspective map. Working on camera follow, zoom, staging and orbit rendering. Terrain patches, timing and T08 remain. |
-| 31 | Partial | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
+| 31 | Active | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Active | [Flight instruments](src/instruments.rs), localized impact readouts, attitude, SAS, [maneuver plans](src/planner.rs) and warp. Working on flight events and node editing. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
@@ -91,3 +93,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **30 · Map readability and scale.** `cargo test --bin klone chart::` passed eight tests. Fading, occlusion, resolved escapes and zoom from path, primary and system framing are covered. Metal captures with `--capture target/mapFinal.png map 540`, `map 1500` and `map 1500 27 35 0.0000001` show the parking orbit, entry and impact marks and a 2 Tm scale bar. The 20 Tm camera range adds no new bodies. T08 remains open.
 
 - **32 · Flight events and burns.** `cargo test --bin klone trajectory::` passed both tests. The flight deck refreshes the map's forecast without visiting the map, rolls a node countdown into elapsed time, and matches the map's lunar impact time. Rendering does not change mass, time, state vectors or coast epoch. Metal captures with `--capture target/trajectory-orbit.png flight 540 --node 980 72 25 4`, `flight 115` and `flight 1500` show a burn estimate, a negative periapsis with no passage, and separate entry and impact times. Estimated burn length assumes steady full thrust and does not track execution or model staging.
+
+- **13, 31 · Propellant settings.** `cargo test --lib craft::config` passes both cases. Side boosters start solid, decouplers start closed and customized parts retain settings through parking, saving and reattachment. Routing and editor controls remain in progress.

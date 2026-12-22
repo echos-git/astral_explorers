@@ -1,4 +1,4 @@
-//! KSP4 adds an action row and local pose per edited piece, followed by
+//! Edited pieces store a stage, pose and optional propellant settings, followed by
 //! detached groups on separate lines. The base KSP3 record stores the central
 //! stack followed by one space-delimited record per ring.
 //! Each ring stores host index, degrees, offset (cm), copies, rail flag,
@@ -65,10 +65,16 @@ impl Craft {
         }
         text
     }
+    fn custom_config(&self, i: usize) -> Option<Config> {
+        let config = self.config(i)?;
+        (config != Config::for_part(self.part(i)?)).then_some(config)
+    }
+
     pub(super) fn encode_attached(&self) -> String {
         let mut text = if self.stage_count != 0
             || !self.floating.is_empty()
-            || (0..self.logical_len()).any(|i| self.pose(i) != Some(Pose::default()))
+            || (0..self.logical_len())
+                .any(|i| self.pose(i) != Some(Pose::default()) || self.custom_config(i).is_some())
         {
             format!("KSP4 {} ", self.stage_count)
         } else {
@@ -92,12 +98,21 @@ impl Craft {
         for i in 0..self.logical_len() {
             let stage = self.action_stage(i);
             let pose = self.pose(i).unwrap();
-            if stage.is_none() && pose == Pose::default() {
+            let config = self.custom_config(i);
+            if stage.is_none() && pose == Pose::default() && config.is_none() {
                 continue;
             }
             write!(text, ";{i},{}", stage.map_or(-1, i16::from)).unwrap();
             for value in pose.offset.into_iter().chain(pose.rotation) {
                 write!(text, ",{value}").unwrap();
+            }
+            if let Some(c) = config {
+                write!(
+                    text,
+                    ",{},{},{},{},{},{}",
+                    c.crossfeed, c.solid, c.fuel, c.oxidizer, c.limit, c.priority
+                )
+                .unwrap();
             }
         }
         text
@@ -142,8 +157,21 @@ impl Craft {
                 for v in pose.offset.iter_mut().chain(&mut pose.rotation) {
                     *v = number(fields.next())?;
                 }
-                if fields.next().is_some() {
-                    return Err(INVALID);
+                if let Some(feed) = fields.next() {
+                    craft.set_config(
+                        i,
+                        Config {
+                            crossfeed: number(Some(feed))?,
+                            solid: number(fields.next())?,
+                            fuel: number(fields.next())?,
+                            oxidizer: number(fields.next())?,
+                            limit: number(fields.next())?,
+                            priority: number(fields.next())?,
+                        },
+                    )?;
+                    if fields.next().is_some() {
+                        return Err(INVALID);
+                    }
                 }
                 craft.set_pose(i, pose)?;
             }
@@ -207,6 +235,7 @@ impl Craft {
                 rail,
                 rail_pose: Pose::default(),
                 rail_stage: None,
+                rail_config: Config::default(),
                 anchor,
                 stack,
             });
@@ -276,6 +305,7 @@ impl Craft {
             rail: false,
             rail_pose: Pose::default(),
             rail_stage: None,
+            rail_config: Config::default(),
             anchor: 0,
             stack: vec![Piece::new(Booster)],
         });

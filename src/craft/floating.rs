@@ -83,6 +83,16 @@ impl Craft {
         (slot < self.floating.len()).then_some(slot).ok_or(MISSING)
     }
 
+    pub(super) fn floating_config(&self, index: usize) -> Option<Config> {
+        let f = &self.floating[self.floating_slot(index).ok()?];
+        f.local.config(f.root)
+    }
+    pub(super) fn set_floating_config(&mut self, index: usize, config: Config) -> Edit<()> {
+        let slot = self.floating_slot(index)?;
+        let f = &mut self.floating[slot];
+        f.local.set_config(f.root, config)
+    }
+
     pub fn is_floating(&self, index: usize) -> bool {
         self.floating_slot(index).is_ok()
     }
@@ -307,6 +317,7 @@ impl Craft {
             if part == Radial {
                 ring.rail_pose = source.rail_pose;
                 ring.rail_stage = source.rail_stage;
+                ring.rail_config = source.rail_config;
             }
             if matches!(target, Placement::UnderRing(_)) {
                 if !source.stack.is_empty() {

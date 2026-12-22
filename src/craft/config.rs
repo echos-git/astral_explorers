@@ -1,0 +1,189 @@
+//! Editor settings belong to the hardware, so moving a part or changing
+//! staging never changes its fill levels or opens a separation boundary.
+use super::{assembly::Location::*, *};
+
+/// Percentages are integer control positions. Liquid mixtures use a
+/// 45:55 mass split at full capacity. Each side can be drained independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub crossfeed: bool,
+    pub solid: bool,
+    pub fuel: u8,
+    pub oxidizer: u8,
+    pub limit: u8,
+    pub priority: i8,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            crossfeed: false,
+            solid: false,
+            fuel: 100,
+            oxidizer: 100,
+            limit: 100,
+            priority: 0,
+        }
+    }
+}
+
+pub(super) const MIX: [f64; 2] = [0.45, 0.55];
+
+impl Config {
+    pub fn for_part(part: Part) -> Self {
+        Self {
+            solid: part == Booster,
+            ..Self::default()
+        }
+    }
+    fn valid(self, part: Part) -> bool {
+        let s = part.spec();
+        self.fuel <= 100
+            && self.oxidizer <= 100
+            && self.limit <= 100
+            && (-10..=10).contains(&self.priority)
+            && (!self.crossfeed || matches!(part, Radial | Split))
+            && (!self.solid || part == Booster)
+            && (s.thrust > 0. || self.limit == 100)
+            && (s.fuel > 0. || self.fuel == 100)
+            && (s.fuel > 0. && !self.solid || self.oxidizer == 100 && self.priority == 0)
+    }
+
+    /// Kilograms of liquid fuel, oxidizer and solid charge, in that order.
+    pub fn amounts(self, part: Part) -> [f64; 3] {
+        let capacity = part.spec().fuel;
+        let fuel = capacity * f64::from(self.fuel) / 100.;
+        if self.solid {
+            [0., 0., fuel]
+        } else {
+            [
+                fuel * MIX[0],
+                capacity * f64::from(self.oxidizer) / 100. * MIX[1],
+                0.,
+            ]
+        }
+    }
+    pub fn mass(self, part: Part) -> f64 {
+        self.amounts(part).iter().sum()
+    }
+}
+
+impl Craft {
+    pub fn config(&self, index: usize) -> Option<Config> {
+        if self.is_floating(index) {
+            return self.floating_config(index);
+        }
+        Some(match self.locate(index)? {
+            Center(i) => self.stack[i].config,
+            Rail(b) => self.rings[b].rail_config,
+            Side(b, i) => self.rings[b].stack[i].config,
+        })
+    }
+    pub fn set_config(&mut self, index: usize, config: Config) -> Result<(), &'static str> {
+        if self.is_floating(index) {
+            return self.set_floating_config(index, config);
+        }
+        if !config.valid(self.part(index).ok_or("Missing part")?) {
+            return Err("Invalid part settings");
+        }
+        let dst = match self.locate(index).ok_or("Missing part")? {
+            Center(i) => &mut self.stack[i].config,
+            Rail(b) => &mut self.rings[b].rail_config,
+            Side(b, i) => &mut self.rings[b].stack[i].config,
+        };
+        *dst = config;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_and_invalid_settings() {
+        let mut c = Craft::default();
+        assert_eq!(c.config(8).unwrap().amounts(Booster), [0., 0., 4500.]);
+        assert!(!c.config(4).unwrap().crossfeed);
+        for (i, config) in [
+            (
+                4,
+                Config {
+                    fuel: 99,
+                    ..Config::default()
+                },
+            ),
+            (
+                8,
+                Config {
+                    limit: 101,
+                    ..Config::default()
+                },
+            ),
+            (
+                6,
+                Config {
+                    priority: -11,
+                    ..Config::default()
+                },
+            ),
+            (
+                6,
+                Config {
+                    solid: true,
+                    ..Config::default()
+                },
+            ),
+            (
+                7,
+                Config {
+                    crossfeed: true,
+                    ..Config::default()
+                },
+            ),
+        ] {
+            assert!(c.set_config(i, config).is_err());
+        }
+        assert_eq!(c, Craft::default());
+    }
+
+    #[test]
+    fn per_part_settings_survive_parking_saving_and_remounting() {
+        let (mut c, rail) = Craft::default()
+            .placed(Source::New(Radial), Placement::UnderRing(8), true)
+            .unwrap();
+        let liquid = Config {
+            fuel: 23,
+            oxidizer: 45,
+            priority: 3,
+            limit: 76,
+            ..Config::default()
+        };
+        c.set_config(rail + 1, liquid).unwrap();
+        let (mut parked, id) = c.parked(rail, [30, 300, 120], 0).unwrap();
+        let open = Config {
+            crossfeed: true,
+            ..Config::default()
+        };
+        parked.set_config(id, open).unwrap();
+        let saved = parked.encode();
+        assert!(Craft::decode(&saved.replace(",76,3", ",101,3")).is_err());
+        let loaded = Craft::decode(&saved).unwrap();
+        assert_eq!(loaded, parked);
+        let (restored, i) = loaded
+            .reattach(
+                id,
+                Placement::Surface {
+                    host: 6,
+                    degrees: 90,
+                    offset: 152,
+                    copies: 2,
+                },
+                false,
+                0,
+            )
+            .unwrap();
+        assert_eq!(restored.config(i), Some(open));
+        assert_eq!(restored.config(i + 1), Some(liquid));
+    }
+}

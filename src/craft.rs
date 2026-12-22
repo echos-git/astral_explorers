@@ -2,6 +2,8 @@
 //! One logical part can have several physical instances. Stage geometry is
 //! baked once so the bay, flight, mass properties and drag agree after a cut.
 mod assembly;
+mod config;
+pub use config::Config;
 mod floating;
 mod save;
 mod sequence;
@@ -193,6 +195,7 @@ struct Piece {
     turn: u8,
     pose: Pose,
     stage: Option<u8>,
+    config: Config,
 }
 impl Piece {
     fn new(part: Part) -> Self {
@@ -201,6 +204,7 @@ impl Piece {
             turn: 0,
             pose: Pose::default(),
             stage: None,
+            config: Config::for_part(part),
         }
     }
     fn angle(self) -> f32 {
@@ -219,6 +223,7 @@ struct Ring {
     rail: bool,
     rail_pose: Pose,
     rail_stage: Option<u8>,
+    rail_config: Config,
     // Which piece is attached by its side. Empty rails expose an outward node.
     anchor: usize,
     stack: Vec<Piece>,
@@ -253,6 +258,7 @@ impl Default for Craft {
                 rail: false,
                 rail_pose: Pose::default(),
                 rail_stage: None,
+                rail_config: Config::default(),
                 anchor: 0,
                 stack: vec![Piece::new(Booster)],
             }],
