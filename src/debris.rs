@@ -400,6 +400,56 @@ impl Debris {
         matches!(self.motion, Motion::Rest(_))
     }
 
+    pub fn sample(&self) -> Sample {
+        Sample {
+            pos: self.pos,
+            vel: self.vel,
+            time: self.time,
+            body: self.body,
+        }
+    }
+
+    fn coast(&self) -> Option<Coast> {
+        match self.motion {
+            Motion::Free(c) => c,
+            Motion::Rest(_) => None,
+        }
+    }
+
+    pub fn coast_epoch(&self) -> Option<f64> {
+        self.coast().map(|c| c.epoch)
+    }
+
+    /// Project a passive target using its own epoch, hull and drag.
+    /// As for the pilot, assume cutoff now and no intervening collisions.
+    pub fn forecast_into(&self, out: &mut Forecast, terrain: &Terrain) {
+        let sweep = Sweep::new(
+            &self.hull,
+            terrain,
+            self.props.center,
+            &self.attitude,
+            self.gear,
+            self.props.inertia,
+            None,
+        );
+        let idle = Burn {
+            immersed: None,
+            air: self.attitude.air(&self.airframe, self.props, self.gear),
+            force: 0.,
+            direction: Vec3::ZERO,
+            mass: self.props.mass,
+            flow: 0.,
+        };
+        Arc::new(self.body, self.time, self.pos, self.vel, self.coast()).forecast(
+            out,
+            sweep,
+            idle,
+            terrain,
+            !self.parked() && self.immersion().is_none(),
+            &[],
+        );
+    }
+
     pub(super) fn park_on_hardware(&mut self) {
         let arc = Arc::new(self.body, self.time, self.pos, self.vel, None);
         self.settle(arc);
@@ -436,11 +486,7 @@ impl Debris {
 
     pub(super) fn collider(&self) -> intercraft::View<'_> {
         intercraft::View {
-            coast: if let Motion::Free(c) = self.motion {
-                c
-            } else {
-                None
-            },
+            coast: self.coast(),
             stationary: if let Motion::Rest(p) = self.motion {
                 Some(p)
             } else {

@@ -19,9 +19,10 @@ use klone::flight::{
     VALE_RADIUS, Vec3, lune_pos,
 };
 use map_camera::MapCamera;
-use map_track::Track;
+use map_track::{Path, Track};
 use planner::Planner;
 
+const TARGET: Color = 0xe2a4ffff;
 const PLAN: Color = 0xffbf47ff;
 const ORBIT: Color = 0x54efffff;
 const PATCH: Color = 0xc6a0ffff;
@@ -60,6 +61,8 @@ pub struct Chart {
     flown: Vec<(Sample, Option<f64>)>,
     spacing: f64,
     coast: Track,
+    partner: Track,
+    partner_source: Option<(usize, klone::flight::Gear, Option<f64>, bool)>,
     dirty: bool,
     terrain: klone::terrain::Terrain,
     forecast_source: Option<(usize, klone::flight::Gear, Option<f64>)>,
@@ -77,6 +80,8 @@ impl Default for Chart {
             flown: Vec::with_capacity(1024),
             spacing: 10.,
             coast: Track::default(),
+            partner: Track::default(),
+            partner_source: None,
             dirty: true,
             terrain: Default::default(),
             forecast_source: None,
@@ -136,30 +141,17 @@ impl Chart {
         self.select_focus(Focus::Node);
     }
     pub(crate) fn refresh(&mut self, f: &Flight) {
-        // Coasting does not invalidate an epoch. Extend the forecast when
-        // an apsis passes or the moving start leaves a visible gap.
-        let data = &self.coast.data;
-        let passed = data.patches.first().is_some_and(|p| {
-            [p.apsides.apo, p.apsides.peri]
-                .into_iter()
-                .flatten()
-                .any(|s| s.time < f.time)
-        });
         // A cut can move the surviving center of mass during a coast.
         // Deploying gear changes impact time even on an unchanged orbit.
         let source = (f.stages().len(), f.gear(), f.coast_epoch());
         if !self.terrain.same_snapshot(f.terrain()) {
             self.terrain = f.terrain().clone();
+            self.partner_source = None;
             self.dirty = true;
         }
         let refresh = self.forecast_source != Some(source)
             || self.dirty
-            || passed
-            || data.samples.first().is_none_or(|s| {
-                s.body != f.body
-                    || f.time - s.time
-                        > ((data.samples.last().unwrap().time - s.time) * 0.012).clamp(1., 120.)
-            });
+            || self.coast.expired(f.sample(), f.coast_epoch().is_some());
         if refresh {
             self.coast.forecast(f, &[]);
             self.forecast_source = Some(source);
@@ -177,6 +169,18 @@ impl Chart {
         let first_burn = self.planner.preview_start();
         let mut frame = Reference::new(f, self.focus);
         self.coast.layout(frame);
+        if let Some(t) = f.target() {
+            let source = (t.instances().len(), t.gear(), t.coast_epoch(), t.parked());
+            if self.partner_source != Some(source)
+                || self
+                    .partner
+                    .expired(t.sample(), t.coast_epoch().is_some() || t.parked())
+            {
+                self.partner.forecast_target(t, f.terrain());
+                self.partner_source = Some(source);
+            }
+            self.partner.layout(frame);
+        }
         self.planner.track.layout(frame);
         frame.entry = self
             .planner
@@ -188,7 +192,7 @@ impl Chart {
         if self.focus == Focus::Node && frame.node.is_none() {
             self.select_focus(Focus::Craft);
         }
-        let closed = self.coast.closed(f);
+        let closed = self.coast.data.closed;
         let fit = if first_burn.is_some() {
             &self.planner.track
         } else {
@@ -205,7 +209,7 @@ impl Chart {
         );
         let cursor = (g.mx, g.my);
         let focus_body = self.body_input(g, area, &map, frame);
-        let apsis_hover = self.plot(g, f, area, frame, &map, closed);
+        let apsis_hover = self.plot(g, f, area, frame, &map);
         let flow = planner::Interaction {
             area,
             map: &map,
@@ -267,7 +271,6 @@ impl Chart {
         area: Rect,
         frame: Reference,
         map: &map_camera::Projection,
-        closed: bool,
     ) -> Option<(Sample, Color)> {
         let rendered = frame.rendered(self.focus);
         map.submit(g, rendered, f);
@@ -326,7 +329,6 @@ impl Chart {
             map,
             disks,
             ship: f.sample(),
-            closed,
         };
         let point = |s| map.sample(s, f.body, frame.center(f.body));
         let mut last = point(view.ship);
@@ -361,9 +363,19 @@ impl Chart {
             epoch = previous_epoch;
         }
         self.pins.clear();
-        self.coast.plot(g, &view, &mut self.pins, 0);
+        self.coast.plot(g, &view, &mut self.pins, Path::Pilot);
+        if let Some(target) = f.target() {
+            let target_view = map_track::View {
+                ship: target.sample(),
+                ..view
+            };
+            self.partner
+                .plot(g, &target_view, &mut self.pins, Path::Target);
+        }
         if let Some(burn) = first_burn {
-            self.planner.track.plot(g, &view, &mut self.pins, burn);
+            self.planner
+                .track
+                .plot(g, &view, &mut self.pins, Path::Planned(burn));
         }
         let tags = &mut self.tags;
         tags.used.clear();
@@ -376,6 +388,12 @@ impl Chart {
         } else {
             false
         };
+        if let Some(p) = f
+            .target()
+            .and_then(|t| map.project(frame.position(t.sample())))
+        {
+            target_marker(g, tags, area, ship, p);
+        }
         if let Some(p) = ship {
             let i = self
                 .coast
@@ -515,6 +533,33 @@ impl Reference {
 
 fn distance_sq(a: Point, b: Point) -> f32 {
     (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)
+}
+
+/// A pair can be much smaller than a single map pixel. Frame the
+/// pilot icon when coincident, keeping the actual projection as the
+/// anchor for the target label.
+fn target_marker(g: &mut Canvas, tags: &mut Tags, area: Rect, ship: Option<Point>, p: Point) {
+    let (x, y) = p;
+    if !area.has(x, y) {
+        return;
+    }
+    let close = ship.is_some_and(|s| distance_sq(s, p) < 32. * 32.);
+    let r = if close { 19. } else { 9. };
+    for a in [-1., 1.] {
+        for b in [-1., 1.] {
+            let q = (x + a * r, y + b * r);
+            for (ink, width) in [(DARK, 4.), (TARGET, 1.9)] {
+                g.line(q, (q.0 - 6. * a, q.1), width, ink);
+                g.line(q, (q.0, q.1 - 6. * b), width, ink);
+            }
+        }
+    }
+    if !close {
+        g.circle(x, y, 4., DARK);
+        g.circle(x, y, 2.3, TARGET);
+    }
+    tags.reserve(rect(x - r - 2., y - r - 2., r * 2. + 4., r * 2. + 4.));
+    tags.callout(g, area, p, "TARGET", TARGET);
 }
 
 fn spacecraft(g: &mut Canvas, (x, y): Point, heading: Point) {

@@ -36,6 +36,7 @@ impl Track {
         self.data.patches.clear();
         self.data.nodes.clear();
         self.data.impact = None;
+        self.data.closed = false;
         self.points.clear();
         self.centers.clear();
     }
@@ -102,12 +103,34 @@ impl Track {
         self.data.impact?;
         self.points.last().copied()
     }
-    pub fn closed(&self, f: &Flight) -> bool {
-        self.data.patches.len() == 1
-            && f.orbit().period.is_some_and(|p| {
-                self.data.samples.last().unwrap().time - self.data.samples[0].time >= p - 1e-6
+    pub fn forecast_target(
+        &mut self,
+        t: &klone::flight::Debris,
+        terrain: &klone::terrain::Terrain,
+    ) {
+        t.forecast_into(&mut self.data, terrain);
+        self.centers.clear();
+    }
+
+    /// Extend a fixed conic when an apsis passes or a gap opens up.
+    /// An untracked trajectory (including any thruster firing) cannot
+    /// reuse the forecast from another tick.
+    pub fn expired(&self, current: Sample, coasting: bool) -> bool {
+        let data = &self.data;
+        let Some(s) = data.samples.first() else {
+            return true;
+        };
+        s.body != current.body
+            || current.time < s.time
+            || (!coasting && current.time != s.time)
+            || current.time - s.time
+                > ((data.samples.last().unwrap().time - s.time) * 0.012).clamp(1., 120.)
+            || data.patches.first().is_some_and(|p| {
+                [p.apsides.apo, p.apsides.peri]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| s.time < current.time)
             })
-            && f.orbit_bounds().is_some()
     }
 
     /// Plotting and picking share the same time-stamped, camera-space chords.
@@ -118,7 +141,6 @@ impl Track {
         viewport: Rect,
         index: usize,
         ship: Sample,
-        closed: bool,
         mut emit: impl FnMut(CurvePoint, CurvePoint),
     ) {
         let patch = &self.data.patches[index];
@@ -147,7 +169,7 @@ impl Track {
         for pair in samples[first..].windows(2) {
             arc(pair[0], pair[1], 0.);
         }
-        if closed && first > 0 {
+        if self.data.closed && first > 0 {
             // The forecast can be several seconds old. Wrap its elapsed
             // prefix into the next revolution instead of drawing a straight
             // line from the cached endpoint back to the moving ship.
@@ -168,12 +190,11 @@ impl Track {
         let viewport = rect(0., 0., g.w, g.h);
         let mut best = None;
         let mut limit = f32::INFINITY;
-        let closed = self.closed(f);
         for (i, patch) in self.data.patches.iter().enumerate() {
             if patch.burns < min_burns {
                 continue;
             }
-            self.trace(map, viewport, i, f.sample(), closed, |a, b| {
+            self.trace(map, viewport, i, f.sample(), |a, b| {
                 if a.p.z < map.near || b.p.z < map.near {
                     return;
                 }
@@ -203,37 +224,27 @@ impl Track {
         best
     }
 
-    pub fn plot(
-        &self,
-        g: &mut Canvas,
-        view: &View,
-        pins: &mut Vec<apsis_ui::Pair>,
-        first_burn: usize,
-    ) {
+    pub fn plot(&self, g: &mut Canvas, view: &View, pins: &mut Vec<apsis_ui::Pair>, path: Path) {
         let map = view.map;
         let mut phase = 0.;
         for (index, patch) in self.data.patches.iter().enumerate() {
-            if patch.burns < first_burn {
-                continue;
-            }
-            let planned = first_burn != 0;
             let center = self.centers[index];
-            let color = if planned {
-                PLAN
-            } else if index == 0 {
-                ORBIT
-            } else {
-                PATCH
+            let color = match path {
+                Path::Pilot if index == 0 => ORBIT,
+                Path::Pilot => PATCH,
+                Path::Planned(burn) if patch.burns < burn => continue,
+                Path::Planned(_) => PLAN,
+                Path::Target => TARGET,
             };
             // Sample spacing changes near a boundary. Shade by flight time,
             // keeping the next segment bright and the distant end legible.
             let first = self.data.samples[patch.samples.start].time;
             let start = first.max(view.ship.time);
-            let closed = view.closed && !planned;
+            let closed = self.data.closed;
             let end = self.data.samples[patch.samples.end - 1].time;
             let span = (end - if closed { first } else { start }).max(1e-6);
             let viewport = rect(0., 0., g.w, g.h);
-            self.trace(map, viewport, index, view.ship, closed, |a, b| {
+            self.trace(map, viewport, index, view.ship, |a, b| {
                 let progress = ((b.t - start) / span) as f32;
                 view.stroke(g, a.p, b.p, color, progress, &mut phase);
             });
@@ -245,7 +256,7 @@ impl Track {
                 pins.push(apsis_ui::Pair {
                     points,
                     color,
-                    primary: index == 0 && !planned,
+                    primary: color == ORBIT,
                     compact: patch
                         .apsides
                         .apo
@@ -257,11 +268,17 @@ impl Track {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Path {
+    Pilot,
+    Planned(usize),
+    Target,
+}
+
 pub(super) struct View<'a> {
     pub map: &'a Projection,
     pub disks: [(Vec3, f64); 2],
     pub ship: Sample,
-    pub closed: bool,
 }
 
 fn shade(color: Color, progress: f32, behind: bool) -> Color {
@@ -272,7 +289,7 @@ fn shade(color: Color, progress: f32, behind: bool) -> Color {
 
 #[test]
 fn forecast_fades_without_losing_the_far_side() {
-    for line in [ORBIT, PATCH, PLAN] {
+    for line in [ORBIT, PATCH, PLAN, TARGET] {
         let rgb = |t| shade(line, t, false) >> 8;
         assert!(rgb(0.) > rgb(0.5) && rgb(0.5) > rgb(1.));
         assert_eq!(shade(line, 0., false), line);
@@ -295,7 +312,7 @@ impl View<'_> {
         self.map
             .orbit_segment(g, &self.disks, from, to, |g, a, b, hidden| {
                 let tint = shade(color, progress, hidden);
-                if color == PLAN {
+                if color == TARGET || color == PLAN {
                     dashed(g, a, b, tint, phase, hidden);
                 } else if hidden {
                     g.line(a, b, 1.3, tint);
@@ -343,6 +360,48 @@ mod tests {
     use klone::{craft::Craft, flight::VALE_G};
 
     #[test]
+    fn rendezvous_map_refreshes_both_coasts_at_contact() {
+        use klone::flight::Approach;
+        let pilot = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
+        let mut f = Flight::try_new(&pilot).unwrap();
+        f.rendezvous_test(&Craft::decode("KSP6 0 AaBaDa").unwrap(), Approach::Closing)
+            .unwrap();
+        let input = test_input();
+        let mut output = Frame::default();
+        let mut chart = Chart::default();
+        let mut draw = |chart: &mut Chart, f: &Flight| {
+            let mut g = Canvas::new(&mut output, &input);
+            chart.draw(&mut g, f, false);
+            g.f.texts[..g.text_count].iter().any(|t| t.text == "TARGET")
+        };
+        f.step(1.);
+        assert!(draw(&mut chart, &f));
+        assert!(chart.partner.data.closed && chart.coast.data.closed);
+        assert!(chart.pins.iter().any(|p| p.color == TARGET && !p.primary));
+        let predicted = chart.partner.data.samples[0].coast_at(2.).unwrap();
+        f.step_to(2.);
+        assert!(draw(&mut chart, &f));
+        assert_eq!(chart.partner.data.samples[0].time, 1.);
+        assert!((f.target().unwrap().pos - predicted.pos).len() < 1e-7);
+        // Refill the two caches immediately before impact. Neither
+        // forecast would expire from elapsed time alone.
+        f.time_warp_to(26., 10.);
+        assert!(draw(&mut chart, &f));
+        assert_eq!(chart.partner.data.samples[0].time, 26.);
+        f.time_warp_to(50., 10.);
+        assert_eq!(f.last_collision.unwrap().time, f.time);
+        assert!(draw(&mut chart, &f));
+        for (track, sample) in [
+            (&chart.partner, f.target().unwrap().sample()),
+            (&chart.coast, f.sample()),
+        ] {
+            let start = track.data.samples[0];
+            assert_eq!(start.time, f.time);
+            assert!((start.vel - sample.vel).len() < 1e-9);
+        }
+    }
+
+    #[test]
     fn only_the_hidden_section_of_each_orbit_stroke_is_faint() {
         let f = Flight::try_new(&Craft::default()).unwrap();
         let frame = Reference::new(&f, Focus::Body(Body::Vale));
@@ -360,14 +419,13 @@ mod tests {
                 map: &map,
                 disks,
                 ship: f.sample(),
-                closed: false,
             };
             // Identical projections. Only the more distant chord crosses
             // the body's silhouette. Both of its endpoints are visible.
             let half_width = map.screen(Vec3::new(1., 0., 24_f64.sqrt())).0 - area.cx();
             for (depth, behind) in [(3., false), (8., true)] {
                 let at = |x| Vec3::new(x, 0., 1.) * (depth * radius);
-                for line in [ORBIT, PATCH, PLAN] {
+                for line in [ORBIT, PATCH, PLAN, TARGET] {
                     g.f.vertices.clear();
                     let mut phase = 0.;
                     view.stroke(&mut g, at(-0.4), at(0.4), line, 0., &mut phase);
@@ -418,7 +476,7 @@ mod tests {
         f.vel = f.pos.clockwise() * omega;
         let frame = Reference::new(&f, Focus::Path);
         path.layout(frame);
-        assert!(path.closed(&f));
+        assert!(path.data.closed);
         let mut camera = MapCamera::default();
         let viewport = rect(0., 0., 1340., 850.);
         let area = rect(210., 105., 925., 500.);
@@ -428,7 +486,7 @@ mod tests {
             let mut count = 0;
             let mut worst = 0_f32;
             let mut wrapped = false;
-            path.trace(&map, viewport, 0, f.sample(), true, |a, b| {
+            path.trace(&map, viewport, 0, f.sample(), |a, b| {
                 let truth = map.project(at((a.t + b.t) * 0.5)).unwrap();
                 let chord = map.screen((a.p + b.p) * 0.5);
                 worst = worst.max(distance_sq(truth, chord).sqrt());

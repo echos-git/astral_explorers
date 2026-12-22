@@ -249,6 +249,8 @@ pub struct Patch {
 pub struct Forecast {
     pub samples: Vec<Sample>,
     pub patches: Vec<Patch>,
+    /// Complete closed vacuum orbit without an intervening event.
+    pub closed: bool,
     /// Contact of the projected hull or feet, while the center can still be
     /// metres above the surface. A time or work limit is never an impact.
     pub impact: Option<Sample>,
@@ -307,36 +309,26 @@ impl Arc {
     }
 }
 
-impl Flight {
-    /// Propagate the same conics, transitions and unpowered drag as live
-    /// flight. Impulses modify only this local arc, never the ship or fuel.
-    /// Supply future maneuvers in chronological order.
-    pub fn forecast_into(&self, out: &mut Forecast, nodes: &[Maneuver]) {
+impl Arc {
+    /// The pilot and each independent vehicle supply their own hull,
+    /// attitude and idle aerodynamics. No live state is advanced.
+    pub(super) fn forecast(
+        self,
+        out: &mut Forecast,
+        sweep: Sweep<'_>,
+        idle: Burn<'_>,
+        terrain: &Terrain,
+        active: bool,
+        nodes: &[Maneuver],
+    ) {
+        let mut arc = self;
         out.samples.clear();
         out.patches.clear();
         out.impact = None;
         out.nodes.clear();
-        let mut arc = self.arc();
-        let sweep = self.sweep(self.airframe.properties(&self.stages), None);
-        let idle = Burn {
-            immersed: None,
-            air: self.attitude.air(
-                &self.airframe,
-                self.airframe.properties(&self.stages),
-                self.gear,
-            ),
-            force: 0.,
-            direction: Vec3::ZERO,
-            mass: self.mass(),
-            flow: 0.,
-        };
+        out.closed = false;
         // Hard work limits for grazing, atmospheric and multi-encounter paths.
-        let mut steps =
-            if self.status == Status::Flying && !self.grounded() && self.immersion().is_none() {
-                16_384
-            } else {
-                0
-            };
+        let mut steps = if active { 16_384 } else { 0 };
         let mut crossings = 0;
         loop {
             let first = out.samples.len();
@@ -358,7 +350,7 @@ impl Flight {
                 let step = if air {
                     start.preview_air_step(idle)
                 } else {
-                    start.preview_coast_step(clear, &self.terrain)
+                    start.preview_coast_step(clear, terrain)
                 };
                 let Ok(boundary) =
                     arc.advance_to(end.min(start.time + step), idle, step, &sweep, None)
@@ -370,7 +362,7 @@ impl Flight {
                     break;
                 }
                 event = boundary;
-                if let Some(point) = apsides.locate(start, arc, air, idle, &self.terrain)
+                if let Some(point) = apsides.locate(start, arc, air, idle, terrain)
                     && point.time > out.samples.last().unwrap().time
                     && point.time < arc.time
                 {
@@ -410,7 +402,12 @@ impl Flight {
                 }
                 continue;
             }
-            let Some(m) = node else { break };
+            let Some(m) = node else {
+                // The display can wrap the elapsed prefix only on a
+                // complete, single, unbroken vacuum revolution.
+                out.closed = first == 0 && clear && period == Some(span) && arc.time == end;
+                break;
+            };
             if arc.time != m.time {
                 break;
             }
@@ -422,6 +419,31 @@ impl Flight {
             }
             out.nodes.push(state);
         }
+    }
+}
+impl Flight {
+    /// Propagate the same conics, transitions and unpowered drag as live
+    /// flight. Impulses modify only this local arc, never the ship or fuel.
+    /// Supply future maneuvers in chronological order.
+    pub fn forecast_into(&self, out: &mut Forecast, nodes: &[Maneuver]) {
+        let props = self.airframe.properties(&self.stages);
+        let sweep = self.sweep(props, None);
+        let idle = Burn {
+            immersed: None,
+            air: self.attitude.air(&self.airframe, props, self.gear),
+            force: 0.,
+            direction: Vec3::ZERO,
+            mass: self.mass(),
+            flow: 0.,
+        };
+        self.arc().forecast(
+            out,
+            sweep,
+            idle,
+            &self.terrain,
+            self.status == Status::Flying && !self.grounded() && self.immersion().is_none(),
+            nodes,
+        );
     }
 
     /// Single-path compatibility view. The map retains a Forecast instead to

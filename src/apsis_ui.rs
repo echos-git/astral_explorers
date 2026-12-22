@@ -66,7 +66,12 @@ pub(super) fn draw(
                     color,
                 );
             }
-            let label = tags.callout(g, area, p, ["Ap", "Pe"][i], color);
+            let captions = if color == TARGET {
+                ["Tgt Ap", "Tgt Pe"]
+            } else {
+                ["Ap", "Pe"]
+            };
+            let label = tags.callout(g, area, p, captions[i], color);
             if !allow_hover {
                 continue;
             }

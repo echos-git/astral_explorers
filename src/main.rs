@@ -279,7 +279,16 @@ fn main() -> Result<(), &'static str> {
                 game.editor.craft = craft;
             }
             if !mode.is_empty() && mode != "bay" {
-                let departure = match mode.as_str() {
+                let pair_map =
+                    mode == "map" && args.as_slice().first().is_some_and(|s| s == "--rendezvous");
+                if pair_map {
+                    args.next();
+                }
+                let departure = match if pair_map {
+                    "rendezvous"
+                } else {
+                    mode.as_str()
+                } {
                     "splash" => Departure::Splash,
                     "rendezvous" => {
                         game.editor.load_jets();
@@ -331,6 +340,7 @@ fn main() -> Result<(), &'static str> {
                         match mode.as_str() {
                             "entry" => 52.,
                             "splash" => 5.,
+                            "map" if pair_map => 1.,
                             "jets" | "rendezvous" => 1.,
                             "slide" | "program" => 6.,
                             _ => 115.,
@@ -471,7 +481,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--wind|--jets]|pad|flight|entry|splash|jets|slide|program FILE|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--wind|--jets]|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

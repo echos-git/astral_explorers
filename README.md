@@ -66,6 +66,8 @@ The pilot uses the ordinary Orbit test ignition sequence. Solid boosters can cha
 
 Use **Copy pilot here** to store a custom design as the target, then choose **Load Jets** or return to assembly with **Esc** and build a different pilot. **Swap designs** exchanges them so you can edit the target. The target slot lasts for this session. **Reset target** restores the three-part vehicle. The ordinary save command stores only the design in the bay.
 
+Press **M** to compare orbits. Violet dashes show the target’s own coast. **Tgt Ap** and **Tgt Pe** mark its apsides. Hover for altitude and time. The brackets surround the pilot marker when the vessels are too close to resolve. Predictions assume immediate engine cutoff and ignore future collisions. After a real impact both paths update. To capture the map use `cargo run -- --capture target/both.png map --rendezvous 1`.
+
 For offscreen captures use `cargo run -- --capture target/pair.png bay --rendezvous`, `cargo run -- --capture target/approach.png rendezvous 25.5` or `cargo run -- --capture target/contact.png rendezvous --impact 6.8`.
 
 ## Run the flight computer

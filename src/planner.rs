@@ -315,6 +315,7 @@ impl Planner {
             && self.menu.is_none()
             && !camera.dragging()
             && g.over(area)
+            && apsis_hover.is_none_or(|(_, color)| color != TARGET)
             && f.status == Status::Flying
             && !f.grounded()
         {
