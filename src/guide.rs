@@ -1,7 +1,7 @@
 //! Explicit collision permissions for a local mechanism. Mechanical
 //! connections do not imply either contact or a blanket exclusion.
 use super::super::intercraft::Constraint;
-use super::{BodyId, Joint, Mechanism, Motion, Rigid, Vec3};
+use super::{BodyId, DRIFT, Joint, Mechanism, Motion, Rigid, Row, Vec3};
 use crate::encounter::{self, Path, Piece, Sweep, Touch};
 use std::num::NonZeroU64;
 
@@ -180,7 +180,7 @@ impl Contacts {
         // without a velocity kick. Never pull a joint out of alignment.
         let mut moved = false;
         for &(i, hit, _) in &self.points {
-            if hit.penetration <= 20e-6 {
+            if hit.penetration <= DRIFT {
                 continue;
             }
             let [a, b] = pairs[i].ids;
@@ -284,6 +284,49 @@ impl Contacts {
             quiet &= row.project_rigid(motion);
         }
         quiet
+    }
+
+    fn pressed_into_support(&self, joint: &Joint, pairs: &[Pair], motion: &[Motion]) -> bool {
+        self.points.iter().any(|&(i, hit, _)| {
+            let [a, b] = pairs[i].ids;
+            hit.penetration > DRIFT
+                && ((motion[a].inv_mass == 0. && joint.pair.contains(&b))
+                    || (motion[b].inv_mass == 0. && joint.pair.contains(&a)))
+        })
+    }
+
+    pub fn finish_limits(
+        &mut self,
+        joints: &[Joint],
+        pairs: &[Pair],
+        rows: &mut [Row],
+        motion: &mut [Motion],
+    ) {
+        // Do not disturb ordinary settling. Even a tiny opening against
+        // a loaded stop can cause many new casts and impact groups.
+        let drifting = joints.iter().any(|j| {
+            j.stops.is_some_and(|s| {
+                j.travel < s.low - DRIFT
+                    || j.travel > s.high + DRIFT
+                    || s.range(j.travel) != [0.; 2] && self.pressed_into_support(j, pairs, motion)
+            })
+        });
+        if !drifting {
+            return;
+        }
+        // Only add opposing impulses at active limits. Both stop goals
+        // are zero, so this cannot supply energy or repeat a motor command.
+        super::super::intercraft::finish_compression(&mut self.rows, motion, |motion| {
+            let mut clear = true;
+            for j in joints {
+                if let Some(s) = j.stops
+                    && s.closing(j.travel, rows[s.row].speed(motion))
+                {
+                    clear &= rows[s.row].solve(motion) <= 1e-4;
+                }
+            }
+            clear
+        });
     }
 
     pub fn first_pair(&self) -> Option<ContactId> {

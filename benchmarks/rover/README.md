@@ -58,3 +58,34 @@ cast. The equivalent `6 solo` comparison also matched all 10,800 records.
 A longer `24 pair` check found an existing failure at course 23, tick 314.
 With or without the bounds a mounted tire penetrated the floor by
 0.2437404 mm, exceeding the 0.2 mm limit.
+
+## Loaded suspension stops
+
+Use `cargo test --frozen --lib paired_squeeze -- --nocapture` to reproduce
+the first 332 ticks of course 23. The lead rover drives into a coasting
+rover. The second rover's front wheel is trapped against the deck while
+the suspension reaches full extension. With the original 40 projections
+its floor penetration peaked at 0.37949 mm on tick 315. The solver now
+finishes unresolved compression against a loaded stop or its support,
+adding only opposing impulses. After repeated small reductions in the
+predicted stop time, the next trial rechecks a shorter prefix. The test
+measured 0.03637 mm peak intrusion and 0.11973 mm excess extension under
+up to 1,904 N of support. All six original paired traces still matched.
+
+Run `target/release/examples/rover_stress 48 pair --restart` and repeat with
+`solo`. Each run covers 86,400 ticks, including 1,440 checkpoint round trips.
+The extra correction on every loaded stop, even without measurable drift,
+caused many tiny openings. On the earlier 24-course run it took up to
+25.43 ms per tick. Limiting the extra pass to residuals above 20 µm
+avoided much of that work. The geometric stop search is still active.
+
+| Workload | p50 / p95 / p99 (ms) | Max (ms) | Peak floor intrusion (mm) |
+|---|---:|---:|---:|
+| Pair | 0.203 / 1.266 / 3.156 | 10.27 | 0.08817 |
+| Solo | 0.089 / 0.285 / 0.880 | 111.87 | 0.04112 |
+| Solo repeat with per-tick diagnostics | 0.087 / 0.205 / 0.675 | 3.99 | 0.04112 |
+
+The wall-time outlier at solo course 30, tick 1095 did not reproduce.
+Starting at its checkpoint, 120 repetitions took 0.822 ms median and
+0.914 ms maximum with three impact groups each. Five solo samples on
+damaged wheels still exceeded 0.2 mm of stop travel error.

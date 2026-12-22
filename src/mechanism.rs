@@ -310,6 +310,9 @@ impl Spring {
 }
 
 const SKIN: f64 = 1e-9;
+// Threshold for a second pass on a loaded limit, in metres or radians.
+// The geometric cast still uses the full precision of the stop.
+const DRIFT: f64 = 20e-6;
 
 #[derive(Clone, Copy, Debug)]
 struct Stops {
@@ -806,6 +809,7 @@ impl Mechanism {
             for f in &mut self.floats {
                 h = h.min(f.sample(&self.bodies, gravity));
             }
+            let mut shortened_stop = false;
             loop {
                 self.solve(h, gravity);
                 let Scratch {
@@ -819,6 +823,7 @@ impl Mechanism {
                         pair,
                         elapsed: at + (dt - remaining),
                     })?;
+                let collision = earliest;
                 for j in &self.joints {
                     if let Some(s) = j.stops {
                         let r = &rows[s.row];
@@ -827,7 +832,18 @@ impl Mechanism {
                     }
                 }
                 if earliest < h - 1e-13 {
-                    h = earliest;
+                    // The velocity solution depends on h. Near a loaded
+                    // stop the new hit time can converge almost one for
+                    // one with the trial duration. After a repeated small
+                    // reduction, try a shorter prefix and recheck both
+                    // the limit and every collision from the same pose.
+                    let stop = earliest < collision;
+                    h = if stop && shortened_stop && earliest > 0.9 * h {
+                        0.75 * earliest
+                    } else {
+                        earliest
+                    };
+                    shortened_stop = stop;
                 } else {
                     break;
                 }
@@ -875,9 +891,12 @@ impl Mechanism {
                 peak = peak.max(row.solve(motion));
             }
             if contacts.project(motion) && peak < 1e-10 {
-                break;
+                return;
             }
         }
+        // A wheel wedged between another vehicle and the floor can
+        // still be moving into its stop after the full friction solve.
+        contacts.finish_limits(&self.joints, &self.pairs, rows, motion);
     }
 
     // Projection changes a row many times. Record only the final

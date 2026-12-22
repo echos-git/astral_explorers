@@ -541,6 +541,34 @@ mod tests {
     }
 
     #[test]
+    fn paired_squeeze_respects_extension_stop_and_floor() {
+        // Course 23 of rover_stress. The coasting vehicle is forced
+        // sideways, trapping its right front wheel against the deck.
+        let mut road = Road::paired();
+        let mut depth = 0_f64;
+        let mut extension = 0_f64;
+        let mut load = 0_f64;
+        for i in 0..332 {
+            let command = Input {
+                pedal: Pedal::Forward,
+                steering: if (166..249).contains(&i) { -1 } else { 0 },
+            };
+            road.drive(command, if i < 249 { command } else { Input::default() })
+                .unwrap();
+            let w = road.partner().unwrap().wheels[1];
+            depth = depth.max(RunningGear::RADIUS - w.pose.center.y);
+            extension = extension.max(-w.stroke);
+            if w.stroke < -0.099 {
+                load = load.max(w.support);
+            }
+        }
+        eprintln!("squeeze depth {depth:.9} m, extension {extension:.9} m, support {load:.1} N");
+        assert!(load > 500., "did not exercise the loaded stop");
+        assert!(depth < 0.0002 && extension < 0.1002);
+        assert_eq!(road.control_tick(), 332);
+    }
+
+    #[test]
     fn drive_the_course() {
         for (lane, pedal, ticks) in [
             (0., Pedal::Crawl, 1200),

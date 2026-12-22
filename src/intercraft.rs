@@ -770,7 +770,7 @@ fn solve(
             .iter()
             .any(|r| r.rebound.min(0.) - r.relative(motion).dot(r.hit.normal) > CLOSING)
     {
-        finish_compression(rows, motion);
+        finish_compression(rows, motion, |_| true);
     }
     Account::settle(rows, motion, accounts);
 }
@@ -781,12 +781,16 @@ fn solve(
 /// rises from a negative value to at most zero, so relative work cannot
 /// be positive. Holding the tangent impulse fixed while increasing
 /// pressure keeps it inside the friction cone. Never repeat restitution.
-fn finish_compression(rows: &mut [Constraint], motion: &mut [Motion]) {
+pub(super) fn finish_compression(
+    rows: &mut [Constraint],
+    motion: &mut [Motion],
+    mut stops: impl FnMut(&mut [Motion]) -> bool,
+) {
     // A local pass over the constraints is much cheaper than advancing
     // all vehicles again at the same epoch. Keep a finite bound even
     // for an unsatisfiable set of prescribed drives.
     for _ in 0..128 {
-        let mut clear = true;
+        let mut clear = stops(motion);
         for row in &mut *rows {
             let n = row.hit.normal;
             // Negative targets let a previous support spend its gap.
