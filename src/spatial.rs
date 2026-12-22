@@ -81,20 +81,27 @@ pub struct Model {
 }
 /// A hot rigid assembly also needs a per-member table. Use the unused
 /// fraction of shift.w for incandescence [0, .45] and a .5 burn flag.
-/// The integer part of the first slot is the exact member count (<=64).
-/// This keeps the 32-byte stride and needs no per-temperature mesh rebuild.
+/// The low seven integer bits of slot zero hold the member count (<=64).
+/// The remaining integer bits hold 0 for normal power or 1..256 for a
+/// jet's exhaust length. At most 32832 leaves eight fractional bits
+/// for glow and keeps the original 32-byte stride.
 fn append_poses(
     buffer: &mut Vec<[f32; 8]>,
     poses: &[flight::PartPose],
     count: usize,
     read: impl Fn(usize) -> Option<flight::PartHeat>,
+    jet: impl Fn(usize) -> Option<f32>,
 ) -> (u32, u32) {
     let first = buffer.len();
     debug_assert!(count <= MAX_PARTS && (poses.is_empty() || poses.len() == count));
     let encoded = |slot: usize| {
         let cell = read(slot).expect("visible member has no heat store");
         let glow = ((cell.kelvin as f32 - 650.) / 1200.).clamp(0., 1.);
-        0.45 * glow + if cell.damage >= 1. { 0.5 } else { 0. }
+        let power = jet(slot).map_or(0., |fraction| {
+            let length = (fraction.clamp(0., 1.).sqrt() * 255.).round();
+            (1. + length) * 128.
+        });
+        power + 0.45 * glow + if cell.damage >= 1. { 0.5 } else { 0. }
     };
     if poses.is_empty() && (0..count).all(|i| encoded(i) == 0.) {
         return (first as u32, 0);
@@ -192,9 +199,14 @@ impl Model {
     fn flight(&mut self, instances: &[Instance], deck: bool, f: &Flight) -> bool {
         let mut outputs = [Plume::default(); MAX_PARTS];
         let mut firing = false;
+        let stage = f.stages().last().unwrap();
         let count = if matches!(f.status, Status::Flying | Status::Crashed) {
-            let stage = f.stages().last().unwrap();
             for (slot, (v, plume)) in instances.iter().zip(&mut outputs).enumerate() {
+                if stage.reaction_motor(slot) {
+                    plume.power = 1.;
+                    firing |= f.engine_output(slot) > 0.;
+                    continue;
+                }
                 let available = stage.engine_output(slot, 1.);
                 if available > 0. {
                     plume.power = (available / v.part.spec().thrust) as f32;
@@ -216,7 +228,16 @@ impl Model {
         );
         let poses = f.part_poses();
         debug_assert!(poses.is_empty() || poses.len() == instances.len());
-        let (_, count) = append_poses(&mut self.flex, poses, instances.len(), |i| f.part_heat(i));
+        let (_, count) = append_poses(
+            &mut self.flex,
+            poses,
+            instances.len(),
+            |i| f.part_heat(i),
+            |i| {
+                (i < count && stage.reaction_motor(i))
+                    .then(|| (f.engine_output(i) / instances[i].part.spec().thrust) as f32)
+            },
+        );
         self.active_flex = count as usize;
         firing
     }
@@ -595,6 +616,7 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
             d.part_poses(),
             d.instances().len(),
             |i| d.part_heat(i),
+            |_| None,
         );
         g.f.model.draws.push(DebrisDraw {
             first: cached.first,
@@ -747,6 +769,39 @@ mod tests {
         assert_eq!(frame.model.revision, revision);
     }
 
+    #[test]
+    fn jet_valves_update_in_place_with_the_throttle_closed() {
+        use klone::craft::EngineRole;
+        let mut craft = Craft::empty();
+        for (i, p) in [Part::Capsule, Part::Tank, Part::Engine]
+            .into_iter()
+            .enumerate()
+        {
+            craft.insert(p, i).unwrap();
+        }
+        let mut c = craft.config(2).unwrap();
+        c.role = EngineRole::Reaction;
+        craft.set_config(2, c).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.pos = Vec3::Y * (flight::VALE_RADIUS + 100_000.);
+        f.set_rcs(true);
+        let mut model = Model::default();
+        assert!(!model.flight(&f.group(0).instances, false, &f));
+        let revision = model.revision;
+        let mut lengths = [0u32; 3];
+        for (out, axis) in lengths.iter_mut().zip([0.25, 1., 0.]) {
+            f.translate(Vec3::Y * axis);
+            f.step(1. / 60.);
+            assert_eq!(model.flight(&f.group(0).instances, false, &f), axis > 0.);
+            assert_eq!(model.revision, revision);
+            let code = model.flex[2][7] as u32 >> 7;
+            *out = code - 1;
+        }
+        assert!(lengths[0] > 0 && lengths[1].abs_diff(2 * lengths[0]) <= 1);
+        assert_eq!(lengths[2], 0);
+    }
     #[test]
     fn throttle_uses_uniforms_but_solid_burnout_retires_its_plume() {
         let mut craft = Craft::empty();

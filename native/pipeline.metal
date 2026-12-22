@@ -75,21 +75,24 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
         p=pivot+rotateFin(p-pivot,axis,sn,cs);
         n=rotateFin(n,axis,sn,cs);
     }
+    uint slot=(v.part>>16)&63u;
+    bool hasPose=!deck && slot<(uint(members[0].shift.w)&127u);
     if(flame) {
         float flicker=1.f+.052f*sin(75.f*s[7])+.038f*sin(125.f*s[7]);
-        // Only the pilot's liquid motors use the live throttle in s[83].
+        // Main motors use s[83]. For jets the pose holds 1 + 255*sqrt(power).
         // Solids and released engines carry their own power (bit 29). Collapse
         // inactive triangles completely to avoid glowing disks at the exits.
-        float throttle=(v.part & 0x20000000u)!=0u ? 1.f : s[83];
-        p=throttle>0.f ? p+n*(flicker*sqrt(throttle)-1.f) : float3(0.f);
+        uint jet=hasPose ? (uint(members[slot].shift.w)>>7) : 0u;
+        float extent=jet!=0u ? float(jet-1u)*(1.f/255.f)
+                            : ((v.part & 0x20000000u)!=0u ? 1.f : sqrt(s[83]));
+        p=extent>0.f ? p+n*(flicker*extent-1.f) : float3(0.f);
     }
-    uint slot=(v.part>>16)&63u;
     float2 heat=float2(0.f);
-    if(!deck && slot<uint(members[0].shift.w)) {
+    if(hasPose) {
         MemberPose m=members[slot];
         p=memberRotate(p,m.rotation)+m.shift.xyz;
         n=memberRotate(n,m.rotation);
-        // The integer field on member zero is the table length.
+        // Count and jet length live above the fractional thermal data.
         float code=fract(m.shift.w);
         heat.y=step(.5f,code);
         heat.x=saturate((code-.5f*heat.y)/.45f);

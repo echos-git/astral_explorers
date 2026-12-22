@@ -460,9 +460,6 @@ impl Routing {
         circuits
     }
 
-    pub(crate) fn has_reaction(&self, row: usize) -> bool {
-        self.connected(row).any(|(_, s)| s.role.reaction())
-    }
     pub(crate) fn reaction_limit(&self, row: usize) -> f64 {
         self.connected(row)
             .filter(|(_, s)| s.role.reaction())
@@ -570,11 +567,15 @@ impl Routing {
         let burn = self.pulse(row, 1.);
         let mut mass = 0.;
         stage.solid_mask = 0;
+        stage.reaction_mask = 0;
         stage.solid_thrust = 0.;
         stage.solid_vertical = 0.;
         for (i, (id, p)) in self.connected(row).enumerate() {
             let loaded = self.tanks[id].iter().sum::<f64>();
             stage.loads[i] = loaded;
+            if p.role.reaction() {
+                stage.reaction_mask |= 1 << i;
+            }
             if p.solid {
                 stage.solid_mask |= 1 << i;
                 stage.solid_thrust += burn.outputs[i];

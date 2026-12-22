@@ -79,7 +79,7 @@ impl Reaction {
 
 impl Flight {
     pub fn has_rcs(&self) -> bool {
-        self.layout.routing.has_reaction(self.stages.len() - 1)
+        self.stages.last().unwrap().reaction_mask != 0
     }
     /// Reserve room for an impending jet impulse even before this
     /// interval's first allocation. Never reuse a clean coast certificate

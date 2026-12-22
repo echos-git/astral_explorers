@@ -229,6 +229,7 @@ pub struct Stage {
     pub(crate) loads: [f64; MAX_PARTS],
     pub(crate) outputs: [f64; MAX_PARTS],
     pub(crate) solid_mask: u64,
+    pub(crate) reaction_mask: u64,
     pub(crate) solid_thrust: f64,
     pub(crate) solid_vertical: f64,
     pub(crate) cut_throttle: bool,
@@ -245,6 +246,7 @@ impl Stage {
             loads: [0.; MAX_PARTS],
             outputs: [0.; MAX_PARTS],
             solid_mask: 0,
+            reaction_mask: 0,
             dry: 0.,
             fuel: 0.,
             capacity: 0.,
@@ -257,6 +259,11 @@ impl Stage {
     }
     pub fn propellant_mass(&self, slot: usize) -> f64 {
         self.loads.get(slot).copied().unwrap_or_default()
+    }
+    /// Installed shared or reaction-only nozzle, including dry and idle
+    /// motors. The renderer can retain the bell mesh between commands.
+    pub fn reaction_motor(&self, slot: usize) -> bool {
+        slot < MAX_PARTS && self.reaction_mask & (1 << slot) != 0
     }
     pub fn engine_output(&self, slot: usize, throttle: f64) -> f64 {
         self.outputs.get(slot).map_or(0., |force| {
