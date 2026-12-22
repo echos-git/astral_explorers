@@ -6,6 +6,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
+**Active · 30** · Smooth projected conics at high zoom and keep maneuver picking on the rendered path.
+
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 3. **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -29,7 +31,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware through staging and fracture. Verify simultaneous loaded cuts and fragment accounting T04. |
 | 22 | Partial | Part-specific drag, impact and heat limits, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
-| 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [shaded map](src/map_camera.rs) at solar-system scale. Terrain patches, timing and T08 remain. |
+| 30 | Active | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [shaded map](src/map_camera.rs) at solar-system scale. Refining projected curves and maneuver picking. Terrain patches, timing and T08 remain. |
 | 31 | Partial | Paged catalogue, 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, manual reset menu, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
@@ -110,3 +112,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **22, 32 · Burn timing.** `cargo test maneuver_timing_matches_flight` checks a two-second burn that runs out of solid fuel partway through. The predicted time, mass and Δv match flight. The node timer assumes full throttle without staging. Coupled guidance and the wider T06 checks remain open.
 
 - **13, 22, 31 · Part catalogue.** `cargo test` passed 105 tests including data-only tank and rail placement, saved codes, staging, crossfeed and catalogue pages. The [README](README.md#add-a-part) tank also passed in a separate build. Against 99b82cb with the same [benchmark](examples/parts_perf.rs), `cargo run --release --example parts_perf` measured median Kestrel scans of 4.08 → 5.26 ns, craft checks of 2.26 → 2.28 µs and flight setup of 7.88 → 5.94 µs. Handles stayed at one byte and instances at 104 bytes. `cargo run --release -- --mission` printed an identical trace with a 1.50 m/s landing. New profiles still need code. Wider T03–04 and T06–07 checks remain open.
+
+- **30 · Adaptive map paths.** `cargo test zoomed_orbit` measured under 0.08 logical pixels of midpoint error at 48× at three tilts. Picking ahead of and behind the ship returned the correct revolution within 0.01 s after 20 s of cached motion. `cargo test planned_transfer_and_lunar_capture` reproduced vacuum endpoints within 1 mm across burns and primary changes. Metal captures with `--capture target/curve-after.png map 540 0 0 48` and `map 540 88 55 48 --node 546 72 25 4` show smooth coast and maneuver arcs. History and lunar outlines remain to check.

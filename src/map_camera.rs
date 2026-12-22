@@ -2,6 +2,9 @@
 //! changes the pivot or magnification. Keep all large distances in f64.
 use super::*;
 use std::f64::consts::{PI, TAU};
+#[path = "map_curve.rs"]
+mod curve;
+pub(super) use curve::CurvePoint;
 
 // A 20 Tm eye distance shows roughly 18 Tm in the chart's vertical span.
 // Clamp the *distance*, so zooming from a tiny ascent arc gets the same reach
@@ -236,7 +239,7 @@ pub(super) struct Projection {
     forward: Vec3,
     eye: Vec3,
     focal: f64,
-    near: f64,
+    pub(super) near: f64,
     center: Point,
     pub(super) scale: f64,
     overview: bool,

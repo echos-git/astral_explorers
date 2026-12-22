@@ -5,8 +5,42 @@ use super::*;
 #[derive(Clone, Copy, Debug)]
 pub struct Sample {
     pub pos: Vec3,
+    /// Vale-inertial velocity, including the primary's motion.
+    pub vel: Vec3,
     pub time: f64,
     pub body: Body,
+}
+
+impl Sample {
+    fn from_arc(arc: Arc, body: Body) -> Self {
+        // The last sample before an SOI change still belongs to the old
+        // primary, even though advance_to has already switched frames.
+        let world = arc.world();
+        Self {
+            pos: world.r,
+            vel: world.v,
+            time: arc.time,
+            body,
+        }
+    }
+
+    /// Interpolate inside a single vacuum forecast step. Callers must stop
+    /// at its endpoint, including entry into air, a burn or a change of body.
+    /// This temporary evaluator never replaces the ship's coast epoch.
+    pub fn coast_at(self, time: f64) -> Option<Self> {
+        let mut arc = Arc::new(self.body, self.time, self.pos, self.vel, None);
+        if arc.in_air() {
+            return None;
+        }
+        arc.local = Coast {
+            epoch: self.time,
+            initial: arc.local,
+            mu: self.body.mu(),
+        }
+        .at(time)?;
+        arc.time = time;
+        Some(Self::from_arc(arc, self.body))
+    }
 }
 /// First radial turning points within this patch. A missing apsis may be
 /// outside the arc of interest or undefined.
@@ -122,6 +156,7 @@ impl Apsides {
         }
         let point = Sample {
             pos: body.center(time).r + local,
+            vel: body.center(time).v + at(time)?.v,
             time,
             body,
         };
@@ -296,11 +331,7 @@ impl Flight {
         let mut crossings = 0;
         loop {
             let first = out.samples.len();
-            out.samples.push(Sample {
-                pos: arc.world().r,
-                time: arc.time,
-                body: arc.body,
-            });
+            out.samples.push(Sample::from_arc(arc, arc.body));
             let mut apsides = Apsides::default();
             let (period, clear) = arc.preview_shape(sweep.radius);
             // Bound the displayed path, never the period used by the planner.
@@ -341,11 +372,7 @@ impl Flight {
                     || arc.time >= end
                     || arc.time - out.samples.last().unwrap().time >= 2.
                 {
-                    out.samples.push(Sample {
-                        pos: arc.world().r,
-                        time: arc.time,
-                        body: start.body,
-                    });
+                    out.samples.push(Sample::from_arc(arc, start.body));
                 }
                 if matches!(event, Some(Boundary::Ground | Boundary::Sphere)) {
                     break;
@@ -452,6 +479,19 @@ mod tests {
             let a = path.samples[pair[0].samples.end - 1];
             let b = path.samples[pair[1].samples.start];
             assert_eq!((a.time, a.pos), (b.time, b.pos));
+            if a.body != b.body {
+                assert_eq!(a.vel, b.vel);
+            } else {
+                assert!((a.vel - b.vel).len() > 100.);
+            }
+        }
+        // Reconstruct each vacuum step independently, including the steps
+        // either side of lunar entry and capture and both pinned apsides.
+        for patch in &path.patches {
+            for pair in path.samples[patch.samples.clone()].windows(2) {
+                let end = pair[0].coast_at(pair[1].time).unwrap();
+                assert!((end.pos - pair[1].pos).len() < 1e-3);
+            }
         }
         let lunar = path.patches.last().unwrap();
         assert_eq!(lunar.burns, 2);

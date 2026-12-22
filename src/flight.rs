@@ -1201,6 +1201,7 @@ impl Flight {
     pub fn sample(&self) -> Sample {
         Sample {
             pos: self.pos,
+            vel: self.vel,
             time: self.time,
             body: self.body,
         }

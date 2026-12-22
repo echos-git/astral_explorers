@@ -297,10 +297,7 @@ impl Planner {
                 captured = true;
                 if distance_sq(start, cursor) > 4. && self.selected >= self.first {
                     self.drag_path.layout(frame);
-                    if let Some(pick) =
-                        self.drag_path
-                            .pick(map, cursor, f.time, self.selected - self.first)
-                    {
+                    if let Some(pick) = self.drag_path.pick(map, g, f, self.selected - self.first) {
                         let mut node = self.nodes[self.selected];
                         node.time = pick.time;
                         self.edit(node, f.time);
@@ -335,7 +332,7 @@ impl Planner {
                 })
             } else {
                 let path = if burn.is_some() { &self.track } else { base };
-                path.pick(map, cursor, f.time, 0)
+                path.pick(map, g, f, 0)
             };
             if let Some(pick) = candidate.filter(|p| p.distance_sq <= 11. * 11.) {
                 let (x, y) = pick.point;

@@ -306,8 +306,7 @@ impl Chart {
         let view = map_track::View {
             map,
             disks,
-            origin,
-            now: f.time,
+            ship: f.sample(),
             closed,
         };
         let mut last = origin;
