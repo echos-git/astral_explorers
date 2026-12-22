@@ -186,19 +186,7 @@ impl Mission {
         if self.paused() || self.sim.status == Status::Crashed {
             return Action::Stay;
         }
-        if self.sim.status == Status::Landed {
-            if g.hit(b'Z') {
-                self.sim.set_throttle(1.);
-            } else if g.hit(b'G') {
-                self.sim.toggle_gear();
-            } else if space {
-                self.space();
-            }
-            if self.sim.status == Status::Flying {
-                self.warp = Warp::Manual(0);
-            }
-            return Action::Stay;
-        }
+        let parked = self.sim.status == Status::Landed;
         if g.hit(b'G') {
             self.sim.toggle_gear();
         }
@@ -241,6 +229,9 @@ impl Mission {
         }
         if space {
             self.space()
+        }
+        if parked && self.sim.status == Status::Flying {
+            self.warp = Warp::Manual(0);
         }
         Action::Stay
     }
@@ -295,7 +286,12 @@ impl Mission {
                 self.map_action(action);
             }
         }
-        self.draw_instruments(g, editor)
+        let parked = self.sim.status == Status::Landed;
+        let action = self.draw_instruments(g, editor);
+        if parked && self.sim.status == Status::Flying {
+            self.warp = Warp::Manual(0);
+        }
+        action
     }
 }
 

@@ -494,10 +494,11 @@ impl Mission {
                 if side < 0. { "THR" } else { "LOAD" },
             );
         }
-        if g.clicked(rect(x - 148., y - 74., 45., 148.)) && enabled {
+        let can_wake = !self.paused && f.status == Status::Landed;
+        if g.clicked(rect(x - 148., y - 74., 45., 148.)) && (enabled || can_wake) {
             self.hud.dragging = true;
         }
-        if self.hud.dragging && enabled && (g.i.down || g.i.pressed) {
+        if self.hud.dragging && (enabled || can_wake) && (g.i.down || g.i.pressed) {
             self.warp.cancel();
             f.set_throttle(0.5 + f64::from(((y - g.my) / 126.).clamp(-1., 1.).asin()) / 1.26);
         }
@@ -542,7 +543,7 @@ impl Mission {
             Gear::Deployed => "DOWN",
             Gear::Stowed => "UP",
         };
-        if key(g, rect(bx + 7., y - 69., 74., 32.), "GEAR  G", deployed) && enabled {
+        if key(g, rect(bx + 7., y - 69., 74., 32.), "GEAR  G", deployed) && (enabled || can_wake) {
             self.warp.cancel();
             f.toggle_gear();
         }
@@ -713,6 +714,74 @@ impl Mission {
             }
         }
     }
+    fn impact_panel(&self, g: &mut Canvas, editor: &Editor) {
+        let f = &self.sim;
+        let damage = f.impact_damage();
+        let count = damage.iter().filter(|&&d| d > 0).count();
+        if count == 0 {
+            return;
+        }
+        let parts = &editor.report.groups[f.stages().len() - 1].instances;
+        let h = 34. + 24. * count.min(3) as f32;
+        let (x, y) = (g.w - 244., g.h - 315. - h);
+        panel(g, rect(x, y, 252., h));
+        lamp(g, x + 19., y + 15., AMBER);
+        g.txt(x + 34., y + 9., 11., WHITE, BOLD, "IMPACT DAMAGE");
+        if count > 3 {
+            g.right(
+                x + 224.,
+                y + 9.,
+                11.,
+                SILVER,
+                MONO,
+                format_args!("+{} more", count - 3),
+            );
+        }
+        let mut shown = 0_u64;
+        for row in 0..count.min(3) {
+            let (slot, &loss) = damage
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| shown & (1 << i) == 0)
+                .max_by_key(|&(_, &loss)| loss)
+                .unwrap();
+            shown |= 1 << slot;
+            let part = parts[slot].part;
+            let spec = part.spec();
+            let top = y + 26. + 24. * row as f32;
+            well(g, rect(x + 11., top, 222., 23.));
+            g.txt(x + 19., top + 4., 12., WHITE, NORMAL, spec.title);
+            if loss == 100 {
+                let result = if spec.thrust > 0. {
+                    "OFFLINE"
+                } else if part == klone::craft::Part::Gear {
+                    "COLLAPSED"
+                } else {
+                    "CRUSHED"
+                };
+                g.right(x + 224., top + 4., 12., RED, MONO, result);
+            } else if spec.thrust > 0. {
+                g.right(
+                    x + 224.,
+                    top + 4.,
+                    12.,
+                    AMBER,
+                    MONO,
+                    format_args!("-{loss}% THRUST"),
+                );
+            } else {
+                g.right(
+                    x + 224.,
+                    top + 4.,
+                    12.,
+                    AMBER,
+                    MONO,
+                    format_args!("{loss}%"),
+                );
+            }
+        }
+    }
+
     fn attitude(&mut self, g: &mut Canvas, enabled: bool) {
         let f = &mut self.sim;
         let (x, y) = (g.w - 244., g.h - 256.);
@@ -861,10 +930,11 @@ impl Mission {
         } else if matches!(self.warp, Warp::ToNode(_)) {
             "SPACE   Cancel warp"
         } else if f.status == Status::Landed {
-            if f.stages().len() > 1 {
-                "Space   Stage     G   Gear"
-            } else {
-                "Warp   , / .     G   Gear"
+            match (f.stages().len() > 1, f.gear() != Gear::Missing) {
+                (true, true) => "Space   Stage     G   Gear",
+                (true, false) => "Space   Stage     , / .   Warp",
+                (false, true) => "Warp   , / .     G   Gear",
+                (false, false) => "Warp   , / .     R   Retry",
             }
         } else if f.status == Status::Crashed {
             "R   Retry        B   Assembly"
@@ -936,17 +1006,45 @@ impl Mission {
         if self.paused() && (self.view == View::Map || self.warp == Warp::AtNode) {
             return Action::Stay;
         }
+        // Touchdown leaves the flight deck live. Reserve the retry and
+        // assembly dialog for a pause or an actual loss of the vehicle.
+        if !self.paused && f.status == Status::Landed {
+            let powered = f.stages().last().unwrap().available_thrust() > 0.;
+            let width = if powered { 426. } else { 278. };
+            let r = rect((g.w - width) * 0.5, 88., width, 61.);
+            panel(g, r);
+            let x = r.x + 139.;
+            let place = if f.body == Body::Lune { "Lune" } else { "Vale" };
+            g.center(
+                x,
+                r.y + 8.,
+                17.,
+                MINT,
+                BOLD,
+                format_args!("Touchdown on {place}"),
+            );
+            g.center(
+                x,
+                r.y + 34.,
+                12.,
+                WHITE,
+                MONO,
+                format_args!("{:.2} m/s   /   Peak {:.2} g", f.touchdown_speed, f.peak_g),
+            );
+            if powered
+                && key(
+                    g,
+                    rect(r.right() - 148., r.y + 11., 136., 39.),
+                    "FULL THRUST  Z",
+                    true,
+                )
+            {
+                self.sim.set_throttle(1.);
+            }
+            return Action::Stay;
+        }
         let (title, c) = if self.paused {
             ("Flight paused", WHITE)
-        } else if f.status == Status::Landed {
-            (
-                if f.body == Body::Lune {
-                    "Touchdown on Lune"
-                } else {
-                    "Touchdown on Vale"
-                },
-                MINT,
-            )
         } else if f.status == Status::Crashed {
             (
                 if f.stress.damage >= 1. {
@@ -954,7 +1052,7 @@ impl Mission {
                 } else if f.heat_damage() >= 1. {
                     "Thermal failure"
                 } else {
-                    "Surface impact"
+                    "Vehicle destroyed"
                 },
                 RED,
             )
@@ -974,9 +1072,7 @@ impl Mission {
                 "Continue flight or return to the assembly bay.",
             );
         } else {
-            let (label, speed) = if f.status == Status::Landed {
-                ("Contact", f.touchdown_speed)
-            } else if f.stress.damage >= 1. {
+            let (label, speed) = if f.stress.damage >= 1. {
                 (
                     f.stress.part.map_or("Joint", |p| p.spec().title),
                     f.surface_velocity().len(),
@@ -984,7 +1080,10 @@ impl Mission {
             } else if f.heat_damage() >= 1. {
                 ("Surface speed", f.surface_velocity().len())
             } else {
-                ("Impact", f.touchdown_speed)
+                (
+                    f.worst_impact().map_or("Impact", |(p, _)| p.spec().title),
+                    f.touchdown_speed,
+                )
             };
             g.center(
                 r.cx(),
@@ -998,24 +1097,9 @@ impl Mission {
                 ),
             );
         }
-        let relaunch = !self.paused
-            && f.status == Status::Landed
-            && f.stages().last().unwrap().available_thrust() > 0.;
-        let w = if relaunch { 132. } else { 204. };
+        let w = 204.;
         if key(g, rect(r.x + 20., r.y + 66., w, 36.), "ASSEMBLY", false) {
             return Action::Revert;
-        }
-        if relaunch
-            && key(
-                g,
-                rect(r.x + 164., r.y + 66., w, 36.),
-                "FULL THRUST  Z",
-                true,
-            )
-        {
-            self.warp = Warp::Manual(0);
-            self.sim.set_throttle(1.);
-            return Action::Stay;
         }
         if key(
             g,
@@ -1035,10 +1119,15 @@ impl Mission {
         let enabled = !self.paused() && matches!(self.sim.status, Status::Pad | Status::Flying);
         self.clock(g);
         self.altimeter(g);
-        self.stages(g, editor, enabled);
+        self.stages(
+            g,
+            editor,
+            enabled || (!self.paused() && self.sim.status == Status::Landed),
+        );
         self.navball(g, enabled);
         if self.view == View::Pilot {
             self.camera_panel(g);
+            self.impact_panel(g, editor);
             self.attitude(g, enabled);
         }
         self.readout(g);

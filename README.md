@@ -87,7 +87,7 @@ The altimeter measures clearance to the lowest part or foot. The map propagates 
 
 A hard landing can bounce, crush an engine bell or collapse a set of legs. A damaged engine loses thrust in proportion to the damage. At 100% it stops firing. Each physical copy has its own condition, which persists through staging. The damaged hardware stays attached and retains its mass. Losing the last command pod, all hardware, a load-bearing joint or a part to overheating ends the flight.
 
-**After touchdown**, the craft stays fixed to the rotating ground while time and cooling continue. You can warp up to 1024×. Click **Full Thrust** or press **Z** to start the current engines. **G** changes the landing gear and **Space** advances any remaining stages. These actions resume physics at 1×. A heavy vehicle can burn fuel without lifting off. Retracting its legs can drop it onto the hull.
+**After touchdown**, the craft stays fixed to the rotating ground while time and cooling continue. You can warp up to 1024×. The **Impact damage** panel shows the three hardest-hit parts, including lost thrust and collapsed gear. Press **Shift** or drag the throttle to ease back into flight. Click **Full Thrust** or press **Z** to command full power on surviving engines. **G** changes the landing gear and **Space** advances any remaining stages. These actions resume physics at 1×. A heavy vehicle can burn fuel without lifting off. Retracting its legs can drop it onto the hull.
 
 The MVP uses rigid stack and radial attachments with local damage. The surface is spherical. Terrain relief is visual. Dropped stages leave the simulation and craft do not interact.
 

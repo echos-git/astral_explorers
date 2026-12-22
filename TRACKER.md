@@ -6,8 +6,6 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Active · 32** · Show the pilot which hardware took damage after a ground strike.
-
 **Active · 30, 32** · Improve flight camera follow and staging, map scale and orbit rendering, in-flight events and maneuver editing.
 
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
@@ -34,7 +32,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Active | [Local camera](src/spatial.rs), Metal geometry, per-instance impact wear and perspective map. Working on camera follow, zoom, staging and orbit rendering. Terrain patches, timing and T08 remain. |
 | 31 | Partial | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
-| 32 | Active | [Flight instruments](src/instruments.rs), attitude, SAS, [maneuver plans](src/planner.rs) and warp. Working on flight events and node editing. Translation, engine roles and T06 remain. |
+| 32 | Active | [Flight instruments](src/instruments.rs), localized impact readouts, attitude, SAS, [maneuver plans](src/planner.rs) and warp. Working on flight events and node editing. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
 | 41 | Partial | Rotating support, parked warp, wake on thrust, gear change and staging. Buoyancy, drag, support edits and shoreline T07 remain. |
@@ -47,6 +45,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **32 · Touchdown controls.** `cargo test` passed 78 checks and `cargo run -- --mission` landed at 1.50 m/s. Metal captures of the Vale drop fixture at 4, 9 and 14 m/s showed the thrust penalty, failed engine and collapsed legs respectively. The landing readout keeps usable controls available. It lists up to three damaged parts in pilot view. Full actuator diagnostics remain open.
 
 - **30 · Visible impact damage.** `cargo test --bin klone -- spatial::tests vehicle::tests` passes all five checks. A crushed booster loses 0.4 m while its twin stays intact. Repeated display of the same damage reuses the mesh. Failed nozzles emit no plume. Wear is shaded per part and broken legs leave their mounting ring.
 
