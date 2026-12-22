@@ -142,9 +142,8 @@ fn booster(g: &mut Canvas, y: f32) {
         );
     }
 }
-fn part(g: &mut Canvas, spec: &Spec, y: f32) {
-    let w = spec.width;
-    let h = spec.height;
+fn part(g: &mut Canvas, spec: &Spec, w: f32, h: f32) {
+    let y = 0.;
     match spec.profile {
         Profile::Module { .. } => {
             if spec.chute_area > 0. {
@@ -336,16 +335,28 @@ fn part(g: &mut Canvas, spec: &Spec, y: f32) {
 }
 pub fn icon(g: &mut Canvas, p: Part, x: f32, y: f32, size: f32) {
     let spec = p.spec();
-    // Include fins and folded legs in the icon bounds.
+    // Fit the drawing itself. Imported hulls can be smaller than the
+    // fittings on a glyph, and every booster uses one fixed silhouette.
+    let (w, h) = (spec.width, spec.height);
+    let (w, h) = match spec.profile {
+        Profile::Booster => (2.14, 6.86),
+        Profile::Engine { .. } => (w.max(1.6), h.max(1.25)),
+        Profile::Jet => (w.max(0.52), h.max(0.52)),
+        Profile::Rail => (w.max(0.44), h.max(1.2)),
+        Profile::Tank { .. } => (w, h.max(0.5)),
+        Profile::Separator => (w.max(1.5), h.max(0.32)),
+        Profile::Module { .. } => (w.max(h * 0.2), h.max(w * 0.2)),
+        _ => (w, h),
+    };
     let (top, bottom, width) = match spec.profile {
-        Profile::Booster => (0., spec.height, 2.14),
-        Profile::Legs => (-2.89, spec.height, 3.82),
-        Profile::Adapter { top_width } => (0., spec.height, spec.width.max(top_width)),
-        _ => (0., spec.height, spec.width),
+        Profile::Legs => (-2.89, h, 3.82),
+        Profile::Adapter { top_width } => (0., h, w.max(top_width)),
+        _ => (0., h, w),
     };
     let min_size = match spec.profile {
         Profile::Jet => 0.72,
         Profile::Rail => 1.8,
+        Profile::Module { .. } if !spec.model.is_empty() => 0.4,
         _ => 2.92,
     };
     let scale = size / width.max(bottom - top).max(min_size);
@@ -359,6 +370,27 @@ pub fn icon(g: &mut Canvas, p: Part, x: f32, y: f32, size: f32) {
         );
     }
     g.tr = Transform::new(x, y - (bottom + top) * scale * 0.5, 0., scale);
-    part(g, spec, 0.);
+    part(g, spec, w, h);
     g.tr = Transform::ID;
+}
+
+#[test]
+fn catalogue_and_stage_icons_fit_their_tiles() {
+    use crate::platform::{Frame, test_input};
+    let mut frame = Frame::default();
+    let input = test_input();
+    let mut g = Canvas::new(&mut frame, &input);
+    for p in astral_explorers::craft::PARTS {
+        for (size, bound) in [(24., 13.), (56., 32.)] {
+            g.f.vertices.clear();
+            icon(&mut g, p, 0., 0., size);
+            assert!(
+                g.f.vertices
+                    .iter()
+                    .all(|v| v.x.abs() <= bound && v.y.abs() <= bound),
+                "{} at {size}",
+                p.spec().label
+            );
+        }
+    }
 }

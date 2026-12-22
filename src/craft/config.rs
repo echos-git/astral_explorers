@@ -70,7 +70,7 @@ impl Config {
             && self.limit <= 100
             && (-10..=10).contains(&self.priority)
             && (!self.crossfeed || part.rail() || part.separator())
-            && (!self.solid || part.booster())
+            && (self.solid == s.solid || s.booster_titles.is_some())
             && (!self.role.reaction() || s.thrust > 0. && !self.solid)
             && (s.thrust > 0. || self.limit == 100)
             && (s.fuel > 0. || self.fuel == 100)

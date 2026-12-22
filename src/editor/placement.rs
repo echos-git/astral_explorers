@@ -2,7 +2,7 @@
 //! capture radius can acquire a node. A hull wall uses an actual camera ray.
 use super::*;
 mod controls;
-use astral_explorers::craft::{Instance, Placement, RAIL_DEPTH, SYMMETRY};
+use astral_explorers::craft::{Instance, Placement, SYMMETRY};
 use spatial::Camera;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -155,7 +155,7 @@ impl Editor {
             {
                 return place(Node {
                     index,
-                    top: p.pod() || p.chute() || ctrl && p.inline(),
+                    top: p.command() || p.chute() || ctrl && p.inline(),
                 });
             }
             if ctrl && p.inline() && last > 0 {
@@ -165,7 +165,7 @@ impl Editor {
                     .unwrap_or(last);
                 return place(Node { index, top: true });
             }
-            return place(if p.pod() || p.chute() {
+            return place(if p.command() || p.chute() {
                 Node {
                     index: 0,
                     top: true,
@@ -286,7 +286,11 @@ impl Editor {
                 socket(x, y, UnderRing(v.index), GOLD);
             }
             if radial && v.part.rail() && !p.rail() && craft.open_rail(v.index) {
-                let face = v.point([0., -v.part.spec().height * 0.5, RAIL_DEPTH * 0.5]);
+                let face = v.point([
+                    0.,
+                    -v.part.spec().height * 0.5,
+                    v.part.spec().mount_depth * 0.5,
+                ]);
                 let (x, y) = project(camera, face);
                 socket(x, y, Rail(v.index), BLUE);
             }
@@ -372,6 +376,7 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use astral_explorers::craft::RAIL_DEPTH;
 
     #[test]
     fn wall_hit_is_local_to_the_translated_and_rotated_tank() {

@@ -22,7 +22,7 @@ padding. The whole file is limited to 64 MiB.
 | Magic and version | 4 bytes | ASCII KMR followed by byte 2 |
 | Units | 12 bytes | ASCII `m \|kg\|s \|rad` |
 | Rate, model | 2 × u32 | 60 and 1 |
-| Part catalogue | u32 | IEEE CRC-32 of the exact bytes of `content/parts.toml` |
+| Part catalogue | u32 | IEEE CRC-32 of the exact bytes of `content/parts.toml`, XOR with the CRC-32 of the local manifest when either vehicle uses imported hardware |
 | Ticks | u32 | Number of running control ticks, at most 5,184,000 |
 | Pilot, target | 2 blobs | UTF-8 KSP7 designs, each at most 512 KiB. Empty target for solo flight |
 | Start | u8 | 0 pad, 1 orbit, 2 splash, 3 formation, 4 closing, 5 impact |

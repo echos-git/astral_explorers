@@ -18,7 +18,7 @@ mod transient;
 pub(crate) use transient::bridge::{Mobility, Pad, Port};
 #[path = "wall.rs"]
 mod wall;
-use super::{Craft, Instance, MAX_PARTS, Part, RAIL_DEPTH, Report};
+use super::{Craft, Instance, MAX_PARTS, Part, Report};
 use crate::{
     airframe::Loads,
     flight::{Stage, Vec3},
@@ -376,7 +376,7 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
                 && start < end
             {
                 let rail = parts[first].transform();
-                let p = [0., -0.5 * part.spec().height, RAIL_DEPTH * 0.5];
+                let p = [0., -0.5 * part.spec().height, part.spec().mount_depth * 0.5];
                 attach(
                     anchor,
                     first,
@@ -1385,6 +1385,7 @@ mod ladder;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::craft::RAIL_DEPTH;
     use crate::craft::{Placement, Source};
 
     #[test]

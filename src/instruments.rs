@@ -1350,7 +1350,7 @@ impl Mission {
                         11.,
                         MUTED,
                         MONO,
-                        format_args!("{} seats   {} probes", e.seats, e.probes),
+                        format_args!("SEATS {}   PROBES {}", e.seats, e.probes),
                     );
                     if e.sunlight {
                         g.right(g.w - 10., r.y + 23., 11., AMBER, BOLD, "SOLAR");

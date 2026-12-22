@@ -1,7 +1,7 @@
 //! Part geometry is authored Y-up with the top socket at the origin. The
 //! rotate tool turns a part about its own center. The offset tool uses the
 //! attachment axes, so the same edit rotates with each symmetry copy.
-use super::{Craft, Instance, RAIL_DEPTH, assembly::Location};
+use super::{Craft, Instance, assembly::Location};
 
 type V = [f32; 3];
 const UNIT: [V; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
@@ -210,15 +210,17 @@ impl Instance {
     /// tail. Use the projected cylinder, or a box for the radial decoupler.
     pub fn depth_bounds(self) -> (f32, f32) {
         let spec = self.part.spec();
-        if self.mount.is_none() && self.pose.rotation[0] == 0 && self.pose.rotation[2] == 0 {
+        if !self.part.jet()
+            && self.mount.is_none()
+            && self.pose.rotation[0] == 0
+            && self.pose.rotation[2] == 0
+        {
             let top = self.depth - f32::from(self.pose.offset[1]) * 0.01;
             return (top, top + spec.height);
         }
         let transform = self.transform();
         let [x, y, z] = transform.axes.map(|axis| axis[1].abs());
-        let diameter = if self.part.rail() {
-            x * spec.width + z * RAIL_DEPTH
-        } else if self.part.radial_module() {
+        let diameter = if self.part.wall_box() {
             x * spec.width + z * spec.mount_depth
         } else {
             x.hypot(z) * spec.width
@@ -233,6 +235,7 @@ impl Instance {
 mod tests {
     use super::*;
     use crate::craft::Part;
+    use crate::craft::RAIL_DEPTH;
 
     fn near(a: V, b: V) {
         assert!(

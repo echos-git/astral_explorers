@@ -52,6 +52,7 @@ pub struct Spec {
     pub crew: u16,
     pub probe: bool,
     pub cabin: bool,
+    /// Local Z span in metres. The jet socket rotates this axis along the stack.
     pub mount_depth: f32,
     pub charge: f64,
     pub capacity: f64,
@@ -125,7 +126,10 @@ impl Spec {
         assert!(self.side_cd.is_finite() && self.side_cd >= 0.);
         assert!(self.width.is_finite() && self.width > 0.);
         assert!(self.height.is_finite() && self.height > 0.);
-        if matches!(self.profile, Tank { .. } | Booster) {
+        let local = !self.model.is_empty();
+        if matches!(self.profile, Tank { .. })
+            || matches!(self.profile, Booster) && (!local || self.solid || self.fuel != 0.)
+        {
             assert!(self.fuel.is_finite() && self.fuel > 0.);
         } else {
             assert!(self.fuel == 0.);
@@ -133,7 +137,9 @@ impl Spec {
         if matches!(self.profile, Engine { .. } | Booster | Jet) {
             assert!(self.thrust.is_finite() && self.thrust > 0.);
             assert!(self.isp.is_finite() && self.isp > 0.);
-            let base = if matches!(self.profile, Jet) {
+            let base = if local {
+                0.
+            } else if matches!(self.profile, Jet) {
                 0.2
             } else {
                 0.51
@@ -156,13 +162,38 @@ impl Spec {
             self.roll_torque = self.torque;
         }
         assert!(self.mount_depth >= 0.);
-        assert!(self.mount_depth == 0. || matches!(self.profile, Module { radial: true }));
+        assert!(
+            self.mount_depth == 0.
+                || matches!(
+                    self.profile,
+                    Module { radial: true } | Rail | Jet | Booster | Tank { .. }
+                )
+        );
         if self.mount_depth == 0. {
-            self.mount_depth = self.width;
+            self.mount_depth = if matches!(self.profile, Rail) {
+                super::RAIL_DEPTH
+            } else {
+                self.width
+            };
         }
         assert!(!self.probe || self.crew == 0);
         assert!(!self.cabin || self.crew > 0);
         match self.profile {
+            // Local meshes supply their own measured bounds. The shapes
+            // below have fixed dimensions only for procedural stock meshes.
+            Module { .. }
+            | Booster
+            | Jet
+            | Engine { cluster: false }
+            | Rail
+            | Separator
+            | Tank { .. }
+                if local =>
+            {
+                assert!(self.height >= 0.05 && self.height <= 650.);
+                assert!(self.width >= 0.05 && self.width <= 650.);
+                assert!(self.mount_depth >= 0.05 && self.mount_depth <= 650.);
+            }
             Module { .. } => assert!(self.height <= 650.),
             Pod => assert!(self.height == 3.25 && self.width == 2.65),
             Legs => assert!(self.height == 0.65 && self.width == 2.65),
@@ -294,6 +325,18 @@ impl Part {
     pub fn radial_module(self) -> bool {
         matches!(self.spec().profile, Module { radial: true })
     }
+    pub(super) fn wall_depth(self) -> f32 {
+        if self.jet() {
+            self.spec().height
+        } else {
+            self.spec().mount_depth
+        }
+    }
+    pub(super) fn wall_box(self) -> bool {
+        self.rail()
+            || self.radial_module()
+            || ((self.booster() || self.jet()) && !self.spec().model.is_empty())
+    }
     pub fn radial_host(self) -> bool {
         self.spec().height >= 0.1
             && (self.tank()
@@ -341,6 +384,59 @@ mod tests {
             Craft::default().encode(),
             "KSP7 0 AaBaCaDaEaIaFaHa 6,90,152,2,0,0,Ga"
         );
+    }
+
+    #[test]
+    #[ignore = "requires an installed ASTRAL_KSP_PARTS catalogue"]
+    fn installed_parts_assemble_save_and_fly() {
+        use super::stock::Tank;
+        let mut count = 0;
+        for &part in PARTS.iter().filter(|p| !p.spec().model.is_empty()) {
+            let mut craft = Craft::empty();
+            craft.insert(Tank, 0).unwrap();
+            if !part.surface() {
+                craft.insert(part, 1).unwrap();
+                if part.separator() {
+                    craft.insert(Tank, 2).unwrap();
+                }
+            } else {
+                let index = craft
+                    .attach(part, 0, 90, 0, 1)
+                    .unwrap_or_else(|e| panic!("{}: {e}", part.spec().title));
+                let center = craft.check().instances()[1].center();
+                let gap = if part.rail() { 0. } else { 0.01 };
+                let radius = (Tank.spec().width + part.wall_depth()) * 0.5 + gap;
+                assert!((center[0] - radius).abs() < 1e-5);
+                if part.rail() {
+                    craft.mount(Tank, index).unwrap();
+                }
+                if part.booster() {
+                    let mut config = Config::for_part(part);
+                    config.solid = !config.solid;
+                    assert!(craft.set_config(index, config).is_err());
+                }
+            }
+            assert_eq!(Craft::decode(&craft.encode()), Ok(craft.clone()));
+            let mut f = Flight::try_new(&craft)
+                .unwrap_or_else(|err| panic!("{}: {err}", part.spec().title));
+            f.orbit_test();
+            let (s, bus) = (part.spec(), f.electricity());
+            assert_eq!(bus.seats, u32::from(s.crew));
+            assert_eq!(bus.probes, usize::from(s.probe));
+            assert_eq!(bus.capacity, s.capacity);
+            assert_eq!(bus.wheels.x, s.torque);
+            assert_eq!(bus.wheels.y, s.roll_torque);
+            let before = f.mass();
+            f.set_throttle(1.);
+            f.step(1. / 60.);
+            assert!(f.altitude().is_finite() && f.mass() > 0.);
+            if s.thrust > 0. && !part.jet() {
+                assert!(f.mass() < before, "{} failed to ignite", s.title);
+            }
+            count += 1;
+        }
+        assert!(count > 0, "set ASTRAL_KSP_PARTS to the converted catalogue");
+        eprintln!("assembled, saved and flew {count} installed parts");
     }
 
     #[test]

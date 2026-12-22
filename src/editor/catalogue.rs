@@ -39,6 +39,7 @@ impl Category {
             || self
                 == match part.spec().profile {
                     Profile::Module { .. } if part.chute() => Self::Landing,
+                    _ if part.command() || part.spec().crew > 0 => Self::Command,
                     Profile::Module { .. }
                         if part.spec().crew == 0
                             && !part.spec().probe

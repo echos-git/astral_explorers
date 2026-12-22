@@ -9,6 +9,23 @@ pub(super) fn title(part: Part, config: Config) -> &'static str {
         .map_or(spec.title, |names| names[usize::from(config.solid)])
 }
 
+// The catalogue tooltip expands to show the full name. Fixed panels can
+// use the same short name as the part's tile when space is limited.
+pub(super) fn fitted_title(
+    part: Part,
+    config: Config,
+    width: f32,
+    size: f32,
+    font: u32,
+) -> &'static str {
+    let name = title(part, config);
+    if crate::platform::measure(name, size, font) <= width {
+        name
+    } else {
+        part.spec().label
+    }
+}
+
 pub(super) fn editable(part: Part) -> bool {
     part.tank() || (part.stageable() && !part.chute())
 }
@@ -25,6 +42,7 @@ use Field::*;
 impl Field {
     fn fields(part: Part, config: Config) -> &'static [Self] {
         match part.spec().profile {
+            Profile::Booster if part.spec().fuel == 0. => &[Limit],
             Profile::Booster if config.solid => &[Fuel, Limit],
             Profile::Booster => &[Fuel, Oxidizer, Priority, Limit],
             Profile::Tank { .. } => &[Fuel, Oxidizer, Priority],
@@ -96,7 +114,7 @@ impl Window {
                 0.
             };
         // Keep the mode switch in place as the liquid controls expand.
-        let reserve = if part.booster() && config.solid {
+        let reserve = if part.spec().booster_titles.is_some() && config.solid {
             2. * ROW + ROLE_ROW
         } else {
             0.
@@ -130,7 +148,7 @@ impl Window {
 
 fn rows_top(part: Part) -> f32 {
     match part.spec().profile {
-        Profile::Booster => 118.,
+        Profile::Booster if part.spec().booster_titles.is_some() => 118.,
         Profile::Separator | Profile::Rail => 114.,
         _ => 78.,
     }
@@ -227,7 +245,7 @@ impl Editor {
             for enabled in [false, true] {
                 if g.clicked(toggle(r, enabled)) {
                     match part.spec().profile {
-                        Profile::Booster => {
+                        Profile::Booster if part.spec().booster_titles.is_some() => {
                             next.solid = enabled;
                             if enabled {
                                 next.oxidizer = 100;
@@ -301,8 +319,9 @@ impl Editor {
         let copies = self.craft.copies(i);
         panel(g, r);
         lamp(g, x + 4., r.y + 21., AMBER);
-        g.txt(x + 18., r.y + 11., 16., WHITE, BOLD, title(part, config));
         let button = close(r);
+        let name = fitted_title(part, config, button.x - x - 26., 16., BOLD);
+        g.txt(x + 18., r.y + 11., 16., WHITE, BOLD, name);
         key(g, button, "", false);
         for dy in [4., -4.] {
             g.line(
@@ -355,7 +374,7 @@ impl Editor {
             return;
         }
         match part.spec().profile {
-            Profile::Booster => {
+            Profile::Booster if part.spec().booster_titles.is_some() => {
                 key(g, toggle(r, false), "Liquid", !config.solid);
                 key(g, toggle(r, true), "Solid (SRB)", config.solid);
             }

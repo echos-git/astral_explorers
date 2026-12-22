@@ -200,7 +200,7 @@ impl Editor {
                 }
                 if hot {
                     hover = Some(i);
-                    hint = config::title(p, craft.config(i).unwrap());
+                    hint = config::fitted_title(p, craft.config(i).unwrap(), r.w, 12., NORMAL);
                     if g.i.right_pressed {
                         inspect = Some(i);
                     }

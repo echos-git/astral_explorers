@@ -305,7 +305,7 @@ impl Craft {
                 let mut parent = host;
                 if let Some(part) = ring.rail {
                     column += 1;
-                    let radius = skin + RAIL_DEPTH * 0.5;
+                    let radius = skin + part.spec().mount_depth * 0.5;
                     let mut rail = Instance {
                         index: first,
                         part,
@@ -329,12 +329,8 @@ impl Craft {
                 }
                 column += 1;
                 let root = ring.stack[ring.anchor].part.spec();
-                let gap = if ring.rail.is_some() {
-                    RAIL_DEPTH
-                } else {
-                    0.01
-                };
-                let radius = skin + gap + root.mount_depth * 0.5;
+                let gap = ring.rail.map_or(0.01, |part| part.spec().mount_depth);
+                let radius = skin + gap + ring.stack[ring.anchor].part.wall_depth() * 0.5;
                 let mut top = center
                     - root.height * 0.5
                     - ring.stack[..ring.anchor]

@@ -246,29 +246,57 @@ impl Craft {
         Ok(())
     }
 
+    // Compare the footprints at the unedited sockets. The transverse and
+    // radial dimensions of a panel or side motor can differ substantially.
+    fn overlap(a: &Instance, b: &Instance) -> bool {
+        const GAP: f32 = 0.001;
+        let (dx, dz) = (b.x - a.x, b.z - a.z);
+        let offsets = |v: &Instance| {
+            let (s, c) = v.angle.sin_cos();
+            [(c * dx - s * dz).abs(), (s * dx + c * dz).abs()]
+        };
+        let half = |v: &Instance| [v.part.spec().width * 0.5, v.part.wall_depth() * 0.5];
+        match (a.part.wall_box(), b.part.wall_box()) {
+            (false, false) => dx.hypot(dz) + GAP < half(a)[0] + half(b)[0],
+            (true, true) => {
+                // Test both pairs of face normals for a separating axis.
+                let (s, c) = (a.angle - b.angle).sin_cos();
+                let separated = |v, w| {
+                    let [x, z] = offsets(v);
+                    let [u, d] = half(w);
+                    x + GAP >= half(v)[0] + c.abs() * u + s.abs() * d
+                        || z + GAP >= half(v)[1] + s.abs() * u + c.abs() * d
+                };
+                !separated(a, b) && !separated(b, a)
+            }
+            _ => {
+                let (wall, hull) = if a.part.wall_box() { (a, b) } else { (b, a) };
+                let [x, z] = offsets(wall);
+                let [u, d] = half(wall);
+                (x - u).max(0.).hypot((z - d).max(0.)) + GAP < half(hull)[0]
+            }
+        }
+    }
+
     fn clearance(layout: &[Instance]) -> Edit<()> {
-        // Cylindrical envelopes for the load-bearing hulls. Decorative fins
-        // and folded gear remain outside this coarse clearance check.
+        // Decorative fins and folded gear remain outside this clearance check.
         for (i, a) in layout.iter().enumerate() {
             for b in &layout[..i] {
-                if a.column == b.column
-                    || a.depth >= b.bottom() - 0.001
-                    || b.depth >= a.bottom() - 0.001
-                {
-                    continue;
-                }
-                let radius = |v: &Instance| {
-                    if v.part.rail() && (!a.part.rail() || !b.part.rail()) {
-                        RAIL_DEPTH * 0.5
-                    } else if v.part.radial_module()
-                        && (!a.part.radial_module() || !b.part.radial_module())
-                    {
-                        v.part.spec().mount_depth * 0.5
+                let limits = |v: &Instance| {
+                    if v.part.jet() {
+                        let mid = (v.depth + v.bottom()) * 0.5;
+                        let half = v.part.spec().mount_depth * 0.5;
+                        (mid - half, mid + half)
                     } else {
-                        v.part.spec().width * 0.5
+                        (v.depth, v.bottom())
                     }
                 };
-                if (a.x - b.x).hypot(a.z - b.z) + 0.001 < radius(a) + radius(b) {
+                let (at, ab) = limits(a);
+                let (bt, bb) = limits(b);
+                if a.column == b.column || at >= bb - 0.001 || bt >= ab - 0.001 {
+                    continue;
+                }
+                if Self::overlap(a, b) {
                     return Err("Parts overlap");
                 }
             }

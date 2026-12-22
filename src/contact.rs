@@ -9,7 +9,7 @@ use super::{
 };
 use crate::{
     airframe::{Loads, Properties},
-    craft::{Instance, Part, RAIL_DEPTH},
+    craft::{Instance, Part},
     encounter::{Piece, displacement::Cell},
 };
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
@@ -452,12 +452,12 @@ impl Hull {
                     ring(2.79, r);
                     ring(h, 1.25);
                 }
-                Profile::Jet => {
+                Profile::Jet if spec.model.is_empty() => {
                     ring(0., r);
                     ring(0.2, r);
                     ring(h, 0.164);
                 }
-                Profile::Booster => {
+                Profile::Booster if spec.model.is_empty() => {
                     ring(0., 0.);
                     ring(0.26, 0.215);
                     ring(1.21, 0.68);
@@ -472,7 +472,7 @@ impl Hull {
                         }
                     }
                 }
-                Profile::Engine { cluster } if v.exposed => {
+                Profile::Engine { cluster } if v.exposed && spec.model.is_empty() => {
                     ring(0., r);
                     ring(0.51, r);
                     if !cluster {
@@ -504,12 +504,11 @@ impl Hull {
                         }
                     }
                 }
-                Profile::Rail | Profile::Module { radial: true } => {
-                    let depth = if v.part.rail() {
-                        RAIL_DEPTH
-                    } else {
-                        spec.mount_depth
-                    };
+                Profile::Rail
+                | Profile::Module { radial: true }
+                | Profile::Booster
+                | Profile::Jet => {
+                    let depth = spec.mount_depth;
                     solid(
                         Piece::cuboid(
                             frame.center,

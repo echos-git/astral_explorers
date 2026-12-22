@@ -179,7 +179,13 @@ impl Editor {
             14.,
             WHITE,
             BOLD,
-            self.craft.part(index).unwrap().spec().title,
+            config::fitted_title(
+                self.craft.part(index).unwrap(),
+                self.craft.config(index).unwrap(),
+                r.w - 41.,
+                14.,
+                BOLD,
+            ),
         );
         for axis in 0..3 {
             let y = r.y + 38. + axis as f32 * 36.;

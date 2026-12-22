@@ -639,7 +639,7 @@ impl Editor {
             15.,
             WHITE,
             BOLD,
-            config::title(p, config),
+            config::fitted_title(p, config, r.w - 41., 15., BOLD),
         );
         let x = r.x + 10.;
         let y = r.y + 38.;
@@ -907,7 +907,7 @@ impl Editor {
                 11.,
                 WHITE,
                 NORMAL,
-                format_args!("{seats} seats    {probes} probes"),
+                format_args!("SEATS {seats}    PROBES {probes}"),
             );
         } else if right - left > 280. {
             g.center(
@@ -1078,17 +1078,14 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
     let h = if spec.thrust > 0. { 211. } else { 156. } + extra as f32 * 27.;
     let height = h + if config::editable(p) { 28. } else { 0. };
     let y = y.min(g.h - FOOT - height - 6.);
-    let r = rect(LEFT + 8., y, 244., height);
+    let name = config::title(p, astral_explorers::craft::Config::for_part(p));
+    let measured = crate::platform::measure(name, 16., BOLD);
+    let width = (measured + 28.).min(g.w - LEFT - RIGHT - 16.).max(244.);
+    let r = rect(LEFT + 8., y, width, height);
     panel(g, r);
     let x = r.x + 14.;
-    g.txt(
-        x,
-        y + 10.,
-        16.,
-        WHITE,
-        BOLD,
-        config::title(p, astral_explorers::craft::Config::for_part(p)),
-    );
+    let size = 16. * ((r.w - 28.) / measured).min(1.);
+    g.txt(x, y + 10., size, WHITE, BOLD, name);
     g.txt(x, y + 33., 12., AMBER, MONO, spec.kind);
     well(g, rect(r.x + 7., y + 56., r.w - 14., r.h - 63.));
     let mut line = |j: usize, name: &str, value: std::fmt::Arguments| {
@@ -1123,6 +1120,9 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
             AMBER,
             BOLD,
             match p.spec().profile {
+                Profile::Booster if p.spec().booster_titles.is_none() => {
+                    "Right-click a part to configure"
+                }
                 Profile::Booster if p.spec().solid => "Right-click to switch to liquid",
                 Profile::Booster => "Right-click to switch to solid",
                 Profile::Jet => "Rotate to aim the exhaust",
@@ -1318,6 +1318,23 @@ mod tests {
         press(&mut e, LEFT - 28., TOP + 23.);
         press(&mut e, 65., TOP + 90.);
         assert!(matches!(e.grip.unwrap().source, Source::New(p) if p == Gear));
+    }
+
+    #[test]
+    fn catalogue_tooltips_show_the_full_title_within_the_panel() {
+        let input = test_input();
+        for p in PARTS {
+            let mut frame = Frame::default();
+            info(&mut Canvas::new(&mut frame, &input), p, TOP);
+            let config = astral_explorers::craft::Config::for_part(p);
+            let name = &frame.texts[0];
+            assert_eq!(name.text, config::title(p, config));
+            let right = frame.vertices.iter().map(|v| v.x).fold(0., f32::max);
+            assert!(name.x + platform::measure(&name.text, name.size, BOLD) <= right);
+            assert!(right <= input.width - RIGHT);
+            let short = config::fitted_title(p, config, 191., 15., BOLD);
+            assert!(platform::measure(short, 15., BOLD) <= 191.);
+        }
     }
 
     #[test]

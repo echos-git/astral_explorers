@@ -14,6 +14,7 @@ struct Catalogue {
 #[serde(deny_unknown_fields)]
 struct Definition {
     name: String,
+    model: Option<String>,
     code: Code,
     profile: Profile,
     height: f32,
@@ -179,6 +180,9 @@ impl Definition {
         if let Some(v) = self.cabin {
             field!(cabin, v);
         }
+        if let Some(model) = &self.model {
+            field!(model, model);
+        }
         field!(label, self.label);
         field!(title, self.title);
         field!(kind, self.kind);
@@ -199,8 +203,47 @@ impl Definition {
     }
 }
 
-pub fn compile(source: &str, output: &Path) -> Result<(), Box<dyn Error>> {
-    let catalogue: Catalogue = toml::from_str(&fs::read_to_string(source)?)?;
+pub fn compile(source: &str, output: &Path, local: Option<&Path>) -> Result<(), Box<dyn Error>> {
+    let mut catalogue: Catalogue = toml::from_str(&fs::read_to_string(source)?)?;
+    // Keep model data outside the binary. Only opt-in builds know the
+    // absolute location of the owner's converted files.
+    let mut manifest = String::new();
+    if let Some(path) = local {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let path = path
+            .canonicalize()
+            .map_err(|e| format!("ASTRAL_KSP_PARTS {}: {e}", path.display()))?;
+        let root = path.parent().ok_or("expected a local parts.toml file")?;
+        manifest = fs::read_to_string(&path)?;
+        let mut extra: Catalogue = toml::from_str(&manifest)?;
+        if !extra.test_parts.is_empty() || extra.parts.is_empty() {
+            return Err("expected playable parts only in ASTRAL_KSP_PARTS".into());
+        }
+        for part in &mut extra.parts {
+            if !matches!(part.code, Code::Number(256..)) {
+                return Err(format!("{}: local part codes must be above 255", part.name).into());
+            }
+            let relative = Path::new(part.model.as_deref().ok_or("missing local part model")?);
+            if !relative
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(format!("{}: expected a relative model path", part.name).into());
+            }
+            let model = root
+                .join(relative)
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", relative.display()))?;
+            if !model.starts_with(root) || !model.is_file() {
+                return Err(
+                    format!("{}: model must be inside the import directory", part.name).into(),
+                );
+            }
+            part.model = Some(model.to_str().ok_or("non-UTF8 model path")?.to_owned());
+        }
+        catalogue.parts.append(&mut extra.parts);
+    }
+    fs::write(output.with_file_name("local-parts.toml"), manifest)?;
     if catalogue.parts.is_empty() || catalogue.parts.len() + catalogue.test_parts.len() > 65535 {
         return Err(
             "expected 1–65535 parts, including test fixtures, with at least one playable part"

@@ -259,6 +259,34 @@ fn all_commands_have_bounded_unambiguous_records() {
     }
 }
 
+#[test]
+#[ignore = "requires an installed ASTRAL_KSP_PARTS catalogue"]
+fn installed_catalogue_is_required_only_for_tapes_using_local_hardware() {
+    let local = crate::craft::PARTS
+        .into_iter()
+        .find(|part| part.axial() && !part.spec().model.is_empty())
+        .unwrap();
+    let mut craft = Craft::empty();
+    craft.insert(local, 0).unwrap();
+    let stock = checksum(include_bytes!("../../content/parts.toml"));
+    assert_eq!(catalogue(&vernier(), &Start::Orbit), stock);
+    let stamp = catalogue(&craft, &Start::Orbit);
+    assert_ne!(stamp, stock);
+    assert_eq!(
+        catalogue(
+            &vernier(),
+            &Start::Rendezvous(craft.clone(), Approach::Closing)
+        ),
+        stamp
+    );
+    let session = Session::new(craft, Start::Orbit).unwrap();
+    let tape = session.recording().unwrap();
+    let mut data = tape.encode().unwrap();
+    assert_eq!(&Recording::decode(&data).unwrap(), tape);
+    data[24..28].copy_from_slice(&stock.to_le_bytes());
+    assert_eq!(recheck(data), Err(Error::Model));
+}
+
 fn recheck(mut bytes: Vec<u8>) -> Result<Recording> {
     bytes.truncate(bytes.len() - 4);
     bytes.extend(checksum(&bytes).to_le_bytes());

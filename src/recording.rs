@@ -217,8 +217,21 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn catalogue() -> u32 {
-    checksum(include_bytes!("../content/parts.toml"))
+fn catalogue(craft: &Craft, start: &Start) -> u32 {
+    // A local catalogue should not invalidate stock-only mission tapes.
+    let imported = |c: &Craft| {
+        (0..c.logical_len()).any(|i| c.part(i).is_some_and(|p| !p.spec().model.is_empty()))
+    };
+    let stock = checksum(include_bytes!("../content/parts.toml"));
+    if imported(craft) || matches!(start, Start::Rendezvous(other, _) if imported(other)) {
+        stock
+            ^ checksum(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/local-parts.toml"
+            )))
+    } else {
+        stock
+    }
 }
 
 impl Recording {
@@ -245,7 +258,7 @@ impl Recording {
         let mut out = Vec::with_capacity(self.edges.len() + 512);
         out.extend(TAG);
         out.extend(UNITS);
-        for word in [RATE, MODEL, catalogue(), self.ticks] {
+        for word in [RATE, MODEL, catalogue(&self.craft, &self.start), self.ticks] {
             out.extend(word.to_le_bytes());
         }
         let mut write = |c: &Craft| -> Result<()> {
@@ -291,13 +304,10 @@ impl Recording {
         if data.take(TAG.len())? != TAG {
             return Err(Error::Format);
         }
-        if data.take(UNITS.len())? != UNITS
-            || data.count()? != RATE
-            || data.count()? != MODEL
-            || data.count()? != catalogue()
-        {
+        if data.take(UNITS.len())? != UNITS || data.count()? != RATE || data.count()? != MODEL {
             return Err(Error::Model);
         }
+        let stamp = data.count()?;
         let ticks = data.count()?;
         if ticks > MAX_TICKS {
             return Err(Error::Limit);
@@ -314,6 +324,9 @@ impl Recording {
             ),
             _ => return Err(Error::Design),
         };
+        if stamp != catalogue(&craft, &start) {
+            return Err(Error::Model);
+        }
         let stream = data.bytes(MAX_EDGES)?;
         if !data.0.is_empty() {
             return Err(Error::Format);
