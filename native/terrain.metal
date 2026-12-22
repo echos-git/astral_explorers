@@ -15,17 +15,25 @@ inline float stackShadow(float2 point,float3 eye,float3 sun,float altitude,const
     return max(ambient,dark*.549f*smoothstep(0.f,.13f,sun.y)*(1.f-smoothstep(.7f,124.f,altitude)));
 }
 
-// The camera origin wraps every 512 m. Integer rotations (scaled by three)
-// and power-of-two periods preserve all three wrap seams. Warp each finer
-// layer with coarser noise so the voxel axes and repeat edges stay hidden.
+// Integer rotation scaled by three. Shifting p by a whole texture period
+// still shifts every rotated coordinate by a whole number of periods.
 inline float3 turnGrain(float3 p){
     return float3(2.f*p.x-2.f*p.y+p.z,p.x+2.f*p.y+2.f*p.z,-2.f*p.x-p.y+2.f*p.z);
 }
-inline float3 detail(float3 soil,float3 p,float aa,bool lunar,texture3d<float> noise){
+inline float3 detail(float3 soil,float3 p,float3 block,float aa,bool lunar,texture3d<float> noise){
     constexpr sampler ss(coord::normalized,filter::linear,mip_filter::linear,address::repeat);
     float lod=log2(max(.0001f,aa)*float(noise.get_width()));
-    float2 field=noise.sample(ss,p/512.f+.32f,level(lod-9.f)).rg-.5f;
-    float3 q=turnGrain(p)+field.xyx*float3(32,-19,25);
+    // Vary the color and shape of fields across blocks. These two scales
+    // span 32 and 9 blocks, so their phases meet again only after 147 km.
+    float3 region=fract(turnGrain(block.yzx)/32.f)+turnGrain(p.yzx)/16384.f;
+    float2 wide=noise.sample(ss,region+.41f,level(lod-12.4f)).rg-.5f;
+    float3 phase=float3(int3(turnGrain(block.zxy))%9);
+    float3 belt=(phase+turnGrain(p.zxy)/512.f)/9.f;
+    belt+=wide.yxx*float3(.31f,-.23f,.27f);
+    float2 meadow=noise.sample(ss,belt,level(lod-10.5f)).rg-.5f;
+    float3 warped=p+wide.xyx*float3(265,-362,213)+meadow.yxy*float3(131,173,-149);
+    float2 field=noise.sample(ss,turnGrain(warped)/512.f+.32f,level(lod-7.4f)).rg-.5f;
+    float3 q=turnGrain(p)+field.xyx*float3(32,-19,25)+meadow.xyy*float3(-77,93,84);
     float2 patch=noise.sample(ss,q/128.f,level(lod-5.4f)).rg-.5f;
     float3 r=turnGrain(q.zxy)+patch.yxx*float3(7,12,-11);
     float2 clump=noise.sample(ss,r/32.f,level(lod-1.7f)).rg-.5f;
@@ -35,7 +43,8 @@ inline float3 detail(float3 soil,float3 p,float aa,bool lunar,texture3d<float> n
         float2 fine=noise.sample(ss,grit/16.f,level(lod+1.f)).rg-.5f;
         grain=dot(fine,float2(.15f,.21f))*(1.f-smoothstep(.04f,.18f,aa));
     }
-    float mottle=dot(field,float2(.56f,.38f))+dot(patch,float2(.39f,.34f));
+    float mottle=dot(wide,float2(.24f,.21f))+dot(meadow,float2(.41f,.29f))
+                +dot(field,float2(.34f,.25f))+dot(patch,float2(.36f,.31f));
     float speck=dot(clump,float2(.09f,.13f))+grain;
     float3 color;
     if(lunar){
@@ -57,8 +66,8 @@ inline float stripe(float x,float radius,float width){
 }
 inline float3 launchSite(float3 soil,float2 p,float2 width,float aa){
     float d=length(p);
-    if(d>1300.f||aa>=24.f)return soil;
-    float road=stripe(p.x,3.88f,width.x)*span1(p.y,-49.f,1287.f,width.y);
+    if(d>260.f||aa>=24.f)return soil;
+    float road=stripe(p.x,3.88f,width.x)*span1(p.y,-49.f,260.f,width.y);
     float crossway=stripe(p.y+49.f,3.88f,width.y);
     float cover=max(max(band(d,13.7f,aa),road),crossway);
     if(cover<=0.f)return soil;
@@ -70,7 +79,7 @@ inline float3 launchSite(float3 soil,float2 p,float2 width,float aa){
     float lines=stripe(abs(p.y+49.f)-3.28f,.099f,width.y);
     lines=max(lines,stripe(p.y+49.f,.094f,width.y)*stripe(repeat1(p.x,5.4f),1.44f,width.x));
     apron=mix(apron,float3(.8f,.798f,.747f),.71f*lines*(1.f-smoothstep(.7f,2.7f,aa)));
-    return mix(soil,apron,cover*(1.f-smoothstep(1240.f,1300.f,d))*(1.f-smoothstep(6.f,24.f,aa)));
+    return mix(soil,apron,cover*(1.f-smoothstep(120.f,260.f,d))*(1.f-smoothstep(3.f,12.f,aa)));
 }
 
 // A calm water plane with subpixel-filtered normal detail. The noise
@@ -205,10 +214,14 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
     float aa=max(.0001f,max(length(dfdx(delta)),length(dfdy(delta))));
     float2 width=max(.0001f,fwidth(offset.xz));
     if(!map && distance<250000.f && aa<86.f && (lunar||value>0.f)){
-        soil=detail(soil,fixed,aa,lunar,noise);
+        // Recover just the integer block of the camera from the full
+        // position. Fine grain still uses the precise CPU-reduced origin.
+        float3 eye=primary?readAxis(s,20)+float3(0,s[8]+s[9],0):-readAxis(s,35);
+        float3 block=round((bodyAxes(flightBasis(s)*eye,spin)-readAxis(s,84))/512.f);
+        soil=detail(soil,fixed,block,aa,lunar,noise);
         if(!lunar && primary){
-            float2 p=(offset-bodyAxes(flightBasis(s)*readAxis(s,71),spin)).xz;
-            soil=launchSite(soil,p,width,aa);
+            float3 pad=offset-bodyAxes(flightBasis(s)*readAxis(s,71),spin);
+            if(abs(pad.y)<100.f)soil=launchSite(soil,pad.xz,width,aa);
         }
     }
     if(primary){

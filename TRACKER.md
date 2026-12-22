@@ -8,8 +8,6 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Active · 30, 31, 32** · Add a shared UI scale preference and simplify the flight, map and assembly instrument styling.
 
-**Active · 30, 51** · Break up the repeating ground pattern visible during ascent.
-
 1. **15, 20, 21, 30, 32** · Give landing gear a finite deployment stroke, moving contact and push-off on the ground.
    Then revisit dense pile-up cost in **12, 20, 23** and resume **22, 42** for the wind tunnel panel, exposure refresh and aerodynamic calibration.
 2. **10, 22** · Exercise cutoff, patch transitions and independent trajectory references.
@@ -46,11 +44,13 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Verified | [Bounded pilot language](design/pilot.md) and [interpreter](src/control/program.rs). T06 nested queries, output limits and read-only memory checks pass. The [writer](src/flight_program.rs) runs the built-in demonstration with neutral failure, wake events and topology invalidation. The [loader](src/pilot_file.rs) supports explicit hot reload off the main and physics threads. [Control leases](src/control/authority.rs) validate per-target orders, sequence and deadlines. The [rover driver](src/drive.rs) uses one port per unit with explicit regrant after wheel release. T06 control cases pass locally, including same-build replay under supply starvation and mass shift. Remote ownership and docking are part of 50. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Partial | [Local control leases](src/control/authority.rs) used by the paired track. Shared-clock multiplayer, docking and impaired-link T10 remain. |
-| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, cloud spacing and drift, low camera angles, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Vale has six [biomes](src/terrain.rs) with ice at both poles. [Trees](src/trees.rs) switch between meshes, [eight views](native/trees.metal) and canopy color. Dry ground uses warped grain and filtered markings. Close ocean views use the sky pass and a wrapped planet-fixed ripple field. Eclipse checks and full T08 remain. |
+| 51 | Partial | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, cloud spacing and drift, low camera angles, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Vale has six [biomes](src/terrain.rs) with ice at both poles. [Trees](src/trees.rs) switch between meshes, [eight views](native/trees.metal) and canopy color. Kilometre-scale noise breaks up the ground grain. [Shader checks](benchmarks/sky/README.md) cover repeated patterns and camera wraps. Close ocean views use the sky pass and a wrapped planet-fixed ripple field. Eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **30, 51 · Ground repetition.** The [Metal checks](benchmarks/sky/README.md) measured 512 m color differences at 0.895–1.073 times adjacent controls on both worlds, with at most 0.000218 RMS drift across camera wraps. `cargo run --release -- --capture target/fields.png flight 12 --camera orbital 0.3` shows irregular clearings. The launch roads fade by 260 m. With `KLONE_CLOUDS=high KLONE_PROFILE=180` the M3 Max at 3456 × 2234 measured 5.18 ms median offscreen for that ascent and 4.88 ms for `pad`. Full T08 and live pacing remain open.
 
 - **30, 51 · Distant tree edges.** `cargo run --release -- --capture target/trees.png pad --camera free 0.043` at 4× MSAA. Counting nonopaque pixels in the 1440 × 900 PNG went from 30,517 to zero with coverage kept separate from scene opacity. The same check passed at the pad and during ascent. Single-sample fallback is unmeasured.
 

@@ -33,8 +33,8 @@ fn developed(p: Vec3) -> bool {
     p.y > 0.
         && (p.x * p.x + p.z * p.z < 42. * 42.
             || (p.x - 15.).abs() < 46. && p.z.abs() < 22.
-            || p.x.abs() < 9. && (-58. ..1296.).contains(&p.z)
-            || (p.z + 49.).abs() < 9. && p.x.abs() < 1300.)
+            || p.x.abs() < 9. && (-58. ..260.).contains(&p.z)
+            || (p.z + 49.).abs() < 9. && p.x.abs() < 260.)
 }
 
 fn density(b: f64) -> f64 {
@@ -200,9 +200,10 @@ mod tests {
                 .iter()
                 .all(|r| (r.pos - p).len() > 15.99 && roots.contains(r))
         );
-        for (x, z) in [(0., 0.), (55., 16.), (3., 400.), (144., -49.)] {
+        for (x, z) in [(0., 0.), (55., 16.), (3., 200.), (144., -49.)] {
             assert_eq!(cover(Vec3::new(x, Body::Vale.radius(), z), 0.4, 1.), 0.);
         }
+        assert!(!developed(Vec3::new(3., Body::Vale.radius(), 400.)));
     }
 
     #[test]

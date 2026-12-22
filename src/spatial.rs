@@ -552,10 +552,9 @@ pub fn bay(
     cam
 }
 
-/// Transform the inertial pose once per display frame into a local tangent frame.
 /// Only the body near the eye can resolve metre-scale grain. Reduce its
-/// rotating coordinates before rounding to f32. The land and water samples
-/// in terrain.metal all repeat over integer multiples of their texture period.
+/// rotating coordinates before rounding to f32. The shader recovers the
+/// whole 512 m blocks separately for fields that span several kilometres.
 fn ground_origin(eye: Vec3, lune: Vec3, time: f64) -> Vec3 {
     let lunar_eye = eye - lune;
     let (body, relative) = if lunar_eye.dot(lunar_eye) < eye.dot(eye) {
