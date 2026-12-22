@@ -189,7 +189,11 @@ fn t03_interior_load_and_rupture_at_actual_travel() {
             id,
             normal: n,
             socket: n * -0.5,
+            // The wall accounts for 40% of the compliance. Both it
+            // and the 10 N seam yield in the transient below.
             flexibility: Compliance::springs(1_000., 2_000.),
+            shell: Compliance::springs(2_500., 5_000.),
+            wall_scale: 1. / (12. * 12.),
             inv_force: 0.1,
             limits: Limits {
                 fracture: 0.020,
@@ -229,7 +233,7 @@ fn t03_interior_load_and_rupture_at_actual_travel() {
     }
     // In a dynamic solve the strain comes from the current poses. Flow
     // changes the rest length, not the total displacement of the socket.
-    for length in [0.01995, 0.02005] {
+    for length in [-0.01995, 0.01995, 0.02005] {
         let mut pulse = single.clone();
         pulse.pose[1].translation = Vec3::Y * length;
         let (s, _) = pulse.respond(
@@ -241,7 +245,17 @@ fn t03_interior_load_and_rupture_at_actual_travel() {
             |_, _| {},
         );
         assert!(s.permanent > 0.0001);
-        assert_eq!(s.damage == 1., length > 0.020, "pulse {length} m {s:?}");
+        let accounted = s.elastic_energy + s.plastic_energy + s.vibration_energy + s.damping_loss;
+        let initial = 500. * length * length;
+        assert!(
+            (accounted - initial).abs() < 1e-12,
+            "{length} m: {accounted:.12} of {initial:.12} J, {s:?}"
+        );
+        assert_eq!(
+            s.damage == 1.,
+            length.abs() > 0.020,
+            "pulse {length} m {s:?}"
+        );
     }
 }
 

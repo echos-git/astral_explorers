@@ -99,8 +99,14 @@ impl Bracket {
         let excess = (usage - 1.).powi(2) * dt / 0.35;
         let fraction = ((1. - self.damage) / excess).min(1.);
         self.damage += excess * fraction;
-        self.memory
-            .advance(tip, seam, wall, [root.sqrt(), shell.sqrt()], dt * fraction);
+        self.memory.advance(
+            tip,
+            seam,
+            wall,
+            [root.sqrt(), shell.sqrt()],
+            dt * fraction,
+            None,
+        );
         let rest = self.memory.rest();
         self.state = if self.damage >= 1. - 1e-12
             || self

@@ -988,7 +988,7 @@ impl Material<'_> {
             let delta = self.increments[j.id] * fraction;
             *damage += delta;
             if delta > 0. {
-                let mut load = sample(i, self.history).0;
+                let (mut load, travel) = sample(i, self.history);
                 if j.reversed {
                     load.force = load.force * -1.;
                     load.torque = load.torque * -1.;
@@ -1000,7 +1000,14 @@ impl Material<'_> {
                     j.wall_ratio_squared(load, &stack.members).sqrt(),
                 ];
                 let history = &mut self.history[j.id];
-                history.advance(load, elastic - wall, wall, ratios, dt * fraction);
+                history.advance(
+                    load,
+                    elastic - wall,
+                    wall,
+                    ratios,
+                    dt * fraction,
+                    travel.map(|_| &stack.springs[i].k),
+                );
                 let rest = history.rest();
                 if (j.part.gear() || j.part.spec().thrust > 0.)
                     && *self.jammed & (1_u64 << j.id) == 0

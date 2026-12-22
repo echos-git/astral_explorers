@@ -275,17 +275,14 @@ impl Limits {
 }
 
 impl Set {
-    /// Project a trial elastic strain back onto the combined yield
-    /// ellipsoid along its loading ray. One full return gives ideal
-    /// plasticity for prescribed displacement. Force-controlled flight
-    /// uses the excess as a flow rate with a physical relaxation time.
-    fn flow(rest: &mut Deflection, trial: Deflection, load: Loads, ratio: f64, amount: f64) -> f64 {
-        if ratio <= 1. {
-            return 0.;
+    // Return toward yield along the loading ray. Shell and seam can
+    // have different elastic strains and relaxation times.
+    fn flow(trial: Deflection, ratio: f64, amount: f64) -> Deflection {
+        if ratio > 1. {
+            trial * ((1. - ratio.recip()) * amount)
+        } else {
+            Deflection::default()
         }
-        let increment = trial * ((1. - ratio.recip()) * amount);
-        *rest = *rest + increment;
-        increment.work(load) / ratio
     }
     pub fn advance(
         &mut self,
@@ -294,9 +291,26 @@ impl Set {
         wall: Deflection,
         ratios: [f64; 2],
         dt: f64,
+        at_fixed_pose: Option<&Stiffness>,
     ) {
-        self.dissipated += Self::flow(&mut self.seam, seam, load, ratios[0], dt / 0.045)
-            + Self::flow(&mut self.wall, wall, load, ratios[1], dt / 0.075);
+        let seam = Self::flow(seam, ratios[0], dt / 0.045);
+        let wall = Self::flow(wall, ratios[1], dt / 0.075);
+        self.seam = self.seam + seam;
+        self.wall = self.wall + wall;
+        self.dissipated += if let Some(k) = at_fixed_pose {
+            // The transient has already advanced the poses. At fixed
+            // total strain a change p in rest length reduces the load
+            // from F to F - Kp. Integrate their mean over p, including
+            // the coupling between the wall and seam displacements.
+            let p = seam + wall;
+            let work = p.work(load) - 0.5 * p.work(k.load(p));
+            debug_assert!(work >= -1e-12);
+            work.max(0.)
+        } else {
+            // Quasistatic force control counts work at the two yield
+            // surfaces. A full return gives ideal plasticity.
+            seam.work(load) / ratios[0].max(1.) + wall.work(load) / ratios[1].max(1.)
+        };
     }
     pub fn rest(&self) -> Deflection {
         self.seam + self.wall
@@ -355,8 +369,14 @@ mod tests {
                     force: trial.translation * 1000.,
                     torque: Vec3::ZERO,
                 };
-                state.dissipated +=
-                    Set::flow(&mut state.seam, trial, load, load.force.len() / 10., 1.);
+                state.advance(
+                    load,
+                    trial,
+                    Deflection::default(),
+                    [load.force.len() / 10., 0.],
+                    0.045,
+                    None,
+                );
                 jammed |= law.reached(state.rest(), law.jam);
                 assert!(!law.reached(total, law.fracture));
                 energy = 500. * law.travel(total - state.rest()).powi(2);
@@ -368,6 +388,7 @@ mod tests {
                 Deflection::default(),
                 [0., 0.],
                 1.,
+                None,
             );
             assert!(jammed && (law.travel(state.rest()) - 0.006).abs() < 1e-12);
             let reapplied = Deflection {
