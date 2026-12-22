@@ -25,7 +25,7 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 
 | Action | Controls |
 |---|---|
-| Build | Click a part or press its number for automatic attachment. Drag to a free node or a tank wall. Hold Ctrl through release to insert at an occupied joint. Escape cancels a drag. |
+| Build | Click a part or press the key on its tile for automatic attachment. Drag to a free node or a tank wall. Hold Ctrl through release to insert at an occupied joint. Escape cancels a drag. |
 | Placement | R cycles Auto, Nodes and Surface for tanks. X cycles radial symmetry from 1× through 2×, 3×, 4×, 6× and 8×. Shift-X cycles back. F toggles 15° angle and 10 cm height snapping. |
 | Weld | V opens the seam preview. Toggle individual markers or select the batch. Enter applies, Esc cancels. |
 | Inspect | Right-click a part or staging icon for settings. Drag empty space or right-drag to orbit the camera. Scroll to zoom. Shift-scroll moves up and down the stack in the bay. C resets the view. |
@@ -50,7 +50,7 @@ On the Vernier, hold **L** to translate right, watch **FIRING** and check the ta
 
 ## Fly with reaction control
 
-Use the arrows at the top of the parts list to open page 2. Drag a **Vernier** onto a tank. Each 4 kN jet points its exhaust outward and defaults to RCS. Aim with **Rotate**. A local X rotation of +90° gives forward thrust and −90° reverse. Fit pairs fore and aft of the mass center to translate without turning. A radial decoupler must have crossfeed enabled for a jet on the rail to use the tank. The [Vernier example](examples/vernier.craft) has 16 jets around a T-22.
+Drag a **Vernier** onto a tank or press `-` for automatic placement. Each 4 kN jet points its exhaust outward and defaults to RCS. Aim with **Rotate**. A local X rotation of +90° gives forward thrust and −90° reverse. Fit pairs fore and aft of the mass center to translate without turning. A radial decoupler must have crossfeed enabled for a jet on the rail to use the tank. The [Vernier example](examples/vernier.craft) has 16 jets around a T-22.
 
 You can also right-click any liquid engine in assembly and set its role. Activate its stage and arm **RCS**. Translation commands up to 1 m/s² along each vehicle axis. **Attitude first** minimizes moment error before movement error. A single side jet may stay shut if firing it would cause a spin. **Move first** accepts that spin to reach the requested acceleration. SAS and the steering keys can also use the jets. The main throttle still controls **Shared** engines when RCS is off.
 

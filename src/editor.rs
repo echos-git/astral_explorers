@@ -17,7 +17,9 @@ const LEFT: f32 = 214.;
 const RIGHT: f32 = 248.;
 const TOP: f32 = 64.;
 const FOOT: f32 = 44.;
-const PAGE_SIZE: usize = 10;
+const SHORTCUTS: &[u8] = b"1234567890-=";
+const PAGE_SIZE: usize = SHORTCUTS.len();
+const TILE_PITCH: f32 = 76.;
 const STEEL: Color = 0xa6b3beff;
 const AMBER: Color = 0xffb440ff;
 const MINT: Color = 0x9df4adff;
@@ -97,8 +99,8 @@ fn digits(g: &mut Canvas, end: f32, y: f32, value: f64, precision: u32, c: Color
     }
 }
 
-// Both the tiles and the 1..9, 0 bindings use the same page-local indices.
-fn tiles(parts: &[Part], page: usize) -> impl Iterator<Item = (usize, Part)> {
+// Both tiles and key bindings use the same page-local indices.
+fn tiles(parts: &[Part], page: usize) -> impl ExactSizeIterator<Item = (usize, Part)> {
     parts
         .iter()
         .skip(page * PAGE_SIZE)
@@ -114,8 +116,15 @@ fn control(g: &Canvas) -> bool {
         g.i.keys[crate::platform::CONTROL] != 0
     }
 }
-fn shortcut(j: usize) -> u8 {
-    b'0' + ((j + 1) % PAGE_SIZE) as u8
+
+fn part_tile(panel: Rect, j: usize, count: usize) -> Rect {
+    let wide = j.is_multiple_of(2) && j + 1 == count;
+    rect(
+        panel.x + 9. + 92. * (j % 2) as f32,
+        panel.y + 38. + TILE_PITCH * (j / 2) as f32,
+        if wide { 180. } else { 88. },
+        TILE_PITCH - 4.,
+    )
 }
 #[derive(Clone, Copy)]
 struct Grip {
@@ -392,26 +401,34 @@ impl Editor {
             }
         }
         for (j, p) in tiles(parts, self.catalogue_page) {
-            if g.hit(shortcut(j)) {
+            if g.hit(SHORTCUTS[j]) {
                 self.auto_add(p, control(g))
             }
         }
     }
     fn catalogue(&mut self, g: &mut Canvas, parts: &[Part]) -> Option<(Part, f32)> {
-        let r = rect(12., TOP + 14., LEFT - 16., 525.);
+        let pages = parts.len().div_ceil(PAGE_SIZE);
+        let mut r = rect(12., TOP + 14., LEFT - 16., 69.);
+        let x = r.right() - 70.;
+        let prev = rect(x - 48., r.y + 6., 25., 26.);
+        let next = rect(x + 23., r.y + 6., 25., 26.);
+        if pages > 1 {
+            if g.clicked(prev) {
+                self.catalogue_page = (self.catalogue_page + pages - 1) % pages;
+            } else if g.clicked(next) {
+                self.catalogue_page = (self.catalogue_page + 1) % pages;
+            }
+        }
+        let visible = tiles(parts, self.catalogue_page);
+        let count = visible.len();
+        r.h += TILE_PITCH * count.div_ceil(2) as f32;
         panel(g, r);
         screw(g, r.x + 12., r.y + 19.);
         screw(g, r.right() - 12., r.y + 19.);
         g.txt(r.x + 26., r.y + 10., 15., WHITE, BOLD, "PARTS");
-        let pages = parts.len().div_ceil(PAGE_SIZE);
         if pages > 1 {
-            let x = r.right() - 70.;
-            if key(g, rect(x - 48., r.y + 6., 25., 26.), "<", false) {
-                self.catalogue_page = (self.catalogue_page + pages - 1) % pages;
-            }
-            if key(g, rect(x + 23., r.y + 6., 25., 26.), ">", false) {
-                self.catalogue_page = (self.catalogue_page + 1) % pages;
-            }
+            key(g, prev, "<", false);
+            key(g, next, ">", false);
             g.center(
                 x,
                 r.y + 12.,
@@ -424,26 +441,46 @@ impl Editor {
             stripes(g, r.right() - 78., r.y + 15., 5);
         }
         let mut tooltip = None;
-        for (j, p) in tiles(parts, self.catalogue_page) {
-            let tile = rect(
-                r.x + 9. + 92. * (j % 2) as f32,
-                r.y + 38. + 92. * (j / 2) as f32,
-                88.,
-                88.,
-            );
+        for (j, p) in visible {
+            let tile = part_tile(r, j, count);
+            let wide = tile.w > 100.;
             let c = switch(g, tile, true);
-            let well = rect(tile.x + 4., tile.y + 4., tile.w - 8., 58.);
+            let well = rect(tile.x + 4., tile.y + 4., 80., if wide { 64. } else { 44. });
             bevel(g, well, 3., 0x15212bff, 0x354656ff);
-            model::icon(g, p, well.cx(), well.cy(), 49.);
+            model::icon(g, p, well.cx(), well.cy(), well.h - 6.);
             g.txt(
                 tile.x + 8.,
                 tile.y + 7.,
                 11.,
                 if g.over(tile) { AMBER } else { STEEL },
                 MONO,
-                shortcut(j) as char,
+                SHORTCUTS[j] as char,
             );
-            g.center(tile.cx(), tile.y + 65., 13., c, BOLD, p.spec().label);
+            if wide {
+                let spec = p.spec();
+                let x = tile.x + 94.;
+                g.txt(x, tile.y + 12., 14., c, BOLD, spec.label);
+                if spec.thrust > 0. {
+                    g.txt(
+                        x,
+                        tile.y + 34.,
+                        12.,
+                        MINT,
+                        MONO,
+                        format_args!("{:.0} kN", spec.thrust / 1000.),
+                    );
+                }
+                g.txt(
+                    x,
+                    tile.y + 49.,
+                    12.,
+                    STEEL,
+                    MONO,
+                    format_args!("{:.0} kg", spec.dry),
+                );
+            } else {
+                g.center(tile.cx(), tile.y + 51., 13., c, BOLD, p.spec().label);
+            }
             if g.clicked(tile) {
                 self.tools.tool = Tool::Place;
                 self.grip = Some(Grip::pressed(g, Source::New(p)));
@@ -1177,7 +1214,7 @@ mod tests {
                 pressed: true,
                 down: true,
                 mx: 65. + 92. * (j % 2) as f32,
-                my: TOP + 90. + 92. * (j / 2) as f32,
+                my: TOP + 90. + TILE_PITCH * (j / 2) as f32,
                 ..test_input()
             },
         );
@@ -1199,9 +1236,9 @@ mod tests {
 
     #[test]
     fn catalogue_pages_share_shortcuts_with_only_the_visible_tiles() {
-        let mut parts = [Tank; 21];
-        parts[10] = Gear;
-        parts[20] = Core;
+        let mut parts = [Tank; 2 * PAGE_SIZE + 1];
+        parts[PAGE_SIZE] = Gear;
+        parts[2 * PAGE_SIZE] = Core;
         let press = |e: &mut Editor, mx, my| {
             let input = Input {
                 pressed: true,
@@ -1220,6 +1257,8 @@ mod tests {
         assert!(last.texts.iter().any(|t| t.text == "3/3"));
         assert!(last.texts.iter().any(|t| t.text == Core.spec().label));
         assert!(!last.texts.iter().any(|t| t.text == Tank.spec().label));
+        assert_eq!(&SHORTCUTS[..10], b"1234567890");
+        assert_eq!(SHORTCUTS[PARTS.iter().position(|p| p.jet()).unwrap()], b'-');
 
         let mut input = test_input();
         input.hits[b'2' as usize] = 1;
