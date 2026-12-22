@@ -5,7 +5,8 @@ use super::{
     VALE_G, Vec3,
     mechanism::{BodyId, ContactId, Drive, Mechanism, Rigid, RunningGear, Unresolved},
 };
-use crate::encounter::Piece;
+pub use crate::craft::structure::MountState;
+use crate::{airframe::Loads, craft::structure::Bracket, encounter::Piece};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Finish {
@@ -94,6 +95,8 @@ impl Pose {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Tire {
+    pub mount: MountState,
+    pub peak: f64,
     pub pose: Pose,
     pub stroke: f64,
     pub support: f64,
@@ -117,6 +120,7 @@ pub struct Telemetry {
 pub struct Road {
     rig: Mechanism,
     rover: RunningGear,
+    mounts: [Bracket; 4],
     ball: BodyId,
     pairs: Vec<[ContactId; 4]>,
     time: f64,
@@ -138,6 +142,12 @@ impl Road {
         assert!(lane.abs() <= 13.);
         let mut rig = Mechanism::default();
         let rover = RunningGear::install(&mut rig, Vec3::Z * lane, 0., VALE_G);
+        let mounts = std::array::from_fn(|i| {
+            let hub = RunningGear::hub(i);
+            let axis = Vec3::Z * hub.z.signum();
+            let root = Vec3::X * hub.x + axis * (RunningGear::DECK.z * 0.5);
+            Bracket::new(root, hub, axis, 0.044)
+        });
         let mut pairs = Vec::with_capacity(COURSE.len() + 1);
         let ball = rig.insert(Rigid::sphere(Vec3::new(17., BALL, 0.50), BALL, BALL_KG));
         let ball_shape = Piece::sphere(Vec3::ZERO, BALL);
@@ -164,6 +174,7 @@ impl Road {
         Self {
             rig,
             rover,
+            mounts,
             ball,
             pairs,
             time: 0.,
@@ -204,9 +215,15 @@ impl Road {
                 self.rig.command(wheel.drive, Drive::Effort(torque));
             }
         }
+        for (mount, wheel) in self.mounts.iter().zip(self.rover.wheels) {
+            if matches!(mount.state, MountState::Disabled | MountState::Detached) {
+                self.rig.command(wheel.drive, Drive::Off);
+            }
+        }
         let result = self.rig.step(TICK, Vec3::Y * (-VALE_G));
         self.dt = result.map_or_else(|e| e.elapsed, |_| TICK);
         self.time += self.dt;
+        self.react();
         self.distance += (self.rig.body(self.rover.frame).center() - before).len();
         let work = self
             .rover
@@ -226,6 +243,53 @@ impl Road {
         result
     }
 
+    fn react(&mut self) {
+        let frame = self.rig.body(self.rover.frame);
+        let x = frame.direction(Vec3::X);
+        let y = frame.direction(Vec3::Y);
+        let z = x.cross(y);
+        let local = |a: Vec3| Vec3::new(x.dot(a), y.dot(a), z.dot(a));
+        let on_frame = |r: super::mechanism::Transmitted| Loads {
+            force: local(r.push) * -1.,
+            torque: local(r.angular[0]),
+        };
+        for (i, wheel) in self.rover.wheels.iter().enumerate() {
+            let mount = &mut self.mounts[i];
+            if mount.state == MountState::Detached {
+                continue;
+            }
+            let old = mount.set();
+            let r = self.rig.reaction(wheel.drive);
+            mount.respond(on_frame(r.support), on_frame(r.impact), self.dt);
+            if mount.state == MountState::Detached {
+                self.rig.release(wheel.drive);
+                // Now free to tumble. Use the real disk width for
+                // side contacts and let the rover roll over the wheel.
+                let disk = Piece::tapered(
+                    Vec3::ZERO,
+                    Vec3::Z,
+                    RunningGear::WIDTH,
+                    RunningGear::RADIUS,
+                    RunningGear::RADIUS,
+                );
+                for pairs in &self.pairs {
+                    self.rig.reshape(pairs[i], wheel.disk, disk);
+                }
+                let shell = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, RunningGear::DECK * 0.5);
+                self.rig
+                    .collide([self.rover.frame, wheel.disk], [shell, disk], 0.75);
+                for (j, peer) in self.rover.wheels.iter().enumerate() {
+                    if j != i && self.mounts[j].state != MountState::Detached {
+                        self.rig
+                            .collide([peer.disk, wheel.disk], [disk, disk], 0.75);
+                    }
+                }
+            } else if old != mount.set() {
+                self.rover.bend(&mut self.rig, i, mount.set());
+            }
+        }
+    }
+
     pub fn view(&self) -> Telemetry {
         let frame = self.rig.body(self.rover.frame);
         let wheels = std::array::from_fn(|i| {
@@ -242,8 +306,14 @@ impl Road {
             }
             let drive = self.rig.reading(w.drive);
             Tire {
+                mount: self.mounts[i].state,
+                peak: self.mounts[i].peak,
                 pose: Pose::new(disk),
-                stroke: drive.travel,
+                stroke: if self.mounts[i].state == MountState::Detached {
+                    0.
+                } else {
+                    drive.travel
+                },
                 effort: drive.effort,
                 spin: disk.spin().dot(disk.direction(Vec3::Z)),
                 support: if self.dt > 0. { impulse / self.dt } else { 0. },
@@ -291,7 +361,11 @@ mod tests {
                 }
             }
             let view = run.view();
+            eprintln!("mounts {:?}", view.wheels.map(|w| (w.mount, w.peak)));
             assert!(view.frame.up.y > 0.98 && view.motor_work.is_finite());
+            if pedal == Pedal::Crawl || lane != 0. {
+                assert!(view.wheels.iter().all(|w| w.mount == MountState::Sound));
+            }
             if pedal == Pedal::Crawl {
                 assert!(view.frame.center.x > 19. && view.ball.center.x > 20.);
                 assert!((view.speed - 1.).abs() < 0.005 && high > 0.57);
@@ -303,7 +377,18 @@ mod tests {
                 // A simultaneous fence collision can leave a vanishing
                 // fraction of a substep for the suspension constraints.
                 assert!((53.5..54.4).contains(&view.frame.center.x));
-                assert!(view.speed.abs() < 0.1 && high < 1.5);
+                // The broken front end can rebound slightly while the
+                // rear motors still run. It must stay inside the fence.
+                assert!(view.speed.abs() < 0.5 && high < 1.5);
+                let hits = view.wheels.map(|w| w.mount);
+                assert!(hits.contains(&MountState::Detached));
+                assert!(hits.contains(&MountState::Disabled));
+                for t in view.wheels {
+                    assert!(t.pose.center.y > 0.06 && t.pose.center.x < 54.86);
+                    if t.mount == MountState::Detached || t.mount == MountState::Disabled {
+                        assert_eq!(t.effort, 0.);
+                    }
+                }
             }
             eprintln!(
                 "{lane} {pedal:?} pos {:?}, v {:.5} slip {slip:.4}, ypeak {high:.3} air {unloaded} ball {:?}",

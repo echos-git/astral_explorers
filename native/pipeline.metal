@@ -132,6 +132,18 @@ fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[b
         float2 under=abs(r.xz*local);
         float ao=(1.f-smoothstep(.1f,1.f,length(under*float2(1.f,1.25f))))*saturate(1.52f+r.y);
         float tires=(1.f-smoothstep(.09f,.255f,length((under-float2(.57f,.615f))*float2(1.f,1.6f))))*saturate(2.f+2.25f*r.y);
+        if(s[17]>0.f) {
+            uint mask=uint(s[17]);
+            float2 side=r.xz*local;
+            uint wheel=(side.x>0.f?0u:2u)+(side.y>0.f?1u:0u);
+            if(mask&(1u<<wheel)) tires=0.f;
+            for(uint i=0;i<4;i++) {
+                if(mask&(16u<<i)) {
+                    float2 center=float2(s[74+2*i],s[75+2*i]);
+                    tires=max(tires,.8f*(1.f-smoothstep(.11f,.315f,length(r.xz-center))));
+                }
+            }
+        }
         float3 ball=-in.eye-readAxis(s,14);
         float weight=1.f-smoothstep(.225f,.38f,length(ball.xz-ball.y*slope));
         float shadow=max(max(frame,weight)*.52f,max(tires*.76f,ao*.72f));

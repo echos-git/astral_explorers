@@ -87,6 +87,21 @@ impl TrackCamera {
         s[12] = (eye.len() - flight::VALE_RADIUS) as f32;
         s[13] = s[12];
         put(s, 14, data.ball.center - cam.eye);
+        // The rover has no navball draw (s[82] stays zero). Reuse
+        // those eight axis/center floats for separated wheel shadows.
+        let mut detached = 0u32;
+        for (i, tire) in data.wheels.iter().enumerate() {
+            if tire.mount == klone::flight::road::MountState::Detached {
+                detached |= 1 << i;
+                let p = tire.pose.center - body.center;
+                s[74 + 2 * i] = p.x as f32;
+                s[75 + 2 * i] = p.z as f32;
+                if tire.pose.center.y < 0.37 {
+                    detached |= 16 << i;
+                }
+            }
+        }
+        s[17] = detached as f32;
         put(s, 35, local(lune - eye));
         s[38] = flight::LUNE_RADIUS as f32;
         put(s, 39, local(Vec3::new(-0.62, 0.72, 0.39).normalized()));
@@ -131,6 +146,9 @@ impl Model {
         let across = frame.ahead.cross(frame.up);
         for (i, tire) in data.wheels.iter().enumerate() {
             draw(parts.wheel, tire.pose);
+            if tire.mount == klone::flight::road::MountState::Detached {
+                continue;
+            }
             let side = if i % 2 == 0 { -1. } else { 1. };
             draw(
                 parts.slide,

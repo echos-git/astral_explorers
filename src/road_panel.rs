@@ -2,6 +2,7 @@
 //! zero support even with its drive motor running.
 use super::{Choice, Display, Lane, Pedal};
 use crate::draw::*;
+use klone::flight::road::MountState;
 
 const LIT: Color = 0x7df8bdff;
 const SHADE: Color = 0x576879ff;
@@ -42,7 +43,11 @@ pub(super) fn hud(g: &mut Canvas, v: &Display, lane: Lane) -> bool {
     well(g, rect(24., y + 31., 306., 94.));
     for (i, wheel) in d.wheels.iter().enumerate() {
         let row = y + 38. + i as f32 * 21.;
-        let color = if wheel.support < 1. {
+        let color = if matches!(wheel.mount, MountState::Disabled | MountState::Detached) {
+            RED
+        } else if wheel.mount == MountState::Bent {
+            GOLD
+        } else if wheel.support < 1. {
             DIM
         } else if wheel.slip > 0.25 {
             GOLD
@@ -50,12 +55,30 @@ pub(super) fn hud(g: &mut Canvas, v: &Display, lane: Lane) -> bool {
             LIT
         };
         g.txt(33., row, 13., color, MONO, ["FL", "FR", "RL", "RR"][i]);
-        let x = 96.;
-        g.fill(rect(x - 36., row + 4., 72., 7.), 0x344551ff);
-        g.fill(rect(x, row + 1., 1., 13.), SHADE);
-        let travel = (wheel.stroke as f32 * 360.).clamp(-36., 36.);
-        g.fill(rect(x + travel.min(0.), row + 5., travel.abs(), 5.), color);
-        g.fill(rect(x + travel - 1., row + 2., 3., 11.), WHITE);
+        if wheel.mount == MountState::Detached {
+            g.txt(60., row, 13., RED, MONO, "DETACHED");
+            g.txt(
+                193.,
+                row,
+                13.,
+                MUTED,
+                MONO,
+                format_args!("peak {:>4.1}x", wheel.peak),
+            );
+            continue;
+        }
+        if wheel.mount == MountState::Disabled {
+            g.txt(60., row, 13., RED, MONO, "DRIVE OUT");
+        } else if wheel.mount == MountState::Bent {
+            g.txt(60., row, 13., GOLD, MONO, "BENT");
+        } else {
+            let x = 96.;
+            g.fill(rect(x - 36., row + 4., 72., 7.), 0x344551ff);
+            g.fill(rect(x, row + 1., 1., 13.), SHADE);
+            let travel = (wheel.stroke as f32 * 360.).clamp(-36., 36.);
+            g.fill(rect(x + travel.min(0.), row + 5., travel.abs(), 5.), color);
+            g.fill(rect(x + travel - 1., row + 2., 3., 11.), WHITE);
+        }
         g.txt(
             139.,
             row,

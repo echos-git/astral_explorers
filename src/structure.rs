@@ -1,7 +1,11 @@
 //! Free-body section loads for welded assemblies. One leaf sweep solves
 //! the statically determinate part. Redundant links close by compatibility.
+#[path = "bracket.rs"]
+mod bracket;
 #[path = "closure.rs"]
 mod closure;
+pub(crate) use bracket::Bracket;
+pub use bracket::MountState;
 #[path = "factor.rs"]
 mod factor;
 #[path = "frame.rs"]
@@ -202,12 +206,16 @@ impl Joint {
     // circumference, bending strength with the second power of radius.
     // These are gameplay strengths, not material test data.
     fn ratio_squared(&self, load: Loads) -> f64 {
-        let f = load.force * self.inv_force;
-        let m = load.torque * self.inv_moment;
-        let shear = self.normal.cross(f);
-        let bending = self.normal.cross(m);
-        f.dot(f) + 2. * shear.dot(shear) + 3. * m.dot(m) + bending.dot(bending)
+        fitting_ratio_squared(self.normal, self.inv_force, self.inv_moment, load)
     }
+}
+
+fn fitting_ratio_squared(normal: Vec3, inv_force: f64, inv_moment: f64, load: Loads) -> f64 {
+    let f = load.force * inv_force;
+    let m = load.torque * inv_moment;
+    let shear = normal.cross(f);
+    let bending = normal.cross(m);
+    f.dot(f) + 2. * shear.dot(shear) + 3. * m.dot(m) + bending.dot(bending)
 }
 
 /// Bake a leaves-first walk. Side stacks can extend in both directions

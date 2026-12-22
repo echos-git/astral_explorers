@@ -62,6 +62,20 @@ impl Mechanism {
     pub fn contact(&self, id: ContactId) -> ContactReading {
         self.pairs[id.0].state
     }
+
+    /// Replace one member's local shape at a topology change. The
+    /// previous witness belongs to the old shape, but its delivered
+    /// impulse is still part of the step that caused the change.
+    pub(crate) fn reshape(&mut self, id: ContactId, member: BodyId, shape: Piece) {
+        let p = &mut self.pairs[id.0];
+        let side = p
+            .ids
+            .iter()
+            .position(|i| *i == member.0)
+            .expect("member of contact pair");
+        p.pieces[side] = shape;
+        p.retained = false;
+    }
 }
 
 impl Contacts {

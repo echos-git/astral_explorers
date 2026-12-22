@@ -68,6 +68,25 @@ impl RunningGear {
         Piece::sphere(Vec3::ZERO, Self::RADIUS)
     }
 
+    pub(crate) fn hub(i: usize) -> Vec3 {
+        let side = if i.is_multiple_of(2) { -1. } else { 1. };
+        let end = if i < 2 { 1. } else { -1. };
+        Vec3::new(
+            end * Self::HALF_BASE,
+            Self::RADIUS - Self::RIDE_HEIGHT,
+            side * Self::HALF_TRACK,
+        )
+    }
+
+    pub(crate) fn bend(&self, world: &mut Mechanism, i: usize, rest: crate::flight::Deflection) {
+        let socket = &mut world.joints[self.wheels[i].drive.0].sockets[0];
+        let hub = Self::hub(i);
+        let pose = crate::flight::PartPose::new(hub, rest);
+        socket.local = hub + rest.translation;
+        socket.axis = pose.direction(Vec3::Y);
+        socket.guide = pose.direction(Vec3::Z);
+    }
+
     /// Launch rolling in +X with four motors off. The origin of the
     /// installation is the ground point below the center of the chassis.
     pub fn install(world: &mut Mechanism, origin: Vec3, speed: f64, g: f64) -> Self {
@@ -75,10 +94,7 @@ impl RunningGear {
         let center = origin + Vec3::Y * Self::RIDE_HEIGHT;
         let frame = world.insert(Rigid::block(center, Self::DECK, Self::KG).moving(v, Vec3::ZERO));
         let wheels = std::array::from_fn(|i| {
-            let side = if i % 2 == 0 { -1. } else { 1. };
-            let end = if i < 2 { 1. } else { -1. };
-            let hub =
-                origin + Vec3::new(end * Self::HALF_BASE, Self::RADIUS, side * Self::HALF_TRACK);
+            let hub = center + Self::hub(i);
             let disk = world.insert(
                 Rigid::disk(hub, Vec3::Z, Self::RADIUS, Self::WIDTH, 7.)
                     .moving(v, Vec3::Z * (-speed / Self::RADIUS)),
@@ -108,7 +124,7 @@ impl RunningGear {
     pub fn command(&self, world: &mut Mechanism, curvature: f64, drive: Drive) {
         let k = curvature.clamp(-0.5, 0.5);
         for (i, wheel) in self.wheels.iter().enumerate() {
-            let side = if i % 2 == 0 { -1. } else { 1. };
+            let side = if i.is_multiple_of(2) { -1. } else { 1. };
             let along = 1. + k * side * Self::HALF_TRACK;
             let across = if i < 2 { k * 2. * Self::HALF_BASE } else { 0. };
             if i < 2 {

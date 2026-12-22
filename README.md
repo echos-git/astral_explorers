@@ -47,6 +47,8 @@ Press **P** or click **Test track** in the assembly bay. Your rocket stays on th
 
 Hold **W/S** to drive forward or reverse, **A/D** to steer, or use the arrows. Release to coast. **Space** brakes. **C** toggles a 1 m/s crawl, canceled by braking or taking manual drive. Right-drag to orbit the camera, scroll to zoom and use **F** to recenter. The lower-left instruments report spring travel from the installed position, vertical contact load and slip speed for each wheel. The center display shows forward speed, signed motor power and cumulative work. The test uses rigid, rounded wheel contacts and a box collider for the chassis. The sensor mast and antenna are visual details.
 
+**Bent** means a suspension mount has taken a permanent set. **Drive out** disables the affected wheel motor, including its brake. **Detached** leaves the wheel rolling independently. The peak multiple compares the worst bracket load with the start of permanent bending. To see a failure, hold W down the step course through the loose ball and into the end barrier. Keep driving or restart from the menu.
+
 ## Build in the VAB
 
 **Any nonempty design can go to the pad.** Try a tank on its own. A stage with no fuel or no exposed motor stays on the rotating pad. An underpowered motor can burn fuel until the craft becomes light enough to lift off. You can still stage on the pad and press **Z** to throttle up.
