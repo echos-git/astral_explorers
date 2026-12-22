@@ -950,7 +950,7 @@ impl Mission {
                     f.surface_velocity().len(),
                 )
             } else {
-                ("Impact", f.surface_velocity().len())
+                ("Impact", f.touchdown_speed)
             };
             g.center(
                 r.cx(),

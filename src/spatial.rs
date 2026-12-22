@@ -328,16 +328,16 @@ pub fn pilot(g: &mut Canvas, area: Rect, orbit: &Orbit, group: &Group, f: &Fligh
     let height = group.size.axial;
     let h = f64::from(group.size.height());
     let deployed = f.gear() == Gear::Deployed;
-    let feet = f.foot_clearance();
     let up = f.up();
     let east = f.east();
     let south = east.cross(up);
     let local = |v: Vec3| Vec3::new(v.dot(east), v.dot(up), v.dot(south));
     let nose = local(f.direction());
     let right = local(f.right());
-    let tip = nose * (f64::from(height) + feet);
-    let altitude = f.altitude();
-    let target = nose * (h * 0.5 + feet + if f.status == Status::Landed { 0.84 } else { 0. });
+    let tip = local(f.model_tip_offset());
+    let altitude = f.center_altitude();
+    let target = tip
+        + nose * (h * 0.5 - f64::from(height) + if f.status == Status::Landed { 0.84 } else { 0. });
     let span = h.max(9.)
         * if f.status == Status::Landed {
             1.95

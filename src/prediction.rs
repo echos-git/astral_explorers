@@ -206,7 +206,7 @@ pub struct Forecast {
 }
 
 impl Arc {
-    fn preview_shape(self) -> (f64, bool) {
+    fn preview_shape(self, reach: f64) -> (f64, bool) {
         let state = self.coast.map_or(self.local, |c| c.initial);
         let mu = self.body.mu();
         let inv_a = state.inverse_axis(mu);
@@ -220,7 +220,7 @@ impl Arc {
         // crossing that boundary. Low parking orbits can use longer chords.
         let floor = match self.body {
             Body::Vale => VALE_RADIUS + ATMOSPHERE,
-            Body::Lune => LUNE_RADIUS,
+            Body::Lune => LUNE_RADIUS + reach,
         };
         let h = state.r.cross(state.v);
         let clear = h.dot(h) > floor * mu * (1. + state.eccentricity(mu).len());
@@ -270,6 +270,7 @@ impl Flight {
         out.patches.clear();
         out.nodes.clear();
         let mut arc = self.arc();
+        let sweep = self.sweep(self.airframe.properties(&self.stages), None);
         let idle = Burn {
             air: self.attitude.air(
                 &self.airframe,
@@ -296,7 +297,7 @@ impl Flight {
                 body: arc.body,
             });
             let mut apsides = Apsides::default();
-            let (span, clear) = arc.preview_shape();
+            let (span, clear) = arc.preview_shape(sweep.radius);
             let node = nodes
                 .get(out.nodes.len())
                 .copied()
@@ -312,7 +313,8 @@ impl Flight {
                 } else {
                     start.preview_coast_step(clear)
                 };
-                let Ok(boundary) = arc.advance_to(end.min(start.time + step), idle, step) else {
+                let Ok(boundary) = arc.advance_to(end.min(start.time + step), idle, step, &sweep)
+                else {
                     break;
                 };
                 if arc.time <= start.time || !arc.local.v.dot(arc.local.v).is_finite() {

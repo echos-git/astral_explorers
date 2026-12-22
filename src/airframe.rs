@@ -13,7 +13,6 @@ const FIN_AREA: f64 = 0.8;
 #[derive(Debug)]
 pub(crate) struct Airframe {
     stacks: Vec<Stack>,
-    pub pad_reach: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -21,7 +20,7 @@ pub struct Properties {
     /// Body-axis moments about the instantaneous center of mass, kg m².
     /// The attitude model neglects products of inertia.
     pub inertia: Vec3,
-    center: Vec3,
+    pub center: Vec3,
     stack: usize,
 }
 
@@ -77,7 +76,7 @@ impl Moments {
 struct Stack {
     sites: Vec<Site>,
     thrust_center: Vec3,
-    leg_reach: Option<f64>,
+    has_gear: bool,
     // Upper stages remain full while this stage drains proportionally.
     fixed: Moments,
     fuel: Moments,
@@ -129,7 +128,6 @@ impl Airframe {
             let mut fixed = Moments::default();
             let mut fuel = Moments::default();
             let mut fins = None;
-            let mut feet: Option<f64> = None;
             let mut thrust_center = Vec3::ZERO;
             let supply = &report.groups[group.stage.feed].parts;
             for (i, instance) in group.instances.iter().enumerate() {
@@ -180,9 +178,6 @@ impl Airframe {
                         0.
                     },
                 });
-                if part == Gear {
-                    feet = Some(feet.map_or(top - 2.99, |y| y.min(top - 2.99)));
-                }
                 if part == Main && instance.column == 0 && instance.exposed {
                     fins = Some(Fins {
                         site: i,
@@ -202,19 +197,10 @@ impl Airframe {
                 fixed,
                 fuel,
                 fins,
-                leg_reach: feet.map(|foot| -f64::from(group.size.axial) - foot),
+                has_gear: group.instances.iter().any(|p| p.part == Gear),
             });
         }
-        let pad_reach = match &report.pad {
-            Some(group) => group
-                .instances
-                .iter()
-                .filter(|v| v.part == Gear)
-                .map(|v| f64::from(v.depth) + 2.99 - f64::from(group.size.axial))
-                .reduce(f64::max),
-            None => stacks.last().and_then(|s| s.leg_reach),
-        };
-        Self { stacks, pad_reach }
+        Self { stacks }
     }
 
     pub fn properties(&self, stages: &[Stage]) -> Properties {
@@ -237,9 +223,8 @@ impl Airframe {
         arm.cross(Vec3::Y * force)
     }
 
-    /// Distance the lowest foot extends past the stack base when deployed.
-    pub fn leg_reach(&self, stages: &[Stage]) -> Option<f64> {
-        self.stacks[stages.len() - 1].leg_reach
+    pub fn has_gear(&self, stages: &[Stage]) -> bool {
+        self.stacks[stages.len() - 1].has_gear
     }
 
     pub fn has_fins(&self, props: Properties) -> bool {

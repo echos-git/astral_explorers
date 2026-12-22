@@ -152,7 +152,7 @@ impl Flight {
         use Phase::*;
         let local = self.arc().local;
         let r = local.r.len();
-        let h = (r - LUNE_RADIUS).max(0.);
+        let h = self.altitude();
         let up = local.r * (1. / r);
         let vr = local.v.dot(up);
         let lateral = local.v - up * vr;

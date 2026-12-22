@@ -46,6 +46,7 @@ pub struct Chart {
     spacing: f64,
     coast: Track,
     dirty: bool,
+    forecast_source: Option<(usize, klone::flight::Gear, Option<f64>)>,
 }
 
 impl Default for Chart {
@@ -60,6 +61,7 @@ impl Default for Chart {
             spacing: 10.,
             coast: Track::default(),
             dirty: true,
+            forecast_source: None,
         }
     }
 }
@@ -114,7 +116,11 @@ impl Chart {
                 .flatten()
                 .any(|s| s.time < f.time)
         });
-        let refresh = self.dirty
+        // A cut can move the surviving center of mass during a coast.
+        // Deploying gear changes impact time even on an unchanged orbit.
+        let source = (f.stages().len(), f.gear(), f.coast_epoch());
+        let refresh = self.forecast_source != Some(source)
+            || self.dirty
             || passed
             || data.samples.first().is_none_or(|s| {
                 s.body != f.body
@@ -123,6 +129,7 @@ impl Chart {
             });
         if refresh {
             self.coast.forecast(f, &[]);
+            self.forecast_source = Some(source);
             self.dirty = false;
         }
         self.planner.refresh(f, refresh);

@@ -1,5 +1,10 @@
 //! Single craft in a right-handed Vale inertial frame (SI units).
 //! +Y goes through the launch site at t=0, +X is east there, -Z is north.
+#[path = "contact.rs"]
+mod contact;
+#[path = "ground.rs"]
+mod ground;
+use ground::{Ground, Sweep};
 #[path = "guidance.rs"]
 mod guidance;
 #[path = "prediction.rs"]
@@ -26,7 +31,6 @@ pub const LUNE_SOI: f64 = 2_429_559.;
 pub const ATMOSPHERE: f64 = 70_000.;
 pub const LAND_VERTICAL: f64 = 6.;
 pub const LAND_HORIZONTAL: f64 = 4.;
-pub const LAND_TILT: f64 = 20.;
 pub const SAFE_G: f64 = 5.5;
 pub const G0: f64 = 9.80665;
 const VALE_MU: f64 = 3.5316e12;
@@ -406,6 +410,7 @@ impl Arc {
         target: f64,
         burn: Burn<'_>,
         step_cap: f64,
+        sweep: &Sweep<'_>,
     ) -> Result<Option<Boundary>, InvalidCoast> {
         let start = *self;
         let air = start.in_air();
@@ -423,6 +428,7 @@ impl Arc {
         } else {
             target.min(start.time + step_cap)
         };
+        let until = sweep.limit(start, until);
         let sample = |time| {
             let local = match coast {
                 Some(segment) => segment.at(time).ok_or(InvalidCoast)?,
@@ -446,7 +452,20 @@ impl Arc {
             } else {
                 1.
             };
-            if sign * end.gap(kind) >= 0. {
+            let gap = |arc: Self| {
+                if kind == Boundary::Ground {
+                    sweep.gap(arc, arc.time - start.time)
+                } else {
+                    sign * arc.gap(kind)
+                }
+            };
+            if gap(end) >= 0. {
+                continue;
+            }
+            // A sustained manifold consumes the whole contact tick. Only
+            // bisect the first approach, or a parked foot stalls the clock.
+            if kind == Boundary::Ground && gap(start) <= 1e-7 {
+                boundary = Some(kind);
                 continue;
             }
             let (mut lo, mut hi) = (start.time, end.time);
@@ -456,7 +475,7 @@ impl Arc {
                     break;
                 }
                 let s = sample(mid)?;
-                if sign * s.gap(kind) < 0. {
+                if gap(s) <= 0. {
                     hi = mid;
                     end = s;
                 } else {
@@ -509,6 +528,7 @@ pub struct Flight {
     hold: Hold,
     pub peak_g: f64,
     pub load_g: f64,
+    ground: Ground,
     structure: Structure,
     pub stress: Stress,
     pub touchdown_speed: f64,
@@ -526,8 +546,12 @@ impl Flight {
         let report = craft.check();
         let stages = report.stages()?;
         let airframe = Airframe::new(&report);
-        let has_gear = airframe.pad_reach.is_some();
-        Ok(Self {
+        let has_gear = report
+            .instances()
+            .iter()
+            .any(|p| p.part == crate::craft::Part::Gear);
+        let mut flight = Self {
+            ground: Ground::new(&report),
             time: 0.,
             pos: Vec3::Y * VALE_RADIUS,
             vel: Body::Vale.surface_velocity(Vec3::Y * VALE_RADIUS),
@@ -554,7 +578,9 @@ impl Flight {
             touchdown_speed: 0.,
             coast: None,
             guide: guidance::Guidance::default(),
-        })
+        };
+        flight.seat_on_pad();
+        Ok(flight)
     }
     pub fn stages(&self) -> &[Stage] {
         &self.stages
@@ -562,24 +588,16 @@ impl Flight {
     pub fn gear(&self) -> Gear {
         self.gear
     }
-    pub fn foot_clearance(&self) -> f64 {
-        if self.gear == Gear::Deployed {
-            let reach = if self.status == Status::Pad {
-                self.airframe.pad_reach
-            } else {
-                self.airframe.leg_reach(&self.stages)
-            };
-            reach.unwrap().max(0.)
-        } else {
-            0.
-        }
-    }
     pub fn toggle_gear(&mut self) {
         if matches!(self.status, Status::Pad | Status::Flying) {
+            let seated = self.grounded();
             self.gear = match self.gear {
                 Gear::Stowed => Gear::Deployed,
                 Gear::Deployed => Gear::Stowed,
                 Gear::Missing => Gear::Missing,
+            };
+            if seated {
+                self.seat_on_pad();
             }
         }
     }
@@ -614,9 +632,6 @@ impl Flight {
     }
     fn arc(&self) -> Arc {
         Arc::new(self.body, self.time, self.pos, self.vel, self.coast)
-    }
-    pub fn altitude(&self) -> f64 {
-        self.arc().gap(Boundary::Ground).max(0.)
     }
     pub fn speed(&self) -> f64 {
         self.arc().local.v.len()
@@ -735,10 +750,11 @@ impl Flight {
             self.throttle = 1.;
         }
         // The first row can release hardware on ignition.
-        if self.airframe.leg_reach(&self.stages).is_none() {
+        if !self.airframe.has_gear(&self.stages) {
             self.gear = Gear::Missing;
         }
         self.status = Status::Flying;
+        self.seat_on_pad();
     }
     pub fn set_autopilot(&mut self, on: bool) {
         self.hold = Hold::Inertial;
@@ -770,17 +786,32 @@ impl Flight {
         if self.status != Status::Flying || self.stages.len() < 2 {
             return false;
         }
-        let before = self.airframe.properties(&self.stages).inertia;
+        let seated = self.grounded();
+        let before = self.airframe.properties(&self.stages);
         let released = self.stages.pop().unwrap();
         self.stress = Stress {
             damage: self.structure.damage(&self.stages),
             ..Stress::default()
         };
-        if self.airframe.leg_reach(&self.stages).is_none() {
+        if !self.airframe.has_gear(&self.stages) {
             self.gear = Gear::Missing;
         }
-        self.attitude
-            .retain_rate(before, self.airframe.properties(&self.stages).inertia);
+        let after = self.airframe.properties(&self.stages);
+        // A retained point on a rotating stack has the same position and
+        // velocity on both sides of a cut. Its new mass center does not.
+        let shift = after.center - before.center;
+        if seated {
+            self.seat_on_pad();
+        } else if shift != Vec3::ZERO {
+            self.pos = self.pos + self.attitude.basis.world(shift);
+            self.vel = self.vel
+                + self
+                    .attitude
+                    .basis
+                    .world(self.attitude.omega(before.inertia).cross(shift));
+            self.coast = None;
+        }
+        self.attitude.retain_rate(before.inertia, after.inertia);
         self.attitude.fins = Vec3::ZERO;
         let next = self.stages.last().unwrap();
         if next.feed != released.feed {
@@ -804,6 +835,13 @@ impl Flight {
         }
         let arc = self.arc();
         let h = arc.gap(Boundary::Ground);
+        if h < self
+            .sweep(self.airframe.properties(&self.stages), None)
+            .radius
+            + 3.
+        {
+            return 1.;
+        }
         let descending_low = h < 30_000. && arc.local.r.dot(arc.local.v) < 0.;
         let coast = self.thrust() == 0.
             && (self.body == Body::Lune || h > ATMOSPHERE)
@@ -852,8 +890,8 @@ impl Flight {
         match self.status {
             Status::Pad | Status::Landed => true,
             Status::Flying => {
-                self.body == Body::Vale
-                    && self.pos.dot(self.pos) <= (VALE_RADIUS + 1e-6).powi(2)
+                self.ground.on_pad
+                    && self.body == Body::Vale
                     && self.vel == Body::Vale.surface_velocity(self.pos)
             }
             Status::Crashed => false,
@@ -871,11 +909,7 @@ impl Flight {
             (fuel - flow * (until - self.time)).max(0.),
         );
         self.time = until;
-        let (s, c) = (Body::Vale.angular_speed() * self.time).sin_cos();
-        self.attitude.basis.nose = Vec3::new(s, c, 0.);
-        self.attitude.basis.right = Vec3::new(c, -s, 0.);
-        self.pos = self.direction() * VALE_RADIUS;
-        self.vel = Body::Vale.surface_velocity(self.pos);
+        self.seat_on_pad();
     }
     pub fn step(&mut self, dt: f64) {
         self.step_to(self.time + dt);
@@ -908,6 +942,12 @@ impl Flight {
                 continue;
             }
             let props = self.airframe.properties(&self.stages);
+            if self.ground.on_pad {
+                if self.grounded() {
+                    self.attitude.match_surface_spin(self.body, props.inertia);
+                }
+                self.ground.on_pad = false;
+            }
             let assisted = self.sas();
             let control = self.attitude.controls(props.inertia, force, assisted);
             let burn = Burn {
@@ -939,6 +979,7 @@ impl Flight {
                     target.min(self.time + until_empty.min(coast_step)),
                     burn,
                     CONTROL_DT,
+                    &self.sweep(props, Some(torque)),
                 )
                 .expect("valid live flight trajectory");
             let elapsed = arc.time - self.time;
@@ -977,10 +1018,16 @@ impl Flight {
                 (burn.direction * force + self.attitude.aero_force).len() / (burn.mass * G0);
             self.attitude.integrate(torque, props.inertia, elapsed);
             if force > 0. {
-                self.attitude.retain_rate(
-                    props.inertia,
-                    self.airframe.properties(&self.stages).inertia,
-                );
+                // The fuel removed at this step carries its local velocity.
+                // Shift the reference to the remaining mass without moving
+                // the rigid hull through a launch pad or an approaching foot.
+                let after = self.airframe.properties(&self.stages);
+                let shift = after.center - props.center;
+                let basis = self.attitude.basis;
+                arc.local.r = arc.local.r + basis.world(shift);
+                arc.local.v =
+                    arc.local.v + basis.world(self.attitude.omega(props.inertia).cross(shift));
+                self.attitude.retain_rate(props.inertia, after.inertia);
             }
             self.peak_g = self.peak_g.max(self.load_g);
             let world = arc.world();
@@ -989,23 +1036,12 @@ impl Flight {
             self.vel = world.v;
             self.body = arc.body;
             self.coast = arc.coast;
-            if self.stress.damage >= 1. || boundary == Some(Boundary::Ground) {
-                self.status = if self.stress.damage >= 1.
-                    || self.foot_clearance() <= 0.
-                    || self.vertical_speed().abs() > LAND_VERTICAL
-                    || self.horizontal_speed().abs() > LAND_HORIZONTAL
-                    || self.tilt() > LAND_TILT
-                {
-                    Status::Crashed
-                } else {
-                    self.touchdown_speed = self.surface_velocity().len();
-                    let center = self.body.center(self.time);
-                    self.vel = center.v + self.body.surface_velocity(self.pos - center.r);
-                    self.load_g = self.body.mu() / (self.body.radius().powi(2) * G0);
-                    self.coast = None;
-                    self.attitude.momentum = Vec3::ZERO;
-                    Status::Landed
-                };
+            if self.stress.damage >= 1. {
+                self.status = Status::Crashed;
+            } else {
+                self.contact_step(elapsed);
+            }
+            if self.status != Status::Flying {
                 self.throttle = 0.;
                 self.autopilot = false;
             }
@@ -1045,9 +1081,17 @@ impl Flight {
         let e = state.eccentricity(mu);
         let floor = match self.body {
             Body::Vale => VALE_RADIUS + ATMOSPHERE,
-            Body::Lune => LUNE_RADIUS,
+            Body::Lune => {
+                LUNE_RADIUS
+                    + self
+                        .sweep(self.airframe.properties(&self.stages), None)
+                        .radius
+            }
         };
         (a * (1. - e.len()) > floor).then_some((e * -a, a))
+    }
+    pub fn coast_epoch(&self) -> Option<f64> {
+        self.coast.map(|c| c.epoch)
     }
     pub fn sample(&self) -> Sample {
         Sample {
@@ -1162,7 +1206,13 @@ mod tests {
         assert_eq!(f.angular_momentum(), l);
         assert!(f.direction().dot(direction) < 0.99);
         let rate = f.angular_velocity();
+        let cut = f.time;
+        let tip = f.pos + f.model_tip_offset();
+        let spin = f.attitude.basis.world(rate);
+        let velocity = f.vel + spin.cross(f.model_tip_offset());
         assert!(f.stage());
+        assert!((f.pos + f.model_tip_offset() - tip).len() < 1e-8);
+        assert!((f.vel + spin.cross(f.model_tip_offset()) - velocity).len() < 1e-9);
         assert!((f.angular_velocity() - rate).len() < 1e-10);
         f.set_sas(true);
         f.step(3.);
@@ -1171,7 +1221,7 @@ mod tests {
         assert_eq!(f.max_warp(), 1024.);
         f.step(f.max_warp() / 60.);
         assert!(f.direction().dot(f.vel.normalized()) > 0.999);
-        assert_eq!(f.coast.unwrap().epoch, 0.);
+        assert_eq!(f.coast.unwrap().epoch, cut);
         f.set_throttle(1.);
         assert!(f.max_warp() <= 16.);
     }

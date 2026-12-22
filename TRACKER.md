@@ -8,9 +8,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Also active · 31, 32.** Three-axis assembly tools, detached parts and flight instrument styling.
 
-1. **15, 20, 22** · Give the craft a physical footprint, resolve impacts and support it on the rotating surface.
-2. **21, 22, 42** · Couple impact loads to the structure, then improve air and heat within the single-craft mission. Keep **23** running as a regression check.
-3. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
+1. **21, 22, 42** · Couple impact loads to the structure, then improve air and heat within the single-craft mission. Keep **23** running as a regression check.
+2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 
 ## Status and next exit check
 
@@ -26,10 +25,10 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
 | 13 | Partial | [Explicit stage actions](src/craft/staging.rs) and separate radial releases with shared fuel. Add independent weld and resource edges T03–04. |
 | 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts. Full frame, permanent deformation and transient oracle T03 remain. |
-| 15 | Active | Rotating spherical bodies. Check contact geometry, support and terrain revision T07. |
-| 20 | Active | Start with hull and gear against ground. Convex pairs, persistent manifolds and residual time T05 remain. |
-| 21 | Open | Couple transient loads and contact. Verify loaded cuts and fragment accounting T04. |
-| 22 | Partial | Per-site drag, fuel flow and thrust limits in [airframe](src/airframe.rs) and flight. Add physical support, heat and cutoff checks T01, T06, T07. |
+| 15 | Partial | Rotating surface velocity and angular support on both bodies. Terrain, ridges and revision checks T07 remain. |
+| 20 | Partial | [Profile and foot contact](src/contact.rs), friction and [event timing](src/ground.rs). Check grazing sweeps, convex pairs, persistent manifolds and mechanisms T05. |
+| 21 | Active | Couple transient loads and contact. Verify loaded cuts and fragment accounting T04. |
+| 22 | Partial | Per-site drag, fuel flow and thrust limits in [airframe](src/airframe.rs) and flight. Add heat and cutoff checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Local camera](src/spatial.rs), Metal geometry and perspective map. Terrain patches, timing and T08 remain. |
 | 31 | Active | 3D assembly, symmetry, undo and draggable staging. Load overlay and weld preview remain. |
@@ -52,3 +51,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **13, 31 · Stage editing and separation.** `cargo test` exercises independent booster pairs, blank stages, launch cuts, dragging, undo and save. All 35 tests passed. `cargo run -- --mission` landed at 1.50 m/s. Automatic staging remains the default. General resource graphs and weld loads remain open.
 
 - **14 · Attachment loads.** `cargo test structure::tests` checks inertial relief, spin, off-axis bending, fuel change, symmetry and stage retention. Uniform acceleration gives zero internal load. A 16 N localized force on the 1 kg member of a 1 + 3 kg pair transfers 12 N. `cargo run -- --mission` still lands at 1.50 m/s. The JOINT gauge shows yield utilization separately from vehicle acceleration. Strengths are gameplay values.
+
+- **15, 20, 22 · Ground.** `cargo test flight::ground` checks a tilted 20 km/s strike against its projected footprint within 1 mm and a bare tank settling on rotating Vale. `cargo test flight::contact` checks local spin, slip, support and release. `cargo test guided_landing` still reaches Lune. The launch pad holds the craft until thrust can lift it. Terrain relief and fin deflection do not change contact shapes.

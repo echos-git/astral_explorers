@@ -48,7 +48,7 @@ Hover **Ap** or **Pe** on any patch to read altitude and time to passage. The in
 
 Rotate with either mouse button. Rotation locks the current framing. Zoom out from even a very short arc to see the full system. The scale bar measures distance in the plane of the camera pivot. Press **C** to restore automatic path framing.
 
-For a first manual landing, let guidance handle transfer and most braking. Take over with H once the descent is stable. Aim for less than 6 m/s down, 4 m/s across and 20° of tilt with the gear deployed. The pilot is tuned for an equatorial launch and may miss after a late takeover or a substantial design change.
+For a first manual landing, let guidance handle transfer and most braking. Take over with H once the descent is stable. Deploy the gear early, level the feet and aim for less than 6 m/s down and 4 m/s across. Rotation adds to the speed of each contact point. A single foot can strike hard while the center is moving slowly. The pilot is tuned for an equatorial launch and may miss after a late takeover or a substantial design change.
 
 ## Plan a maneuver
 
@@ -69,7 +69,9 @@ Each part samples its own air-relative velocity, including spin. Adjacent axial 
 
 **JOINT** shows the most heavily loaded attachment and its percentage of yield. The red strip records accumulated joint damage. Axial force, shear, bending and twist come from the location of engines, air loads and steering, the current fuel distribution and the craft’s spin. A brief overload can leave damage. A failed joint ends the mission. The separate **LOAD** gauge measures acceleration in g.
 
-The MVP uses rigid stack and radial attachments with local damage and spherical contact surfaces. Terrain relief is visual. Dropped stages leave the simulation and craft do not interact.
+The altimeter measures clearance to the lowest part or foot. The map propagates the center of mass and checks the footprint with the current attitude held fixed. In live flight the hull rotates during approach. Contact impulses act at the hull or foot, including friction and surface rotation. Gear tolerates 6 m/s of closing speed, bare hardware 2 m/s and both tolerate 4 m/s of sliding. A tilted craft can rock or fall. A landing needs stable support and 0.15 seconds of low motion at zero thrust. The pilot cuts power on contact. For a manual landing, press **X**.
+
+The MVP uses rigid stack and radial attachments with local damage. The surface is spherical. Terrain relief is visual. Dropped stages leave the simulation and craft do not interact.
 
 Run `cargo run --release -- --mission` to fly without a window. To render a single Metal frame, use `target/release/klone --capture target/transfer.png map 1500` after a release build. The [architecture](ARCHITECTURE.md), [coordinates](design/coordinates.md), [simulation rules](design/simulation.md), [validation plan](design/validation.md) and [work plan](WORK_PLAN.md) describe longer-term targets.
 

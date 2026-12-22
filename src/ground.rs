@@ -1,0 +1,243 @@
+//! The orbit propagates the center of mass. The surface event belongs to
+//! the lowest actual contact feature, evaluated at that same instant.
+use super::{contact::Hull, *};
+use crate::{airframe::Properties, craft::Report};
+
+#[derive(Debug)]
+pub(super) struct Ground {
+    hulls: Vec<Hull>,
+    pad: Option<(Hull, Vec3)>,
+    pub on_pad: bool,
+    settling: f64,
+    touching: bool,
+}
+
+impl Ground {
+    pub fn new(report: &Report) -> Self {
+        let pad = report.pad.as_ref().map(|g| {
+            let mut first = Vec3::ZERO;
+            for p in &g.instances {
+                let spec = p.part.spec();
+                let [x, y, z] = p.center();
+                first = first + Vec3::new(x.into(), y.into(), z.into()) * (spec.dry + spec.fuel);
+            }
+            (Hull::new(g), first * report.mass.recip())
+        });
+        Self {
+            hulls: report.groups.iter().map(Hull::new).collect(),
+            pad,
+            on_pad: true,
+            settling: 0.,
+            touching: false,
+        }
+    }
+}
+
+pub(super) struct Sweep<'a> {
+    hull: &'a Hull,
+    center: Vec3,
+    attitude: &'a Attitude,
+    gear: Gear,
+    inertia: Vec3,
+    torque: Option<Vec3>,
+    pub radius: f64,
+}
+
+impl Sweep<'_> {
+    pub fn gap(&self, arc: Arc, dt: f64) -> f64 {
+        let h = arc.gap(Boundary::Ground);
+        if h > self.radius + 1. {
+            return h - self.radius;
+        }
+        let basis = match self.torque {
+            Some(torque) => self.attitude.pose_at(torque, self.inertia, dt),
+            None => self.attitude.basis, // the map holds the current pose
+        };
+        self.hull
+            .clearance(arc.body, arc.local.r, basis, self.center, self.gear)
+    }
+
+    pub fn limit(&self, start: Arc, end: f64) -> f64 {
+        // Only resolve individual sites near the surface. Away from the
+        // shell, use a conservative approach time at the current speed.
+        let dt = end - start.time;
+        let speed = start.local.v.len();
+        let gap = start.gap(Boundary::Ground) - self.radius;
+        if gap > 2. + dt * (speed + 20. * dt) {
+            return end;
+        }
+        if gap > 2. {
+            return end.min(start.time + (gap - 1.) / (speed + 20. * dt));
+        }
+        let max_dt = if self.torque.is_some() {
+            let rate = self.attitude.omega(self.inertia).len();
+            (CONTROL_DT * 0.5).min(0.01 / rate)
+        } else {
+            0.1
+        };
+        end.min(start.time + max_dt.min(20. / speed))
+    }
+}
+
+impl Flight {
+    fn geometry(&self, props: Properties) -> (&Hull, Vec3) {
+        if self.status == Status::Pad
+            && let Some((ref hull, center)) = self.ground.pad
+        {
+            return (hull, center);
+        }
+        (&self.ground.hulls[self.stages.len() - 1], props.center)
+    }
+
+    pub(super) fn sweep(&self, props: Properties, torque: Option<Vec3>) -> Sweep<'_> {
+        let (hull, center) = self.geometry(props);
+        Sweep {
+            hull,
+            center,
+            attitude: &self.attitude,
+            gear: self.gear,
+            inertia: props.inertia,
+            torque,
+            radius: hull.radius(center),
+        }
+    }
+
+    /// World displacement from the propagated mass center to the model origin.
+    pub fn model_tip_offset(&self) -> Vec3 {
+        let (_, center) = self.geometry(self.airframe.properties(&self.stages));
+        self.attitude.basis.world(center * -1.)
+    }
+
+    pub fn center_altitude(&self) -> f64 {
+        self.arc().gap(Boundary::Ground)
+    }
+
+    pub fn altitude(&self) -> f64 {
+        let (hull, center) = self.geometry(self.airframe.properties(&self.stages));
+        hull.clearance(
+            self.body,
+            self.arc().local.r,
+            self.attitude.basis,
+            center,
+            self.gear,
+        )
+        .max(0.)
+    }
+
+    pub(super) fn seat_on_pad(&mut self) {
+        let (s, c) = (Body::Vale.angular_speed() * self.time).sin_cos();
+        self.attitude.basis.nose = Vec3::new(s, c, 0.);
+        self.attitude.basis.right = Vec3::new(c, -s, 0.);
+        let (hull, center) = self.geometry(self.airframe.properties(&self.stages));
+        let r = self.direction() * VALE_RADIUS;
+        let gap = hull.clearance(Body::Vale, r, self.attitude.basis, center, self.gear);
+        self.pos = self.direction() * (VALE_RADIUS - gap);
+        self.vel = Body::Vale.surface_velocity(self.pos);
+    }
+
+    pub(super) fn contact_step(&mut self, dt: f64) {
+        let props = self.airframe.properties(&self.stages);
+        let mut arc = self.arc();
+        let mass = self.mass();
+        let hull = &mut self.ground.hulls[self.stages.len() - 1];
+        if arc.gap(Boundary::Ground) > hull.radius(props.center) + 1. {
+            self.ground.touching = false;
+            self.ground.settling = 0.;
+            return;
+        }
+        let hit = hull.solve(
+            arc.body,
+            &mut arc.local,
+            &mut self.attitude,
+            props,
+            mass,
+            self.gear,
+        );
+        if !hit.touching {
+            self.ground.touching = false;
+            self.ground.settling = 0.;
+            return;
+        }
+        // The first real impact ends automatic descent. A manual pilot
+        // retains throttle and can lift off during a soft brush.
+        if !self.ground.touching {
+            self.touchdown_speed = hit.speed;
+            if self.autopilot {
+                self.autopilot = false;
+                self.throttle = 0.;
+            }
+        }
+        self.ground.touching = true;
+        let world = arc.world();
+        self.pos = world.r;
+        self.vel = world.v;
+        self.coast = None;
+        if hit.fatal {
+            self.touchdown_speed = hit.speed;
+            self.status = Status::Crashed;
+            return;
+        }
+        let spin = self.attitude.basis.world(self.angular_velocity())
+            + Vec3::Z * self.body.angular_speed();
+        if hit.supported
+            && self.surface_velocity().len() < 0.025
+            && spin.len() < 0.01
+            && self.thrust() == 0.
+        {
+            self.ground.settling += dt;
+            if self.ground.settling >= 0.15 {
+                self.status = Status::Landed;
+                self.vel = self.body.center(self.time).v + self.body.surface_velocity(arc.local.r);
+                self.attitude.match_surface_spin(self.body, props.inertia);
+                self.load_g = self.body.mu() / (arc.local.r.dot(arc.local.r) * G0);
+            }
+        } else {
+            self.ground.settling = 0.;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::craft::Part;
+
+    #[test]
+    fn tilted_lunar_strike_stops_at_the_same_footprint_as_the_map() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Tank, 0).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.body = Body::Lune;
+        f.attitude.basis = f.attitude.basis.turn(Vec3::Z * (std::f64::consts::PI / 3.));
+        f.pos = lune_pos(0.) + Vec3::Y * (LUNE_RADIUS + 500.);
+        f.vel = lune_vel(0.) - Vec3::Y * 20_000.;
+        let mut forecast = Forecast::default();
+        f.forecast_into(&mut forecast, &[]);
+        let end = forecast.samples.last().unwrap();
+        f.step(2.);
+        assert_eq!(f.status, Status::Crashed);
+        let tank = Part::Tank.spec();
+        let reach = f64::from(tank.height) * 0.25 + f64::from(tank.width) * 3_f64.sqrt() * 0.25;
+        assert!((f.center_altitude() - reach).abs() < 0.0001);
+        assert!((f.time - end.time).abs() < 1e-7 && (end.pos - f.pos).len() < 0.001);
+        assert!(f.touchdown_speed > 19_999.);
+    }
+
+    #[test]
+    fn a_gentle_bare_tank_lands_on_the_rotating_surface_after_settling() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Tank, 0).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.pos = f.pos + Vec3::Y * 0.05;
+        f.vel = f.body.surface_velocity(f.pos) - Vec3::Y * 0.3;
+        f.step(0.1);
+        assert_eq!(f.status, Status::Flying);
+        assert!(f.touchdown_speed > 0.9);
+        f.step(2.);
+        assert_eq!(f.status, Status::Landed);
+        assert!(f.altitude() < 0.0001 && f.surface_velocity().len() < 1e-9);
+        assert!((f.angular_velocity().len() - f.body.angular_speed()).abs() < 1e-10);
+    }
+}

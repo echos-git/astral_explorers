@@ -10,17 +10,17 @@ pub(super) struct Basis {
     pub nose: Vec3,
 }
 impl Basis {
-    fn world(self, v: Vec3) -> Vec3 {
+    pub(super) fn world(self, v: Vec3) -> Vec3 {
         self.right * v.x + self.nose * v.y + self.right.cross(self.nose) * v.z
     }
-    fn local(self, v: Vec3) -> Vec3 {
+    pub(super) fn local(self, v: Vec3) -> Vec3 {
         Vec3::new(
             v.dot(self.right),
             v.dot(self.nose),
             v.dot(self.right.cross(self.nose)),
         )
     }
-    fn turn(self, delta: Vec3) -> Self {
+    pub(super) fn turn(self, delta: Vec3) -> Self {
         let angle = delta.len();
         if angle < 1e-15 {
             return self;
@@ -33,7 +33,7 @@ impl Basis {
             right: (right - nose * nose.dot(right)).normalized(),
         }
     }
-    fn omega(self, momentum: Vec3, inertia: Vec3) -> Vec3 {
+    pub(super) fn omega(self, momentum: Vec3, inertia: Vec3) -> Vec3 {
         let l = self.local(momentum);
         Vec3::new(l.x / inertia.x, l.y / inertia.y, l.z / inertia.z)
     }
@@ -224,21 +224,30 @@ impl Attitude {
             .drive(air.props, &mut self.parts, force, wheel, motors - wheel);
         self.basis.world(motors + external)
     }
-    pub fn integrate(&mut self, torque: Vec3, i: Vec3, dt: f64) {
+    /// Trial and committed poses use the same midpoint update, including
+    /// when a contact search bisects the accepted time step.
+    pub fn pose_at(&self, torque: Vec3, i: Vec3, dt: f64) -> Basis {
         if torque == Vec3::ZERO && self.momentum == Vec3::ZERO {
-            return;
+            return self.basis;
         }
-        // Midpoint update with world momentum fixed between impulses. A
-        // rotating coast can span seconds, so bound the angle per solve.
+        let mut basis = self.basis;
         let half = self.momentum + torque * (dt * 0.5);
-        self.momentum = self.momentum + torque * dt;
-        let steps = ((self.omega(i).len() * dt / 0.08).ceil() as usize).clamp(1, 256);
+        let steps = ((basis.omega(half, i).len() * dt / 0.08).ceil() as usize).clamp(1, 256);
         let h = dt / steps as f64;
         for _ in 0..steps {
-            let rate = self.basis.world(self.basis.omega(half, i));
-            let mid = self.basis.turn(rate * (h * 0.5));
-            self.basis = self.basis.turn(mid.world(mid.omega(half, i)) * h);
+            let rate = basis.world(basis.omega(half, i));
+            let mid = basis.turn(rate * (h * 0.5));
+            basis = basis.turn(mid.world(mid.omega(half, i)) * h);
         }
+        basis
+    }
+    pub fn integrate(&mut self, torque: Vec3, i: Vec3, dt: f64) {
+        self.basis = self.pose_at(torque, i, dt);
+        self.momentum = self.momentum + torque * dt;
+    }
+    pub fn match_surface_spin(&mut self, body: Body, inertia: Vec3) {
+        let spin = self.basis.local(Vec3::Z * -body.angular_speed());
+        self.momentum = self.basis.world(diag(inertia, spin));
     }
 }
 
