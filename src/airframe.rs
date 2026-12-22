@@ -220,6 +220,10 @@ fn wave_drag(mach: f64) -> f64 {
 }
 
 impl Airframe {
+    pub fn remove_stage(&mut self, row: usize) {
+        self.stacks.remove(row);
+    }
+
     /// A ballistic forecast cannot stage. Retain only the current row
     /// and reuse its site buffers as the source burns or sheds hardware.
     pub fn copy_active(&mut self, source: &Self, props: &mut Properties) {

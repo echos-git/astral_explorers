@@ -1246,6 +1246,19 @@ impl Release {
 }
 
 impl Structure {
+    pub fn remove_stage(&mut self, row: usize) {
+        let stacks = std::sync::Arc::make_mut(&mut self.stacks);
+        stacks.remove(row);
+        for stack in stacks {
+            for joint in &mut stack.joints {
+                joint.release = joint
+                    .release
+                    .filter(|&at| at != row as u8)
+                    .map(|at| at - u8::from(at > row as u8));
+            }
+        }
+    }
+
     /// Before a stage pop row is the currently active row. The optional
     /// pad layout is used only if ignition immediately releases hardware.
     pub fn stage_release(&self, row: usize) -> Release {

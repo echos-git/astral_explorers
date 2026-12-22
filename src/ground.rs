@@ -801,6 +801,7 @@ impl Flight {
                 self.airframe.set_outputs(i, &stage.outputs);
             }
             self.stress = self.structure.retained(&self.stages);
+            self.prune_stages();
             return;
         }
         self.airframe = crate::airframe::Airframe::new(&self.layout);
@@ -830,6 +831,7 @@ impl Flight {
         self.autopilot = false;
         self.coast = None;
         self.after_cut(before, false, retained);
+        self.prune_stages();
     }
 
     fn apply_wear(&mut self) {
@@ -844,6 +846,7 @@ impl Flight {
         }
         self.refit_gear();
         self.check_control();
+        self.prune_stages();
         self.refresh_valves();
         self.ground.settling = 0.;
     }
@@ -984,6 +987,51 @@ impl Flight {
 mod tests {
     use super::*;
     use crate::craft::Part;
+
+    #[test]
+    fn stage_loss_waits_for_the_last_booster_and_preserves_the_next_cut() {
+        let craft = Craft::default()
+            .insert_stage(2)
+            .unwrap()
+            .assign_stage(7, 2)
+            .unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        let intact = f.clone();
+        let mass = f.mass();
+        f.ground.loss[8] = 1.;
+        f.apply_wear();
+        assert_eq!(f.stages().len(), 3);
+        assert_eq!(
+            f.stages()[1].thrust,
+            Part::Main.spec().thrust + Part::Booster.spec().thrust
+        );
+        f.ground.loss[9] = 1.;
+        f.apply_wear();
+        assert_eq!(f.stages().len(), 2);
+        assert_eq!(f.group(1).actions, [7]);
+        assert_eq!(f.stage_delta_v().len(), 2);
+        assert_eq!(f.mass(), mass);
+        assert_eq!(f.topology_revision(), intact.topology_revision());
+        assert!(f.debris().is_empty());
+        assert_eq!(intact.group(1).actions, [8]);
+        assert!(f.stage());
+        assert_eq!(f.debris().len(), 1);
+        assert_eq!(f.stages()[0].thrust, Part::Engine.spec().thrust);
+        assert!(!f.stage());
+    }
+
+    #[test]
+    fn stage_loss_keeps_a_scheduled_cut_even_with_a_dead_engine() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.launch();
+        f.ground.loss[3] = 1.;
+        f.apply_wear();
+        assert_eq!(f.stages().len(), 2);
+        assert!(f.stage());
+        assert_eq!(f.debris().len(), 1);
+        assert_eq!(f.stages()[0].thrust, 0.);
+    }
 
     #[test]
     fn sliding_boosters_keep_advancing_with_or_without_a_working_separator() {

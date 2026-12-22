@@ -265,6 +265,8 @@ pub mod gear;
 pub use gear::Gear;
 #[derive(Clone, Copy, Debug)]
 pub struct Stage {
+    /// A deliberate pause in the original sequence still takes one press.
+    had_action: bool,
     /// The following activation drops a radial group, leaving the core.
     pub radial: bool,
     /// Hardware and resources unavailable to the current engines.
@@ -289,6 +291,7 @@ pub struct Stage {
 impl Stage {
     pub(crate) fn new(radial: bool, cut_throttle: bool) -> Self {
         Self {
+            had_action: false,
             radial,
             cut_throttle,
             loads: [0.; MAX_PARTS],
@@ -1015,6 +1018,9 @@ impl Flight {
             coast: None,
             guide: guidance::Guidance::default(),
         };
+        for row in 0..flight.stages.len() - 1 {
+            flight.stages[row].had_action = flight.has_stage_action(row);
+        }
         flight.seat_on_pad();
         Ok(flight)
     }
@@ -1054,6 +1060,37 @@ impl Flight {
     pub fn stages(&self) -> &[Stage] {
         &self.stages
     }
+
+    fn has_stage_action(&self, row: usize) -> bool {
+        self.group(row + 1).count > 0 || self.layout.routing.can_ignite(row)
+    }
+
+    /// Each row describes the vehicle *after* that activation. When the
+    /// activation becomes inert, keep the preceding vehicle and its live
+    /// contact, heat and flex state. Only its next cut changes.
+    fn prune_stages(&mut self) {
+        for row in (0..self.stages.len() - 1).rev() {
+            if !self.stages[row].had_action || self.has_stage_action(row) {
+                continue;
+            }
+            let groups = std::sync::Arc::make_mut(&mut self.layout.groups);
+            let removed = groups.remove(row);
+            let retained = &mut groups[row];
+            retained.count = removed.count;
+            retained.parts = removed.parts;
+            self.stages.remove(row);
+            for stage in [&mut retained.stage, &mut self.stages[row]] {
+                stage.radial = removed.stage.radial;
+                stage.cut_throttle = removed.stage.cut_throttle;
+            }
+            self.layout.routing.remove_stage(row);
+            self.structure.remove_stage(row);
+            self.ground.hulls.remove(row);
+            self.airframe.remove_stage(row);
+            self.thermal.remove_stage(row);
+        }
+    }
+
     pub fn crew_strain(&self) -> f64 {
         self.crew.strain
     }
@@ -1081,6 +1118,7 @@ impl Flight {
                     });
                 }
             }
+            self.prune_stages();
             self.refresh_valves();
         }
     }
@@ -1167,6 +1205,7 @@ impl Flight {
             self.layout.routing.update(row, stage);
         }
         if dt == burn.duration {
+            self.prune_stages();
             self.refresh_valves();
         }
     }
@@ -2002,7 +2041,7 @@ impl Flight {
             // Solve simultaneous arrivals against the intact shape,
             // then release the failed load path without firing a stage.
             if boundary == Some(Boundary::Ground) {
-                self.ground.hulls[row].probed(old.time, self.time);
+                self.ground.hulls[self.stages.len() - 1].probed(old.time, self.time);
             }
             self.contact_step(elapsed, applied);
             if self.stress.damage >= 1. {
@@ -2381,6 +2420,84 @@ mod tests {
         assert_eq!(d.engine_output(2), 0.);
         assert!(((mass - d.mass()) / flow - powered).abs() < 1e-10);
         assert_eq!(d.part_heat(2), f.part_heat(4));
+    }
+
+    #[test]
+    fn stage_loss_removes_consecutive_ignitions_but_keeps_a_planned_pause() {
+        let (craft, _) = Craft::default().split_ring(8).unwrap();
+        let craft = craft
+            .insert_stage(2)
+            .unwrap()
+            .assign_stage(9, 2)
+            .unwrap()
+            .insert_stage(3)
+            .unwrap()
+            .assign_stage(7, 3)
+            .unwrap()
+            .insert_stage(3)
+            .unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        let mut heat = [0.; 10];
+        heat[8..].fill(9.6e9);
+        let burned = f.thermal.advance(&f.stages, 0., &heat, 1.);
+        f.apply_failures(burned);
+        assert!(f.overheated(8) && f.overheated(9));
+        assert_eq!(f.stages().len(), 3);
+        assert!(f.group(1).actions.is_empty());
+        assert!(f.stage());
+        assert!(f.debris().is_empty());
+        assert!(f.stage());
+        assert_eq!(f.debris().len(), 1);
+        assert!(!f.stage());
+    }
+
+    #[test]
+    fn stage_loss_drops_a_separator_torn_off_before_its_turn() {
+        let craft = Craft::default()
+            .insert_stage(1)
+            .unwrap()
+            .assign_stage(4, 1)
+            .unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        let mut loads = [crate::airframe::Loads::default(); 10];
+        loads[3].force = Vec3::Y * 3_000_000.;
+        loads[4].force = loads[3].force * -1.;
+        f.stress = f.structure.update(&f.stages, Vec3::ZERO, &mut loads, 1.);
+        assert_eq!(f.stress.damage, 1.);
+        f.break_attachments();
+        assert_eq!(f.parts_lost, 6);
+        assert_eq!(f.stages().len(), 2);
+        assert_eq!(f.thrust(), 0.);
+        assert!(f.stage());
+        assert_eq!(f.thrust(), Part::Engine.spec().thrust);
+        assert_eq!(f.debris().len(), 1);
+    }
+
+    #[test]
+    fn stage_loss_remaps_a_cut_above_a_starved_final_ignition() {
+        let craft = Craft::default()
+            .insert_stage(1)
+            .unwrap()
+            .assign_stage(4, 1)
+            .unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        let mut heat = [0.; 10];
+        heat[1] = 9.6e9;
+        let burned = f.thermal.advance(&f.stages, 0., &heat, 1.);
+        f.apply_failures(burned);
+        assert_eq!(f.stages().len(), 2);
+        assert_eq!(f.group(0).actions, [4]);
+        assert_eq!(f.thrust(), 620_000.);
+        assert!(f.stage());
+        assert_eq!(f.debris()[0].instances().len(), 6);
+        assert_eq!(f.stages().len(), 1);
+        assert!(f.overheated(1));
+        assert_eq!(f.thrust(), 0.);
+        assert!(!f.stage());
     }
 
     #[test]

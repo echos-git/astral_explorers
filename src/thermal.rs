@@ -221,6 +221,10 @@ impl Thermal {
         self.stacks = Self::networks(report, structure);
     }
 
+    pub fn remove_stage(&mut self, row: usize) {
+        std::sync::Arc::make_mut(&mut self.stacks).remove(row);
+    }
+
     /// Copy just the selected physical stores. Rebuild links from the
     /// surviving component, so a broken seam cannot conduct across space.
     pub fn fragment(

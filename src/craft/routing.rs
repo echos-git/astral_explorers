@@ -57,6 +57,14 @@ impl Valves<'_> {
 }
 
 impl Site {
+    fn available(&self, tank: &[f64; 3], circuit: &Circuit) -> f64 {
+        if self.solid {
+            tank[2]
+        } else {
+            circuit.usable()
+        }
+    }
+
     fn limit(self, row: usize) -> f64 {
         if self.isolated || self.ignition.is_none_or(|at| at < row) {
             0.
@@ -409,6 +417,29 @@ impl Routing {
             .filter(move |(_, p)| p.cut <= row)
     }
 
+    /// Only newly armed motors count. A continuing core can produce thrust
+    /// on both sides of an otherwise dead ignition, even at full throttle.
+    pub(crate) fn can_ignite(&self, row: usize) -> bool {
+        let supplies = Self::supply(self.connected(row).map(|(i, p)| (i, p, &self.tanks[i])));
+        self.connected(row).any(|(id, site)| {
+            site.ignition == Some(row)
+                && site.limit(row) > 0.
+                && site.available(&self.tanks[id], &supplies[site.network]) > EMPTY
+        })
+    }
+
+    pub(crate) fn remove_stage(&mut self, row: usize) {
+        for site in &mut self.sites {
+            if site.cut > row && site.cut != usize::MAX {
+                site.cut -= 1;
+            }
+            site.ignition = site
+                .ignition
+                .filter(|&at| at != row)
+                .map(|at| at - usize::from(at > row));
+        }
+    }
+
     /// Capture the engine commands before the next row ignites or the
     /// pilot throttle changes. Each result has its own supplies even
     /// where a severed crossfeed used to connect them.
@@ -511,7 +542,7 @@ impl Routing {
                 continue;
             }
             let circuit = &mut circuits[p.network];
-            let available = if p.solid { tank[2] } else { circuit.usable() };
+            let available = p.available(tank, circuit);
             if available <= EMPTY {
                 continue;
             }
@@ -719,6 +750,36 @@ mod tests {
             close(report.routing.amounts(0, 1).unwrap().iter().sum(), fuel);
             close(report.dv, if role.main() { main.dv } else { 0. });
         }
+    }
+
+    #[test]
+    fn stage_loss_at_shared_tank_cutoff_includes_reaction_only_ignitions() {
+        let mut c = Craft::default()
+            .insert_stage(2)
+            .unwrap()
+            .assign_stage(7, 2)
+            .unwrap();
+        set(&mut c, 6, |s| {
+            s.fuel = 1;
+            s.oxidizer = 1;
+        });
+        set(&mut c, 8, |s| {
+            s.solid = false;
+            s.fuel = 0;
+            s.oxidizer = 0;
+            s.role = EngineRole::Reaction;
+        });
+        let mut f = launch(&c);
+        f.step(1.);
+        assert_eq!(f.stages().len(), 3);
+        let mut early = f.clone();
+        assert!(early.stage());
+        assert_eq!(early.stages().len(), 2);
+        assert!(early.debris().is_empty());
+        f.step(1.);
+        assert_eq!(f.stages().len(), 2);
+        assert!(f.stage());
+        assert_eq!(f.debris().len(), 1);
     }
 
     #[test]
