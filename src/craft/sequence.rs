@@ -1,0 +1,185 @@
+//! Row zero fires last. Keep assignments on the physical attachment so a
+//! stack insertion, removal or symmetry edit cannot retarget a stage icon.
+use super::assembly::Location::*;
+use super::*;
+
+impl Part {
+    pub fn stageable(self) -> bool {
+        self.motor() || matches!(self, Booster | Radial | Split)
+    }
+}
+impl Craft {
+    pub fn logical_len(&self) -> usize {
+        self.stack.len() + self.rings.iter().map(Ring::len).sum::<usize>()
+    }
+    pub(super) fn action_stage(&self, index: usize) -> Option<u8> {
+        match self.locate(index)? {
+            Center(i) => self.stack[i].stage,
+            Side(b, i) => self.rings[b].stack[i].stage,
+            Rail(b) => self.rings[b].rail_stage,
+        }
+    }
+    pub(super) fn set_action_stage(&mut self, index: usize, stage: Option<u8>) {
+        match self.locate(index).expect("attached staging action") {
+            Center(i) => self.stack[i].stage = stage,
+            Side(b, i) => self.rings[b].stack[i].stage = stage,
+            Rail(b) => self.rings[b].rail_stage = stage,
+        }
+    }
+    pub(super) fn validate_sequence(&self) -> Result<(), &'static str> {
+        if self.stage_count as usize > MAX_STAGES {
+            return Err("Too many stages");
+        }
+        for i in 0..self.logical_len() {
+            if let Some(row) = self.action_stage(i)
+                && (row >= self.stage_count || !self.part(i).is_some_and(Part::stageable))
+            {
+                return Err("Invalid stage assignment");
+            }
+        }
+        Ok(())
+    }
+    pub fn custom_staging(&self) -> bool {
+        self.stage_count != 0
+    }
+    pub fn auto_staging(&self) -> Self {
+        let mut next = self.clone();
+        next.stage_count = 0;
+        for index in 0..next.logical_len() {
+            next.set_action_stage(index, None)
+        }
+        next
+    }
+    fn with_rows(&self, rows: &[Vec<usize>]) -> Result<Self, &'static str> {
+        if rows.is_empty() || rows.len() > MAX_STAGES {
+            return Err("Stage limit reached");
+        }
+        let mut next = self.auto_staging();
+        next.stage_count = rows.len() as u8;
+        for (row, actions) in rows.iter().enumerate() {
+            for &index in actions {
+                next.set_action_stage(index, Some(row as u8))
+            }
+        }
+        next.validate_sequence()?;
+        Ok(next)
+    }
+    pub fn insert_stage(&self, row: usize) -> Result<Self, &'static str> {
+        let mut rows = self.stage_rows();
+        if row > rows.len() {
+            return Err("Unknown stage");
+        }
+        rows.insert(row, Vec::new());
+        self.with_rows(&rows)
+    }
+    /// Fold the row into the next activation. The final row folds upward.
+    pub fn remove_stage(&self, row: usize) -> Result<Self, &'static str> {
+        let mut rows = self.stage_rows();
+        if rows.len() <= 1 {
+            return Err("Keep at least one stage");
+        }
+        if row >= rows.len() {
+            return Err("Unknown stage");
+        }
+        let actions = rows.remove(row);
+        rows[row.saturating_sub(1)].extend(actions);
+        self.with_rows(&rows)
+    }
+    pub fn assign_stage(&self, index: usize, row: usize) -> Result<Self, &'static str> {
+        let mut rows = self.stage_rows();
+        if row >= rows.len() {
+            return Err("Unknown stage");
+        }
+        let Some(from) = rows.iter().position(|r| r.contains(&index)) else {
+            return Err("Select an engine or decoupler");
+        };
+        if from == row {
+            return Ok(self.clone());
+        }
+        rows[from].retain(|i| *i != index);
+        rows[row].push(index);
+        self.with_rows(&rows)
+    }
+    pub fn swap_stages(&self, first: usize, second: usize) -> Result<Self, &'static str> {
+        let mut rows = self.stage_rows();
+        if first.max(second) >= rows.len() {
+            return Err("Unknown stage");
+        }
+        rows.swap(first, second);
+        self.with_rows(&rows)
+    }
+}
+
+impl Craft {
+    pub fn ring_number(&self, index: usize) -> Option<usize> {
+        match self.locate(index)? {
+            Rail(b) | Side(b, _) => Some(b + 1),
+            Center(_) => None,
+        }
+    }
+
+    /// Preserve each physical mount and all its actions. Opposing members
+    /// remain linked until the player explicitly separates a pair.
+    pub fn split_ring(&self, index: usize) -> Result<(Self, usize), &'static str> {
+        let b = self.ring_number(index).ok_or("Select a radial group")? - 1;
+        let original = &self.rings[b];
+        if original.copies < 2 {
+            return Err("Already independent");
+        }
+        let mut next = self.clone();
+        let size = if original.copies >= 4 { 2 } else { 1 };
+        next.rings[b].copies = size;
+        for copy in 1..original.copies / size {
+            let mut group = next.rings[b].clone();
+            group.degrees =
+                (group.degrees + u16::from(copy) * 360 / u16::from(original.copies)) % 360;
+            next.rings.push(group);
+        }
+        next.validate()?;
+        Ok((next, index))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn separate_opposing_booster_pairs_and_keep_assignments_through_edits() {
+        let mut c = Craft::empty();
+        c.insert(Core, 0).unwrap();
+        let rail = c.attach(Radial, 0, 0, 0, 4).unwrap();
+        let (c, booster) = c
+            .placed(Source::New(Booster), Placement::Rail(rail), false)
+            .unwrap();
+        let (c, _) = c.split_ring(booster).unwrap();
+        assert_eq!(c.count(), 9);
+        assert_eq!(c.copies(rail), 2);
+        assert_eq!(c.degrees(rail + 2), 90);
+        assert_eq!(c.ring_number(booster + 2), Some(2));
+        let c = c.insert_stage(1).unwrap().assign_stage(rail, 1).unwrap();
+        assert_eq!(c.stage_rows(), vec![vec![3], vec![1], vec![2, 4]]);
+        assert_eq!(Craft::decode(&c.encode()).unwrap(), c);
+        let (c, _) = c
+            .placed(
+                Source::New(Capsule),
+                Placement::Node {
+                    index: 0,
+                    top: true,
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(c.stage_rows(), vec![vec![4], vec![2], vec![3, 5]]);
+        let c = c.swap_stages(0, 1).unwrap();
+        assert_eq!(c.stage_rows()[0], vec![2]);
+        assert_eq!(
+            c.remove_stage(1).unwrap().stage_rows(),
+            c.auto_staging().stage_rows()
+        );
+        assert!(c.assign_stage(1, 1).is_err());
+        assert!(c.insert_stage(4).is_err());
+        assert!(c.swap_stages(4, 0).is_err());
+        assert!(Craft::decode("KSP4 1 Fa;0,0,0,0,0,0,0,0").is_err());
+        assert!(Craft::decode("KSP4 1 Da;0,1,0,0,0,0,0,0").is_err());
+    }
+}

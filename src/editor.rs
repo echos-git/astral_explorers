@@ -1,12 +1,13 @@
 use crate::{draw::*, model, spatial};
 mod placement;
+mod stages;
 use klone::craft::{Craft, PARTS, Part, Report, Source};
 use placement::{Candidate, Tools};
 use std::collections::VecDeque;
 use std::{fs, io, path::PathBuf};
 
 const LEFT: f32 = 214.;
-const RIGHT: f32 = 218.;
+const RIGHT: f32 = 248.;
 const TOP: f32 = 64.;
 const FOOT: f32 = 44.;
 const STEEL: Color = 0xa6b3beff;
@@ -136,6 +137,7 @@ pub struct Editor {
     orbit: spatial::Orbit,
     tools: Tools,
     stage_scroll: usize,
+    stage_drag: Option<stages::Drag>,
     undo: VecDeque<Craft>,
     redo: Vec<Craft>,
     notice: Option<(&'static str, f32)>,
@@ -152,6 +154,7 @@ impl Default for Editor {
             orbit: spatial::Orbit::default(),
             tools: Tools::default(),
             stage_scroll: 0,
+            stage_drag: None,
             undo: VecDeque::new(),
             redo: Vec::new(),
             notice: None,
@@ -193,6 +196,7 @@ impl Editor {
         self.selected = selected;
         self.grip = None;
         self.stage_scroll = 0;
+        self.stage_drag = None;
         self.notice = None;
     }
     fn commit(&mut self, craft: Craft, report: Report, selected: Option<usize>) {
@@ -271,6 +275,12 @@ impl Editor {
         }
         if g.hit(b'Y') {
             self.history(false)
+        }
+        if g.hit(27) {
+            self.stage_drag = None;
+        }
+        if self.stage_drag.is_some() {
+            return;
         }
         if g.hit(b'S') {
             self.persist()
@@ -396,10 +406,13 @@ impl Editor {
     fn in_bay(&mut self, g: &mut Canvas, bay: Rect, show_ruler: bool) -> Option<Candidate> {
         let work = rect(LEFT, bay.y, bay.w - LEFT - RIGHT, bay.h);
         let over_tools = g.over(Tools::bounds(g.w));
-        self.orbit
-            .update_bay(g, work, self.grip.is_none() && !over_tools);
+        self.orbit.update_bay(
+            g,
+            work,
+            self.grip.is_none() && self.stage_drag.is_none() && !over_tools,
+        );
         let size = self.report.size;
-        let inside = g.over(work) && !over_tools;
+        let inside = g.over(work) && !over_tools && self.stage_drag.is_none();
         if let Some(grip) = &mut self.grip {
             let source = grip.source;
             if let Some((x, y)) = grip.start
@@ -519,169 +532,23 @@ impl Editor {
         }
         None
     }
-    fn stages(&mut self, g: &mut Canvas, preview: Option<&Candidate>) {
-        let (craft, report, selected) = match preview {
-            Some(edit) => (&edit.craft, &edit.report, Some(edit.index)),
-            None => (&self.craft, &self.report, self.selected),
-        };
-        let groups = &report.groups;
-        if groups.is_empty() {
-            return;
-        }
-        let available = g.h - TOP - FOOT - 28. - if selected.is_some() { 169. } else { 0. };
-        let n = (((available - 46.) / 129.) as usize)
-            .max(1)
-            .min(groups.len());
-        let h = 46. + 129. * n as f32;
-        let rack = rect(g.w - RIGHT + 4., g.h - FOOT - 14. - h, RIGHT - 16., h);
-        let max_scroll = groups.len() - n;
-        self.stage_scroll = self.stage_scroll.min(max_scroll);
-        if g.over(rack) && g.i.scroll != 0. {
-            self.stage_scroll = (self.stage_scroll as i32 - g.i.scroll.signum() as i32)
-                .clamp(0, max_scroll as i32) as usize;
-        }
-        panel(g, rack);
-        screw(g, rack.x + 12., rack.y + 19.);
-        g.txt(rack.x + 25., rack.y + 10., 15., WHITE, BOLD, "STAGING");
-        if max_scroll > 0 {
-            g.right(rack.right() - 12., rack.y + 12., 11., AMBER, MONO, "SCROLL");
-        } else {
-            stripes(g, rack.right() - 69., rack.y + 15., 4);
-            screw(g, rack.right() - 12., rack.y + 19.);
-        }
-        for (index, group) in groups
-            .iter()
-            .rev()
-            .enumerate()
-            .skip(self.stage_scroll)
-            .take(n)
-        {
-            let y = rack.y + 38. + 129. * (index - self.stage_scroll) as f32;
-            let r = rect(rack.x + 8., y, rack.w - 16., 124.);
-            let active = selected.is_some_and(|k| group.parts.contains(&k));
-            let c = if index == 0 { AMBER } else { MINT };
-            bevel(
-                g,
-                r,
-                5.,
-                if active { AMBER } else { BLACK },
-                if active { AMBER } else { 0x86939dff },
-            );
-            bevel(g, r.inset(1.5), 4., 0x263441ff, 0x15212bff);
-            let badge = rect(r.x + 7., y + 7., 34., 26.);
-            bevel(g, badge, 4., c, mix(c, BLACK, 0.2));
-            g.center(
-                badge.cx(),
-                badge.y + 3.,
-                16.,
-                BLACK,
-                MONO,
-                format_args!("{:02}", groups.len() - index - 1),
-            );
-            let count = group.count;
-            let icons = group.parts.len();
-            g.txt(
-                r.x + 50.,
-                y + 10.,
-                15.,
-                WHITE,
-                BOLD,
-                format_args!("{count} {}", if count == 1 { "part" } else { "parts" }),
-            );
-            if group.stage.radial {
-                g.right(r.right() - 30., y + 13., 11., c, MONO, "DROP");
-            }
-            lamp(
-                g,
-                r.right() - 16.,
-                y + 20.,
-                if active || index == 0 { c } else { 0x4e656aff },
-            );
-            let slots = icons.min(5);
-            let step = 34.;
-            let first = r.cx() - slots as f32 * step * 0.5;
-            if g.clicked(r) {
-                self.selected = group.parts.last().copied();
-            }
-            for (k, j) in group.parts.iter().copied().take(slots).enumerate() {
-                let tile = rect(first + step * k as f32 + 1., y + 40., step - 2., 34.);
-                let color = if g.over(tile) || selected == Some(j) {
-                    AMBER
-                } else {
-                    0x53616eff
-                };
-                bevel(g, tile, 3., color, color);
-                bevel(g, tile.inset(1.), 2., 0x0f1921ff, 0x33414fff);
-                if icons > 5 && k == 4 {
-                    g.center(
-                        tile.cx(),
-                        tile.cy() - 7.,
-                        12.,
-                        WHITE,
-                        MONO,
-                        format_args!("+{}", icons - 4),
-                    );
-                } else {
-                    model::icon(g, craft.part(j).unwrap(), tile.cx(), tile.cy(), 26.);
-                    let copies = craft.copies(j);
-                    if copies > 1 {
-                        g.rounded(rect(tile.x + 14., tile.y + 20., 18., 13.), 2., 0x11171df5);
-                        g.right(
-                            tile.right() - 1.,
-                            tile.y + 20.,
-                            10.,
-                            MINT,
-                            MONO,
-                            format_args!("{copies}x"),
-                        );
-                    }
-                    if g.clicked(tile) {
-                        self.selected = Some(j);
-                    }
-                }
-            }
-            let x = r.x + 10.;
-            g.txt(
-                x,
-                y + 81.,
-                13.,
-                c,
-                MONO,
-                format_args!("{:.0} m/s", group.dv),
-            );
-            g.right(
-                r.right() - 10.,
-                y + 81.,
-                12.,
-                STEEL,
-                MONO,
-                format_args!("{:.0} kN", group.stage.thrust / 1000.),
-            );
-            let fraction = (group.dv / report.dv.max(1.)) as f32;
-            for k in 0..23 {
-                g.fill(
-                    rect(x + 7.3 * k as f32, y + 105., 5.6, 7.),
-                    if (k as f32 + 0.5) < 23. * fraction {
-                        c
-                    } else {
-                        0x344550ff
-                    },
-                );
-            }
-        }
-    }
-
     fn selection(&mut self, g: &mut Canvas) {
         let Some(j) = self.selected else { return };
         let p = self.craft.part(j).unwrap();
-        let r = rect(g.w - RIGHT + 4., TOP + 14., RIGHT - 16., 155.);
+        let copies = self.craft.copies(j);
+        let split = copies > 1 && self.craft.ring_number(j).is_some();
+        let r = rect(
+            g.w - RIGHT + 4.,
+            TOP + 14.,
+            RIGHT - 16.,
+            if split { 194. } else { 155. },
+        );
         panel(g, r);
         lamp(g, r.x + 17., r.y + 20., AMBER);
         g.txt(r.x + 31., r.y + 10., 15., WHITE, BOLD, p.spec().title);
         let x = r.x + 10.;
         let y = r.y + 38.;
         well(g, rect(x, y, r.w - 20., 30.));
-        let copies = self.craft.copies(j);
         g.txt(
             x + 9.,
             y + 7.,
@@ -701,6 +568,20 @@ impl Editor {
                 (p.spec().dry + p.spec().fuel) * f64::from(copies)
             ),
         );
+        if split
+            && key(
+                g,
+                rect(x, y + 110., r.w - 20., 33.),
+                if copies >= 4 {
+                    "Split into opposite pairs"
+                } else {
+                    "Unlink symmetry"
+                },
+                false,
+            )
+        {
+            self.apply(self.craft.split_ring(j));
+        }
         let rot = self.craft.degrees(j);
         g.center(
             r.cx(),
@@ -715,7 +596,7 @@ impl Editor {
         if turn_left || turn_right {
             self.rotate(j, turn_left);
         }
-        for (i, (dx, w, label)) in [(0., 46., "Up"), (49., 57., "Down"), (109., 73., "Remove")]
+        for (i, (dx, w, label)) in [(0., 58., "Up"), (61., 62., "Down"), (126., 86., "Remove")]
             .into_iter()
             .enumerate()
         {
@@ -1179,5 +1060,44 @@ mod tests {
         assert_eq!(e.craft.count(), 3);
         let v = e.report.instances()[1];
         assert!((v.depth + Tank.spec().height * 0.5 - 2.64).abs() < 1e-5);
+    }
+
+    #[test]
+    fn staging_drag_moves_actions_and_whole_rows_and_can_be_cancelled() {
+        let mut e = Editor::default();
+        let press = |e: &mut Editor, mx, my| {
+            draw(
+                e,
+                Input {
+                    pressed: true,
+                    down: true,
+                    mx,
+                    my,
+                    ..test_input()
+                },
+            );
+        };
+        press(&mut e, 1300., 637.); // + under row zero
+        assert_eq!(e.report.groups.len(), 3);
+        assert!(e.report.groups[1].actions.is_empty());
+        press(&mut e, 1160., 711.); // Atlas
+        drag(&mut e, (1200., 640.), false, false);
+        assert!(e.report.groups[1].actions.is_empty());
+        drag(&mut e, (1200., 640.), false, true);
+        assert_eq!(e.report.groups[1].actions, [7]);
+        assert_eq!(e.selected, Some(7));
+        press(&mut e, 1125., 637.);
+        drag(&mut e, (1200., 710.), false, true);
+        assert_eq!(e.report.groups[2].actions, [7]);
+        press(&mut e, 1160., 711.);
+        keypress(&mut e, 27, false);
+        drag(&mut e, (1200., 640.), false, true);
+        assert_eq!(e.report.groups[2].actions, [7]);
+        press(&mut e, 1300., 667.); // merge row one
+        assert_eq!(e.report.groups.len(), 2);
+        keypress(&mut e, b'Z', false);
+        assert_eq!(e.report.groups.len(), 3);
+        press(&mut e, 1244., 521.); // reset automatic staging
+        assert_eq!(e.craft, Craft::default());
     }
 }

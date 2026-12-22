@@ -26,7 +26,7 @@ pub enum Placement {
 }
 
 #[derive(Clone, Copy)]
-enum Location {
+pub(super) enum Location {
     Center(usize),
     Rail(usize),
     Side(usize, usize),
@@ -50,7 +50,7 @@ fn compatible(stack: &[Piece], slot: usize, part: Part) -> bool {
 }
 
 impl Craft {
-    fn locate(&self, index: usize) -> Option<Location> {
+    pub(super) fn locate(&self, index: usize) -> Option<Location> {
         if index < self.stack.len() {
             return Some(Center(index));
         }
@@ -123,6 +123,7 @@ impl Craft {
         if self.count() > MAX_PARTS {
             return Err("Part limit reached");
         }
+        self.validate_sequence()?;
         let check_stack = |stack: &[Piece]| {
             stack.iter().all(|p| p.turn < 24 && p.part.axial())
                 && stack
@@ -301,6 +302,7 @@ impl Craft {
                             offset,
                             copies,
                             rail,
+                            rail_stage: None,
                             anchor: 0,
                             stack: if rail { vec![] } else { vec![Piece::new(part)] },
                         });

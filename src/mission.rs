@@ -243,7 +243,15 @@ impl Mission {
             .len()
             .checked_sub(1)
             .expect("flight retains at least one stage");
-        let group = &editor.report.groups[active];
+        let group = if self.sim.status == Status::Pad {
+            editor
+                .report
+                .pad
+                .as_ref()
+                .unwrap_or(&editor.report.groups[active])
+        } else {
+            &editor.report.groups[active]
+        };
         match self.view {
             View::Pilot => {
                 g.scene(1, viewport, time);

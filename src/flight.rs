@@ -170,10 +170,14 @@ pub enum Gear {
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Stage {
-    /// Jettison outboard hardware while the same core continues to burn.
+    /// The following activation drops a radial group, leaving the core.
     pub radial: bool,
+    /// Mass carried at burnout, including fuel reserved for later supplies.
     pub dry: f64,
+    /// Available propellant. Several ignition events can share one supply.
     pub fuel: f64,
+    pub(crate) feed: usize,
+    pub(crate) cut_throttle: bool,
     pub thrust: f64,
     pub isp: f64,
 }
@@ -507,6 +511,7 @@ pub struct Flight {
     pub damage: f64,
     pub touchdown_speed: f64,
     stage_capacity: f64,
+    pad_mass: f64,
     gear: Gear,
     coast: Option<Coast>,
     guide: guidance::Guidance,
@@ -519,7 +524,7 @@ impl Flight {
         let report = craft.check();
         let stages = report.stages()?;
         let airframe = Airframe::new(&report);
-        let has_gear = airframe.leg_reach(&stages).is_some();
+        let has_gear = airframe.pad_reach.is_some();
         Ok(Self {
             time: 0.,
             pos: Vec3::Y * VALE_RADIUS,
@@ -527,6 +532,7 @@ impl Flight {
             body: Body::Vale,
             status: Status::Pad,
             stage_capacity: stages.last().unwrap().fuel,
+            pad_mass: report.mass,
             gear: if has_gear {
                 Gear::Stowed
             } else {
@@ -555,7 +561,12 @@ impl Flight {
     }
     pub fn foot_clearance(&self) -> f64 {
         if self.gear == Gear::Deployed {
-            self.airframe.leg_reach(&self.stages).unwrap().max(0.)
+            let reach = if self.status == Status::Pad {
+                self.airframe.pad_reach
+            } else {
+                self.airframe.leg_reach(&self.stages)
+            };
+            reach.unwrap().max(0.)
         } else {
             0.
         }
@@ -570,17 +581,27 @@ impl Flight {
         }
     }
     pub fn mass(&self) -> f64 {
-        self.stages.iter().map(|s| s.fuel + s.dry).sum()
+        if self.status == Status::Pad {
+            return self.pad_mass;
+        }
+        let stage = self.stages.last().unwrap();
+        stage.dry + stage.fuel
     }
     pub fn delta_v(&self) -> f64 {
-        let mut upper = 0.;
-        let mut dv = 0.;
-        for s in &self.stages {
-            let dry = s.dry + upper;
-            dv += s.isp * G0 * (s.fuel / dry).ln_1p();
-            upper = dry + s.fuel;
+        let mut spent = None;
+        self.stages
+            .iter()
+            .rev()
+            .map(|s| s.delta_v(&mut spent))
+            .sum()
+    }
+    fn set_fuel(stages: &mut [Stage], fuel: f64) {
+        // One physical supply may span several events. Mirror its remaining
+        // balance on all those rows, including the future instrument bars.
+        let feed = stages.last().unwrap().feed;
+        for stage in &mut stages[feed..] {
+            stage.fuel = fuel;
         }
-        dv
     }
     pub fn fuel_fraction(&self) -> f64 {
         self.stages
@@ -710,6 +731,10 @@ impl Flight {
         if self.throttle == 0. || self.autopilot {
             self.throttle = 1.;
         }
+        // The first row can release hardware on ignition.
+        if self.airframe.leg_reach(&self.stages).is_none() {
+            self.gear = Gear::Missing;
+        }
         self.status = Status::Flying;
     }
     pub fn set_autopilot(&mut self, on: bool) {
@@ -750,8 +775,11 @@ impl Flight {
         self.attitude
             .retain_rate(before, self.airframe.properties(&self.stages).inertia);
         self.attitude.fins = Vec3::ZERO;
-        self.stage_capacity = self.stages.last().unwrap().fuel;
-        if !released.radial {
+        let next = self.stages.last().unwrap();
+        if next.feed != released.feed {
+            self.stage_capacity = next.fuel;
+        }
+        if released.cut_throttle {
             self.throttle = 0.;
         }
         true
@@ -830,8 +858,11 @@ impl Flight {
         } else {
             target
         };
-        let stage = self.stages.last_mut().unwrap();
-        stage.fuel = (stage.fuel - flow * (until - self.time)).max(0.);
+        let fuel = self.stages.last().unwrap().fuel;
+        Self::set_fuel(
+            &mut self.stages,
+            (fuel - flow * (until - self.time)).max(0.),
+        );
         self.time = until;
         let (s, c) = (Body::Vale.angular_speed() * self.time).sin_cos();
         self.attitude.basis.nose = Vec3::new(s, c, 0.);
@@ -857,8 +888,9 @@ impl Flight {
             }
             let force = self.thrust();
             let mass = self.mass();
+            let stage = self.stages.last().unwrap();
             let flow = if force > 0. {
-                force / (self.stages.last().unwrap().isp * G0)
+                force / (stage.isp * G0)
             } else {
                 0.
             };
@@ -905,8 +937,10 @@ impl Flight {
             let elapsed = arc.time - self.time;
             let left = (fuel - burn.flow * elapsed).max(0.);
             let empty = left <= 1e-8;
-            self.stages.last_mut().unwrap().fuel = if empty { 0. } else { left };
-            if empty {
+            Self::set_fuel(&mut self.stages, if empty { 0. } else { left });
+            // Depleted tanks stop delivering thrust immediately. Keep the
+            // pilot's setting for a continuing core or a custom sequence.
+            if empty && (self.stages.len() == 1 || self.stages.last().unwrap().cut_throttle) {
                 self.throttle = 0.;
             }
             if elapsed == 0. && boundary.is_none() {

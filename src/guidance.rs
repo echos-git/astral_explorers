@@ -55,14 +55,23 @@ impl Flight {
     }
 
     pub(super) fn guide(&mut self) {
-        self.throttle = 0.;
-        // Ignition on an empty stage must not silently discard it on the pad.
-        if self.stages.last().unwrap().fuel <= 0. && (self.grounded() || !self.separate()) {
+        // On the pad an empty event waits for the next manual activation.
+        // Preserve launch throttle so the first powered row can lift off.
+        if self.stages.last().unwrap().available_thrust() == 0. && self.grounded() {
             self.autopilot = false;
             return;
         }
+        self.throttle = 0.;
+        // Additional ignition or empty rows can share a spent supply.
+        while self.stages.last().unwrap().fuel <= 0. {
+            if !self.separate() {
+                self.autopilot = false;
+                return;
+            }
+        }
         let mass = self.mass();
-        let available = self.stages.last().unwrap().available_thrust() / mass;
+        let stage = self.stages.last().unwrap();
+        let available = stage.available_thrust() / mass;
         if available <= 0. {
             self.autopilot = false;
             return;

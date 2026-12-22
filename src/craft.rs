@@ -3,6 +3,9 @@
 //! baked once so the bay, flight, mass properties and drag agree after a cut.
 mod assembly;
 mod save;
+mod sequence;
+mod staging;
+pub const MAX_STAGES: usize = 32;
 use crate::flight::{G0, Stage, VALE_G};
 pub use assembly::{Placement, Source};
 use std::f32::consts::TAU;
@@ -174,10 +177,15 @@ impl Part {
 struct Piece {
     part: Part,
     turn: u8,
+    stage: Option<u8>,
 }
 impl Piece {
     fn new(part: Part) -> Self {
-        Self { part, turn: 0 }
+        Self {
+            part,
+            turn: 0,
+            stage: None,
+        }
     }
     fn angle(self) -> f32 {
         f32::from(self.turn) * (TAU / 24.)
@@ -193,6 +201,7 @@ struct Ring {
     offset: i16,
     copies: u8,
     rail: bool,
+    rail_stage: Option<u8>,
     // Which piece is attached by its side. Empty rails expose an outward node.
     anchor: usize,
     stack: Vec<Piece>,
@@ -210,6 +219,7 @@ impl Ring {
 pub struct Craft {
     stack: Vec<Piece>,
     rings: Vec<Ring>,
+    stage_count: u8,
 }
 impl Default for Craft {
     fn default() -> Self {
@@ -223,9 +233,11 @@ impl Default for Craft {
                 offset: 152,
                 copies: 2,
                 rail: false,
+                rail_stage: None,
                 anchor: 0,
                 stack: vec![Piece::new(Booster)],
             }],
+            ..Self::empty()
         }
     }
 }
@@ -259,6 +271,7 @@ impl StackSize {
     }
 }
 pub struct Group {
+    pub actions: Vec<usize>,
     pub size: StackSize,
     /// Logical part indices released by this cut.
     pub parts: Vec<usize>,
@@ -271,6 +284,7 @@ pub struct Group {
 }
 #[derive(Default)]
 pub struct Report {
+    pub pad: Option<Group>,
     pub groups: Vec<Group>,
     pub mass: f64,
     pub dv: f64,
@@ -287,7 +301,10 @@ impl Report {
         self.groups.last().map_or(0., |g| g.twr)
     }
     pub fn instances(&self) -> &[Instance] {
-        self.groups.last().map_or(&[], |g| &g.instances)
+        self.pad
+            .as_ref()
+            .or_else(|| self.groups.last())
+            .map_or(&[], |g| &g.instances)
     }
 }
 
@@ -296,6 +313,7 @@ impl Craft {
         Self {
             stack: Vec::new(),
             rings: Vec::new(),
+            stage_count: 0,
         }
     }
     pub fn is_empty(&self) -> bool {
@@ -387,90 +405,5 @@ impl Craft {
             first += ring.len();
         }
         out
-    }
-
-    pub fn check(&self) -> Report {
-        let mut report = Report::default();
-        let geometry = self.layout();
-        let mut start = 0;
-        for end in 1..=self.stack.len() {
-            if end < self.stack.len() && self.stack[end].part != Split {
-                continue;
-            }
-            let mut core: Vec<_> = (start..end).collect();
-            let mut drop = Vec::new();
-            let mut i = self.stack.len();
-            for r in &self.rings {
-                if (start..end).contains(&r.host) {
-                    let group = if r.drops() { &mut drop } else { &mut core };
-                    group.extend(i..i + r.len());
-                }
-                i += r.len();
-            }
-            // Drop tanks feed the exposed core and side engines first. A
-            // radial release leaves the entire core and its fuel available.
-            report.add_stage(&geometry, core, false, end);
-            if !drop.is_empty() {
-                report.add_stage(&geometry, drop, true, end);
-            }
-            start = end;
-        }
-        report
-    }
-}
-impl Report {
-    fn add_stage(&mut self, geometry: &[Instance], parts: Vec<usize>, radial: bool, end: usize) {
-        let mut stage = Stage {
-            radial,
-            dry: 0.,
-            fuel: 0.,
-            thrust: 0.,
-            isp: 0.,
-        };
-        let mut flow = 0.;
-        let mut count = 0;
-        let mut instances = self.instances().to_vec();
-        for &instance in geometry {
-            if !parts.contains(&instance.index) {
-                continue;
-            }
-            let spec = instance.part.spec();
-            count += 1;
-            stage.dry += spec.dry;
-            stage.fuel += spec.fuel;
-            self.size.axial = self.size.axial.max(instance.bottom());
-            self.size.overhang = self.size.overhang.max(-instance.depth);
-            instances.push(instance);
-        }
-        for v in &mut instances {
-            if v.column == 0 {
-                v.exposed = v.index + 1 == end;
-            }
-            let s = v.part.spec();
-            // Radial groups add thrust to the same live core. A stack
-            // break starts a new set of motors and shrouds the old tail.
-            v.firing =
-                v.exposed && s.thrust > 0. && (parts.contains(&v.index) || radial && v.firing);
-            if v.firing {
-                stage.thrust += s.thrust;
-                flow += s.thrust / s.isp;
-            }
-        }
-        if flow > 0. {
-            stage.isp = stage.thrust / flow;
-        }
-        self.mass += stage.dry + stage.fuel;
-        let dv = stage.isp * G0 * (self.mass / (self.mass - stage.fuel)).ln();
-        let twr = stage.available_thrust() / (self.mass * VALE_G);
-        self.dv += dv;
-        self.groups.push(Group {
-            size: self.size,
-            parts,
-            count,
-            instances,
-            stage,
-            dv,
-            twr,
-        });
     }
 }

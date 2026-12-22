@@ -6,6 +6,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
+**Also active · 31, 32.** Three-axis assembly tools, detached parts and flight instrument styling.
+
 1. **14** · Replace whole-vehicle acceleration damage with local attachment loads, yield and failure.
 2. **15, 20, 22** · Give the craft a physical footprint, resolve impacts and support it on the rotating surface.
 3. **21, 22, 42** · Couple impact loads to the structure, then improve air and heat within the single-craft mission. Keep **23** running as a regression check.
@@ -23,7 +25,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Independent accuracy and cutoff fixtures T01 remain. |
 | 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
-| 13 | Partial | Stack, radial attachments and staged cuts in [craft](src/craft.rs). Add independent weld and resource edges T03–04. |
+| 13 | Partial | [Explicit stage actions](src/craft/staging.rs) and separate radial releases with shared fuel. Add independent weld and resource edges T03–04. |
 | 14 | Active | Local load recovery first. Full frame, permanent deformation and transient oracle T03 remain. |
 | 15 | Partial | Rotating spherical bodies. Check contact geometry, support and terrain revision T07. |
 | 20 | Open | Start with hull and gear against ground. Convex pairs, persistent manifolds and residual time T05 remain. |
@@ -31,8 +33,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 22 | Partial | Per-site drag, fuel flow and thrust limits in [airframe](src/airframe.rs) and flight. Add physical support, heat and cutoff checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Local camera](src/spatial.rs), Metal geometry and perspective map. Terrain patches, timing and T08 remain. |
-| 31 | Partial | 3D assembly, symmetry, undo and staging. Load overlay and weld preview remain. |
-| 32 | Partial | Attitude, SAS, [maneuver plans](src/planner.rs) and warp. Translation, engine roles and T06 remain. |
+| 31 | Active | 3D assembly, symmetry, undo and draggable staging. Load overlay and weld preview remain. |
+| 32 | Active | Attitude, SAS, [maneuver plans](src/planner.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
 | 41 | Open | Buoyancy, drag, parking, wake and shoreline T07. |
@@ -47,3 +49,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 ## Verification log
 
 - **Baseline · 73b1aba** — The original single-craft build landed on Lune at 1.50 m/s. This establishes the playable route, without qualifying the expanded work-plan checks.
+
+- **13, 31 · Stage editing and separation.** `cargo test` exercises independent booster pairs, blank stages, launch cuts, dragging, undo and save. All 35 tests passed. `cargo run -- --mission` landed at 1.50 m/s. Automatic staging remains the default. General resource graphs and weld loads remain open.

@@ -13,6 +13,7 @@ const FIN_AREA: f64 = 0.8;
 #[derive(Debug)]
 pub(crate) struct Airframe {
     stacks: Vec<Stack>,
+    pub pad_reach: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -121,6 +122,7 @@ impl Airframe {
             let mut fins = None;
             let mut feet: Option<f64> = None;
             let mut thrust_center = Vec3::ZERO;
+            let supply = &report.groups[group.stage.feed].parts;
             for (i, instance) in group.instances.iter().enumerate() {
                 let part = instance.part;
                 let spec = part.spec();
@@ -132,7 +134,7 @@ impl Airframe {
                     top - height * 0.5,
                     f64::from(instance.z),
                 );
-                if spec.fuel > 0. && group.parts.contains(&instance.index) {
+                if spec.fuel > 0. && supply.contains(&instance.index) {
                     fixed.cylinder(p, radius, height, spec.dry);
                     fuel.cylinder(p, radius, height, spec.fuel);
                 } else {
@@ -188,7 +190,16 @@ impl Airframe {
                 leg_reach: feet.map(|foot| -f64::from(group.size.axial) - foot),
             });
         }
-        Self { stacks }
+        let pad_reach = match &report.pad {
+            Some(group) => group
+                .instances
+                .iter()
+                .filter(|v| v.part == Gear)
+                .map(|v| f64::from(v.depth) + 2.99 - f64::from(group.size.axial))
+                .reduce(f64::max),
+            None => stacks.last().and_then(|s| s.leg_reach),
+        };
+        Self { stacks, pad_reach }
     }
 
     pub fn properties(&self, stages: &[Stage]) -> Properties {
