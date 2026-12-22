@@ -1,6 +1,6 @@
 //! Motion after a real cut. A connected branch stays one independent body.
-//! With no body-to-body contacts its trajectory depends only on its own
-//! release state, so the active ship never needs to substep for a fragment.
+//! Integrate independently between encounters, with the same accepted
+//! boundaries as the piloted craft whenever a contact may interrupt flight.
 use super::{contact::Hull, ground::Parked, *};
 use crate::{
     airframe::Properties,
@@ -167,6 +167,55 @@ impl Debris {
         matches!(self.motion, Motion::Rest(_))
     }
 
+    pub(super) fn park_on_hardware(&mut self) {
+        let arc = Arc::new(self.body, self.time, self.pos, self.vel, None);
+        self.motion = Motion::Rest(Parked::new(arc, self.attitude.basis));
+        self.follow_support(self.time);
+    }
+
+    pub(super) fn wake(&mut self) {
+        if self.parked() {
+            self.motion = Motion::Free(None);
+            self.quiet = 0.;
+        }
+    }
+
+    pub(super) fn collider(&self) -> intercraft::View<'_> {
+        intercraft::View {
+            hull: &self.hull,
+            basis: self.attitude.basis,
+            props: self.props,
+            spin: self.attitude.basis.world(self.angular_velocity()),
+            pos: self.pos,
+            vel: self.vel,
+            body: self.body,
+            gear: self.gear,
+            rest: self.parked(),
+            thrust: self.feed.thrust,
+        }
+    }
+
+    fn apply_wear(&mut self) {
+        self.hull.apply_damage(&self.loss);
+        self.refresh_engines();
+        if !self.airframe.damage_gear(0, &self.hull.damage) {
+            self.gear = Gear::Missing;
+        }
+    }
+
+    pub(super) fn strike(&mut self, hit: intercraft::Strike) {
+        self.motion = Motion::Free(None);
+        self.quiet = 0.;
+        self.pos = self.pos + hit.shift;
+        self.vel = self.vel + hit.impulse * self.props.mass.recip();
+        self.attitude.momentum = self.attitude.momentum + hit.arm.cross(hit.impulse);
+        if hit.work > 0. && self.loss[hit.slot] < 1. {
+            let limit = self.instances[hit.slot].part.spec().impact;
+            self.loss[hit.slot] = (self.loss[hit.slot] + hit.work / limit).min(1.);
+            self.apply_wear();
+        }
+    }
+
     pub(super) fn step_to(&mut self, target: f64) {
         if target <= self.time {
             return;
@@ -258,11 +307,7 @@ impl Debris {
         }
         arc.coast = None;
         if hit.damaged {
-            self.hull.apply_damage(&self.loss);
-            self.refresh_engines();
-            if !self.airframe.damage_gear(0, &self.hull.damage) {
-                self.gear = Gear::Missing;
-            }
+            self.apply_wear();
             self.quiet = 0.;
             return false;
         }

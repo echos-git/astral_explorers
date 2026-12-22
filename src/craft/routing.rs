@@ -581,6 +581,9 @@ mod tests {
         let start_mass = f.mass();
         assert!(f.stage());
         close(f.throttle, 0.);
+        // Isolate the propulsion check. A still-burning stage directly
+        // underneath its parent can now strike and push it.
+        f.pos.z += 30.;
         let lower = &f.debris()[0];
         close(lower.mass() + f.mass(), start_mass);
         close(lower.engine_output(3), 144_000.);
@@ -620,9 +623,13 @@ mod tests {
         assert!(lower.pos.len() - crate::flight::VALE_RADIUS < 6.);
         assert!(!lower.parked());
         close(lower.mass(), wet - 151_200. * 5. / (335. * G0));
+        // The upper load would keep the lower stage pinned. Fly the
+        // upper stage off, then let the booster reach liftoff mass.
+        assert!((f.altitude() - 8.25).abs() < 0.002);
+        f.set_throttle(1.);
         f.step(25.);
         let lower = &f.debris()[0];
-        assert!(f.grounded());
+        assert!(f.altitude() > 100.);
         assert!(lower.pos.len() - crate::flight::VALE_RADIUS > 12.);
         close(lower.engine_output(2), 151_200.);
     }

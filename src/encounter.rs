@@ -91,6 +91,26 @@ impl Piece {
         }
     }
 
+    pub(crate) fn bounds(self) -> (Vec3, f64) {
+        (self.offset, self.size())
+    }
+
+    pub(crate) fn placed(mut self, center: Vec3, turn: impl Fn(Vec3) -> Vec3) -> Self {
+        self.offset = self.offset - center;
+        self.transform(turn)
+    }
+
+    /// The engine skirt folds up from the bottom, leaving its mount fixed.
+    pub(crate) fn crush_base(&mut self, depth: f64) {
+        let Form::Taper { axis, half, .. } = &mut self.form else {
+            unreachable!("bell is a tapered extrusion")
+        };
+        let shift = 0.5 * depth;
+        assert!(shift < *half);
+        *half -= shift;
+        self.offset = self.offset + *axis * shift;
+    }
+
     fn size(self) -> f64 {
         match self.form {
             Form::Sphere(r) => r,
@@ -274,6 +294,72 @@ pub struct Path {
     pub velocity: Vec3,
     /// Inertial angular velocity, radians per second.
     pub spin: Vec3,
+}
+
+impl Path {
+    pub(crate) fn at(self, time: f64) -> Self {
+        Self {
+            center: self.center + self.velocity * time,
+            piece: self.piece.rotated(self.spin, time),
+            ..self
+        }
+    }
+}
+
+/// Two facing end caps can transmit moments across their common area.
+/// Inscribe a disk in their overlap and take four opposing contacts.
+/// Leave a tilted rim or an edge graze as a single witness.
+pub(crate) fn cap_patch(a: Path, b: Path, h: Touch) -> Option<[Touch; 4]> {
+    let face = |path: Path, n: Vec3| {
+        let p = path.piece.rotated(path.spin, h.time);
+        let Form::Taper {
+            axis,
+            half,
+            base,
+            top,
+        } = p.form
+        else {
+            return None;
+        };
+        let s = axis.dot(n);
+        if s.abs() < 1. - 1e-6 {
+            return None;
+        }
+        let out = axis * 1_f64.copysign(s);
+        let r = if s > 0. { top } else { base };
+        Some((p.offset + out * half, r, out))
+    };
+    let (u, ra, na) = face(a, h.normal)?;
+    let (v, rb, nb) = face(b, h.normal * -1.)?;
+    let delta = b.center - a.center + (b.velocity - a.velocity) * h.time;
+    let n = (na - nb).normalized();
+    let gap = delta + v - u;
+    let d = gap - n * gap.dot(n);
+    let distance = d.len();
+    let r = ra.min(rb).min((ra + rb - distance) * 0.5);
+    if r < 1e-4 || (na + nb).len() * (r + distance) > 0.00018 || gap.dot(n) > 0.00018 {
+        return None;
+    }
+    let along = if distance > 1e-8 {
+        d * distance.recip()
+    } else {
+        n.cross(if n.x.abs() < 0.8 { Vec3::X } else { Vec3::Y })
+            .normalized()
+    };
+    let side = n.cross(along);
+    let center = u
+        + along * ((distance - rb).max(-ra) + (distance + rb).min(ra)) * 0.5
+        + n * (0.5 * gap.dot(n));
+    Some([along, along * -1., side, side * -1.].map(|dir| {
+        let p = center + dir * (0.97 * r);
+        Touch {
+            normal: n,
+            arm_a: p,
+            arm_b: p - delta,
+            penetration: (-gap.dot(n)).max(0.),
+            ..h
+        }
+    }))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -605,6 +691,16 @@ impl Pair {
 /// inertial spin. The individual convex pieces may travel on arcs around
 /// their mass centers, including more than a full turn between endpoints.
 pub fn sweep(a: Path, b: Path, duration: f64) -> Sweep {
+    query(a, b, duration, TOL)
+}
+
+/// Early candidate band for slow close neighbours. The flight solver
+/// confirms contact on the end pose before accepting a resting constraint.
+pub(crate) fn neighbour(a: Path, b: Path, duration: f64) -> Sweep {
+    query(a, b, duration, 0.00012)
+}
+
+fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
     debug_assert!(duration >= 0. && duration.is_finite());
     let offset = b.center - a.center;
     let v = b.velocity - a.velocity;
@@ -668,10 +764,16 @@ pub fn sweep(a: Path, b: Path, duration: f64) -> Sweep {
         };
         let gap = pair.gap(hint);
         hint = Some(gap.normal);
-        if gap.upper <= TOL {
+        if gap.upper <= skin {
             return gap.hit(t, delta);
         }
         if gap.lower <= 0. {
+            // At a grazing cylinder/box edge numerical stagnation can
+            // straddle zero. Accept a witnessed separation below 1 µm,
+            // still three orders below the smallest guide clearance.
+            if gap.upper <= 1e-6 {
+                return gap.hit(t, delta);
+            }
             return Sweep::Unresolved(t);
         }
         // Keep this separating plane fixed in inertial space. Translation

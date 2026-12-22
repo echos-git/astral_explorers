@@ -1,0 +1,1000 @@
+//! One clock for the active vehicle, its wreck and every released body.
+//! Reject far intervals first. Only a possible encounter needs a trial
+//! state, per-piece transforms, or a multi-body impulse solve.
+use super::{contact::Hull, rotation::Basis, *};
+use crate::{
+    airframe::Properties,
+    encounter::{self, Path, Sweep as Cast, Touch, sphere_window},
+    inertia::Tensor,
+};
+use std::ops::Range;
+
+/// Last impulse-bearing impact. Body 0 is the pilot or its wreck. Body
+/// n+1 is debris[n]. Indices are stable because releases only append.
+#[derive(Clone, Copy, Debug)]
+pub struct Collision {
+    pub time: f64,
+    pub bodies: [usize; 2],
+    pub parts: [Part; 2],
+    pub position: Vec3,
+    pub closing_speed: f64,
+    pub dissipated: f64,
+}
+
+pub(super) struct Strike {
+    pub slot: usize,
+    pub arm: Vec3,
+    pub impulse: Vec3,
+    pub shift: Vec3,
+    pub work: f64,
+}
+
+pub(super) struct View<'a> {
+    pub hull: &'a Hull,
+    pub props: Properties,
+    pub basis: Basis,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub spin: Vec3,
+    pub gear: Gear,
+    pub body: Body,
+    pub rest: bool,
+    pub thrust: f64,
+}
+
+/// A sleeping load depends on its support. A subsequent strike or
+/// launch wakes everything above a displaced base, in dependency order.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SupportLink {
+    upper: usize,
+    lower: usize,
+    since: f64,
+    last: f64,
+    asleep: bool,
+}
+
+impl Flight {
+    fn park_body(&mut self, id: usize) {
+        if id == 0 {
+            self.park_on_hardware()
+        } else {
+            self.debris[id - 1].park_on_hardware()
+        }
+    }
+
+    fn wake_dependents(&mut self) {
+        let mut i = 0;
+        while i < self.supports.len() {
+            let link = self.supports[i];
+            if !link.asleep {
+                if self.time - link.last > 0.05 {
+                    self.supports.swap_remove(i);
+                } else {
+                    i += 1;
+                }
+                continue;
+            }
+            if self.collider(link.upper).rest && self.collider(link.lower).rest {
+                i += 1;
+                continue;
+            }
+            if !self.collider(link.lower).rest {
+                if link.upper == 0 {
+                    self.wake()
+                } else {
+                    self.debris[link.upper - 1].wake()
+                }
+            }
+            self.supports.swap_remove(i);
+            i = 0;
+        }
+    }
+
+    fn supported_pair(&mut self, upper: usize, lower: usize) {
+        let now = self.time;
+        let mut link = SupportLink {
+            upper,
+            lower,
+            last: now,
+            since: now,
+            asleep: false,
+        };
+        if let Some(index) = self.supports.iter().position(|old| old.upper == upper) {
+            let old = self.supports[index];
+            if old.lower == lower && now - old.last <= 0.05 {
+                link.since = old.since;
+                link.asleep = now - old.since >= 0.15;
+            }
+            self.supports[index] = link;
+        } else {
+            self.supports.push(link);
+        }
+        if link.asleep {
+            self.park_body(lower);
+            self.park_body(upper);
+        }
+    }
+}
+
+impl Flight {
+    fn collider(&self, id: usize) -> View<'_> {
+        if id != 0 {
+            return self.debris[id - 1].collider();
+        }
+        if let Some(wreck) = &self.wreck {
+            return wreck.collider();
+        }
+        let props = self.airframe.properties(&self.stages);
+        let (hull, _) = self.geometry(props);
+        let rest = self.grounded() && self.thrust() == 0.;
+        let basis = self.attitude.basis;
+        View {
+            hull,
+            props,
+            basis,
+            pos: self.pos,
+            vel: self.vel,
+            body: self.body,
+            gear: self.gear,
+            spin: if self.grounded() {
+                Vec3::Z * -self.body.angular_speed()
+            } else {
+                basis.world(self.attitude.omega(props.inertia))
+            },
+            rest,
+            thrust: self.thrust(),
+        }
+    }
+
+    fn deliver(&mut self, id: usize, hit: Strike) {
+        if hit.impulse == Vec3::ZERO && hit.shift == Vec3::ZERO {
+            return;
+        }
+        if id != 0 {
+            self.debris[id - 1].strike(hit);
+        } else if let Some(wreck) = &mut self.wreck {
+            wreck.strike(hit);
+            self.advance_wreck(self.time);
+        } else {
+            self.strike(hit);
+        }
+    }
+}
+
+// Compact bounds for the broad phase. The heavy shape and inertia data
+// stay out of this array and are fetched only for surviving pairs.
+struct Track {
+    id: usize,
+    pos: Vec3,
+    vel: Vec3,
+    radius: f64,
+    left: f64,
+    right: f64,
+    fixed: Option<Body>,
+}
+
+impl Track {
+    fn new(id: usize, view: &View<'_>, time: f64, dt: f64) -> Self {
+        let mut radius = view.hull.radius(view.props.center);
+        let pos = view.pos;
+        let vel = view.vel;
+        let world = view.body.center(time);
+        let relative = vel - world.v;
+        let height = (pos - world.r).len() - view.body.radius();
+        // Inflate the tangent path for gravity, support rotation, burns,
+        // and possible changes of velocity in air or on a terrain strike.
+        let speed = relative.len();
+        let reach = (speed + 200.) * dt;
+        let near_surface = height < reach + radius + 15_000.;
+        let in_air = view.body == Body::Vale && height < ATMOSPHERE + reach;
+        let powered = view.thrust > 0.;
+        let accel = 12.
+            + if powered {
+                4. * view.thrust / view.props.mass
+            } else {
+                0.
+            };
+        radius += 0.5 * dt * dt * accel;
+        if !view.rest && (near_surface || in_air) {
+            radius += 2. * dt * (speed + 200.);
+        }
+        let x = pos.x + vel.x * dt;
+        Self {
+            id,
+            pos,
+            vel,
+            radius,
+            left: pos.x.min(x) - radius,
+            right: pos.x.max(x) + radius,
+            fixed: view.rest.then_some(view.body),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Motion {
+    vel: Vec3,
+    spin: Vec3,
+    basis: Basis,
+    inv_mass: f64,
+    inv_i: Tensor,
+}
+
+impl Motion {
+    fn new(view: &View<'_>) -> Self {
+        Self {
+            vel: view.vel,
+            spin: view.spin,
+            basis: view.basis,
+            inv_mass: view.props.mass.recip(),
+            inv_i: view.props.inertia.inverse,
+        }
+    }
+
+    fn at(&self, arm: Vec3) -> Vec3 {
+        self.vel + self.spin.cross(arm)
+    }
+    fn apply(&mut self, arm: Vec3, impulse: Vec3) {
+        self.vel = self.vel + impulse * self.inv_mass;
+        let moment = self.basis.local(arm.cross(impulse));
+        self.spin = self.spin + self.basis.world(self.inv_i.apply(moment));
+    }
+    fn compliance(&self, arm: Vec3, normal: Vec3) -> (f64, f64) {
+        let arm = self.basis.local(arm);
+        let axis = arm.cross(self.basis.local(normal));
+        let turn = axis.dot(self.inv_i.apply(axis));
+        let trace = arm.dot(arm) * self.inv_i.trace() - arm.dot(self.inv_i.apply(arm));
+        (self.inv_mass + turn, self.inv_mass + trace - turn)
+    }
+}
+
+struct Constraint {
+    ids: [usize; 2],
+    slots: [usize; 2],
+    hit: Touch,
+    before: Vec3,
+    normal_mass: f64,
+    tangent_mass: f64,
+    rebound: f64,
+    push: f64,
+    slide: Vec3,
+}
+
+impl Constraint {
+    fn new(ids: [usize; 2], slots: [usize; 2], hit: Touch) -> Self {
+        Self {
+            ids,
+            slots,
+            hit,
+            before: Vec3::ZERO,
+            normal_mass: 0.,
+            tangent_mass: 0.,
+            rebound: 0.,
+            push: 0.,
+            slide: Vec3::ZERO,
+        }
+    }
+
+    fn relative(&self, motion: &[Motion]) -> Vec3 {
+        let [a, b] = self.ids;
+        motion[b].at(self.hit.arm_b) - motion[a].at(self.hit.arm_a)
+    }
+
+    fn prepare(&mut self, world: &Flight, motion: &[Motion]) {
+        let [a, b] = self.ids;
+        // Re-integrating to impact includes accelerations and moving fuel
+        // centers. Recover one common point, so the two torques also cancel
+        // about any fixed origin. Evaluate its arms in the translating frame.
+        let d = if a > world.debris.len() {
+            Vec3::ZERO
+        } else {
+            world.collider(b).pos - world.collider(a).pos
+        };
+        let point = (self.hit.arm_a + self.hit.arm_b + d) * 0.5;
+        self.hit.arm_a = point;
+        self.hit.arm_b = point - d;
+        let n = self.hit.normal;
+        let (an, at) = motion[a].compliance(point, n);
+        let (bn, bt) = motion[b].compliance(point - d, n);
+        self.normal_mass = (an + bn).recip();
+        self.tangent_mass = (at + bt).recip();
+        self.before = self.relative(motion);
+        self.rebound = ((-self.before.dot(n) - 2.) * 0.12).clamp(0., 2.);
+    }
+
+    fn apply(&self, motion: &mut [Motion], impulse: Vec3) {
+        let [a, b] = self.ids;
+        motion[a].apply(self.hit.arm_a, impulse * -1.);
+        motion[b].apply(self.hit.arm_b, impulse);
+    }
+
+    fn project(&mut self, motion: &mut [Motion]) {
+        let n = self.hit.normal;
+        let vn = self.relative(motion).dot(n);
+        let push = (self.push + self.normal_mass * (self.rebound - vn)).max(0.);
+        self.apply(motion, n * (push - self.push));
+        self.push = push;
+        let v = self.relative(motion);
+        let trial = self.slide - (v - n * n.dot(v)) * self.tangent_mass;
+        let limit = 0.45 * push;
+        let slide = if trial.dot(trial) > limit * limit {
+            trial.normalized() * limit
+        } else {
+            trial
+        };
+        self.apply(motion, slide - self.slide);
+        self.slide = slide;
+    }
+}
+
+struct Proxy {
+    path: Path,
+    slot: usize,
+    center: Vec3,
+    radius: f64,
+}
+
+#[derive(Default)]
+pub(super) struct Workspace {
+    trial: Option<Box<Flight>>,
+    tracks: Vec<Track>,
+    pairs: Vec<[usize; 2]>,
+    ranges: Vec<Range<usize>>,
+    solids: Vec<Proxy>,
+    contacts: Vec<Constraint>,
+    motion: Vec<Motion>,
+}
+
+impl std::fmt::Debug for Workspace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Workspace").finish_non_exhaustive()
+    }
+}
+
+// Scratch is never part of a replay or a renderer publication. In
+// particular cloning a trial cannot recursively clone its own scratch.
+impl Clone for Workspace {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+    fn clone_from(&mut self, _: &Self) {}
+}
+
+impl Workspace {
+    fn candidates(&mut self, world: &Flight, dt: f64) {
+        self.tracks.clear();
+        self.pairs.clear();
+        for id in 0..=world.debris.len() {
+            self.tracks
+                .push(Track::new(id, &world.collider(id), world.time, dt));
+        }
+        self.tracks
+            .sort_unstable_by(|a, b| a.left.total_cmp(&b.left).then(a.id.cmp(&b.id)));
+        for (i, a) in self.tracks.iter().enumerate() {
+            for b in &self.tracks[i + 1..] {
+                if b.left > a.right {
+                    break;
+                }
+                if a.fixed.is_some() && a.fixed == b.fixed {
+                    continue;
+                }
+                if sphere_window(b.pos - a.pos, b.vel - a.vel, a.radius + b.radius, dt).is_some() {
+                    self.pairs.push([a.id.min(b.id), a.id.max(b.id)]);
+                }
+            }
+        }
+        self.pairs.sort_unstable();
+    }
+
+    fn proxy(&mut self, id: usize, start: &Flight, end: &Flight, dt: f64) {
+        if !self.ranges[id].is_empty() {
+            return;
+        }
+        let old = start.collider(id);
+        let new = end.collider(id);
+        let origin = old.props.center;
+        let center = old.pos;
+        let shift = new.basis.world(origin - new.props.center);
+        let velocity = (new.pos - center + shift) * dt.recip();
+        // Axis-angle log of the relative basis. Close-approach steps bound
+        // the turn to a fraction of a radian, so no winding is ambiguous.
+        let x = old.basis;
+        let y = new.basis;
+        let skew = (x.right.cross(y.right)
+            + x.nose.cross(y.nose)
+            + x.right.cross(x.nose).cross(y.right.cross(y.nose)))
+            * 0.5;
+        let sin = skew.len();
+        let spin = if sin < 1e-11 {
+            skew * dt.recip()
+        } else {
+            skew * (sin.min(1.).asin() / (sin * dt))
+        };
+        let index = self.solids.len();
+        for s in old.hull.solids() {
+            if s.gear.is_some_and(|g| g != old.gear) {
+                continue;
+            }
+            let piece = s.piece.placed(origin, |p| x.world(p));
+            let (offset, radius) = piece.bounds();
+            let path = Path {
+                piece,
+                center,
+                velocity,
+                spin,
+            };
+            // Tip arc length bounds the displacement of the piece center
+            // from the center's tangent-free, purely translating path.
+            self.solids.push(Proxy {
+                path,
+                slot: s.slot,
+                center: offset,
+                radius: radius + spin.cross(offset).len() * dt + 1e-7,
+            });
+        }
+        self.ranges[id] = index..self.solids.len();
+    }
+
+    // Keep only the earliest simultaneous set. A resting or separating
+    // contact at t=0 may need a constraint at the end (for example, a
+    // motor lifting a loose stage), but must not consume the whole step.
+    fn first(&mut self, start: &Flight, end: &Flight, dt: f64) -> Result<f64, f64> {
+        self.contacts.clear();
+        self.solids.clear();
+        self.ranges.clear();
+        self.ranges.resize(start.debris.len() + 1, 0..0);
+        let mut earliest = dt;
+        let mut unresolved = f64::INFINITY;
+        for i in 0..self.pairs.len() {
+            let ids = self.pairs[i];
+            let [a, b] = ids;
+            self.proxy(a, start, end, dt);
+            self.proxy(b, start, end, dt);
+            let av = start.collider(a);
+            let bv = start.collider(b);
+            let d = bv.pos - av.pos;
+            let dv = bv.vel - av.vel;
+            for x in &self.solids[self.ranges[a].clone()] {
+                for y in &self.solids[self.ranges[b].clone()] {
+                    let v = y.path.velocity - x.path.velocity;
+                    if sphere_window(d + (y.center - x.center), v, x.radius + y.radius, earliest)
+                        .is_none()
+                    {
+                        continue;
+                    }
+                    let slow = (v.len()
+                        + x.path.spin.cross(x.center).len()
+                        + y.path.spin.cross(y.center).len()
+                        + x.radius * x.path.spin.len()
+                        + y.radius * y.path.spin.len())
+                        * dt
+                        < 0.018;
+                    let query = if slow {
+                        encounter::neighbour
+                    } else {
+                        encounter::sweep
+                    };
+                    let mut hit = match query(x.path, y.path, earliest) {
+                        Cast::Clear => continue,
+                        Cast::Unresolved(t) => {
+                            unresolved = unresolved.min(t);
+                            continue;
+                        }
+                        Cast::Hit(t) => t,
+                    };
+                    let speed = |h: Touch| {
+                        (dv + bv.spin.cross(h.arm_b) - av.spin.cross(h.arm_a)).dot(h.normal)
+                    };
+                    let relative = speed(hit);
+                    // A sliding rail can repeatedly cross the contact
+                    // tolerance after a few micrometres of travel. Treat
+                    // it like an existing constraint only for slow normal
+                    // closure and sub-millimetre motion to the witness.
+                    let resting = relative >= -0.025
+                        && (hit.time == 0.
+                            || (dv.len()
+                                + bv.spin.cross(hit.arm_b).len()
+                                + av.spin.cross(hit.arm_a).len())
+                                * hit.time
+                                < 0.0005);
+                    if slow || resting {
+                        if earliest < dt {
+                            continue;
+                        }
+                        let (p, q) = (x.path.at(dt), y.path.at(dt));
+                        let Cast::Hit(last) = encounter::sweep(p, q, 0.) else {
+                            continue;
+                        };
+                        let after = end.collider(b);
+                        let before = end.collider(a);
+                        let vn = (after.vel - before.vel + after.spin.cross(last.arm_b)
+                            - before.spin.cross(last.arm_a))
+                        .dot(last.normal);
+                        if vn >= -1e-5 && last.penetration <= 0.00005 {
+                            continue;
+                        }
+                        hit = Touch { time: dt, ..last };
+                    } else if hit.time > 0. {
+                        // A tangent counts geometrically but cannot exchange
+                        // momentum, and needs no replay of the partial step.
+                        let closing = -(v + y.path.spin.cross(hit.arm_b)
+                            - x.path.spin.cross(hit.arm_a))
+                        .dot(hit.normal);
+                        if closing <= 1e-7 && hit.penetration == 0. {
+                            continue;
+                        }
+                    }
+                    if hit.time < earliest - 1e-10 {
+                        self.contacts.clear();
+                    }
+                    earliest = earliest.min(hit.time);
+                    let slots = [x.slot, y.slot];
+                    if let Some(patch) = encounter::cap_patch(x.path, y.path, hit) {
+                        self.contacts
+                            .extend(patch.map(|point| Constraint::new(ids, slots, point)));
+                    } else {
+                        self.contacts.push(Constraint::new(ids, slots, hit));
+                    }
+                }
+            }
+        }
+        if unresolved < earliest {
+            Err(unresolved)
+        } else {
+            Ok(earliest)
+        }
+    }
+
+    fn settle(&self, world: &mut Flight, mutual: usize) {
+        if world.status == Status::Crashed {
+            return;
+        }
+        for &ids in &self.pairs {
+            let [a, b] = ids;
+            let va = world.collider(a);
+            let vb = world.collider(b);
+            if va.body != vb.body || va.thrust > 0. || vb.thrust > 0. {
+                continue;
+            }
+            let primary = va.body.center(world.time);
+            let up = (va.pos - primary.r).normalized();
+            let (upper, lower, sign) = if (va.pos - vb.pos).dot(up) > 0. {
+                (a, b, -1.)
+            } else {
+                (b, a, 1.)
+            };
+            let quiet = |v: &View<'_>| {
+                (v.vel - primary.v - v.body.surface_velocity(v.pos - primary.r)).len() < 0.025
+                    && (v.spin + Vec3::Z * v.body.angular_speed()).len() < 0.01
+            };
+            if !quiet(&va) || !quiet(&vb) {
+                continue;
+            }
+            // Require a broad face inside the support polygon. A single
+            // rim or a side scrape must not lock a vehicle to a planet.
+            let patch = |c: &&Constraint| c.ids == ids && sign * c.hit.normal.dot(up) > 0.9999;
+            let footprint = self.contacts[..mutual].iter().filter(patch);
+            let arm = |c: &Constraint| if upper == a { c.hit.arm_a } else { c.hit.arm_b };
+            if footprint.clone().count() < 3
+                || footprint.clone().any(|c| {
+                    let n = up.cross(arm(c));
+                    !footprint.clone().any(|p| n.dot(arm(p)) < -1e-8)
+                })
+            {
+                continue;
+            }
+            let bottom = self.contacts[mutual..].iter().filter(|c| c.ids[1] == lower);
+            if bottom.clone().count() < 3 && !world.collider(lower).rest {
+                continue;
+            }
+            world.supported_pair(upper, lower);
+        }
+    }
+
+    fn resolve(&mut self, world: &mut Flight) {
+        self.motion.clear();
+        for id in 0..=world.debris.len() {
+            self.motion.push(Motion::new(&world.collider(id)));
+        }
+        let mutual = self.contacts.len();
+        let count = self.motion.len();
+        for id in 0..count {
+            if !self.contacts[..mutual].iter().any(|c| c.ids.contains(&id)) {
+                continue;
+            }
+            let view = world.collider(id);
+            let body = view.body;
+            let origin = body.center(world.time);
+            let arc = Arc::new(body, world.time, view.pos, view.vel, None);
+            let ground = self.motion.len();
+            view.hull.footprint(
+                arc,
+                view.basis,
+                view.props.center,
+                view.gear,
+                |slot, arm, n| {
+                    if self.motion.len() == ground {
+                        self.motion.push(Motion {
+                            vel: origin.v + body.surface_velocity(view.pos - origin.r),
+                            spin: Vec3::Z * (-body.angular_speed()),
+                            basis: view.basis,
+                            inv_mass: 0.,
+                            inv_i: Tensor::default(),
+                        });
+                    }
+                    self.contacts.push(Constraint::new(
+                        [ground, id],
+                        [0, slot],
+                        Touch {
+                            time: 0.,
+                            normal: n,
+                            arm_a: arm,
+                            arm_b: arm,
+                            penetration: 0.,
+                        },
+                    ));
+                },
+            );
+        }
+        for c in &mut self.contacts {
+            c.prepare(world, &self.motion);
+        }
+        // Seed a face impact uniformly. A sequential first iterate on a
+        // tall stack would use most of its normal impulse at the first rim.
+        let mut seeded = false;
+        if mutual == 4 && self.contacts.len() >= mutual + 3 {
+            let [a, b] = self.contacts[0].ids;
+            let [fixed, lower] = self.contacts[mutual].ids;
+            let (upper, sign) = if a == lower { (b, 1.) } else { (a, -1.) };
+            let normal = self.contacts[0].hit.normal * sign;
+            let ground = self.motion[fixed].vel;
+            let u = self.motion[upper];
+            let l = self.motion[lower];
+            let aligned = self.contacts[..mutual]
+                .iter()
+                .all(|c| c.ids == [a, b] && c.hit.normal.dot(normal) * sign > 0.9999)
+                && self.contacts[mutual..]
+                    .iter()
+                    .all(|c| c.ids == [fixed, lower] && c.hit.normal.dot(normal) > 0.9999);
+            if aligned {
+                // Exact normal block for a stack on a light support. The
+                // foot reaction must also carry the mass *above* the cut.
+                // With a 25:1 ratio isolated point iterations converge
+                // too slowly and the spurious spin topples a level stack.
+                let top = ((ground - u.vel).dot(normal) + self.contacts[0].rebound) / u.inv_mass;
+                let bottom = top + (ground - l.vel).dot(normal) / l.inv_mass;
+                if top >= 0. && bottom >= 0. {
+                    let n = self.contacts.len() - mutual;
+                    for (i, c) in self.contacts.iter_mut().enumerate() {
+                        c.push = if i < mutual {
+                            top / 4.
+                        } else {
+                            bottom / n as f64
+                        };
+                        c.apply(&mut self.motion, c.hit.normal * c.push);
+                    }
+                    seeded = true;
+                }
+            }
+        }
+        if !seeded {
+            let mut i = 0;
+            while i < self.contacts.len() {
+                let group = &self.contacts[i];
+                let mut end = i + 1;
+                while end < self.contacts.len()
+                    && group.ids == self.contacts[end].ids
+                    && group.slots == self.contacts[end].slots
+                {
+                    end += 1
+                }
+                let [a, b] = group.ids;
+                let total = (self.motion[a].inv_mass + self.motion[b].inv_mass).recip();
+                let share = total / (end - i) as f64;
+                for c in &mut self.contacts[i..end] {
+                    c.push = (c.rebound - c.before.dot(c.hit.normal)).max(0.) * share;
+                    c.apply(&mut self.motion, c.hit.normal * c.push);
+                }
+                i = end;
+            }
+        }
+        for _ in 0..if self.contacts.len() > mutual { 48 } else { 16 } {
+            for c in &mut self.contacts {
+                c.project(&mut self.motion);
+            }
+        }
+        let mut last_pair = None;
+        let mut counted = None;
+        for c in &self.contacts {
+            let [a, b] = c.ids;
+            let [x, y] = c.slots;
+            let n = c.hit.normal;
+            let impulse = n * c.push + c.slide;
+            if a >= count {
+                world.deliver(
+                    b,
+                    Strike {
+                        slot: y,
+                        arm: c.hit.arm_b,
+                        impulse,
+                        shift: Vec3::ZERO,
+                        work: 0.,
+                    },
+                );
+                continue;
+            }
+            let closing = -c.before.dot(n);
+            let mid = (c.before + c.relative(&self.motion)) * 0.5;
+            let energy = (-impulse.dot(mid)).max(0.);
+            let slip = c.before + n * closing;
+            let normal_loss = if closing > 2. {
+                (-c.push * n.dot(mid)).max(0.) * (1. - (2. / closing).powi(2))
+            } else {
+                0.
+            };
+            let slide_loss = if slip.dot(slip) > 16. {
+                (-c.slide.dot(mid)).max(0.) * (1. - 16. / slip.dot(slip))
+            } else {
+                0.
+            };
+            // Charge the two struck members at most the work actually
+            // dissipated. No damage for quiet support or a tangent.
+            let work = 0.5 * energy.min(normal_loss + slide_loss);
+            // Remove overlap geometrically without a bias in velocity.
+            // Multiple contacts between a pair share one correction.
+            let first = last_pair != Some(c.ids);
+            let inv = |id: usize, dir: Vec3| {
+                if self.contacts[mutual..]
+                    .iter()
+                    .any(|g| g.ids[1] == id && g.hit.normal.dot(dir) < -0.8)
+                {
+                    0.
+                } else {
+                    self.motion[id].inv_mass
+                }
+            };
+            let ma = inv(a, n * -1.);
+            let mb = inv(b, n);
+            let shift = if first && ma + mb > 0. {
+                n * ((c.hit.penetration - 0.00005).clamp(0., 0.1) / (ma + mb))
+            } else {
+                Vec3::ZERO
+            };
+            if closing > 0.25 && c.push > 0. {
+                let va = world.collider(a);
+                let vb = world.collider(b);
+                let parts = [va.hull.member(x).0, vb.hull.member(y).0];
+                let event = Collision {
+                    time: world.time,
+                    bodies: c.ids,
+                    parts,
+                    position: va.pos + c.hit.arm_a,
+                    closing_speed: closing,
+                    dissipated: energy,
+                };
+                if world
+                    .last_collision
+                    .is_none_or(|old| old.time != world.time || old.dissipated < energy)
+                {
+                    world.last_collision = Some(event);
+                }
+                if counted != Some(c.ids) {
+                    world.collision_count += 1;
+                    counted = Some(c.ids);
+                }
+            }
+            world.deliver(
+                a,
+                Strike {
+                    slot: x,
+                    arm: c.hit.arm_a,
+                    impulse: impulse * -1.,
+                    shift: shift * -ma,
+                    work,
+                },
+            );
+            world.deliver(
+                b,
+                Strike {
+                    slot: y,
+                    arm: c.hit.arm_b,
+                    impulse,
+                    shift: shift * mb,
+                    work,
+                },
+            );
+            last_pair = Some(c.ids);
+        }
+        self.settle(world, mutual);
+    }
+
+    pub fn advance(&mut self, world: &mut Flight, target: f64, warp: Option<usize>) {
+        let mut limit = 2_f64;
+        let mut repeated = 0;
+        while world.time < target && world.status != Status::Pad {
+            if world.status == Status::Crashed && world.wreck.is_none() {
+                world.advance_wreck(world.time);
+            }
+            if !world.supports.is_empty() {
+                world.wake_dependents();
+            }
+            let start = world.time;
+            let count = world.debris.len();
+            let impacts = world.collision_count;
+            let mut until = target.min(start + limit);
+            self.candidates(world, until - start);
+            if self.pairs.is_empty() {
+                world.unopposed(until, warp);
+            } else {
+                let mut max_turn = CONTROL_DT;
+                for &pair in &self.pairs {
+                    for id in pair {
+                        let rate = world.collider(id).spin.len();
+                        if rate * max_turn > 0.12 {
+                            max_turn = 0.12 / rate;
+                        }
+                    }
+                }
+                until = until.min(start + max_turn);
+                if until <= start {
+                    break;
+                }
+                let mut trial = if let Some(mut trial) = self.trial.take() {
+                    trial.as_mut().clone_from(world);
+                    trial
+                } else {
+                    Box::new(world.clone())
+                };
+                trial.unopposed(until, warp);
+                let dt = trial.time - start;
+                // A stage released at the beginning of this interval
+                // changes the pair set immediately. At an end-of-step
+                // fracture, keep retrying the preceding intact interval.
+                if trial.debris.len() != count && dt > 1e-6 {
+                    self.trial = Some(trial);
+                    limit = dt * 0.5;
+                    continue;
+                }
+                if dt <= 0. || trial.debris.len() != count {
+                    std::mem::swap(world, trial.as_mut());
+                } else {
+                    match self.first(world, &trial, dt) {
+                        Err(safe) => {
+                            self.trial = Some(trial);
+                            limit = safe.max(dt * 0.5).min(dt * 0.9);
+                            if start + limit <= start || limit < 1e-10 {
+                                break;
+                            }
+                            continue;
+                        }
+                        Ok(t) => {
+                            if t >= dt {
+                                std::mem::swap(world, trial.as_mut());
+                            } else if start + t > start {
+                                world.unopposed(start + t, warp);
+                            }
+                            if !self.contacts.is_empty() && world.debris.len() == count {
+                                self.resolve(world);
+                                if world.time == start {
+                                    repeated += 1;
+                                    self.trial = Some(trial);
+                                    if repeated >= 16
+                                        || warp.is_some() && impacts != world.collision_count
+                                    {
+                                        break;
+                                    }
+                                    continue;
+                                }
+                                until = until.min(start + t);
+                            }
+                        }
+                    }
+                }
+                self.trial = Some(trial);
+            }
+            limit = 2.;
+            repeated = 0;
+            if count != world.debris.len() {
+                continue;
+            }
+            if world.time < until
+                || world.time == start
+                || warp.is_some_and(|i| {
+                    impacts != world.collision_count
+                        || TIME_WARP_RATES[i] > world.time_warp_limit().0
+                })
+            {
+                break;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn crossing(z: f64) -> Flight {
+        let mut c = Craft::empty();
+        for part in [Part::Tank, Part::Split, Part::Tank] {
+            c.insert(part, c.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&c).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.ground.release();
+        assert!(f.stage());
+        f.pos = Vec3::Y * 1_265_000.;
+        f.vel = Vec3::X * 10_000.;
+        f.debris[0].pos = f.pos + Vec3::new(100., 0.45, z);
+        f.debris[0].vel = Vec3::X * (-10_000.);
+        f
+    }
+
+    // Total momentum, moment about a fixed point, and kinetic energy.
+    fn conserved(f: &Flight, origin: Vec3) -> (Vec3, Vec3, f64) {
+        let (mut p, mut l, mut e) = (Vec3::ZERO, Vec3::ZERO, 0.);
+        for id in 0..=f.debris.len() {
+            let v = f.collider(id);
+            let linear = v.vel * v.props.mass;
+            let spin = v
+                .basis
+                .world(v.props.inertia.body.apply(v.basis.local(v.spin)));
+            p = p + linear;
+            l = l + spin + (v.pos - origin).cross(linear);
+            e += 0.5 * (spin.dot(v.spin) + linear.dot(v.vel));
+        }
+        (p, l, e)
+    }
+
+    #[test]
+    fn warp_stops_on_a_fast_off_center_hit_and_preserves_the_momentum_budget() {
+        let mut f = crossing(0.);
+        let mut before = f.clone();
+        let origin = f.pos;
+        f.time_warp_to(20., 1000.);
+        let event = f.last_collision.expect("missed a 20 km/s crossing");
+        assert_eq!(f.time, event.time);
+        assert!((f.time - (100. - 2.65) / 20_000.).abs() < 1e-8);
+        assert_eq!(event.parts, [Part::Tank; 2]);
+        assert!((event.closing_speed - 20_000.).abs() < 1e-4);
+        before.unopposed(f.time, None);
+        let (p, l, e) = conserved(&before, origin);
+        let (q, k, after) = conserved(&f, origin);
+        assert!((p - q).len() < 1e-6 && (l - k).len() < 1e-5);
+        assert!((e - after - event.dissipated).abs() < 0.01);
+        assert!(f.angular_momentum().len() > 1.);
+        assert_eq!(f.impact_damage(), [100]);
+        assert_eq!(f.debris[0].impact_damage(), [0, 100]);
+        f.step(CONTROL_DT);
+        assert!(f.time > event.time && f.debris[0].time == f.time);
+    }
+
+    #[test]
+    fn clear_tracks_keep_their_epoch_and_released_bodies_can_hit_each_other() {
+        let mut f = crossing(f64::from(Part::Tank.spec().width) + 0.002);
+        f.time_warp_to(0.05, 1000.);
+        assert_eq!(f.time, 0.05);
+        assert!(f.last_collision.is_none());
+        assert_eq!(f.coast_epoch(), Some(0.));
+        let mut g = crossing(0.);
+        let mut b = g.debris[0].clone();
+        b.pos = g.pos;
+        b.vel = g.vel;
+        g.debris.push(b);
+        g.pos.z += 10_000.;
+        let mut solo = g.clone();
+        solo.debris.clear();
+        solo.step(CONTROL_DT);
+        g.step(CONTROL_DT);
+        assert_eq!(g.last_collision.unwrap().bodies, [1, 2]);
+        assert_eq!(g.time, CONTROL_DT);
+        assert_eq!(g.pos, solo.pos);
+        assert_eq!(g.vel, solo.vel);
+        assert!(
+            g.debris
+                .iter()
+                .all(|piece| piece.impact_damage()[1] > 0 && piece.time == g.time)
+        );
+    }
+}

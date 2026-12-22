@@ -317,6 +317,7 @@ impl Run {
         let rate = self.warp_rate();
         let f = &mut self.sim;
         let was_flying = f.status == Status::Flying;
+        let impacts = f.collision_count;
         let target = f.time + rate / 60.;
         let stop = match self.warp {
             Warp::ToNode(time) => target.min(time),
@@ -327,7 +328,7 @@ impl Run {
         } else {
             f.step_to(stop);
         }
-        if was_flying && f.status != Status::Flying {
+        if (was_flying && f.status != Status::Flying) || impacts != f.collision_count {
             self.warp = Warp::REALTIME;
             return true;
         }

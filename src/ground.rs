@@ -369,6 +369,17 @@ impl Flight {
         }
     }
 
+    pub(super) fn park_on_hardware(&mut self) {
+        let arc = self.arc();
+        self.status = Status::Landed;
+        self.autopilot = false;
+        self.vel = self.body.center(self.time).v + self.body.surface_velocity(arc.local.r);
+        self.attitude
+            .match_surface_spin(self.body, self.airframe.properties(&self.stages).inertia);
+        self.ground.support = Support::Parked(Parked::new(arc, self.attitude.basis));
+        self.coast = None;
+    }
+
     pub(super) fn geometry(&self, props: Properties) -> (&Hull, Vec3) {
         if self.status == Status::Pad
             && let Some((ref hull, center)) = self.ground.pad
@@ -434,6 +445,16 @@ impl Flight {
         self.vel = Body::Vale.surface_velocity(self.pos);
     }
 
+    /// A staging event can remove the lowest hardware. Preserve the model
+    /// origin and the surface velocity field instead of snapping to terrain.
+    pub(super) fn retain_support(&mut self, props: Properties) {
+        self.vel = Body::Vale.surface_velocity(self.pos);
+        self.attitude.match_surface_spin(self.body, props.inertia);
+        if self.altitude() > 1e-5 {
+            self.ground.release();
+        }
+    }
+
     pub(super) fn break_attachments(&mut self) {
         let row = self.stages.len() - 1;
         let before = self.airframe.properties(&self.stages);
@@ -476,6 +497,59 @@ impl Flight {
         self.autopilot = false;
         self.coast = None;
         self.after_cut(before, false);
+    }
+
+    fn apply_wear(&mut self) {
+        for (row, stage) in self.stages.iter_mut().enumerate() {
+            let hull = &mut self.ground.hulls[row];
+            if hull.apply_damage(&self.ground.loss) {
+                self.layout.routing.apply_damage(row, &hull.damage);
+                self.layout.routing.update(row, stage);
+                self.airframe.apply_damage(row, stage, &hull.damage);
+            }
+        }
+        if !self.airframe.has_gear(&self.stages) {
+            self.gear = Gear::Missing;
+        }
+        if self.ground.hulls[self.stages.len() - 1].destroyed() {
+            self.status = Status::Crashed;
+        }
+        self.ground.settling = 0.;
+    }
+
+    pub(super) fn strike(&mut self, hit: super::intercraft::Strike) {
+        self.wake();
+        if self.ground.on_pad() {
+            self.ground.release();
+        }
+        let props = self.airframe.properties(&self.stages);
+        let hull = &self.ground.hulls[self.stages.len() - 1];
+        let (kind, center) = hull.member(hit.slot);
+        let id = hull.id(hit.slot);
+        self.pos = self.pos + hit.shift;
+        self.vel = self.vel + hit.impulse * props.mass.recip();
+        self.attitude.momentum = self.attitude.momentum + hit.arm.cross(hit.impulse);
+        self.coast = None;
+        self.ground.settling = 0.;
+        if hit.impulse != Vec3::ZERO {
+            // Only structural loading uses the residual pulse. Momentum
+            // has already changed at the shared encounter epoch.
+            let basis = self.attitude.basis;
+            let impulse = basis.local(hit.impulse);
+            let arm = props.center + basis.local(hit.arm) - center;
+            let tail = &mut self.ground.pending[hit.slot];
+            tail.force = tail.force + impulse;
+            tail.torque = tail.torque + arm.cross(impulse);
+            self.ground.transmitting = true;
+        }
+        if hit.work > 0. && self.ground.loss[id] < 1. {
+            self.ground.loss[id] = (self.ground.loss[id] + hit.work / kind.spec().impact).min(1.);
+            self.apply_wear();
+            if self.status == Status::Crashed {
+                self.autopilot = false;
+                self.throttle = 0.;
+            }
+        }
     }
 
     pub(super) fn contact_step(&mut self, dt: f64) {
@@ -540,21 +614,7 @@ impl Flight {
         if hit.damaged {
             // The impulse belongs to the pre-impact shape. Resolve any
             // newly exposed support on the next tick, with no extra kick.
-            for (row, stage) in self.stages.iter_mut().enumerate() {
-                let hull = &mut self.ground.hulls[row];
-                if hull.apply_damage(&self.ground.loss) {
-                    self.layout.routing.apply_damage(row, &hull.damage);
-                    self.layout.routing.update(row, stage);
-                    self.airframe.apply_damage(row, stage, &hull.damage);
-                }
-            }
-            if !self.airframe.has_gear(&self.stages) {
-                self.gear = Gear::Missing;
-            }
-            if self.ground.hulls[self.stages.len() - 1].destroyed() {
-                self.status = Status::Crashed;
-            }
-            self.ground.settling = 0.;
+            self.apply_wear();
             return;
         }
         let spin = self.attitude.basis.world(self.angular_velocity())
@@ -687,7 +747,10 @@ mod tests {
         assert!((mass - f.mass() - Part::Main.spec().dry).abs() < 1e-6);
         assert_eq!(f.propellants(6), fuel);
         assert_eq!(f.group(1).instances.len(), 7);
-        assert!(f.impact_damage()[6] > 0 && !f.has_fins());
+        // The detached Atlas now supports the tank above the surface.
+        assert!((f.altitude() - 2.05).abs() < 0.002);
+        assert_eq!(f.impact_damage()[6], 0);
+        assert!(!f.has_fins());
         assert_eq!(f.stages()[1].available_thrust(), 0.);
         let [bell] = f.debris() else {
             panic!("expected the broken engine")

@@ -10,6 +10,9 @@ mod ground;
 use ground::{Ground, Sweep};
 #[path = "guidance.rs"]
 mod guidance;
+#[path = "intercraft.rs"]
+mod intercraft;
+pub use intercraft::Collision;
 #[path = "prediction.rs"]
 mod prediction;
 #[path = "rotation.rs"]
@@ -664,6 +667,10 @@ pub struct Flight {
     pub parts_lost: usize,
     debris: Vec<Debris>,
     wreck: Option<Box<Debris>>,
+    contacts: intercraft::Workspace,
+    supports: Vec<intercraft::SupportLink>,
+    pub last_collision: Option<Collision>,
+    pub collision_count: u64,
     pad_mass: f64,
     gear: Gear,
     coast: Option<Coast>,
@@ -696,6 +703,10 @@ reuse_clone!(Flight {
     parts_lost,
     debris,
     wreck,
+    contacts,
+    supports,
+    last_collision,
+    collision_count,
     pad_mass,
     gear,
     coast,
@@ -734,6 +745,10 @@ impl Flight {
             parts_lost: 0,
             debris: Vec::new(),
             wreck: None,
+            contacts: intercraft::Workspace::default(),
+            supports: Vec::new(),
+            last_collision: None,
+            collision_count: 0,
             airframe,
             autopilot: false,
             reference: Reference::Auto,
@@ -951,7 +966,10 @@ impl Flight {
             self.throttle = 1.;
         }
         // The first row can release hardware on ignition.
+        let mut origin = None;
         if self.layout.pad.is_some() {
+            let center = self.geometry(self.airframe.properties(&self.stages)).1;
+            origin = Some(self.pos - self.attitude.basis.world(center));
             let cuts = self.structure.stage_release(self.stages.len());
             self.release_debris(&cuts, self.airframe.properties(&self.stages));
         }
@@ -959,7 +977,13 @@ impl Flight {
             self.gear = Gear::Missing;
         }
         self.status = Status::Flying;
-        self.seat_on_pad();
+        if let Some(origin) = origin {
+            let after = self.airframe.properties(&self.stages);
+            self.pos = origin + self.attitude.basis.world(after.center);
+            self.retain_support(after);
+        } else {
+            self.seat_on_pad();
+        }
     }
     pub fn set_autopilot(&mut self, on: bool) {
         self.hold = Hold::Inertial;
@@ -1028,7 +1052,8 @@ impl Flight {
         // velocity on both sides of a cut. Its new mass center does not.
         let shift = after.center - before.center;
         if seated {
-            self.seat_on_pad();
+            self.pos = self.pos + self.attitude.basis.world(shift);
+            self.retain_support(after);
         } else if shift != Vec3::ZERO {
             self.pos = self.pos + self.attitude.basis.world(shift);
             self.vel = self.vel
@@ -1038,7 +1063,9 @@ impl Flight {
                     .world(self.attitude.omega(before.inertia).cross(shift));
             self.coast = None;
         }
-        self.attitude.retain_rate(before.inertia, after.inertia);
+        if !seated {
+            self.attitude.retain_rate(before.inertia, after.inertia);
+        }
         self.attitude.fins = Vec3::ZERO;
     }
 
@@ -1190,18 +1217,30 @@ impl Flight {
         if !target.is_finite() || target <= self.time {
             return;
         }
-        if self.status == Status::Crashed && !self.debris.is_empty() {
+        if self.debris.is_empty() {
+            self.advance_vehicle(target, warp_band);
+        }
+        if !self.debris.is_empty() && self.time < target {
+            let mut work = std::mem::take(&mut self.contacts);
+            work.advance(self, target, warp_band);
+            self.contacts = work;
+        }
+    }
+
+    /// The caller has either excluded a meeting on this interval or is
+    /// constructing an unpublished trial. Stop at a change of topology.
+    fn unopposed(&mut self, target: f64, warp_band: Option<usize>) {
+        if self.status == Status::Crashed {
             self.advance_wreck(target);
         } else {
             self.advance_vehicle(target, warp_band);
         }
-        // No mutual impulses yet. Advance each piece once to the accepted
-        // epoch, even if the pilot cut a stage midway through this call.
         for piece in &mut self.debris {
             piece.step_to(self.time);
         }
     }
     fn advance_vehicle(&mut self, target: f64, warp_band: Option<usize>) {
+        let bodies = self.debris.len();
         if self.status == Status::Landed {
             self.crew.advance(self.load_g, target - self.time);
             self.follow_support(target);
@@ -1211,6 +1250,9 @@ impl Flight {
             self.attitude.aim = None;
             if self.autopilot {
                 self.guide();
+                if bodies != self.debris.len() {
+                    break;
+                }
             } else {
                 self.stabilize();
             }
@@ -1350,7 +1392,8 @@ impl Flight {
                 self.throttle = 0.;
                 self.autopilot = false;
             }
-            if matches!(boundary, Some(Boundary::WarpAltitude(_)))
+            if bodies != self.debris.len()
+                || matches!(boundary, Some(Boundary::WarpAltitude(_)))
                 || warp_band.is_some_and(|band| TIME_WARP_RATES[band] > self.time_warp_limit().0)
             {
                 break;
@@ -1542,9 +1585,11 @@ mod tests {
         assert_eq!(f.gear(), super::Gear::Stowed);
         assert!(f.stage());
         assert_eq!(f.gear(), super::Gear::Missing);
+        let seat = f.altitude();
         f.set_throttle(1.);
         f.step(10.);
-        assert!(f.grounded() && f.fuel_fraction() < 1.);
+        // The fired engine is resting on the discarded gear.
+        assert!((f.altitude() - seat).abs() < 0.002 && f.fuel_fraction() < 1.);
         f.step(90.);
         assert!(f.altitude() > 0. && !f.grounded());
     }
@@ -1598,6 +1643,9 @@ mod tests {
         assert!((f.pos + f.model_tip_offset() - tip).len() < 1e-8);
         assert!((f.vel + spin.cross(f.model_tip_offset()) - velocity).len() < 1e-9);
         assert!((f.angular_velocity() - rate).len() < 1e-10);
+        // Isolate the free-spin invariant from a recontact while SAS
+        // brakes the upper stage and the lower keeps turning.
+        f.debris[0].pos.z += 120.;
         f.set_sas(true);
         f.step(3.);
         assert!(f.angular_velocity().len() < 1e-8);

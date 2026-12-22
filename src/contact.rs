@@ -5,6 +5,7 @@ use super::{Attitude, Body, Gear, LAND_HORIZONTAL, LAND_VERTICAL, State, Vec3, r
 use crate::{
     airframe::{Loads, Properties},
     craft::{Instance, Part, RAIL_DEPTH},
+    encounter::Piece,
     inertia::Tensor,
 };
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
@@ -97,10 +98,19 @@ impl Feature {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Solid {
+    pub slot: usize,
+    pub piece: Piece,
+    pub gear: Option<Gear>,
+    bell: bool,
+}
+
 #[derive(Debug, Clone)]
 struct Shape {
     frames: Vec<Frame>,
     features: Vec<Feature>,
+    solids: Vec<Solid>,
 }
 
 #[derive(Debug)]
@@ -132,11 +142,49 @@ fn vec3([x, y, z]: [f32; 3]) -> Vec3 {
     Vec3::new(x.into(), y.into(), z.into())
 }
 
+impl Shape {
+    fn visit(
+        &self,
+        body: Body,
+        origin: Vec3,
+        center: Vec3,
+        gear: Gear,
+        mut accept: impl FnMut(Vec3, Vec3, &Feature),
+    ) {
+        let limit_sq = (body.radius() + SKIN).powi(2);
+        for feature in &self.features {
+            if feature.gear.is_some_and(|g| g != gear) {
+                continue;
+            }
+            let frame = &self.frames[feature.part];
+            let first = feature.nearest(origin, frame);
+            let p = origin + first;
+            if p.dot(p) > limit_sq {
+                continue;
+            }
+            // A flat rim carries moments. Use its other three quadrants
+            // only when they really are within the same thin contact band.
+            let a = first - feature.at;
+            let b = frame.axis.cross(a);
+            let count = if feature.radius == 0. { 1 } else { 4 };
+            for radial in [a, b, a * -1., b * -1.].into_iter().take(count) {
+                let pos = feature.at + radial;
+                let surface = origin + pos;
+                if surface.dot(surface) > limit_sq {
+                    continue;
+                }
+                accept(pos - center, surface.normalized(), feature);
+            }
+        }
+    }
+}
+
 impl Hull {
     pub fn new(instances: &[Instance]) -> Self {
         use crate::craft::Profile;
         let mut frames = Vec::with_capacity(instances.len());
         let mut features = Vec::with_capacity(instances.len() * 4);
+        let mut solids = Vec::with_capacity(instances.len() * 2);
         // A detached bell can be many metres away from the old tip.
         // Include only the component in its sweep bound.
         let mut low = vec3(instances[0].center());
@@ -176,7 +224,47 @@ impl Hull {
             };
             // Envelope of the load-bearing profiles in vehicle.rs. Cosmetic
             // detail and fin deflection do not move collision geometry.
-            let mut ring = |depth: f32, radius| add([0., -depth, 0.], radius, None);
+            let frame = frames[part];
+            let axis = frame.axis;
+            let at = |x: f32, depth: f32, z: f32| vec3(pose.point([x, -depth, z]));
+            let mut solid = |piece, gear, bell| {
+                solids.push(Solid {
+                    slot: part,
+                    piece,
+                    gear,
+                    bell,
+                })
+            };
+            // Ground rings and body sweeps share the same profile, including
+            // changes of diameter and the voids between individual bells.
+            let mut prev = None;
+            let mut ring = |depth: f32, radius: f32| {
+                add([0., -depth, 0.], radius, None);
+                if let Some((d, top)) = prev {
+                    solid(
+                        Piece::tapered(
+                            at(0., (d + depth) * 0.5, 0.),
+                            axis,
+                            f64::from(depth - d),
+                            radius.into(),
+                            top,
+                        ),
+                        None,
+                        exposed_bell && depth == h,
+                    );
+                }
+                prev = Some((depth, f64::from(radius)));
+            };
+            let wing = |x: f32, z: f32, start: f32, end: f32, depth: f32, height: f64| {
+                let radial = vec3(pose.direction([x, 0., z]));
+                let mid = (start + end) * 0.5;
+                Piece::cuboid(
+                    at(x * mid, depth, z * mid),
+                    radial,
+                    axis,
+                    Vec3::new(f64::from(end - start) * 0.5, height * 0.5, 0.035),
+                )
+            };
             match spec.profile {
                 Profile::Pod => {
                     ring(0., 0.38);
@@ -192,6 +280,7 @@ impl Hull {
                     ring(h, 0.51);
                     for a in [-50_f32, 0., 50.] {
                         let (x, z) = a.to_radians().sin_cos();
+                        solid(wing(x, z, r, 1.4, 5.75, 0.54), None, false);
                         for d in [5.48, 6.02] {
                             add([x * 1.4, -d, z * 1.4], 0., None);
                         }
@@ -206,10 +295,22 @@ impl Hull {
                         for i in 0..3 {
                             let (x, z) = (i as f32 * TAU / 3.).sin_cos();
                             add([x * 0.795, -h, z * 0.795], 0.48, None);
+                            solid(
+                                Piece::tapered(
+                                    at(x * 0.795, (0.51 + h) * 0.5, z * 0.795),
+                                    axis,
+                                    f64::from(h - 0.51),
+                                    0.48,
+                                    0.26,
+                                ),
+                                None,
+                                true,
+                            );
                         }
                         if spec.fins && v.column == 0 {
                             for j in 0..4 {
                                 let (x, z) = (FRAC_PI_4 + j as f32 * FRAC_PI_2).sin_cos();
+                                solid(wing(x, z, r, 2.55, h - 0.95, 0.80), None, false);
                                 for d in [h - 1.35, h - 0.55] {
                                     add([x * 2.55, -d, z * 2.55], 0., None);
                                 }
@@ -218,6 +319,16 @@ impl Hull {
                     }
                 }
                 Profile::Rail => {
+                    solid(
+                        Piece::cuboid(
+                            frame.center,
+                            frame.right,
+                            axis,
+                            Vec3::new(r.into(), (h * 0.5).into(), (RAIL_DEPTH * 0.5).into()),
+                        ),
+                        None,
+                        false,
+                    );
                     for x in [-r, r] {
                         for y in [0., -h] {
                             for z in [-0.5, 0.5] {
@@ -232,6 +343,30 @@ impl Hull {
                     for j in 0..4 {
                         let (x, z) = (FRAC_PI_4 + j as f32 * FRAC_PI_2).sin_cos();
                         add([x * 1.57, 2.91, z * 1.57], 0., Some(Gear::Stowed));
+                        let radial = vec3(pose.direction([x, 0., z]));
+                        for (state, radius, depth) in
+                            [(Gear::Stowed, 1.57, -2.85), (Gear::Deployed, 2.95, 2.93)]
+                        {
+                            let end = at(x * radius, depth, z * radius);
+                            let root = at(x * r, h * 0.5, z * r);
+                            let leg = end - root;
+                            let tangent = axis.cross(radial);
+                            solid(
+                                Piece::cuboid(end, radial, axis, Vec3::new(0.23, 0.06, 0.28)),
+                                Some(state),
+                                false,
+                            );
+                            solid(
+                                Piece::cuboid(
+                                    (root + end) * 0.5,
+                                    tangent,
+                                    leg,
+                                    Vec3::new(0.08, leg.len() * 0.5, 0.08),
+                                ),
+                                Some(state),
+                                false,
+                            );
+                        }
                         for a in [-0.28, 0.28] {
                             for b in [2.95 - 0.23, 2.95 + 0.23] {
                                 add(
@@ -255,9 +390,14 @@ impl Hull {
         }
         Self {
             damage: vec![0; frames.len()],
-            shape: std::sync::Arc::new(Shape { frames, features }),
+            shape: std::sync::Arc::new(Shape {
+                frames,
+                features,
+                solids,
+            }),
             midpoint: (low + high) * 0.5,
-            extent: (high - low).len() * 0.5,
+            // Thickness beyond the tip markers of fins and folded feet.
+            extent: (high - low).len() * 0.5 + 0.4,
             points: Vec::with_capacity(capacity),
         }
     }
@@ -268,6 +408,15 @@ impl Hull {
 
     pub fn id(&self, slot: usize) -> usize {
         self.shape.frames[slot].id
+    }
+
+    pub fn solids(&self) -> &[Solid] {
+        &self.shape.solids
+    }
+
+    pub fn member(&self, slot: usize) -> (Part, Vec3) {
+        let frame = self.shape.frames[slot];
+        (frame.kind, frame.center)
     }
 
     /// Damage follows the pad ordinal through later cuts. Change the
@@ -282,6 +431,18 @@ impl Hull {
         }
         if crushed {
             let shape = std::sync::Arc::make_mut(&mut self.shape);
+            shape.solids.retain_mut(|solid| {
+                let frame = &shape.frames[solid.slot];
+                if self.damage[solid.slot] < 100 && loss[frame.id] >= 1. {
+                    if solid.gear.is_some() {
+                        return false;
+                    }
+                    if solid.bell {
+                        solid.piece.crush_base(f64::from(frame.kind.crush_depth()));
+                    }
+                }
+                true
+            });
             shape.features.retain_mut(|site| {
                 let frame = &shape.frames[site.part];
                 if self.damage[site.part] < 100 && loss[frame.id] >= 1. {
@@ -353,6 +514,26 @@ impl Hull {
         nearest.sqrt() - patch.body.radius()
     }
 
+    /// Reuse the actual terrain footprint for additional reactions
+    /// caused by contact between bodies at the same epoch.
+    pub fn footprint(
+        &self,
+        arc: super::Arc,
+        basis: Basis,
+        center: Vec3,
+        gear: Gear,
+        mut accept: impl FnMut(usize, Vec3, Vec3),
+    ) {
+        let Some(patch) = arc.contact_patch(self.radius(center)) else {
+            return;
+        };
+        let origin = basis.local(arc.local.r - patch.offset) - center;
+        self.shape
+            .visit(patch.body, origin, center, gear, |arm, n, feature| {
+                accept(feature.part, basis.world(arm), basis.world(n))
+            });
+    }
+
     /// Both State fields are primary-relative. Work in rotating ground
     /// velocity, resolved in the vehicle axes. Projection removes geometric
     /// overlap without injecting kinetic energy into the velocity solve.
@@ -386,32 +567,15 @@ impl Hull {
             inv_mass: props.mass.recip(),
             inv_i: props.inertia.inverse,
         };
-        let limit_sq = (body.radius() + SKIN).powi(2);
-        for feature in &self.shape.features {
-            if feature.gear.is_some_and(|g| g != gear) {
-                continue;
-            }
-            let frame = &self.shape.frames[feature.part];
-            let first = feature.nearest(origin, frame);
-            let p = origin + first;
-            if p.dot(p) > limit_sq {
-                continue;
-            }
-            // A flat rim carries moments. Use its other three quadrants
-            // only when they really are within the same thin contact band.
-            let a = first - feature.at;
-            let b = frame.axis.cross(a);
-            let count = if feature.radius == 0. { 1 } else { 4 };
-            for radial in [a, b, a * -1., b * -1.].into_iter().take(count) {
-                let pos = feature.at + radial;
-                let surface = origin + pos;
-                if surface.dot(surface) > limit_sq {
-                    continue;
-                }
-                self.points
-                    .push(motion.point(pos - props.center, surface.normalized(), feature));
-            }
-        }
+        self.shape.visit(
+            patch.body,
+            origin,
+            props.center,
+            gear,
+            |arm, normal, feature| {
+                self.points.push(motion.point(arm, normal, feature));
+            },
+        );
         // Only the final accumulated impulses are applied to the vehicle.
         let before = motion;
         // Start a flat impact with the translational impulse shared over
