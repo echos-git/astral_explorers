@@ -89,9 +89,9 @@ impl Model {
             let distance = c.dot(q) / det;
             if distance > 0.1 && distance < best {
                 best = distance;
-                // Mask the per-fin animation tag. All copies of a part
+                // Mask the fin and floating tags. All copies of a part
                 // carry the same logical index for whole-ring edits.
-                hit = Some((v[tri[0] as usize].part & !0x0e00_0000) as usize);
+                hit = Some((v[tri[0] as usize].part & !0x1e00_0000) as usize);
             }
         }
         self.last_pick = Some((o, d, hit));
@@ -254,6 +254,14 @@ impl Camera {
         let y = f64::from(self.center.1 - my) / self.focal;
         let d = self.forward + self.right * x + self.up * y;
         (self.eye - self.tip, d)
+    }
+    /// Intersect a pointer ray with a view-parallel plane through the bay.
+    /// The resulting position is in metres relative to the deck, Y-up.
+    pub fn bay_point(&self, mx: f32, my: f32, height: f32) -> Vec3 {
+        let (_, ray) = self.ray(mx, my);
+        let plane = Vec3::Y * (1. + f64::from(height));
+        let distance = (plane - self.eye).dot(self.forward);
+        self.eye + ray * distance - Vec3::Y
     }
     pub fn pick(&self, g: &mut Canvas) -> Option<usize> {
         let (o, d) = self.ray(g.mx, g.my);

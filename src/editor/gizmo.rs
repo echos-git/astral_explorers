@@ -139,9 +139,9 @@ impl Editor {
         let mut craft = self.craft.clone();
         craft.set_pose(index, pose).ok()?;
         let report = craft.check();
-        let camera = spatial::bay(g, bay, &self.orbit, report.instances(), self.report.size);
+        let camera = floating::draw_bay(g, bay, &self.orbit, &craft, &report, self.report.size, 0.);
         spatial::highlight(g, Some(index), None);
-        if let Some(part) = self.focus_part(&report, index) {
+        if let Some(part) = self.focus_part(&craft, &report, index) {
             self.handles(g, &camera, part, false);
         }
         Some(Candidate {
@@ -151,7 +151,18 @@ impl Editor {
             lift: 0.,
         })
     }
-    pub(super) fn focus_part(&self, report: &Report, index: usize) -> Option<Instance> {
+    pub(super) fn focus_part(
+        &self,
+        craft: &Craft,
+        report: &Report,
+        index: usize,
+    ) -> Option<Instance> {
+        if craft.is_floating(index) {
+            return craft
+                .floating_instances(report.size.axial)
+                .into_iter()
+                .find(|v| v.index == index);
+        }
         let mut copies = report
             .instances()
             .iter()

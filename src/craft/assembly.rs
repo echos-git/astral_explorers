@@ -71,6 +71,9 @@ impl Craft {
         self.stack.len() + self.rings[..b].iter().map(Ring::len).sum::<usize>()
     }
     pub fn part(&self, index: usize) -> Option<Part> {
+        if self.is_floating(index) {
+            return self.floating_part(index);
+        }
         Some(match self.locate(index)? {
             Center(i) => self.stack[i].part,
             Rail(_) => Radial,
@@ -78,12 +81,18 @@ impl Craft {
         })
     }
     pub fn copies(&self, index: usize) -> u8 {
+        if self.is_floating(index) {
+            return self.floating_copies(index);
+        }
         match self.locate(index) {
             Some(Rail(b) | Side(b, _)) => self.rings[b].copies,
             _ => 1,
         }
     }
     pub fn degrees(&self, index: usize) -> u16 {
+        if self.is_floating(index) {
+            return self.floating_degrees(index);
+        }
         match self.locate(index) {
             Some(Center(i)) => u16::from(self.stack[i].turn) * 15,
             Some(Side(b, i)) if i != self.rings[b].anchor => {
@@ -106,6 +115,9 @@ impl Craft {
         }
     }
     pub fn is_mount(&self, index: usize) -> bool {
+        if self.is_floating(index) {
+            return self.floating_mount(index);
+        }
         match self.locate(index) {
             Some(Rail(_)) => true,
             Some(Side(b, i)) => self.rings[b].anchor == i,
@@ -115,14 +127,16 @@ impl Craft {
     pub fn can_surface(&self, source: Source) -> bool {
         match source {
             Source::New(p) => p.surface(),
+            Source::Existing(i) if self.is_floating(i) => self.part(i).is_some_and(Part::surface),
             Source::Existing(i) => self.is_mount(i),
         }
     }
 
     pub(super) fn validate(&self) -> Edit<()> {
-        if self.count() > MAX_PARTS {
+        if self.count() + self.floating_count() > MAX_PARTS {
             return Err("Part limit reached");
         }
+        self.validate_floating()?;
         self.validate_sequence()?;
         let check_stack = |stack: &[Piece]| {
             stack.iter().all(|p| p.turn < 24 && p.part.axial())
@@ -222,6 +236,13 @@ impl Craft {
         Ok((branch, slot))
     }
     pub fn can_node(&self, source: Source, index: usize, top: bool, ctrl: bool) -> bool {
+        if let Source::Existing(i) = source
+            && self.is_floating(i)
+        {
+            return self
+                .part(i)
+                .is_some_and(|p| self.node(Source::New(p), index, top, ctrl).is_ok());
+        }
         self.node(source, index, top, ctrl).is_ok()
     }
 
@@ -236,6 +257,11 @@ impl Craft {
         ctrl: bool,
         turns: u8,
     ) -> Edit<(Self, usize)> {
+        if let Source::Existing(i) = source
+            && self.is_floating(i)
+        {
+            return self.reattach(i, target, ctrl, turns);
+        }
         let mut next = self.clone();
         let part = self.held_part(source).ok_or("Missing part")?;
         let selected = match target {
@@ -407,6 +433,9 @@ impl Craft {
         Ok(i)
     }
     pub fn removed(&self, index: usize) -> Edit<Self> {
+        if self.is_floating(index) {
+            return self.discard_floating(index);
+        }
         let mut next = self.clone();
         match self.locate(index).ok_or("Missing part")? {
             Center(i) => {
@@ -443,6 +472,9 @@ impl Craft {
         Ok(())
     }
     pub(super) fn turn(&mut self, index: usize, turns: u8) -> Edit<()> {
+        if self.is_floating(index) {
+            return self.turn_floating(index, turns);
+        }
         let twist = |p: &mut Piece| p.turn = (p.turn + turns % 24) % 24;
         match self.locate(index).ok_or("Missing part")? {
             Center(i) => twist(&mut self.stack[i]),
@@ -455,6 +487,9 @@ impl Craft {
         Ok(())
     }
     pub fn nudge(&self, index: usize, up: bool, ctrl: bool) -> Edit<(Self, usize)> {
+        if self.is_floating(index) {
+            return self.nudge_floating(index, up);
+        }
         if let Some(Rail(b) | Side(b, _)) = self.locate(index)
             && self.is_mount(index)
         {

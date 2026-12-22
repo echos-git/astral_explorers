@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Also active · 31.** Three-axis assembly tools and detached parts.
+**Also active · 31.** Assembly duplication and balance indicators.
 
 1. **15, 20, 41** · Revalidate support and permit relaunch from a settled landing. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
@@ -31,7 +31,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 22 | Partial | Per-site drag, fuel flow, thrust limits, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Local camera](src/spatial.rs), Metal geometry and perspective map. Terrain patches, timing and T08 remain. |
-| 31 | Active | 3D assembly, symmetry, draggable staging and [three-axis tools](src/editor/gizmo.rs). Load overlay and weld preview remain. |
+| 31 | Active | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs) and detached assemblies. Load overlay and weld preview remain. |
 | 32 | Partial | Restyled [flight instruments](src/instruments.rs), attitude, SAS, [maneuver plans](src/planner.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
@@ -61,3 +61,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **21 · Load transfer.** `cargo test bare_tank_supports` observes the payload joint reaction during settling without spurious damage. In `cargo run -- --mission` touchdown stays at 1.50 m/s and peak acceleration rises from 4.69 to 4.93 g when the gauge includes contact. The 25 ms filter approximates short impacts. A simultaneous loaded cut and full transient solve remain open.
 
 - **22, 42 · Heat.** `cargo test thermal::tests` checks heat balance, conduction after staging, separate radial copies, cooling and persistent damage. The guided mission still lands. The model deposits 8% of local drag work and uses gameplay material limits and an effective 288 K background. Reentry accuracy is unverified.
+
+- **31 · Detached hardware.** `cargo test floating` passed nine tests including picking after orbit, reattachment, parked stage edits, persistence, rejection of invalid records and exclusion from launch. A Metal frame confirmed the grey material. Side groups display one representative while parked.

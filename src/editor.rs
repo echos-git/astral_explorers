@@ -1,4 +1,5 @@
 use crate::{draw::*, model, spatial};
+mod floating;
 mod gizmo;
 use gizmo::Tool;
 mod placement;
@@ -457,12 +458,45 @@ impl Editor {
             if dragging && inside {
                 let camera = spatial::bay_camera(bay, &self.orbit, size);
                 let grip = *grip;
-                let candidate = self.drag_target(g, work, &camera, grip);
+                let candidate = self.drag_target(g, work, &camera, grip).or_else(|error| {
+                    if let Source::Existing(i) = source {
+                        let mut edit = self
+                            .park_candidate(g, bay, i, grip.turns)
+                            .map_err(|_| error)?;
+                        grip.orient(&mut edit.craft, edit.index)?;
+                        Ok(edit)
+                    } else {
+                        Err(error)
+                    }
+                });
                 match candidate {
                     Ok(edit) => {
-                        spatial::bay(g, bay, &self.orbit, edit.report.instances(), size);
-                        let base_drop = edit.report.size.axial - size.axial - edit.lift;
-                        spatial::preview(g, edit.index, edit.lift, base_drop);
+                        let parked = edit.craft.is_floating(edit.index);
+                        floating::draw_bay(
+                            g,
+                            bay,
+                            &self.orbit,
+                            &edit.craft,
+                            &edit.report,
+                            if parked { edit.report.size } else { size },
+                            edit.lift,
+                        );
+                        if parked {
+                            spatial::highlight(g, None, Some(edit.index));
+                            let y = work.y + 87.;
+                            g.rounded(rect(work.cx() - 150., y - 13., 300., 26.), 6., 0x131b24ee);
+                            g.center(
+                                work.cx(),
+                                y - 8.,
+                                13.,
+                                WHITE,
+                                BOLD,
+                                "Release to park in the bay",
+                            );
+                        } else {
+                            let base_drop = edit.report.size.axial - size.axial - edit.lift;
+                            spatial::preview(g, edit.index, edit.lift, base_drop);
+                        }
                         if g.i.released {
                             self.commit(edit.craft, edit.report, Some(edit.index));
                             return None;
@@ -490,7 +524,7 @@ impl Editor {
         }
         let size = self.report.size;
         let height = size.height();
-        let camera = spatial::bay(g, bay, &self.orbit, self.report.instances(), size);
+        let camera = floating::draw_bay(g, bay, &self.orbit, &self.craft, &self.report, size, 0.);
         let hover =
             if inside && self.grip.is_none() && !g.i.right_down && (!g.i.down || g.i.pressed) {
                 camera.pick(g)
@@ -501,7 +535,7 @@ impl Editor {
         let grabbed = transforming
             && self
                 .selected
-                .and_then(|i| self.focus_part(&self.report, i))
+                .and_then(|i| self.focus_part(&self.craft, &self.report, i))
                 .is_some_and(|part| self.handles(g, &camera, part, inside));
         if g.i.pressed && inside && !grabbed {
             self.selected = hover;
@@ -512,7 +546,7 @@ impl Editor {
         }
         spatial::highlight(g, self.selected, hover);
 
-        if self.craft.is_empty() {
+        if self.craft.is_empty() && self.craft.floating_count() == 0 {
             let x = bay.cx();
             g.rounded(rect(x - 154., bay.cy() - 42., 308., 84.), 9., 0x101a24ec);
             g.center(x, bay.cy() - 28., 18., WHITE, BOLD, "Start a new vehicle");
@@ -585,7 +619,14 @@ impl Editor {
             12.,
             STEEL,
             MONO,
-            format_args!("WET  {copies}x"),
+            format_args!(
+                "{}  {copies}x",
+                if self.craft.is_floating(j) {
+                    "PARKED"
+                } else {
+                    "WET"
+                }
+            ),
         );
         g.right(
             r.right() - 20.,

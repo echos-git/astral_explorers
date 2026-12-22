@@ -48,17 +48,25 @@ impl Craft {
     pub fn auto_staging(&self) -> Self {
         let mut next = self.clone();
         next.stage_count = 0;
+        next.remap_floating_stages(|_| None);
         for index in 0..next.logical_len() {
             next.set_action_stage(index, None)
         }
         next
     }
-    fn with_rows(&self, rows: &[Vec<usize>]) -> Result<Self, &'static str> {
+    fn with_rows(
+        &self,
+        rows: &[Vec<usize>],
+        remap: impl Fn(usize) -> usize,
+    ) -> Result<Self, &'static str> {
         if rows.is_empty() || rows.len() > MAX_STAGES {
             return Err("Stage limit reached");
         }
-        let mut next = self.auto_staging();
+        let mut next = self.clone();
         next.stage_count = rows.len() as u8;
+        next.remap_floating_stages(|row| {
+            (row < self.stage_count).then(|| remap(usize::from(row)) as u8)
+        });
         for (row, actions) in rows.iter().enumerate() {
             for &index in actions {
                 next.set_action_stage(index, Some(row as u8))
@@ -73,7 +81,7 @@ impl Craft {
             return Err("Unknown stage");
         }
         rows.insert(row, Vec::new());
-        self.with_rows(&rows)
+        self.with_rows(&rows, |i| i + usize::from(i >= row))
     }
     /// Fold the row into the next activation. The final row folds upward.
     pub fn remove_stage(&self, row: usize) -> Result<Self, &'static str> {
@@ -86,7 +94,7 @@ impl Craft {
         }
         let actions = rows.remove(row);
         rows[row.saturating_sub(1)].extend(actions);
-        self.with_rows(&rows)
+        self.with_rows(&rows, |i| if i < row { i } else { i.saturating_sub(1) })
     }
     pub fn assign_stage(&self, index: usize, row: usize) -> Result<Self, &'static str> {
         let mut rows = self.stage_rows();
@@ -101,7 +109,7 @@ impl Craft {
         }
         rows[from].retain(|i| *i != index);
         rows[row].push(index);
-        self.with_rows(&rows)
+        self.with_rows(&rows, |i| i)
     }
     pub fn swap_stages(&self, first: usize, second: usize) -> Result<Self, &'static str> {
         let mut rows = self.stage_rows();
@@ -109,7 +117,15 @@ impl Craft {
             return Err("Unknown stage");
         }
         rows.swap(first, second);
-        self.with_rows(&rows)
+        self.with_rows(&rows, |i| {
+            if i == first {
+                second
+            } else if i == second {
+                first
+            } else {
+                i
+            }
+        })
     }
 }
 

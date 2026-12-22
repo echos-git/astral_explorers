@@ -2,12 +2,14 @@
 //! One logical part can have several physical instances. Stage geometry is
 //! baked once so the bay, flight, mass properties and drag agree after a cut.
 mod assembly;
+mod floating;
 mod save;
 mod sequence;
 mod staging;
 #[path = "structure.rs"]
 pub(crate) mod structure;
 mod transform;
+use floating::Floating;
 pub use transform::{Mount, Pose};
 pub const MAX_STAGES: usize = 32;
 use crate::flight::{G0, Stage, VALE_G};
@@ -227,6 +229,7 @@ pub struct Craft {
     stack: Vec<Piece>,
     rings: Vec<Ring>,
     stage_count: u8,
+    floating: Vec<Floating>,
 }
 impl Default for Craft {
     fn default() -> Self {
@@ -263,6 +266,7 @@ pub struct Instance {
     pub firing: bool,
     pub pose: Pose,
     pub mount: Option<Mount>,
+    pub floating: bool,
 }
 impl Instance {
     pub fn bottom(self) -> f32 {
@@ -324,6 +328,7 @@ impl Craft {
             stack: Vec::new(),
             rings: Vec::new(),
             stage_count: 0,
+            floating: Vec::new(),
         }
     }
     pub fn is_empty(&self) -> bool {
@@ -357,6 +362,7 @@ impl Craft {
                 firing: false,
                 pose: p.pose,
                 mount: None,
+                floating: false,
             });
             depth += p.part.spec().height;
         }
@@ -394,6 +400,7 @@ impl Craft {
                         firing: false,
                         pose: ring.rail_pose,
                         mount: None,
+                        floating: false,
                     };
                     rail.follow(host);
                     out.push(rail);
@@ -425,6 +432,7 @@ impl Craft {
                         firing: false,
                         pose: p.pose,
                         mount: None,
+                        floating: false,
                     });
                     top += p.part.spec().height;
                 }

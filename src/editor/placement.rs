@@ -267,7 +267,7 @@ impl Editor {
         if self.tools.nodes(p, ctrl) {
             if let Some(index) = self
                 .selected
-                .filter(|&i| i > last && c.part(i).is_some_and(Part::axial))
+                .filter(|&i| i > last && !c.is_floating(i) && c.part(i).is_some_and(Part::axial))
             {
                 return place(Node {
                     index,
@@ -397,7 +397,12 @@ impl Editor {
                     );
                 }
             }
-            if ctrl && source == Source::New(Part::Radial) && craft.direct_mount(v.index) {
+            if ctrl
+                && p == Part::Radial
+                && (matches!(source, Source::New(_))
+                    || matches!(source,Source::Existing(i) if craft.is_floating(i)))
+                && craft.direct_mount(v.index)
+            {
                 let (x, y) = project(camera, v.center());
                 socket(x, y, UnderRing(v.index), GOLD);
             }
@@ -416,6 +421,14 @@ impl Editor {
             }
         }
         let target = if craft.is_empty() {
+            if matches!(source, Source::Existing(i) if craft.is_floating(i)) {
+                let (x, y) = camera.socket(0.);
+                let hot = (g.mx - x).hypot(g.my - y) < 64.;
+                marker(g, x, y, MINT, hot);
+                if !hot {
+                    return Err("Drop on the center node to start");
+                }
+            }
             First
         } else if let Some((x, y, point, color)) = target {
             marker(g, x, y, color, true);

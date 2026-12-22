@@ -33,7 +33,7 @@ struct HullRaster {
     float3 normal;
     float3 eye;
     float4 color;
-    float2 light; // emissive flag, selection amount
+    float2 light; // detached (-1), solid (0) or emissive (1), then selection amount
 };
 float3 readAxis(constant float* s, uint i) {return float3(s[i],s[i+1],s[i+2]);}
 inline float3 rotateFin(float3 v,float3 axis,float sn,float cs) {
@@ -45,9 +45,10 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     float3 p=v.pos, n=v.normal;
     bool flame=(v.part & 0x80000000u)!=0u;
     bool deck=v.part==0x40000000u;
+    bool floating=(v.part & 0x10000000u)!=0u;
     // A mesh with moving fins starts with four unindexed hinge records,
     // already transformed with the engine's full editor pose.
-    if(s[2]==1.f && (v.part & (1u<<27))!=0u) {
+    if(s[2]==1.f && !floating && (v.part & (1u<<27))!=0u) {
         uint station=(v.part>>25)&3u;
         float3 axis=vertices[station].normal;
         float3 pivot=vertices[station].pos;
@@ -68,10 +69,11 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     float2 size=float2(s[0],s[1]);
     float2 center=float2(s[32],s[33])/size*float2(2,-2)+float2(-1,1);
     float4 clip=float4(center*depth+xy*(2*s[34])/size,depth-.1f,depth);
-    uint part=v.part & ~0x0e000000u;
+    uint part=v.part & ~0x1e000000u;
     float selectAmount=(float(part)==s[11]) ? .56f :
                        (float(part)==s[69]) ? .42f : (float(part)==s[70] ? .18f : 0.f);
-    return {clip,normal,-delta,decodeColor(v.color),float2(flame?1.f:0.f,selectAmount)};
+    float material=flame?1.f:(floating?-1.f:0.f);
+    return {clip,normal,-delta,decodeColor(v.color),float2(material,selectAmount)};
 }
 fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[buffer(0)]]) {
     if(in.light.x>.5f)return in.color;
@@ -85,8 +87,13 @@ fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[b
     float highlight=pow(saturate(dot(n,normalize(sun+v))),42.f);
     float edge=pow(1.f-saturate(abs(dot(v,n))),3.f);
     float3 c=in.color.rgb*lighting+.34f*highlight+float3(.15f,.22f,.33f)*edge;
+    if(in.light.x<-.5f) {
+        float grey=dot(saturate(c),float3(.21f,.72f,.07f));
+        c=float3(.86f,.91f,.98f)*(.13f+.43f*grey+.15f*edge);
+    }
     float3 tint=s[11]>=0.f ? float3(.44f,1.f,.66f) : float3(1.f,.66f,.13f);
-    c=mix(c,tint,saturate(in.light.y*(1.f+.95f*edge)));
+    float highlightMask=in.light.x<-.5f ? .12f+1.8f*edge : 1.f+.95f*edge;
+    c=mix(c,tint,saturate(in.light.y*highlightMask));
     return float4(c,in.color.a);
 }
 

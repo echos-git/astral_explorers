@@ -621,7 +621,7 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool)
     if !plume
         && let Some(atlas) = instances
             .iter()
-            .find(|v| v.part == Main && v.exposed && v.column == 0)
+            .find(|v| v.part == Main && v.exposed && v.column == 0 && !v.floating)
     {
         let transform = atlas.transform();
         let pivot = transform.point([0., 1.05 - Main.spec().height, 0.]);
@@ -636,7 +636,7 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool)
         }
     }
     for instance in instances {
-        if plume && !instance.firing {
+        if plume && (!instance.firing || instance.floating) {
             continue;
         }
         let part = instance.part;
@@ -644,7 +644,9 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool)
         let mut b = Builder {
             out,
             origin: [0.; 3],
-            part: instance.index as u32 | (u32::from(plume) << 31),
+            part: instance.index as u32
+                | (u32::from(plume) << 31)
+                | (u32::from(instance.floating) << 28),
             sides: 48,
         };
         let spec = part.spec();
@@ -714,6 +716,7 @@ mod tests {
             column: 1,
             pose: Default::default(),
             mount: None,
+            floating: false,
         };
         let mut mesh = Mesh::default();
         build(&mut mesh, &[latch], false);
@@ -739,6 +742,7 @@ mod tests {
             column: index,
             pose: Default::default(),
             mount: None,
+            floating: false,
         };
         let mut mesh = Mesh::default();
         exhaust(
@@ -759,7 +763,7 @@ mod tests {
 
     #[test]
     fn canted_atlas_moves_hinges_and_scales_exhaust_along_its_axis() {
-        let atlas = Instance {
+        let mut atlas = Instance {
             index: 3,
             part: Main,
             depth: 10.,
@@ -774,6 +778,7 @@ mod tests {
                 rotation: [0, 90, 90],
             },
             mount: None,
+            floating: false,
         };
         let mut mesh = Mesh::default();
         build(&mut mesh, &[atlas], false);
@@ -789,5 +794,10 @@ mod tests {
             assert!((v.pos[0] - v.normal[0] - 1.525).abs() < 1e-5);
             assert!(v.normal[1].abs() + v.normal[2].abs() < 1e-5);
         }
+        atlas.floating = true;
+        build(&mut mesh, &[atlas], false);
+        assert!(mesh.vertices.iter().all(|v| v.part & (1 << 28) != 0));
+        exhaust(&mut mesh, &[atlas]);
+        assert!(mesh.vertices.is_empty());
     }
 }

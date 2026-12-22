@@ -1,6 +1,7 @@
-//! KSP4 adds an action row and local pose per edited piece. The base
-//! KSP3 record stores the central stack and one space-delimited record per
-//! ring. Each ring stores host index, degrees, offset (cm), copies, rail flag,
+//! KSP4 adds an action row and local pose per edited piece, followed by
+//! detached groups on separate lines. The base KSP3 record stores the central
+//! stack followed by one space-delimited record per ring.
+//! Each ring stores host index, degrees, offset (cm), copies, rail flag,
 //! anchor index and side stack. A dash denotes an empty stack.
 use super::*;
 use std::fmt::Write;
@@ -57,7 +58,16 @@ impl Craft {
     pub const MAX_SAVE_BYTES: usize = 16384;
 
     pub fn encode(&self) -> String {
+        let mut text = self.encode_attached();
+        if !self.floating.is_empty() {
+            text.push('\n');
+            text.push_str(&self.encode_floating());
+        }
+        text
+    }
+    pub(super) fn encode_attached(&self) -> String {
         let mut text = if self.stage_count != 0
+            || !self.floating.is_empty()
             || (0..self.logical_len()).any(|i| self.pose(i) != Some(Pose::default()))
         {
             format!("KSP4 {} ", self.stage_count)
@@ -98,6 +108,19 @@ impl Craft {
             return Err("Design too large");
         }
         let text = text.trim_end_matches(['\n', '\r']);
+        if let Some((main, parked)) = text.split_once('\n') {
+            if !main.starts_with("KSP4 ") {
+                return Err(INVALID);
+            }
+            let mut craft = Self::decode_attached(main.trim_end_matches('\r'))?;
+            craft.decode_floating(parked)?;
+            craft.validate()?;
+            Ok(craft)
+        } else {
+            Self::decode_attached(text)
+        }
+    }
+    pub(super) fn decode_attached(text: &str) -> Result<Self, &'static str> {
         let craft = if let Some(data) = text.strip_prefix("KSP4 ") {
             let (count, records) = data.split_once(' ').ok_or(INVALID)?;
             let mut records = records.split(';');

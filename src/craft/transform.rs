@@ -23,6 +23,9 @@ impl Pose {
 
 impl Craft {
     pub fn pose(&self, index: usize) -> Option<Pose> {
+        if self.is_floating(index) {
+            return self.floating_pose(index);
+        }
         Some(match self.locate(index)? {
             Location::Center(i) => self.stack[i].pose,
             Location::Rail(b) => self.rings[b].rail_pose,
@@ -33,6 +36,9 @@ impl Craft {
     pub fn set_pose(&mut self, index: usize, pose: Pose) -> Result<(), &'static str> {
         if !pose.valid() {
             return Err("Part transform out of range");
+        }
+        if self.is_floating(index) {
+            return self.set_floating_pose(index, pose);
         }
         let slot = match self.locate(index).ok_or("Missing part")? {
             Location::Center(i) => &mut self.stack[i].pose,
