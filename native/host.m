@@ -32,6 +32,75 @@ _Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && sizeof(Packet)=
 _Static_assert(offsetof(Packet,debris)==416 && sizeof(DebrisDraw)==56 && offsetof(DebrisDraw,pose)==8, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
+// Optional capture benchmark. Each asynchronous writer owns distinct fields
+// in one stable row. Keep even cancelled runs alive through the last handler.
+enum { PanelWidth=3456, PanelHeight=2234, Warmup=30 };
+typedef struct {
+    double begin,callback,encoded,commit,submitted,gpuStart,gpuEnd,finished,presented;
+    size_t patches;
+} FrameSample;
+
+@interface FrameProfile : NSObject {
+@public
+    FrameSample *rows;
+    NSUInteger count,next;
+    dispatch_group_t pending;
+    BOOL present;
+}
+-(BOOL)report;
+@end
+@implementation FrameProfile
+-(instancetype)init {
+    if(!(self=[super init]))return nil;
+    const char *arg=getenv("KLONE_PROFILE");
+    char *tail;
+    long frames=strtol(arg,&tail,10);
+    if(*tail||frames<1||frames>36000){
+        NSLog(@"KLONE_PROFILE expects 1 to 36000 measured frames");
+        return nil;
+    }
+    NSProcessInfo *info=NSProcessInfo.processInfo;
+    NSLog(@"%@, %llu GiB, thermal state %ld, low power %d",
+        info.operatingSystemVersionString,info.physicalMemory>>30,(long)info.thermalState,info.lowPowerModeEnabled);
+    count=frames+Warmup;
+    rows=calloc(count,sizeof(*rows));
+    if(!rows)return nil;
+    pending=dispatch_group_create();
+    present=getenv("KLONE_PRESENT") && !strcmp(getenv("KLONE_PRESENT"),"1");
+    return self;
+}
+-(void)dealloc {free(rows);}
+-(BOOL)report {
+    if(next!=count || dispatch_group_wait(pending,DISPATCH_TIME_NOW)){
+        NSLog(@"Incomplete frame profile (%lu of %lu submitted)",next,count);
+        return NO;
+    }
+    // Reconstruct queue depth at commit from the GPU's timestamps, independent
+    // of callback delivery order. The single command queue executes in order.
+    NSUInteger retired=0,missed=0;
+    double last=0.;
+    puts("frame,callback_ms,submit_ms,gpu_ms,ready_ms,end_to_end_ms,in_flight,gpu_end_ms,presented_ms,interval_ms,hitch,patches");
+    for(NSUInteger i=0;i<count;i++){
+        FrameSample f=rows[i];
+        if(f.gpuStart<=0.||f.gpuEnd<f.gpuStart)return NO;
+        double period=f.presented && last ? 1000.*(f.presented-last) : 0.;
+        if(f.presented)last=f.presented;
+        if(i<Warmup)continue;
+        while(retired<i && rows[retired].gpuEnd<=f.commit)retired++;
+        if(present && !f.presented)missed++;
+        double end=present?f.presented:f.finished;
+        double elapsed=end?1000.*(end-f.begin):0.;
+        printf("%lu,%.6f,%.6f,%.6f,%.6f,%.6f,%lu,%.6f,%.6f,%.6f,%d,%zu\n",
+               i-Warmup,1000.*(f.encoded-f.callback),1000.*(f.submitted-f.encoded),
+               1000.*(f.gpuEnd-f.gpuStart),1000.*(f.gpuEnd-f.begin),elapsed,i-retired+1,
+               1000.*(f.gpuEnd-rows[Warmup].begin),f.presented?1000.*(f.presented-rows[Warmup].begin):0.,
+               period,(present?period:elapsed)>33.33,f.patches);
+    }
+    if(missed)NSLog(@"%lu frames not displayed",missed);
+    return YES;
+}
+@end
+
 @interface GameView: MTKView
 @property(nonatomic,assign) Input *controls;
 @end
@@ -129,6 +198,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
 
 @interface Renderer : NSObject <MTKViewDelegate, NSWindowDelegate, NSApplicationDelegate> {
 @public Input input;
+    FrameProfile *_profile;
     float _adv[384];
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
@@ -250,7 +320,28 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
 }
 -(BOOL)render:(MTLRenderPassDescriptor*)pass drawable:(id<CAMetalDrawable>)drawable {
     Packet p={0};
+    FrameProfile *profile=_profile;
+    FrameSample *sample=NULL;
+    if(profile){
+        MTLRenderPassColorAttachmentDescriptor *color=pass.colorAttachments[0];
+        id<MTLTexture> scene=color.texture,depth=pass.depthAttachment.texture;
+        id<MTLTexture> output=drawable?drawable.texture:(color.resolveTexture?:scene);
+        if(!profile->next)NSLog(@"%@ %@ output %lux%lu, scene %lux%lu, depth %lux%lu, %lux MSAA",
+            _device.name,drawable?@"drawable":@"offscreen",output.width,output.height,scene.width,
+            scene.height,depth.width,depth.height,scene.sampleCount);
+        if(scene.width!=PanelWidth || scene.height!=PanelHeight ||
+           depth.width!=PanelWidth || depth.height!=PanelHeight ||
+           output.width!=PanelWidth || output.height!=PanelHeight){
+            NSLog(@"Expected 3456 x 2234 output, color and depth");
+            return NO;
+        }
+        input=(Input){.w=PanelWidth/2.,.h=PanelHeight/2.,.dt=1.f/60.f,.x=-1,.y=-1};
+        sample=&profile->rows[profile->next++];
+        sample->callback=CACurrentMediaTime();
+        if(!drawable)sample->begin=sample->callback;
+    }
     if(!_callback(_context,&input,&p,_adv))return NO;
+    if(sample){sample->encoded=CACurrentMediaTime();sample->patches=p.patchCount;}
     memset(input.hits,0,sizeof(input.hits));
     input.pressed=false; input.released=false; input.rightPressed=false;input.scroll=0;
     // Commands retain these immutable buffers, so a new craft can replace both
@@ -342,19 +433,44 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:p.letterCount];
     }
     [enc endEncoding];
+    if(sample){
+        dispatch_group_enter(profile->pending);
+        [cmd addCompletedHandler:^(id<MTLCommandBuffer> done){
+            sample->gpuStart=done.GPUStartTime;
+            sample->gpuEnd=done.error ? 0. : done.GPUEndTime;
+            dispatch_group_leave(profile->pending);
+        }];
+        if(drawable){
+            dispatch_group_enter(profile->pending);
+            [drawable addPresentedHandler:^(id<MTLDrawable> shown){
+                sample->presented=shown.presentedTime;
+                dispatch_group_leave(profile->pending);
+            }];
+        }
+    }
     if(drawable)[cmd presentDrawable:drawable];
     // Only the semaphore is captured. No context, input or Rust memory escapes.
     [cmd addCompletedHandler:^(id<MTLCommandBuffer> done){
         dispatch_semaphore_signal(available);
         if(done.error)NSLog(@"Metal submission error: %@",done.error);
     }];
+    if(sample)sample->commit=CACurrentMediaTime();
     [cmd commit];
-    if(!drawable){[cmd waitUntilCompleted];return cmd.status==MTLCommandBufferStatusCompleted;}
+    if(sample)sample->submitted=CACurrentMediaTime();
+    if(!drawable){
+        [cmd waitUntilCompleted];
+        if(sample)sample->finished=CACurrentMediaTime();
+        return cmd.status==MTLCommandBufferStatusCompleted;
+    }
     return YES;
 }
 -(void)mtkView:(MTKView*)view drawableSizeWillChange:(CGSize)sz{}
 -(void)drawInMTKView:(MTKView*)view {
     if(_drawing||_failed||![NSThread isMainThread])return;
+    if(_profile){
+        if(_profile->next==_profile->count)return;
+        _profile->rows[_profile->next].begin=CACurrentMediaTime();
+    }
     _drawing=YES;
     @autoreleasepool{
         MTLRenderPassDescriptor *pass=view.currentRenderPassDescriptor;
@@ -400,7 +516,11 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     pass.depthAttachment.clearDepth=0.;
     pass.depthAttachment.loadAction=MTLLoadActionClear;
     pass.depthAttachment.storeAction=MTLStoreActionDontCare;
-    if(!c.texture||!dest||!pass.depthAttachment.texture||![self render:pass drawable:nil])return NO;
+    if(!c.texture||!dest||!pass.depthAttachment.texture)return NO;
+    do {
+        @autoreleasepool {if(![self render:pass drawable:nil])return NO;}
+    } while(_profile && _profile->next<_profile->count);
+    if(_profile && ![_profile report])return NO;
     CGColorSpaceRef colors=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx=CGBitmapContextCreate(NULL,w,h,8,w*4,colors,kCGBitmapByteOrder32Little|kCGImageAlphaPremultipliedFirst);
     CGColorSpaceRelease(colors);
@@ -424,7 +544,13 @@ bool kl_run(void *ctx,Callback callback,const char *title,uint32_t width,uint32_
         Renderer *renderer=[Renderer new];
         if(![renderer setup:device shader:[NSString stringWithUTF8String:shader] cb:callback host:ctx samples:samples])return false;
         NSString *name=[NSString stringWithUTF8String:title];
-        if(capture)return [renderer capture:name width:width height:height];
+        FrameProfile *profile=nil;
+        if(capture && getenv("KLONE_PROFILE")){
+            profile=[FrameProfile new];
+            if(!profile)return false;
+            renderer->_profile=profile;
+            if(!profile->present)return [renderer capture:name width:PanelWidth height:PanelHeight];
+        }else if(capture)return [renderer capture:name width:width height:height];
         NSApplication *app=[NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         app.delegate=renderer;
@@ -435,23 +561,59 @@ bool kl_run(void *ctx,Callback callback,const char *title,uint32_t width,uint32_
         appItem.submenu=submenu;app.mainMenu=menu;
         NSRect bounds=NSScreen.mainScreen.visibleFrame;
         NSRect rect=NSMakeRect(0,0,MIN(width,bounds.size.width-24),MIN(height,bounds.size.height-48));
-        NSWindow *window=[[NSWindow alloc]initWithContentRect:rect styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
+        NSWindowStyleMask style=NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable;
+        if(profile){
+            NSScreen *screen=NSScreen.mainScreen;
+            for(NSScreen *candidate in NSScreen.screens){
+                if(CGDisplayIsBuiltin([candidate.deviceDescription[@"NSScreenNumber"] unsignedIntValue])){
+                    screen=candidate;
+                    break;
+                }
+            }
+            if(!screen)return false;
+            rect=screen.frame;
+            style=NSWindowStyleMaskBorderless;
+            NSLog(@"%@ %.0f x %.0f points @ %.2fx, up to %ld fps",screen.localizedName,rect.size.width,rect.size.height,screen.backingScaleFactor,(long)screen.maximumFramesPerSecond);
+        }
+        NSWindow *window=[[NSWindow alloc]initWithContentRect:rect styleMask:style backing:NSBackingStoreBuffered defer:NO];
         window.releasedWhenClosed=NO;
         window.title=name;
         window.contentMinSize=NSMakeSize(1050,680);
         GameView *view=[[GameView alloc]initWithFrame:rect device:device];
-        view.controls=&renderer->input;
+        if(!profile)view.controls=&renderer->input;
         view.clearDepth=0.;
         view.depthStencilPixelFormat=MTLPixelFormatDepth32Float;
         view.colorPixelFormat=MTLPixelFormatBGRA8Unorm;view.sampleCount=samples;
         view.preferredFramesPerSecond=60;
         view.delegate=renderer; window.delegate=renderer;
         window.contentView=view;
-        [window center];[window makeKeyAndOrderFront:nil];[window makeFirstResponder:view];
+        NSTimer *watchdog=nil;
+        if(profile){
+            view.autoResizeDrawable=NO;
+            view.drawableSize=CGSizeMake(PanelWidth,PanelHeight);
+            // Drain both GPU completion and drawable presentation while the
+            // main loop is still live. A missing drawable must not hang a run.
+            __block NSUInteger previous=0;
+            __block double progress=CACurrentMediaTime();
+            watchdog=[NSTimer scheduledTimerWithTimeInterval:.1 repeats:YES block:^(NSTimer *timer){
+                if(previous!=profile->next){
+                    previous=profile->next;
+                    progress=CACurrentMediaTime();
+                }
+                if((previous==profile->count && !dispatch_group_wait(profile->pending,DISPATCH_TIME_NOW))
+                   || CACurrentMediaTime()-progress>5.){
+                    [app stop:nil];
+                    [app postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+                        modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
+                }
+            }];
+        }else [window center];
+        [window makeKeyAndOrderFront:nil];[window makeFirstResponder:view];
         [app activateIgnoringOtherApps:YES];
         [app run];
+        [watchdog invalidate];
         view.paused=YES;view.delegate=nil;view.controls=NULL;window.delegate=nil;app.delegate=nil;
         [window orderOut:nil];
-        return !renderer.failed;
+        return !renderer.failed && (!profile || [profile report]);
     }
 }

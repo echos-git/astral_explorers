@@ -6,6 +6,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
+**Active · 30, 51** · Profile native-resolution flight frames and stabilize cloud detail through ascent.
+
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 3. **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -29,7 +31,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware through staging and fracture. [Detached assemblies](src/debris.rs) have independent trajectories, local fuel circuits, continuing thrust and ground contact. Full [inertia tensors](src/inertia.rs) preserve momentum across asymmetric cuts. Verify transient strain and energy transfer in the T04 fixture. |
 | 22 | Partial | Part-specific drag, impact and heat limits, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
-| 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Shared [terrain LOD](src/landscape.rs) and depth with vehicles. [Frame and physics timings](src/frame_stats.rs) appear in flight and on the map. Full-panel pacing and T08 remain. |
+| 30 | Active | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Shared [terrain LOD](src/landscape.rs) and depth with vehicles. [Frame and physics timings](src/frame_stats.rs) appear in flight and on the map. [Frame profiling](benchmarks/frame/README.md) covers capture and presentation. Full T08 remains. |
 | 31 | Partial | Paged catalogue, 3D assembly, symmetry, draggable staging, [perspective transform handles](src/editor/handles.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, crew strain and recovery, flight menu with recovery and debug controls, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs), and [physics and time warp](src/mission.rs). Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
@@ -39,7 +41,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Open | Programmable controllers with budgets, leases and faults T06. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Open | Shared-clock multiplayer, docking and impaired-link T10. |
-| 51 | Partial | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass. [Reference rays and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Eclipse checks and full T08 remain. |
+| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass. [Reference rays and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
@@ -150,3 +152,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **14, 20, 21 · Asymmetric rotation.** `cargo test spinning_one_sided_cut` releases a single offset rail and booster during three-axis spin. Check spin, summed linear momentum within 10⁻⁷ kg·m/s, angular momentum about the old center within 10⁻⁶ kg·m²/s and kinetic energy within 10⁻⁷ J. This is the unloaded cut. Strain energy at a loaded cut remains open.
 
 - **31 · Perspective transform handles.** `cargo test --bin klone editor::` passed 24 tests. A tilted quarter turn commits 90° once and undoes cleanly. Both ends of each axis track signed metre offsets on symmetric boosters at 0.4×, 1× and 3×. Checked Metal views of both tools on the upper tank, core and side booster at two camera angles. Load overlay and weld preview remain open.
+
+- **30 · Native frame timings.** Run the [serial and presented profiles](benchmarks/frame/README.md) with `flight 28`. On the M3 Max at 3456 × 2234 with 4× MSAA the original render path at 34edd92 averaged 60.0 fps over 300 presentations but alternated 37 short (8.33 ms) and 37 long (25 ms) intervals among 226 regular frames. GPU p95 was 9.68 ms. Test presentation pacing separately from GPU throughput. Large workloads and sustained validation remain open.
