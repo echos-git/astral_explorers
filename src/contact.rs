@@ -16,6 +16,7 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 // Include coplanar contacts across a foot, even on the smaller primary.
 pub(super) const SKIN: f64 = 0.00018;
+const FOOT_GRIP: f64 = 0.9;
 
 /// The profile solver uses an analytic sphere. Translate its center to match
 /// the height and tangent of the ground under this craft. This resolves a
@@ -56,6 +57,7 @@ pub(super) struct Contact {
     pub touching: bool,
     pub damaged: bool,
     pub supported: bool,
+    pub drive_idle: bool,
     pub speed: f64,
     pub remaining: f64,
     #[cfg(test)]
@@ -67,7 +69,8 @@ pub(super) struct Surface<'a> {
     pub dt: f64,
     pub loss: &'a mut [f64],
     pub pulses: &'a mut [super::Impact],
-    pub gear: Gear,
+    pub gear: &'a mut Gear,
+    pub applied: Vec3,
     pub field: Field<'a>,
 }
 
@@ -820,6 +823,71 @@ impl Hull {
         nearest.sqrt() - patch.body.radius()
     }
 
+    // Advance until the first foot meets the terrain. A pre-existing
+    // impact can still require projection of the whole vehicle. Never
+    // let the actuator add to that projection and bypass the torque cap.
+    fn stroke(
+        &self,
+        patch: GroundPatch,
+        pos: Vec3,
+        basis: Basis,
+        center: Vec3,
+        initial: Gear,
+        dt: f64,
+    ) -> (Gear, f64) {
+        let clearance = |gear| self.clearance(patch, pos, basis, center, gear);
+        let end = initial.after(dt);
+        let gap = clearance(end);
+        if gap >= 0. || end == initial {
+            return (end, gap);
+        }
+        let floor = clearance(initial).min(0.);
+        // Close the final latch within the same tolerance as a
+        // planted sole. Otherwise arbitrarily small remaining travel
+        // can be cancelled at every step by the free fall of the body.
+        if gap >= floor || (end == Gear::Deployed && gap + SKIN >= floor) {
+            return (end, gap);
+        }
+        // Ignore the bell and all other fixed supports in the root
+        // search. Their gap can be identically equal to the floor.
+        let origin = basis.local(pos - patch.offset) - center;
+        let feet = |gear: Gear| {
+            let pose = gear.pose();
+            let mut nearest = f64::INFINITY;
+            for site in &self.shape.features {
+                if site.gear.is_none() {
+                    continue;
+                }
+                let (p, frame) = self.shape.posed(site, &self.poses, pose);
+                let r = origin + p.nearest(origin, &frame);
+                nearest = nearest.min(r.dot(r));
+            }
+            nearest.sqrt() - patch.body.radius() - floor
+        };
+        let (mut lo, mut hi) = (0., dt);
+        let (mut a, mut b) = (feet(initial), gap - floor);
+        if a <= 1e-9 {
+            return (initial, floor);
+        }
+        for _ in 0..20 {
+            let t = lo + (hi - lo) * (a / (a - b)).clamp(0.01, 0.99);
+            let at = initial.after(t);
+            let d = feet(at);
+            if d.abs() < 1e-8 {
+                return (at, floor + d.min(0.));
+            }
+            if d < 0. {
+                hi = t;
+                b = d;
+            } else {
+                lo = t;
+                a = d;
+            }
+        }
+        let last = initial.after(lo);
+        (last, clearance(last))
+    }
+
     /// Reuse the actual terrain footprint for additional reactions
     /// caused by contact between bodies at the same epoch.
     pub fn footprint(
@@ -865,7 +933,8 @@ impl Hull {
             time,
             dt,
             loss,
-            gear,
+            gear: actuator,
+            applied,
             field,
             pulses,
         }: Surface<'_>,
@@ -874,8 +943,21 @@ impl Hull {
         let previous = self.stamp.take();
         let basis = attitude.basis;
         let body = patch.body;
-        let gap = self.clearance(patch, local.r, basis, props.center, gear);
+        let (stroke, gap) = self.stroke(patch, local.r, basis, props.center, *actuator, dt);
+        // Re-evaluate a stalled command at every accepted interval so
+        // the motor can resume as soon as the load comes off.
+        let gear = stroke.with_speed(1.);
+        *actuator = gear;
         if !self.in_contact(time - dt, gap) {
+            // A short loss of contact on an elastic frame must not
+            // accelerate the feet away from a descending vehicle.
+            if gap < 0.01 {
+                *actuator = if gear.extending() {
+                    stroke
+                } else {
+                    gear.loaded(body.mu() / local.r.dot(local.r))
+                };
+            }
             self.points.clear();
             return Contact::default();
         }
@@ -892,6 +974,33 @@ impl Hull {
             spin: attitude.omega(props.inertia) - basis.local(body.rotation().spin()),
             inv_mass: props.mass.recip(),
             inv_i: props.inertia.inverse,
+        };
+        let loaded = if gear.extending()
+            && gear.moving()
+            && basis.nose.dot(up) > 0.995
+            && (stroke.stalled() || (motion.vel.len() < 0.2 && motion.spin.len() < 0.02))
+        {
+            // A standing ring must overcome vehicle weight and scrub all
+            // four feet sideways. Elastic pulses can unload one foot for
+            // a single sample. Use the steady load for breakaway only.
+            let radius = local.r.len();
+            let spin = body.surface_velocity(local.r);
+            let g = (body.mu() / radius - spin.dot(spin)) / radius;
+            let weight = props.mass * g - (applied + attitude.aero_force).dot(up);
+            let pose = gear.pose();
+            weight * (pose.descent + FOOT_GRIP * pose.radial_speed.abs())
+                > super::gear::TORQUE * pose.rate
+        } else {
+            false
+        };
+        let returning = gear.moving() && !gear.extending();
+        // Under load the return stroke lowers the bell gently. Once
+        // the last foot clears, the actuator regains free travel.
+        let gear = if loaded && stroke.stalled() {
+            *actuator = stroke;
+            stroke
+        } else {
+            gear.loaded(body.mu() / local.r.dot(local.r))
         };
         let stamp = Stamp {
             time,
@@ -915,6 +1024,14 @@ impl Hull {
             |arm, normal, feature, drive| {
                 let axis = motion.mode.axis(field.at(feature.part, arm + props.center));
                 let mut next = motion.point(arm, normal, feature, axis, drive);
+                if gear.moving() && feature.gear.is_some() {
+                    // The return shoes slide outward. A locked foot
+                    // would lever the vehicle over on its opposite leg.
+                    if returning {
+                        next.grip = 0.15;
+                    }
+                    *actuator = gear;
+                }
                 let incoming = motion.at(arm, axis) + drive;
                 slow &= incoming.dot(incoming) < 0.25;
                 if let Some(old) = self.points.get_mut(count) {
@@ -944,36 +1061,35 @@ impl Hull {
         // Revalidate the entire footprint before applying the first guess.
         // Cold starts spread support over the rim to avoid a spin bias.
         let before = motion;
-        if count > 0 {
-            let share = props.mass / count as f64;
-            for point in &mut self.points {
-                if !reuse {
-                    let vn = (before.at(point.arm, point.axis) + point.drive).dot(point.normal);
-                    point.push = if count == 1 {
-                        0.
-                    } else {
-                        (point.rebound - vn).max(0.) * share
-                    };
-                    point.friction = Vec3::ZERO;
-                }
-                motion.apply(
-                    point.arm,
-                    point.axis,
-                    point.normal * point.push + point.friction,
-                );
-            }
+        let brake = loaded && self.points.iter().any(|p| p.drive != Vec3::ZERO);
+        if brake {
+            *actuator = gear.with_speed(0.);
+            motion = before.support(&mut self.points, props.mass, false, 0.);
+        } else {
+            motion = before.support(&mut self.points, props.mass, reuse, 1.);
         }
-        for _ in 0..24 {
-            let mut quiet = true;
-            for point in &mut self.points {
-                quiet &= motion.project(point);
-            }
-            if quiet {
-                break;
+        if !brake && gear.moving() {
+            let full = resistance(&self.points);
+            let rate = gear.pose().rate.abs();
+            let budget = super::gear::TORQUE * rate * dt;
+            if full > budget {
+                let (limited, speed) =
+                    limit_motor(before, &mut self.points, props.mass, full, budget);
+                // The drive must overcome static friction to unlock.
+                // Reject tiny strokes caused by vibration of the mount.
+                let threshold = if stroke.stalled() { 1. } else { 0.6 };
+                if speed > 0. && rate * speed < threshold * dt {
+                    motion = before.support(&mut self.points, props.mass, false, 0.);
+                    *actuator = gear.with_speed(0.);
+                } else {
+                    motion = limited;
+                    *actuator = gear.reduced(speed);
+                }
             }
         }
         let mut result = Contact {
             remaining: motion.mode.factor(),
+            drive_idle: !actuator.requested() || (loaded && actuator.stalled()),
             #[cfg(test)]
             reused: reuse,
             ..Contact::default()
@@ -1119,7 +1235,115 @@ fn supported(points: &[Point], up: Vec3) -> bool {
     nonzero
 }
 
+// All feet on a ring share one actuator. The input velocities are
+// for the requested rate, so -Σ J·v_drive / |ω| is the resisting angular
+// impulse for that ring, including sliding friction. Sites are grouped
+// by physical part. Multiple linked rings obey the first one to stall.
+fn resistance(points: &[Point]) -> f64 {
+    let mut peak = 0_f64;
+    let mut load = 0.;
+    let mut last = None;
+    for p in points {
+        if p.drive == Vec3::ZERO {
+            continue;
+        }
+        if last != Some(p.part) {
+            peak = peak.max(load);
+            load = 0.;
+            last = Some(p.part);
+        }
+        load -= p.drive.dot(p.normal * p.push + p.friction);
+    }
+    peak.max(load)
+}
+
+// Re-solve from the same incident motion. Only the accepted impulses
+// can change the hull, damage parts or feed a structural pulse.
+fn limit_motor(
+    before: Motion,
+    points: &mut [Point],
+    mass: f64,
+    full: f64,
+    budget: f64,
+) -> (Motion, f64) {
+    let sample = |points: &mut [Point], speed| {
+        let motion = before.support(points, mass, false, speed);
+        (motion, resistance(points) - budget)
+    };
+    let (stopped, mut a) = sample(points, 0.);
+    if a >= 0. {
+        // Passive support can carry more than the driving torque.
+        return (stopped, 0.);
+    }
+    let (mut lo, mut hi) = (0., 1.);
+    let mut b = full - budget;
+    let mut next = 0.5;
+    for _ in 0..10 {
+        // Below the speed of the rising chassis the feet can be clear
+        // and the resistance identically zero. Use a loaded secant or
+        // bisect this plateau instead of iterating inside it.
+        let (motion, error) = sample(points, next);
+        if error.abs() <= 1e-6 * budget {
+            return (motion, next);
+        }
+        let mut guess = None;
+        if error > 0. {
+            if b > error {
+                guess = Some(next - error * (hi - next) / (b - error));
+            }
+            hi = next;
+            b = error;
+        } else {
+            lo = next;
+            a = error;
+        }
+        next = guess.filter(|s| *s > lo && *s < hi).unwrap_or_else(|| {
+            let ratio = if a <= -budget {
+                0.5
+            } else {
+                (-a / (b - a)).clamp(0.01, 0.99)
+            };
+            lo + (hi - lo) * ratio
+        });
+    }
+    (before.support(points, mass, false, lo), lo)
+}
+
 impl Motion {
+    fn support(mut self, points: &mut [Point], mass: f64, reuse: bool, speed: f64) -> Self {
+        if points.is_empty() {
+            return self;
+        }
+        let before = self;
+        let share = if points.len() == 1 {
+            0.
+        } else {
+            mass / points.len() as f64
+        };
+        for p in points.iter_mut() {
+            if !reuse {
+                let vn = (before.at(p.arm, p.axis) + p.drive * speed).dot(p.normal);
+                if p.drive != Vec3::ZERO {
+                    p.rebound = ((-vn - p.cushion) * 0.1).clamp(0., 1.5);
+                    p.separating = vn > 1e-7;
+                }
+                p.push = (p.rebound - vn).max(0.) * share;
+                p.friction = Vec3::ZERO;
+            }
+            self.apply(p.arm, p.axis, p.normal * p.push + p.friction);
+        }
+        for _ in 0..24 {
+            let mut quiet = true;
+            for p in points.iter_mut() {
+                quiet &= self.project(p, p.drive * speed);
+            }
+            if quiet {
+                break;
+            }
+        }
+        self
+    }
+
     fn point(&self, arm: Vec3, normal: Vec3, feature: &Feature, axis: Vec3, drive: Vec3) -> Point {
         let foot = feature.gear.is_some();
         let vn = (self.at(arm, axis) + drive).dot(normal);
@@ -1135,7 +1359,7 @@ impl Motion {
             normal,
             normal_mass,
             tangent_mass,
-            grip: if foot { 0.9 } else { 0.45 },
+            grip: if foot { FOOT_GRIP } else { 0.45 },
             push: 0.,
             friction: Vec3::ZERO,
             cushion: normal_limit,
@@ -1145,8 +1369,8 @@ impl Motion {
             separating: vn > 1e-7,
         }
     }
-    fn project(&mut self, p: &mut Point) -> bool {
-        let normal_speed = (self.at(p.arm, p.axis) + p.drive).dot(p.normal);
+    fn project(&mut self, p: &mut Point, drive: Vec3) -> bool {
+        let normal_speed = (self.at(p.arm, p.axis) + drive).dot(p.normal);
         let step = normal_step(
             p.rebound - normal_speed,
             p.normal_mass,
@@ -1159,7 +1383,7 @@ impl Motion {
 
         let next = friction(
             p.friction,
-            self.at(p.arm, p.axis) + p.drive,
+            self.at(p.arm, p.axis) + drive,
             p.normal,
             p.tangent_mass,
             p.grip * push,
@@ -1242,7 +1466,8 @@ mod tests {
                     dt,
                     loss: &mut loss,
                     pulses: &mut [],
-                    gear: Gear::Deployed,
+                    gear: &mut Gear::Deployed,
+                    applied: Vec3::ZERO,
                     field: Field::default(),
                 },
             );
@@ -1282,7 +1507,8 @@ mod tests {
                 dt: 0.,
                 loss: &mut loss,
                 pulses: &mut [],
-                gear: Gear::Deployed,
+                gear: &mut Gear::Deployed,
+                applied: Vec3::ZERO,
                 field: Field::default(),
             },
         );
@@ -1308,7 +1534,8 @@ mod tests {
                         dt: 0.,
                         loss: &mut loss,
                         pulses: &mut [],
-                        gear: Gear::Deployed,
+                        gear: &mut Gear::Deployed,
+                        applied: Vec3::ZERO,
                         field: Field::default()
                     },
                 )
@@ -1343,7 +1570,8 @@ mod tests {
                 dt: 0.,
                 loss: &mut loss,
                 pulses: &mut [],
-                gear: Gear::Deployed,
+                gear: &mut Gear::Deployed,
+                applied: Vec3::ZERO,
                 field: Field::default(),
             },
         );
@@ -1366,7 +1594,8 @@ mod tests {
                 dt: 0.,
                 loss: &mut loss,
                 pulses: &mut [],
-                gear: Gear::Deployed,
+                gear: &mut Gear::Deployed,
+                applied: Vec3::ZERO,
                 field: Field::default(),
             },
         );

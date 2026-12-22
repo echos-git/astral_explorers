@@ -740,20 +740,20 @@ impl Debris {
             } else {
                 predict(arc.time)
             };
+            let applied = burn.direction * burn.force;
             let burned = self.thermal.commit(trial);
             self.attitude.integrate(torque, self.props.inertia, dt);
-            if self.gear.moving() {
-                self.gear = self.gear.after(dt);
-                if self.instances.iter().enumerate().any(|(i, instance)| {
+            if self.gear.requested()
+                && self.instances.iter().enumerate().any(|(i, instance)| {
                     instance.part.gear()
                         && (self
                             .frame
                             .as_ref()
                             .is_some_and(|f| f.structure.jammed(0, i))
                             || self.part_heat(i).is_some_and(|h| h.damage == 1.))
-                }) {
-                    self.gear.jam();
-                }
+                })
+            {
+                self.gear.jam();
             }
             let mut replan = false;
             if force > 0. {
@@ -794,7 +794,7 @@ impl Debris {
             if boundary == Some(Boundary::Ground) {
                 self.hull.probed(start, arc.time);
             }
-            let settled = self.contact(&mut arc, dt, terrain);
+            let settled = self.contact(&mut arc, dt, terrain, applied);
             if self.failed() {
                 break;
             }
@@ -815,8 +815,9 @@ impl Debris {
 
     /// Apply the same contact geometry and impulses as the active ship.
     /// Even a fully crushed part retains its mass and remaining profile.
-    fn contact(&mut self, arc: &mut Arc, dt: f64, terrain: &Terrain) -> bool {
+    fn contact(&mut self, arc: &mut Arc, dt: f64, terrain: &Terrain, applied: Vec3) -> bool {
         let Some(patch) = arc.contact_patch(self.radius(), terrain) else {
+            self.gear = self.gear.after(dt).with_speed(1.);
             self.quiet = 0.;
             return false;
         };
@@ -837,7 +838,8 @@ impl Debris {
                 time: arc.time,
                 dt,
                 loss: &mut self.loss,
-                gear: self.gear,
+                gear: &mut self.gear,
+                applied,
                 field,
                 pulses,
             },
@@ -864,7 +866,6 @@ impl Debris {
         let spin = self.attitude.damp_rolling(arc.body, self.props.inertia, dt);
         // A supported rocket can still burn down to its liftoff mass.
         if self.feed.thrust > 0.
-            || self.gear.moving()
             || speed >= 0.025
             || spin >= 0.01
             || self.attitude.floats(self.props.mass)
@@ -875,7 +876,7 @@ impl Debris {
         // A spent cylinder lying on two rims has a line of support.
         // Allow it to sleep after a longer interval of uninterrupted rest.
         self.quiet += dt;
-        self.quiet >= if hit.supported { 0.15 } else { 0.5 }
+        hit.drive_idle && self.quiet >= if hit.supported { 0.15 } else { 0.5 }
     }
 
     fn follow_support(&mut self, target: f64) {

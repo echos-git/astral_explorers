@@ -15,6 +15,9 @@ pub enum Gear {
 pub struct Stroke {
     phase: f64,
     drive: Drive,
+    // Last accepted speed as a fraction of unloaded speed. The brake
+    // can hold a stopped leg while the motor still requests motion.
+    speed: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -33,6 +36,9 @@ pub const FOLDED_RADIUS: f64 = 1.57;
 pub const FOLDED_DEPTH: f64 = -2.82;
 pub(super) const ARC: f64 = 2.5980619943843464;
 const SECONDS: f64 = 2.4;
+// Total driving torque of a four-foot ring. A loaded brake can hold
+// more than this, and impact damage can still crush the hardware.
+pub(super) const TORQUE: f64 = 440_000.;
 
 /// Axial and radial motion of the ankle pin. All four feet on a ring
 /// have the same position and speed in their own hinge plane.
@@ -48,8 +54,55 @@ pub struct LegPose {
 }
 
 impl Gear {
+    pub(super) fn requested(self) -> bool {
+        matches!(self, Self::Travel(s) if s.drive != Drive::Jammed)
+    }
+
     pub fn moving(self) -> bool {
-        matches!(self,Self::Travel(s) if s.drive!=Drive::Jammed)
+        matches!(self, Self::Travel(s) if s.drive != Drive::Jammed && s.speed > 0.)
+    }
+
+    pub fn stalled(self) -> bool {
+        matches!(self, Self::Travel(s) if s.drive != Drive::Jammed && s.speed == 0.)
+    }
+
+    pub(super) fn with_speed(self, speed: f64) -> Self {
+        debug_assert!((0.0..=1.0).contains(&speed));
+        if let Self::Travel(s) = self {
+            Self::Travel(Stroke { speed, ..s })
+        } else {
+            self
+        }
+    }
+
+    /// Limit downward acceleration to a fraction of local gravity.
+    /// A foot cannot pull on the ground to start lowering the ship
+    /// or to stop it at full extension. The last few microns engage
+    /// the stop inside the contact skin.
+    pub(super) fn loaded(self, gravity: f64) -> Self {
+        if !self.moving() {
+            return self;
+        }
+        let p = self.pose();
+        let travel = (2.85 - p.depth).max(0.);
+        let limit = if self.extending() {
+            1.25_f64.min((1.2 * gravity * travel).sqrt())
+        } else {
+            0.75_f64.min((gravity * travel).sqrt())
+        };
+        self.with_speed((limit / p.descent.abs().max(1e-12)).clamp(0.01, 1.))
+    }
+
+    pub(super) fn under_load(self) -> bool {
+        matches!(self, Self::Travel(s) if s.drive != Drive::Jammed && s.speed < 1.)
+    }
+
+    pub(super) fn reduced(self, fraction: f64) -> Self {
+        if let Self::Travel(s) = self {
+            self.with_speed(s.speed * fraction)
+        } else {
+            self
+        }
     }
 
     pub fn extending(self) -> bool {
@@ -82,7 +135,12 @@ impl Gear {
                 Drive::Jammed => return self,
             },
         };
-        Self::Travel(Stroke { phase, drive }).after(0.)
+        Self::Travel(Stroke {
+            phase,
+            drive,
+            speed: 1.,
+        })
+        .after(0.)
     }
 
     pub(super) fn jam(&mut self) {
@@ -97,13 +155,13 @@ impl Gear {
         };
         match s.drive {
             Drive::Extend => {
-                s.phase += dt / SECONDS;
+                s.phase += s.speed * dt / SECONDS;
                 if s.phase >= 1. - 1e-12 {
                     return Self::Deployed;
                 }
             }
             Drive::Retract => {
-                s.phase -= dt / SECONDS;
+                s.phase -= s.speed * dt / SECONDS;
                 if s.phase <= 1e-12 {
                     return Self::Stowed;
                 }
@@ -119,7 +177,7 @@ impl Gear {
             Self::Deployed => (0.5171610579212764, -0.8558881002617961, 0.),
             Self::Travel(s) => {
                 let (sn, cs) = (self.fraction() * ARC).sin_cos();
-                let speed = 6. * s.phase * (1. - s.phase) * ARC / SECONDS;
+                let speed = 6. * s.phase * (1. - s.phase) * s.speed * ARC / SECONDS;
                 let rate = match s.drive {
                     Drive::Extend => speed,
                     Drive::Retract => -speed,

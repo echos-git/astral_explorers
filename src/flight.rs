@@ -1084,7 +1084,7 @@ impl Flight {
     }
 
     pub fn gear_jammed(&self) -> bool {
-        matches!(self.gear, Gear::Travel(_)) && !self.gear.moving()
+        matches!(self.gear, Gear::Travel(_)) && !self.gear.requested()
             || self.gear != Gear::Missing
                 && self
                     .group(self.stages.len() - 1)
@@ -1932,11 +1932,8 @@ impl Flight {
             let (applied, flow) = (burn.direction * burn.force, burn.flow);
             self.consume(&pulse, elapsed);
             self.apply_failures(burned);
-            if self.gear.moving() {
-                self.gear = self.gear.after(elapsed);
-                if self.gear_jammed() {
-                    self.gear.jam();
-                }
+            if self.gear.requested() && self.gear_jammed() {
+                self.gear.jam();
             }
             let empty = self.stages.last().unwrap().fuel <= 0.;
             // Depleted tanks stop delivering thrust immediately. Keep the
@@ -1977,7 +1974,7 @@ impl Flight {
             if boundary == Some(Boundary::Ground) {
                 self.ground.hulls[row].probed(old.time, self.time);
             }
-            self.contact_step(elapsed);
+            self.contact_step(elapsed, applied);
             if self.stress.damage >= 1. {
                 self.break_attachments();
             }

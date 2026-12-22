@@ -1258,14 +1258,21 @@ impl Workspace {
                 velocity,
                 spin,
             };
-            let swinging = dt > 0. && s.leg() && old.gear.moving();
+            let swinging = dt > 0. && s.leg() && old.gear.requested();
             if initial != final_pose || swinging {
                 // Transport the exact end center of this piece, including
                 // internal motion around an off-center fitting. The small
                 // relative turn is superimposed on the bulk attitude arc.
                 let mut turn = initial.angle_to(final_pose);
                 let end_shape = if swinging {
-                    let gear = old.gear.after(dt);
+                    // Ground load can slow or stop the linkage within
+                    // this interval. Use the trial's actual endpoint.
+                    // A crushed foot retains its old geometry until hit.
+                    let gear = if new.gear == Gear::Missing {
+                        old.gear.after(dt)
+                    } else {
+                        new.gear
+                    };
                     turn = turn
                         + old.hull.hinge_axis(s)
                             * ((gear.fraction() - old.gear.fraction()) * gear::ARC);

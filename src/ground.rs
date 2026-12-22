@@ -516,7 +516,14 @@ impl<'a> Sweep<'a> {
         }
         let max_dt = if self.torque.is_some() {
             let rate = self.attitude.omega(self.inertia).len();
-            (CONTROL_DT * 0.5).min(0.01 / rate)
+            // Keep an active jack on two structural substeps while
+            // coupled to the surface. Longer gaps stay inexpensive.
+            let contact = if self.gear.under_load() {
+                1. / 480.
+            } else {
+                CONTROL_DT * 0.5
+            };
+            contact.min(0.01 / rate)
         } else {
             0.1
         };
@@ -881,11 +888,12 @@ impl Flight {
         }
     }
 
-    pub(super) fn contact_step(&mut self, dt: f64) {
+    pub(super) fn contact_step(&mut self, dt: f64, applied: Vec3) {
         let props = self.airframe.properties(&self.stages);
         let mut arc = self.arc();
         let hull = &mut self.ground.hulls[self.stages.len() - 1];
         let Some(patch) = arc.contact_patch(hull.radius(props.center), &self.terrain) else {
+            self.gear = self.gear.after(dt).with_speed(1.);
             self.ground.touching = false;
             self.ground.settling = 0.;
             return;
@@ -900,7 +908,8 @@ impl Flight {
                 dt,
                 loss: &mut self.ground.loss,
                 pulses: &mut self.ground.pending,
-                gear: self.gear,
+                gear: &mut self.gear,
+                applied,
                 field: impulse::Field::new(&self.structure, self.stages.len() - 1, &self.stress),
             },
         );
@@ -944,7 +953,6 @@ impl Flight {
         }
         let spin = self.attitude.basis.world(self.angular_velocity()) - self.body.rotation().spin();
         if self.stress.damage < 1.
-            && !self.gear.moving()
             && hit.supported
             && !self.attitude.floats(props.mass)
             && self.surface_velocity().len() < 0.025
@@ -952,7 +960,9 @@ impl Flight {
             && self.thrust() == 0.
         {
             self.ground.settling += dt;
-            if self.ground.settling >= 0.15 {
+            // Count quiet time while a leg swings clear of the ground.
+            // Only a stopped (or statically braked) drive can sleep.
+            if hit.drive_idle && self.ground.settling >= 0.15 {
                 if self.status != Status::Crashed {
                     self.status = Status::Landed;
                 }
@@ -1061,7 +1071,54 @@ mod tests {
             assert_eq!(f.gear().fraction(), part);
             f.step(1.);
             assert_eq!(f.gear(), Gear::Deployed);
+            f.step(4.);
+            f.toggle_gear();
+            f.step(10.);
+            assert_eq!((f.gear(), f.status), (Gear::Stowed, Status::Landed));
+            assert!((f.center_altitude() - h).abs() < 0.02);
+            assert_eq!(f.impact_damage(), &[0; 4]);
         }
+    }
+
+    #[test]
+    fn gear_holds_an_overload_until_thrust_assists_or_the_drive_reverses() {
+        let craft = Craft::decode(&format!("KSP6 0 Aa{}CaDa", "Ba".repeat(5))).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.toggle_gear();
+        let mut free = Debris::unfired(&f, f.attitude.basis);
+        free.pos = free.pos + Vec3::Y * 0.015;
+        free.vel = free.body.surface_velocity(free.pos) - Vec3::Y * 0.2;
+        free.step_to(6., &f.terrain);
+        assert!(free.parked() && free.gear().stalled());
+
+        f.toggle_gear();
+        f.launch();
+        f.set_throttle(0.);
+        f.ground.release();
+        f.pos.y += 0.015;
+        f.vel = f.body.surface_velocity(f.pos) - Vec3::Y * 0.2;
+        f.step(4.);
+        let base = f.center_altitude();
+        f.toggle_gear();
+        f.step(5.);
+        assert!(f.gear().stalled() && !f.gear_jammed());
+        assert_eq!(f.status, Status::Landed);
+        assert!((free.gear().fraction() - f.gear().fraction()).abs() < 0.001);
+        f.step(60.);
+        assert!((f.center_altitude() - base).abs() < 0.001);
+
+        let mut back = f.clone();
+        back.toggle_gear();
+        back.step(4.);
+        assert_eq!((back.gear(), back.status), (Gear::Stowed, Status::Landed));
+
+        // The engine alone supplies less than half the weight.
+        f.set_throttle(1.);
+        f.step(4.);
+        assert!(f.thrust() < 0.5 * f.mass() * G0);
+        assert_eq!(f.gear(), Gear::Deployed);
+        assert!((f.center_altitude() - base - 0.69).abs() < 0.005);
+        assert!(f.impact_damage().iter().all(|&d| d == 0));
     }
 
     fn drop_lander(speed: f64, legs: bool) -> Flight {

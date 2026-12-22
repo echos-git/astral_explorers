@@ -751,6 +751,7 @@ impl Mission {
         let deployed = f.gear().extending();
         let gear = match f.gear() {
             _ if f.gear_jammed() => "JAM",
+            gear if gear.stalled() => "HOLD",
             Gear::Missing => "NONE",
             Gear::Deployed => "DOWN",
             Gear::Stowed => "UP",
