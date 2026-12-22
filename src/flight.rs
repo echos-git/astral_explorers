@@ -7,6 +7,9 @@ use atmosphere::air_density;
 pub use atmosphere::{AerodynamicLoad, AirData};
 #[path = "contact.rs"]
 mod contact;
+#[cfg(test)]
+#[path = "cutoff_fixture.rs"]
+mod cutoff_fixture;
 #[path = "debris.rs"]
 mod debris;
 #[path = "wind.rs"]
