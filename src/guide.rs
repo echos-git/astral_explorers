@@ -4,6 +4,8 @@ use super::super::intercraft::Constraint;
 use super::{BodyId, Mechanism, Motion, Rigid, Vec3};
 use crate::encounter::{self, Path, Piece, Sweep, Touch};
 
+const TOUCH: f64 = 1e-6;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContactId(usize);
 
@@ -30,12 +32,13 @@ pub(super) struct Pair {
     pieces: [Piece; 2],
     grip: f64,
     state: ContactReading,
+    retained: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Contacts {
     paths: Vec<[Path; 2]>,
-    points: Vec<(usize, Touch)>,
+    points: Vec<(usize, Touch, f64)>,
     rows: Vec<Constraint>,
 }
 
@@ -52,6 +55,7 @@ impl Mechanism {
             pieces,
             grip,
             state: ContactReading::default(),
+            retained: false,
         });
         id
     }
@@ -85,15 +89,23 @@ impl Contacts {
                 }
             });
             self.paths.push([a, b]);
+            // A solved contact can open by a few micrometres and
+            // reclose under load every substep. Keep a near row only
+            // after a confirmed touch. The physical gap and the sweep
+            // remain live until it is touching again.
+            let skin = if p.retained { 50e-6 } else { TOUCH };
+            p.retained = false;
             p.state.touching = false;
-            if let Some(hit) = encounter::support(a, b) {
-                p.state.touching = true;
+            if let Some((hit, gap)) = encounter::support(a, b, skin) {
+                p.retained = true;
+                p.state.touching = gap <= TOUCH;
                 p.state.penetration = p.state.penetration.max(hit.penetration);
                 for point in encounter::patch(a, b, hit) {
                     let relative = b.velocity - a.velocity + b.spin.cross(point.arm_b)
                         - a.spin.cross(point.arm_a);
-                    impact |= relative.dot(point.normal) < -1e-6;
-                    self.points.push((i, point));
+                    impact |= p.state.touching && relative.dot(point.normal) < -1e-6;
+                    self.points
+                        .push((i, point, if p.state.touching { 0. } else { gap }));
                 }
             }
         }
@@ -102,10 +114,10 @@ impl Contacts {
 
     pub fn prepare(&mut self, pairs: &[Pair], motion: &[Motion], h: f64) {
         self.rows.clear();
-        self.rows.extend(self.points.iter().map(|&(i, hit)| {
+        self.rows.extend(self.points.iter().map(|&(i, hit, gap)| {
             let [a, b] = &self.paths[i];
             let p = &pairs[i];
-            Constraint::guide(p.ids, hit, b.center - a.center, motion, p.grip, h)
+            Constraint::guide(p.ids, hit, b.center - a.center, motion, p.grip, h, gap)
         }));
     }
 
@@ -118,7 +130,7 @@ impl Contacts {
     }
 
     pub fn record(&self, pairs: &mut [Pair], motion: &[Motion]) {
-        for (&(i, _), row) in self.points.iter().zip(&self.rows) {
+        for (&(i, _, _), row) in self.points.iter().zip(&self.rows) {
             let state = &mut pairs[i].state;
             let (impulse, loss, slip) = row.result(motion);
             state.impulse = state.impulse + impulse;
@@ -217,6 +229,19 @@ mod tests {
             assert!((hit.impulse.x + 20_000. + 10. / 60.).abs() < 1e-5);
             assert!((hit.loss - 200_000_000. - 10. * clearance).abs() < 1e-3);
             assert_eq!(fired.contact(pairs[1]).impulse, Vec3::ZERO);
+            // The previous contact is still in the retention band.
+            // It must unload, permit free closure, then meet the same
+            // wall at its actual location, even at high approach speed.
+            fired.command(guide, Drive::Off);
+            fired.bodies[sled.0].velocity = Vec3::X * -0.003;
+            fired.step(0.010, Vec3::ZERO).unwrap();
+            assert!(!fired.contact(pairs[0]).touching);
+            assert_eq!(fired.contact(pairs[0]).impulse, Vec3::ZERO);
+            assert!((clearance - fired.body(sled).center().x - 30e-6).abs() < 1e-7);
+            fired.bodies[sled.0].velocity = Vec3::X * 20_000.;
+            fired.step(1e-5, Vec3::ZERO).unwrap();
+            assert!((clearance - fired.body(sled).center().x).abs() < 1e-7);
+            assert!((fired.contact(pairs[0]).impulse.x + 20_000.).abs() < 1e-5);
         }
     }
 }

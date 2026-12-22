@@ -312,6 +312,7 @@ impl Constraint {
         state: &[Motion],
         grip: f64,
         dt: f64,
+        gap: f64,
     ) -> Self {
         let mut c = Self::new(ids, [0; 2], hit);
         c.prepare(
@@ -324,7 +325,16 @@ impl Constraint {
                 max_return: 0.,
             },
         );
-        if dt > 0. {
+        if gap > 0. {
+            // A retained, unloaded patch may close its whole gap.
+            // If the initial approach alone would reach it, leave it
+            // to the cast. Never impulse a separated pair at dt = 0.
+            c.rebound = if dt > 0. && c.before.dot(hit.normal) * dt > -gap {
+                -gap / dt
+            } else {
+                f64::NEG_INFINITY
+            };
+        } else if dt > 0. {
             c.rebound = ((hit.penetration - 2e-6) * 0.2 / dt).clamp(0., 0.05);
         }
         c
