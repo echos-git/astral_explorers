@@ -606,6 +606,45 @@ impl Simplex {
 }
 
 impl Pair {
+    // A round rim resting on a large panel can lose the last
+    // micrometre of its GJK lower bound. If the support point projects
+    // inside the face, the separating plane and that point certify the
+    // same distance. Edges and deep overlaps use the general solver.
+    fn face(self) -> Option<Gap> {
+        let Form::Box { axes, half } = self.a.form else {
+            return None;
+        };
+        let d = self.delta + self.b.offset - self.a.offset;
+        let spans = [half.x, half.y, half.z];
+        let mut face = 0;
+        let mut largest = f64::NEG_INFINITY;
+        for i in 0..3 {
+            let separation = d.dot(axes[i]).abs() - spans[i];
+            if separation > largest {
+                largest = separation;
+                face = i;
+            }
+        }
+        let n = axes[face] * 1_f64.copysign(d.dot(axes[face]));
+        let witness = self.delta + self.b.support(n * -1.);
+        let p = witness - self.a.offset;
+        let gap = p.dot(n) - spans[face];
+        if gap < -0.0002 {
+            return None;
+        }
+        for i in 0..3 {
+            if i != face && p.dot(axes[i]).abs() > spans[i] {
+                return None;
+            }
+        }
+        Some(Gap {
+            lower: gap,
+            upper: gap,
+            normal: n,
+            point: witness - n * (0.5 * gap),
+        })
+    }
+
     // GJK distance with an explicit interval. The best separating plane
     // supplies a lower bound. The current witnesses give an upper bound.
     // An iteration cap cannot turn an ambiguous overlap into a miss.
@@ -630,6 +669,28 @@ impl Pair {
                 normal,
                 point: center - normal * (r + gap * 0.5),
             };
+        }
+        match (self.a.form, self.b.form) {
+            (Form::Box { .. }, Form::Taper { .. }) => {
+                if let Some(gap) = self.face() {
+                    return gap;
+                }
+            }
+            (Form::Taper { .. }, Form::Box { .. }) => {
+                let reverse = Pair {
+                    a: self.b,
+                    b: self.a,
+                    delta: self.delta * -1.,
+                };
+                if let Some(gap) = reverse.face() {
+                    return Gap {
+                        normal: gap.normal * -1.,
+                        point: gap.point + self.delta,
+                        ..gap
+                    };
+                }
+            }
+            _ => {}
         }
         let d = self.delta + self.b.offset - self.a.offset;
         let mut axis = hint.unwrap_or_else(|| {
@@ -882,6 +943,51 @@ mod tests {
         let dt = (c.time - time).abs();
         assert!(dt <= 1e-6 && dt * speed <= 0.001, "{c:?} at {time}");
         c
+    }
+
+    #[test]
+    fn loose_wheel_near_a_large_slab() {
+        // Reduced from the low-grip course. Check the finite cylinder
+        // against the exact height of its lowest rim, in both orders.
+        let mut slab = path(15., 0., 1.);
+        slab.center.y = -0.5;
+        slab.piece = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(40., 0.5, 16.));
+        let axle = Vec3::new(
+            -0.9994029062305823,
+            -0.011632726881965746,
+            0.03253476115104345,
+        );
+        let mut disk = Path {
+            center: Vec3::new(
+                -24.722176631385796,
+                0.25091484095031913,
+                -12.757568219371802,
+            ),
+            velocity: Vec3::new(
+                0.10167904645266199,
+                -0.030389805727761295,
+                0.12493479151089024,
+            ),
+            spin: Vec3::new(
+                0.49752533144932953,
+                -0.0004675844593214605,
+                -0.40503410893868885,
+            ),
+            piece: Piece::tapered(Vec3::ZERO, axle, 0.16, 0.25, 0.25),
+        };
+        let gap = disk.center.y - 0.08 * axle.y.abs() - 0.25 * (1. - axle.y * axle.y).sqrt();
+        for (a, b) in [(slab, disk), (disk, slab)] {
+            let (_, measured) = support(a, b, 2e-6).unwrap();
+            assert!((gap - measured).abs() < 1e-12);
+            assert!(matches!(sweep(a, b, 1e-6), Sweep::Clear));
+        }
+        disk.spin = Vec3::ZERO;
+        disk.velocity = Vec3::Y * -1.;
+        let h = check(sweep(slab, disk, 0.01), gap, 1.);
+        assert!((gap - h.time).abs() < 1e-9 && h.normal.y > 0.99999);
+        // The face plane alone would hit, but the wheel misses its edge.
+        disk.center.x = -25.5;
+        assert!(matches!(sweep(slab, disk, 0.1), Sweep::Clear));
     }
 
     #[test]
