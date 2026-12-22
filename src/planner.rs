@@ -116,6 +116,7 @@ impl Planner {
         if self.nodes[self.selected].time != node.time {
             node.time = node.time.clamp(prev, next.max(prev));
         }
+        self.target = None;
         self.nodes[self.selected] = node;
         self.dirty = true;
     }
@@ -366,6 +367,11 @@ impl Planner {
                     result = MapAction::Cancel;
                 }
             }
+        }
+        // Publish the updated burn to the steering cue in the same frame.
+        // Otherwise selecting another node briefly looks like deleting it.
+        if self.dirty {
+            self.refresh(f, false);
         }
         camera.navigate(g, area, captured);
         result

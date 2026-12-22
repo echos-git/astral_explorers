@@ -9,6 +9,8 @@ pub(super) const AXES: [(Hold, Hold, Color); 3] = [
 
 pub(super) fn name(mode: Hold) -> &'static str {
     match mode {
+        Hold::Stability => "STABILITY",
+        Hold::Maneuver => "MANEUVER",
         Hold::Prograde => "PROGRADE",
         Hold::Retrograde => "RETROGRADE",
         Hold::Normal => "NORMAL",
@@ -20,31 +22,41 @@ pub(super) fn name(mode: Hold) -> &'static str {
     }
 }
 
-pub(super) fn controls(g: &mut Canvas, x: f32, y: f32, f: &flight::Flight) -> Option<Command> {
+pub(super) fn controls(
+    g: &mut Canvas,
+    x: f32,
+    y: f32,
+    f: &flight::Flight,
+    has_burn: bool,
+) -> Option<Command> {
     let live = matches!(f.status, Status::Pad | Status::Flying);
     let mut input = None;
     let left = x - 237.;
-    g.rounded(rect(left, y - 109., 77., 217.), 6., 0x1d2429e8);
+    g.rounded(rect(left, y - 133., 77., 241.), 6., 0x1d2429e8);
     let button = |dy| rect(left + 5., y + dy, 67., 28.);
-    if key(g, button(-104.), "PILOT  H", f.autopilot) {
+    if key(g, button(-128.), "PILOT  H", f.autopilot) {
         input = Some(Command::Autopilot);
     }
-    if key(g, button(-73.), "SAS  T", live && f.sas()) {
+    if key(g, button(-97.), "SAS  T", live && f.sas()) {
         input = Some(Command::Sas);
     }
-    for (row, (a, b, color)) in AXES.into_iter().enumerate() {
-        for (col, mode) in [a, b].into_iter().enumerate() {
+    let special = [(Hold::Stability, WHITE), (Hold::Maneuver, BLUE)];
+    let axes = AXES.map(|(a, b, color)| [(a, color), (b, color)]);
+    for (row, pair) in std::iter::once(special).chain(axes).enumerate() {
+        for (col, (mode, color)) in pair.into_iter().enumerate() {
             let cx = left + 21.5 + col as f32 * 34.;
-            let cy = y - 24. + row as f32 * 35.;
+            let cy = y - 50. + row as f32 * 34.5;
             let hot = (g.mx - cx).hypot(g.my - cy) <= 16.5;
+            let available = mode != Hold::Maneuver || has_burn;
             let on = live && f.hold() == mode;
+            let color = if available { color } else { 0x52616aff };
             g.circle(
                 cx,
                 cy,
                 15.5,
                 if on {
                     color
-                } else if hot {
+                } else if hot && available {
                     WHITE
                 } else {
                     0x566065ff
@@ -56,7 +68,7 @@ pub(super) fn controls(g: &mut Canvas, x: f32, y: f32, f: &flight::Flight) -> Op
                 if on { 13.5 } else { 14.5 },
                 if on {
                     mix(0x142128ff, color, 0.24)
-                } else if hot {
+                } else if hot && available {
                     0x414c53ff
                 } else {
                     0x141a1eff
@@ -64,10 +76,23 @@ pub(super) fn controls(g: &mut Canvas, x: f32, y: f32, f: &flight::Flight) -> Op
             );
             symbol(g, cx, cy, 10.5, mode, color, 1.8);
             if hot {
-                let tip = rect(left - 117., cy - 13., 112., 26.);
+                let label = if available {
+                    name(mode)
+                } else {
+                    "MANEUVER  /  NO BURN"
+                };
+                let w = if available { 112. } else { 165. };
+                let tip = rect(left - w - 5., cy - 13., w, 26.);
                 g.rounded(tip, 4., 0x10161df8);
-                g.center(tip.cx(), tip.y + 6., 12., color, BOLD, name(mode));
-                if g.i.pressed {
+                g.center(
+                    tip.cx(),
+                    tip.y + 6.,
+                    12.,
+                    if available { color } else { SILVER },
+                    BOLD,
+                    label,
+                );
+                if available && g.i.pressed {
                     input = Some(Command::Hold(mode));
                 }
             }
@@ -82,6 +107,32 @@ pub(super) fn controls(g: &mut Canvas, x: f32, y: f32, f: &flight::Flight) -> Op
 pub(super) fn symbol(g: &mut Canvas, x: f32, y: f32, r: f32, mode: Hold, color: Color, width: f32) {
     let point = |dx: f32, dy: f32| (x + r * dx, y + r * dy);
     match mode {
+        Hold::Stability => {
+            for angle in [0., PI] {
+                g.arc(
+                    (x, y),
+                    r * 0.73,
+                    angle + 0.38,
+                    angle + PI - 0.38,
+                    width,
+                    color,
+                );
+            }
+            for side in [-1., 1.] {
+                g.line(point(side, 0.), point(side * 0.38, 0.), width, color);
+                g.line(point(side * 0.38, 0.), point(0., 0.32), width, color);
+            }
+        }
+        Hold::Maneuver => {
+            // Three swept arms around a clear center, also used on the ball.
+            for i in 0..3 {
+                let a = i as f32 * 2. * PI / 3. - PI * 0.5;
+                let tip = radial(x, y, r, a);
+                for sign in [-1., 1.] {
+                    g.line(tip, radial(x, y, 0.4 * r, a + sign * PI / 3.), width, color);
+                }
+            }
+        }
         Hold::Prograde | Hold::Retrograde => {
             let retro = mode == Hold::Retrograde;
             g.ring(x, y, r * 0.57, width, color);
@@ -176,9 +227,13 @@ fn sas_switch_above_the_dial_buttons_works_in_both_views() {
     for view in [View::Pilot, View::Map] {
         mission.view = view;
         mission.run.sim.set_autopilot(true);
+        click(&mut mission, -181.5, -50.);
+        assert!(mission.run.sim.autopilot, "no burn direction on the pad");
+        click(&mut mission, -215.5, -50.);
+        assert_eq!(mission.run.sim.hold(), Hold::Stability);
         for (row, (a, b, _)) in AXES.into_iter().enumerate() {
             for (dx, mode) in [(-215.5, a), (-181.5, b)] {
-                let dy = -24. + row as f32 * 35.;
+                let dy = -15.5 + row as f32 * 34.5;
                 let output = click(&mut mission, dx, dy);
                 let labels = &output.texts[..output.active_labels];
                 assert!(labels.iter().any(|l| l.text == name(mode)));
@@ -187,12 +242,78 @@ fn sas_switch_above_the_dial_buttons_works_in_both_views() {
                 assert!(!mission.run.sim.autopilot && mission.run.sim.sas());
             }
         }
-        click(&mut mission, -198., -59.);
+        click(&mut mission, -198., -83.);
         assert_eq!(mission.run.sim.hold(), Hold::Inertial);
         assert!(!mission.run.sim.sas());
         click(&mut mission, -198., 89.);
         assert_eq!(mission.run.sim.hold(), Hold::Upright);
-        click(&mut mission, -198., -90.);
+        click(&mut mission, -198., -114.);
         assert!(mission.run.sim.autopilot);
     }
+}
+
+#[test]
+fn maneuver_follows_the_selected_burn_and_falls_back_when_removed() {
+    use crate::platform::{Frame, Input, test_input};
+    let editor = Editor::default();
+    let mut m = Mission::new(&editor).unwrap();
+    m.run.sim.orbit_test();
+    m.chart.add_node(flight::Maneuver {
+        time: 60.,
+        normal: 40.,
+        ..Default::default()
+    });
+    let draw = |m: &mut Mission, mut input: Input| {
+        input.dt = 0.;
+        m.draw(
+            &mut Canvas::new(&mut Frame::default(), &input),
+            &editor,
+            0.,
+            &mut None,
+            &mut Default::default(),
+        );
+    };
+    let click = |mx, my| Input {
+        mx,
+        my,
+        pressed: true,
+        ..test_input()
+    };
+    let target = |m: &Mission| m.run.sim.hold_direction(Hold::Maneuver).unwrap();
+    draw(&mut m, click(488.5, 681.));
+    assert_eq!(m.run.sim.hold(), Hold::Maneuver);
+    let first = target(&m);
+    m.advance(16.);
+    assert!(m.run.sim.direction().dot(first) > 0.999);
+    assert_eq!(m.run.sim.throttle, 0.);
+
+    m.view = View::Map;
+    // Click prograde + while already tracking the normal burn.
+    draw(&mut m, click(212., 272.));
+    assert!((target(&m) - first).len() > 0.01);
+    assert_eq!(target(&m), m.chart.target().unwrap().1.normalized());
+    assert_eq!(m.run.sim.hold(), Hold::Maneuver);
+    m.chart.add_node(flight::Maneuver {
+        time: 120.,
+        radial: 5.,
+        ..Default::default()
+    });
+    draw(&mut m, test_input());
+    assert!(target(&m).dot(first).abs() < 0.1);
+    let mut delete = test_input();
+    delete.hits[127] = 1;
+    draw(&mut m, delete.clone());
+    assert!(target(&m).dot(first) > 0.99);
+    assert_eq!(m.run.sim.hold(), Hold::Maneuver);
+    m.advance(50.);
+    draw(&mut m, test_input());
+    assert!(
+        target(&m).dot(first) > 0.99,
+        "keep the cue through the burn"
+    );
+    draw(&mut m, delete);
+    assert_eq!(m.run.sim.hold(), Hold::Stability);
+    assert_eq!(m.run.sim.hold_direction(Hold::Maneuver), None);
+    draw(&mut m, click(488.5, 681.));
+    assert_eq!(m.run.sim.hold(), Hold::Stability);
 }

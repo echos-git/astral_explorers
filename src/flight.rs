@@ -692,6 +692,8 @@ pub enum Reference {
 pub enum Hold {
     #[default]
     Inertial,
+    Stability,
+    Maneuver,
     Prograde,
     Retrograde,
     Normal,
@@ -737,6 +739,7 @@ pub struct Flight {
     pub autopilot: bool,
     pub reference: Reference,
     hold: Hold,
+    maneuver_direction: Option<Vec3>,
     pub peak_g: f64,
     pub load_g: f64,
     crew: Crew,
@@ -782,6 +785,7 @@ reuse_clone!(Flight {
     autopilot,
     reference,
     hold,
+    maneuver_direction,
     peak_g,
     load_g,
     crew,
@@ -856,6 +860,7 @@ impl Flight {
             autopilot: false,
             reference: Reference::Auto,
             hold: Hold::Inertial,
+            maneuver_direction: None,
             peak_g: 0.,
             load_g: 0.,
             crew: Crew::default(),
@@ -1059,18 +1064,34 @@ impl Flight {
     pub fn hold(&self) -> Hold {
         self.hold
     }
+    /// The planner supplies an inertial burn vector. A disappearing cue
+    /// should leave the vehicle steady without steering toward a stale node.
+    pub fn set_maneuver_target(&mut self, delta_v: Option<Vec3>) {
+        self.maneuver_direction = delta_v.and_then(|v| {
+            let speed = v.len();
+            (speed.is_finite() && speed > 1e-6).then(|| v * (1. / speed))
+        });
+        if self.hold == Hold::Maneuver && self.maneuver_direction.is_none() {
+            self.set_hold(Hold::Stability);
+        }
+    }
     pub fn set_hold(&mut self, hold: Hold) {
-        if self.status == Status::Crashed {
+        if self.status == Status::Crashed
+            || hold == Hold::Maneuver && self.maneuver_direction.is_none()
+        {
             return;
         }
         self.autopilot = false;
         self.hold = hold;
+        self.attitude.stability = (hold == Hold::Stability).then_some(self.attitude.basis);
     }
     /// Unit pointing target for both the navball and the attitude servo.
     /// Without a reliable direction, SAS damps spin until the axis returns.
     pub fn hold_direction(&self, hold: Hold) -> Option<Vec3> {
         let vector = match hold {
             Hold::Inertial => return None,
+            Hold::Maneuver => return self.maneuver_direction,
+            Hold::Stability => return self.attitude.stability.map(|target| target.nose),
             Hold::Upright => return Some(self.up()),
             Hold::Prograde | Hold::Retrograde => self.reference_velocity(),
             Hold::Normal | Hold::AntiNormal => self.up().cross(self.reference_velocity()),
@@ -1254,7 +1275,15 @@ impl Flight {
             roll.clamp(-1., 1.),
             -yaw.clamp(-1., 1.),
         );
-        if axes != Vec3::ZERO {
+        if self.hold == Hold::Stability {
+            // While steering, suspend the lock. Releasing the last key
+            // captures a new inertial attitude, including the pilot's roll.
+            if axes != Vec3::ZERO {
+                self.attitude.stability = None;
+            } else if self.attitude.axes != Vec3::ZERO {
+                self.attitude.stability = Some(self.attitude.basis);
+            }
+        } else if axes != Vec3::ZERO {
             self.set_hold(Hold::Inertial);
         }
         self.attitude.axes = axes;
@@ -1553,6 +1582,9 @@ impl Flight {
         while self.time < target && matches!(self.status, Status::Flying | Status::Crashed) {
             let lost = self.status == Status::Crashed;
             self.attitude.aim = None;
+            if self.hold != Hold::Stability || self.attitude.axes != Vec3::ZERO {
+                self.attitude.stability = None;
+            }
             if lost {
                 self.attitude.axes = Vec3::ZERO;
             } else if self.autopilot {
@@ -1560,6 +1592,8 @@ impl Flight {
                 if bodies != self.debris.len() {
                     break;
                 }
+            } else if self.hold == Hold::Stability {
+                self.attitude.hold_attitude();
             } else {
                 self.attitude.aim = self.hold_direction(self.hold);
             }
@@ -2346,6 +2380,35 @@ mod tests {
         assert!(f.hold_direction(Hold::Prograde).unwrap().y > 0.999);
         assert_eq!(f.hold_direction(Hold::Normal), None);
         assert_eq!(f.hold_direction(Hold::RadialOut), None);
+    }
+
+    #[test]
+    fn sas_stability_recovers_nose_and_roll_then_recaptures_after_steering() {
+        let mut f = throttleable();
+        f.orbit_test();
+        f.set_sas(false);
+        f.set_hold(Hold::Stability);
+        let original = f.attitude.basis;
+        // Disturb all three axes with no angular velocity. Damping alone
+        // would leave the craft at this displaced orientation.
+        f.attitude.basis = original.turn(Vec3::new(0.5, -0.4, 0.2));
+        f.step(12.);
+        assert!((f.direction() - original.nose).len() < 1e-8);
+        assert!((f.right() - original.right).len() < 1e-8);
+        f.steer(0.6, 0., 0.4);
+        f.step(2.);
+        let released = f.attitude.basis;
+        assert!((released.nose - original.nose).len() > 0.1);
+        assert!((released.right - original.right).len() > 0.1);
+        f.steer(0., 0., 0.);
+        f.step(12.);
+        assert_eq!(f.hold(), Hold::Stability);
+        assert!((f.direction() - released.nose).len() < 1e-8);
+        assert!((f.right() - released.right).len() < 1e-8);
+        assert_eq!(f.coast_epoch(), Some(0.));
+        f.set_sas(false);
+        assert!(!f.sas());
+        assert_eq!(f.hold(), Hold::Inertial);
     }
 
     #[test]

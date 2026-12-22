@@ -56,6 +56,7 @@ pub(super) struct Attitude {
     pub basis: Basis,
     pub momentum: Vec3, // inertial kg m²/s
     pub aim: Option<Vec3>,
+    pub stability: Option<Basis>,
     pub axes: Vec3,
     pub sas: bool,
     pub fins: Vec3,
@@ -74,6 +75,7 @@ reuse_clone!(Attitude {
     basis,
     momentum,
     aim,
+    stability,
     axes,
     sas,
     fins,
@@ -94,6 +96,7 @@ impl Attitude {
             },
             momentum: Vec3::ZERO,
             aim: None,
+            stability: None,
             axes: Vec3::ZERO,
             sas: false,
             fins: Vec3::ZERO,
@@ -179,6 +182,19 @@ impl Attitude {
         state.v = state.v + self.basis.world(self.omega(before.inertia).cross(shift));
         self.retain_rate(before.inertia, after.inertia);
     }
+    pub fn hold_attitude(&mut self) {
+        if self.axes != Vec3::ZERO {
+            return;
+        }
+        let target = *self.stability.get_or_insert(self.basis);
+        // At solver precision let the normal damping path settle any
+        // residual spin without firing jets on every quiet coast tick.
+        if (target.nose - self.basis.nose).len() > 1e-12
+            || (target.right - self.basis.right).len() > 1e-12
+        {
+            self.aim = Some(target.nose);
+        }
+    }
     /// A rate-limited pointing servo brakes before reaching its target.
     /// Wheel capacity is fixed. Differential engine steering adds authority
     /// proportional to thrust. The fin actuators also command body torques.
@@ -218,7 +234,16 @@ impl Attitude {
             };
             let angle = sine.atan2(local.y);
             let braking = 1.45 * angle * capacity.x / i.body.diag.x.max(i.body.diag.z);
-            axis * (angle * 4.).min(braking.sqrt()).min(1.35)
+            let mut rate = axis * (angle * 4.).min(braking.sqrt()).min(1.35);
+            if let Some(target) = self.stability {
+                // Undo the shortest nose rotation before measuring the
+                // remaining twist about +Y. Positive roll takes +X to -Z.
+                let right = self.basis.local(target.right).rotated(axis, -angle);
+                let roll = (-right.z).atan2(right.x);
+                let braking = 1.45 * roll.abs() * capacity.y / i.body.diag.y;
+                rate.y = roll.signum() * (roll.abs() * 4.).min(braking.sqrt()).min(1.35);
+            }
+            rate
         } else {
             self.axes * 0.95
         };

@@ -6,7 +6,7 @@ use crate::{
     platform,
     spatial::{self, FlightCamera},
 };
-use klone::flight::{Flight, Status};
+use klone::flight::{Flight, Status, Vec3};
 use std::time::Instant;
 #[path = "ground_tools.rs"]
 mod ground_tools;
@@ -76,6 +76,7 @@ pub struct Mission {
     tools: ground_tools::Tools,
     pub(crate) camera: FlightCamera,
     pub(crate) chart: Chart,
+    burn_vector: Option<Vec3>,
     pending_ticks: f64,
     hud: instruments::Instruments,
 }
@@ -94,6 +95,7 @@ impl Mission {
             tools: Default::default(),
             camera: FlightCamera::default(),
             chart: Chart::default(),
+            burn_vector: None,
             pending_ticks: 0.,
             hud: Default::default(),
         })
@@ -406,6 +408,18 @@ impl Mission {
                 (g.mx, g.my) = cursor;
                 self.map_action(action);
             }
+        }
+        // Compare with the last command, since live physics snapshots can
+        // lag a frame. Send edits before processing the SAS button click.
+        let f = &self.run.sim;
+        let burn = self
+            .chart
+            .target()
+            .map(|(_, dv)| dv)
+            .filter(|dv| f.status == Status::Flying && !f.grounded() && dv.len() > 1e-6);
+        if self.burn_vector != burn {
+            self.burn_vector = burn;
+            self.command(Command::ManeuverTarget(burn));
         }
         self.draw_instruments(g)
     }

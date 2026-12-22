@@ -82,6 +82,7 @@ pub(super) enum Command {
     Priority,
     Autopilot,
     Hold(Hold),
+    ManeuverTarget(Option<Vec3>),
     Reference,
     Throttle(f64),
 }
@@ -279,6 +280,7 @@ impl Run {
                 }
             }
             Map(action) => self.map_action(action),
+            ManeuverTarget(dv) => self.sim.set_maneuver_target(dv),
             Reference => {
                 self.sim.reference = match self.sim.reference {
                     klone::flight::Reference::Auto => klone::flight::Reference::Orbit,

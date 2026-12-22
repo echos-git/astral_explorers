@@ -86,11 +86,7 @@ fn maneuver_marker(g: &mut Canvas, center: (f32, f32), r: f32, direction: flight
         let k = (r - 12.).min(r * length) / length.max(1e-6);
         let (x, y) = (x + k * dx, y + k * dy);
         for (c, w) in [(NIGHT, 4.8), (BLUE, 2.2)] {
-            for side in [-1., 1.] {
-                for end in [-1., 1.] {
-                    g.line((x + 11. * side, y), (x, y + 11. * end), w, c);
-                }
-            }
+            sas::symbol(g, x, y, 12., Hold::Maneuver, c, w);
         }
     }
 }
@@ -562,11 +558,7 @@ impl Mission {
             sas::symbol(g, mx, my, 13., mode, 0x10151aff, 4.);
             sas::symbol(g, mx, my, 13., mode, color, 2.);
         }
-        if let Some((_, dv)) = self.chart.target()
-            && f.status == Status::Flying
-            && !f.grounded()
-            && dv.len() > 1e-6
-        {
+        if let Some(dv) = self.burn_vector {
             let v = dv.normalized();
             maneuver_marker(
                 g,
@@ -696,7 +688,7 @@ impl Mission {
         if !g.i.down || f.blacked_out() {
             self.hud.dragging = false;
         }
-        if let Some(command) = sas::controls(g, x, y, f)
+        if let Some(command) = sas::controls(g, x, y, f, self.burn_vector.is_some())
             && enabled
         {
             input = Some(command);
