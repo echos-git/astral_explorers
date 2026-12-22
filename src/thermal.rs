@@ -13,7 +13,7 @@ const EMISSIVITY_SIGMA: f64 = 0.8 * 5.670_374_419e-8;
 const HEAT_FRACTION: f64 = 0.08;
 const PROPELLANT_HEAT: f64 = 1_500.; // J/(kg K)
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Store {
     id: usize,
     dry_capacity: f64, // J/K
@@ -21,16 +21,16 @@ struct Store {
     limit: f64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Network {
     stores: Vec<Store>,
     // One undirected connection per surviving physical attachment, W/K.
     links: Vec<(usize, usize, f64)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Thermal {
-    stacks: Vec<Network>,
+    stacks: std::sync::Arc<Vec<Network>>,
     temperature: [f64; MAX_PARTS],
     damage: [f64; MAX_PARTS],
     quiet: bool,
@@ -71,7 +71,7 @@ impl Thermal {
             stacks.push(Network { stores, links });
         }
         Self {
-            stacks,
+            stacks: std::sync::Arc::new(stacks),
             temperature: [EQUILIBRIUM; MAX_PARTS],
             damage: [0.; MAX_PARTS],
             quiet: true,
@@ -168,7 +168,10 @@ mod tests {
         let report = craft.check();
         let mut stages = report.stages().unwrap();
         let mut heat = Thermal::new(&report, &Structure::new(&craft, &report));
-        for p in heat.stacks.iter_mut().flat_map(|s| &mut s.stores) {
+        for p in std::sync::Arc::make_mut(&mut heat.stacks)
+            .iter_mut()
+            .flat_map(|s| &mut s.stores)
+        {
             p.dry_capacity = 200_000.;
             p.area = 0.;
         }
@@ -201,7 +204,7 @@ mod tests {
         let mut heat = Thermal::new(&report, &Structure::new(&craft, &report));
         // The first step starts isothermal. Suppress cooling to isolate
         // the effect of two different fills given the same heat input.
-        for p in &mut heat.stacks[0].stores {
+        for p in &mut std::sync::Arc::make_mut(&mut heat.stacks)[0].stores {
             p.area = 0.;
         }
         stages[0].loads[1] = 0.;

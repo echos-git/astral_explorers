@@ -1,4 +1,21 @@
 //! Simulation and craft rules. No renderer or UI dependencies.
+
+// Derived Clone replaces a whole struct in clone_from. For the two sides
+// of a flight handoff, forward to each field instead so Vec and Box retain
+// their storage. The constructor makes missing fields a compile error.
+macro_rules! reuse_clone {
+    ($name:ident { $($field:ident),+ $(,)? }) => {
+        impl Clone for $name {
+            fn clone(&self) -> Self {
+                Self { $($field: self.$field.clone()),+ }
+            }
+            fn clone_from(&mut self, source: &Self) {
+                $(self.$field.clone_from(&source.$field);)+
+            }
+        }
+    };
+}
+
 mod airframe;
 pub mod craft;
 pub mod flight;

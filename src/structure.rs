@@ -24,7 +24,7 @@ fn vector([x, y, z]: [f32; 3]) -> Vec3 {
     Vec3::new(x.into(), y.into(), z.into())
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Member {
     center: Vec3,
     dry: f64,
@@ -192,7 +192,7 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
     order
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct Stack {
     members: Vec<Member>,
     joints: Vec<Joint>,
@@ -252,9 +252,9 @@ impl Stack {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Structure {
-    stacks: Vec<Stack>,
+    stacks: std::sync::Arc<Vec<Stack>>,
     damage: [f64; MAX_PARTS],
 }
 
@@ -295,7 +295,7 @@ impl Structure {
             })
             .collect();
         Self {
-            stacks,
+            stacks: std::sync::Arc::new(stacks),
             damage: [0.; MAX_PARTS],
         }
     }
@@ -443,10 +443,12 @@ impl Structure {
         assert_ne!(lost, 0);
         report.routing.detach(lost);
         report.pad = None;
-        report.groups.truncate(row + 1);
-        self.stacks.truncate(row + 1);
+        let groups = std::sync::Arc::make_mut(&mut report.groups);
+        groups.truncate(row + 1);
+        let stacks = std::sync::Arc::make_mut(&mut self.stacks);
+        stacks.truncate(row + 1);
         let mut previous = 0;
-        for (stack, group) in self.stacks.iter_mut().zip(&mut report.groups) {
+        for (stack, group) in stacks.iter_mut().zip(groups) {
             let mut removed = 0_u64;
             for j in &stack.joints {
                 if lost & (1 << j.id) != 0 {
@@ -517,13 +519,14 @@ mod tests {
         let mut stages = report.stages().unwrap();
         let mut frame = Structure::new(&craft, &report);
         // T03 two-mass reference, a 1 kg pod atop a 1 kg + 2 kg tank.
-        let stack = frame.stacks.pop().unwrap();
+        let stacks = std::sync::Arc::make_mut(&mut frame.stacks);
+        let stack = stacks.pop().unwrap();
         let mut parts = stack.members;
         parts[0].dry = 1.;
         parts[0].pod = true;
         parts[1].dry = 1.;
         let spacing = parts[0].center.y - parts[1].center.y;
-        frame.stacks.push(Stack::bake(parts, stack.joints));
+        stacks.push(Stack::bake(parts, stack.joints));
         for (upper, lower, reaction) in [
             (0., 2., 12.),
             (0., 1., 32. / 3.),

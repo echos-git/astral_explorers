@@ -566,7 +566,7 @@ pub enum Hold {
 }
 /// One crew for the retained vehicle. Gameplay tuning uses seconds of
 /// simulated time, including the finite impulse response on touchdown.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 struct Crew {
     strain: f64,
     blackout: bool,
@@ -619,6 +619,38 @@ pub struct Flight {
     coast: Option<Coast>,
     guide: guidance::Guidance,
 }
+
+reuse_clone!(Flight {
+    time,
+    pos,
+    vel,
+    body,
+    status,
+    stages,
+    throttle,
+    attitude,
+    airframe,
+    autopilot,
+    reference,
+    hold,
+    peak_g,
+    load_g,
+    crew,
+    ground,
+    thermal,
+    structure,
+    stress,
+    touchdown_speed,
+    layout,
+    last_break,
+    parts_lost,
+    debris,
+    wreck,
+    pad_mass,
+    gear,
+    coast,
+    guide,
+});
 impl Flight {
     pub fn try_new(craft: &Craft) -> Result<Self, &'static str> {
         if craft.count() > MAX_PARTS {

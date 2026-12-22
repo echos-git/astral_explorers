@@ -18,9 +18,9 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 |---|---|---|
 | 00 | Partial | Cargo, headless `--mission`, tests and Metal app. Pin toolchain and record run manifest. |
 | 01 | Partial | SI and body transforms in [flight](src/flight.rs). Integer epoch, typed frames, generations and T01a remain. |
-| 02 | Partial | Craft save/load and undo. Add flight checkpoint, transaction and replay checks T09. |
+| 02 | Partial | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. Add serialized flight checkpoints, transaction and replay checks T09. |
 | 03 | Open | Checkpoint supervisor and exact restart T09. |
-| 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. Validate compute, replay and presentation T08. |
+| 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. In-memory flight snapshots are independent of the writer. Validate compute, replay and presentation T08. |
 | 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Lunar projection uses an inert coast fixture. Independent accuracy and cutoff fixtures T01 remain. |
 | 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
@@ -154,3 +154,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **31 · Perspective transform handles.** `cargo test --bin klone editor::` passed 24 tests. A tilted quarter turn commits 90° once and undoes cleanly. Both ends of each axis track signed metre offsets on symmetric boosters at 0.4×, 1× and 3×. Checked Metal views of both tools on the upper tank, core and side booster at two camera angles. Load overlay and weld preview remain open.
 
 - **30 · Native frame timings.** Run the [serial and presented profiles](benchmarks/frame/README.md) with `flight 28`. On the M3 Max at 3456 × 2234 with 4× MSAA the original render path at 34edd92 averaged 60.0 fps over 300 presentations but alternated 37 short (8.33 ms) and 37 long (25 ms) intervals among 226 regular frames. GPU p95 was 9.68 ms. Test presentation pacing separately from GPU throughput. Large workloads and sustained validation remain open.
+
+- **02, 04 · Reusable flight states.** `cargo test pad_bounce` holds an earlier view through fracture, refreshes the same buffer and advances both copies to the same parked positions. `cargo run --release --example physics_perf` measured about 0.19 µs per Kestrel ascent refresh and 5.0 µs for 64 parts with 33 baked rows on this machine. Copying every baked array cost 0.38 µs and 21 µs respectively. These are local CPU timings before inter-thread publication.

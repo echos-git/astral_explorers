@@ -90,7 +90,8 @@ impl Craft {
         let geometry = self.layout();
         report.routing = Routing::new(self, &geometry, &layer, &event);
         let n = rows.len();
-        report.groups.reserve(n);
+        let groups = std::sync::Arc::get_mut(&mut report.groups).unwrap();
+        groups.reserve(n);
         // If the first activation includes a cut, the pad still needs the
         // complete vehicle. Never add a synthetic keypress to the sequence.
         let pad = layer.contains(&n).then(Vec::new);
@@ -140,11 +141,11 @@ impl Craft {
             if row == n {
                 report.pad = Some(group);
             } else {
-                report.groups.push(group);
+                groups.push(group);
             }
         }
 
-        for (group, dv) in report.groups.iter_mut().zip(report.routing.forecast(n)) {
+        for (group, dv) in groups.iter_mut().zip(report.routing.forecast(n)) {
             group.dv = dv;
             report.dv += dv;
         }

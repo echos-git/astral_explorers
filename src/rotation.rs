@@ -66,6 +66,19 @@ pub(super) struct Attitude {
     pub parts: Vec<Loads>,
     pub drag_power: Vec<f64>,
 }
+
+reuse_clone!(Attitude {
+    basis,
+    momentum,
+    aim,
+    axes,
+    sas,
+    fins,
+    drag,
+    aero_force,
+    parts,
+    drag_power,
+});
 impl Attitude {
     pub fn new(count: usize) -> Self {
         Self {

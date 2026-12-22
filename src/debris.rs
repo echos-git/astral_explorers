@@ -7,7 +7,7 @@ use crate::{
     craft::{Instance, routing::ReleasedFeed, structure::Release},
 };
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 enum Motion {
     Free(Option<Coast>),
     Rest(Parked),
@@ -30,6 +30,23 @@ pub struct Debris {
     loss: Vec<f64>,
     quiet: f64,
 }
+
+reuse_clone!(Debris {
+    pos,
+    vel,
+    time,
+    body,
+    motion,
+    attitude,
+    instances,
+    props,
+    airframe,
+    feed,
+    hull,
+    gear,
+    loss,
+    quiet,
+});
 
 impl Debris {
     // Mask bits refer to the physical slots *before* the cut. A logical

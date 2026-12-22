@@ -137,7 +137,7 @@ impl StackSize {
         self.axial + self.overhang
     }
 }
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Group {
     pub actions: Vec<usize>,
     pub size: StackSize,
@@ -150,15 +150,26 @@ pub struct Group {
     pub dv: f64,
     pub twr: f64,
 }
+
 #[derive(Debug, Default)]
 pub struct Report {
     pub(crate) routing: routing::Routing,
     pub pad: Option<Group>,
-    pub groups: Vec<Group>,
+    /// Baked layouts are shared across frames until an unscheduled cut.
+    pub groups: std::sync::Arc<Vec<Group>>,
     pub mass: f64,
     pub dv: f64,
     pub size: StackSize,
 }
+
+reuse_clone!(Report {
+    routing,
+    pad,
+    groups,
+    mass,
+    dv,
+    size,
+});
 impl Report {
     pub fn stages(&self) -> Result<Vec<Stage>, &'static str> {
         if self.groups.is_empty() {

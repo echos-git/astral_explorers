@@ -64,6 +64,18 @@ pub(super) struct Ground {
     transmitting: bool,
 }
 
+reuse_clone!(Ground {
+    hulls,
+    loss,
+    last_touch,
+    pad,
+    support,
+    settling,
+    touching,
+    pending,
+    transmitting,
+});
+
 impl Ground {
     pub fn on_pad(&self) -> bool {
         matches!(self.support, Support::Pad)
@@ -658,7 +670,17 @@ mod tests {
         f.set_throttle(0.);
         let mass = f.mass();
         let fuel = f.propellants(6);
+        // A reader may still be drawing the intact rocket after the writer
+        // has destroyed the mount and compacted its physical slots.
+        let mut visible = f.clone();
         f.step(5.);
+        assert_eq!(visible.group(1).instances.len(), 8);
+        assert_eq!(visible.impact_damage(), [0; 8]);
+        assert!(visible.debris().is_empty());
+        visible.clone_from(&f);
+        assert_eq!(visible.group(1).instances, f.group(1).instances);
+        assert_eq!(visible.impact_damage(), f.impact_damage());
+        assert_eq!(visible.debris()[0].pos, f.debris()[0].pos);
         assert_eq!(f.status, Status::Landed);
         assert!((f.touchdown_speed - 9.).abs() < 0.1);
         assert_eq!((f.last_break, f.parts_lost), (Some(Part::Main), 1));
@@ -675,6 +697,9 @@ mod tests {
         assert!((bell.mass() + f.mass() - mass).abs() < 1e-6);
         f.step(1.);
         assert!(f.debris()[0].parked());
+        visible.step(1.);
+        assert_eq!(visible.debris()[0].pos, f.debris()[0].pos);
+        assert_eq!(visible.pos, f.pos);
         let position = f.debris()[0].pos;
         f.step(1024.);
         let expected = position.rotated(Vec3::Z, -Body::Vale.angular_speed() * 1024.);

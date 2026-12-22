@@ -16,6 +16,8 @@ pub(crate) struct Airframe {
     stacks: Vec<Stack>,
 }
 
+reuse_clone!(Airframe { stacks });
+
 #[derive(Debug, Clone, Copy)]
 pub struct Properties {
     pub mass: f64,
@@ -53,7 +55,15 @@ struct Stack {
     fins: Option<Fins>,
 }
 
-#[derive(Debug)]
+reuse_clone!(Stack {
+    sites,
+    thrust_moment,
+    thrust_axis,
+    has_gear,
+    fins,
+});
+
+#[derive(Debug, Clone, Copy)]
 struct Site {
     center: Vec3,
     axis: Vec3,
@@ -68,7 +78,7 @@ struct Site {
     thrust_share: f64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Fins {
     site: usize,
     center: Vec3,

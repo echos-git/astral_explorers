@@ -58,7 +58,7 @@ pub(super) struct Contact {
     pub speed: f64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Frame {
     center: Vec3,
     axis: Vec3,
@@ -67,7 +67,7 @@ struct Frame {
     id: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Feature {
     at: Vec3,
     radius: f64,
@@ -97,15 +97,28 @@ impl Feature {
     }
 }
 
+#[derive(Debug, Clone)]
+struct Shape {
+    frames: Vec<Frame>,
+    features: Vec<Feature>,
+}
+
 #[derive(Debug)]
 pub(super) struct Hull {
-    frames: Vec<Frame>,
+    shape: std::sync::Arc<Shape>,
     pub damage: Vec<u8>,
-    features: Vec<Feature>,
     midpoint: Vec3,
     extent: f64,
     points: Vec<Point>,
 }
+
+reuse_clone!(Hull {
+    shape,
+    damage,
+    midpoint,
+    extent,
+    points,
+});
 
 fn percent(loss: f64) -> u8 {
     if loss > 0. {
@@ -242,8 +255,7 @@ impl Hull {
         }
         Self {
             damage: vec![0; frames.len()],
-            frames,
-            features,
+            shape: std::sync::Arc::new(Shape { frames, features }),
             midpoint: (low + high) * 0.5,
             extent: (high - low).len() * 0.5,
             points: Vec::with_capacity(capacity),
@@ -251,46 +263,50 @@ impl Hull {
     }
 
     pub fn set_id(&mut self, slot: usize, id: usize) {
-        self.frames[slot].id = id;
+        std::sync::Arc::get_mut(&mut self.shape).unwrap().frames[slot].id = id;
     }
 
     pub fn id(&self, slot: usize) -> usize {
-        self.frames[slot].id
+        self.shape.frames[slot].id
     }
 
     /// Damage follows the pad ordinal through later cuts. Change the
     /// contact profile once when a bell or a set of legs gives way.
     pub fn apply_damage(&mut self, loss: &[f64]) -> bool {
-        if !self
-            .frames
-            .iter()
-            .zip(&self.damage)
-            .any(|(frame, &old)| percent(loss[frame.id]) != old)
-        {
-            return false;
+        let mut changed = false;
+        let mut crushed = false;
+        for (frame, &old) in self.shape.frames.iter().zip(&self.damage) {
+            let current = percent(loss[frame.id]);
+            changed |= current != old;
+            crushed |= current >= 100 && old < 100;
         }
-        self.features.retain_mut(|site| {
-            let frame = &self.frames[site.part];
-            if self.damage[site.part] < 100 && loss[frame.id] >= 1. {
-                if site.gear.is_some() {
-                    return false;
+        if crushed {
+            let shape = std::sync::Arc::make_mut(&mut self.shape);
+            shape.features.retain_mut(|site| {
+                let frame = &shape.frames[site.part];
+                if self.damage[site.part] < 100 && loss[frame.id] >= 1. {
+                    if site.gear.is_some() {
+                        return false;
+                    }
+                    if site.bell {
+                        site.at = site.at + frame.axis * f64::from(frame.kind.crush_depth());
+                    }
                 }
-                if site.bell {
-                    site.at = site.at + frame.axis * f64::from(frame.kind.crush_depth());
-                }
+                true
+            });
+        }
+        if changed {
+            for (frame, value) in self.shape.frames.iter().zip(&mut self.damage) {
+                *value = percent(loss[frame.id]);
             }
-            true
-        });
-        for (frame, value) in self.frames.iter().zip(&mut self.damage) {
-            *value = percent(loss[frame.id]);
         }
-        true
+        changed
     }
 
     pub fn destroyed(&self) -> bool {
         let mut pod_lost = false;
         let mut surviving = false;
-        for (frame, &damage) in self.frames.iter().zip(&self.damage) {
+        for (frame, &damage) in self.shape.frames.iter().zip(&self.damage) {
             if frame.kind.pod() {
                 if damage < 100 {
                     return false;
@@ -303,7 +319,8 @@ impl Hull {
     }
 
     pub fn worst_hit(&self) -> Option<(Part, u8)> {
-        self.frames
+        self.shape
+            .frames
             .iter()
             .zip(&self.damage)
             .filter(|&(_, &loss)| loss > 0)
@@ -326,11 +343,11 @@ impl Hull {
     ) -> f64 {
         let origin = basis.local(pos - patch.offset) - center;
         let mut nearest = f64::INFINITY;
-        for feature in &self.features {
+        for feature in &self.shape.features {
             if feature.gear.is_some_and(|g| g != gear) {
                 continue;
             }
-            let p = origin + feature.nearest(origin, &self.frames[feature.part]);
+            let p = origin + feature.nearest(origin, &self.shape.frames[feature.part]);
             nearest = nearest.min(p.dot(p));
         }
         nearest.sqrt() - patch.body.radius()
@@ -370,11 +387,11 @@ impl Hull {
             inv_i: props.inertia.inverse,
         };
         let limit_sq = (body.radius() + SKIN).powi(2);
-        for feature in &self.features {
+        for feature in &self.shape.features {
             if feature.gear.is_some_and(|g| g != gear) {
                 continue;
             }
-            let frame = &self.frames[feature.part];
+            let frame = &self.shape.frames[feature.part];
             let first = feature.nearest(origin, frame);
             let p = origin + first;
             if p.dot(p) > limit_sq {
@@ -421,7 +438,7 @@ impl Hull {
                 continue;
             }
             result.touching = true;
-            let frame = &self.frames[point.part];
+            let frame = &self.shape.frames[point.part];
             result.speed = result.speed.max(before.at(point.arm).len());
             let damage = &mut loss[frame.id];
             if point.push > 0. && *damage < 1. {
@@ -450,7 +467,7 @@ impl Hull {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Point {
     part: usize,
     arm: Vec3,

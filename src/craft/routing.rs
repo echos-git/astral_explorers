@@ -6,7 +6,7 @@ use crate::flight::Vec3;
 const EMPTY: f64 = 1e-8;
 type Tanks = [[f64; 3]; MAX_PARTS];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Copy)]
 struct Site {
     dry: f64,
     network: usize,
@@ -27,6 +27,8 @@ pub(crate) struct Routing {
     sites: Vec<Site>,
     tanks: Tanks,
 }
+
+reuse_clone!(Routing { sites, tanks });
 
 impl Default for Routing {
     fn default() -> Self {
@@ -103,7 +105,7 @@ fn draw(tank: &mut [f64; 3], rates: &[f64; 3], dt: f64) {
 
 /// Keep only the physical slots in this body, with draw rates valid
 /// until an impact changes a nozzle or a source runs dry.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 struct Line {
     site: Site,
     tank: [f64; 3],
@@ -119,6 +121,14 @@ pub(crate) struct ReleasedFeed {
     pub flow: f64,
     pub duration: f64,
 }
+
+reuse_clone!(ReleasedFeed {
+    lines,
+    thrust,
+    axis,
+    flow,
+    duration,
+});
 
 impl ReleasedFeed {
     pub fn plan(&mut self, damage: &[u8]) -> [f64; MAX_PARTS] {
@@ -271,7 +281,7 @@ impl Routing {
             if slots & (1 << slot) == 0 {
                 continue;
             }
-            let mut site = site.clone();
+            let mut site = *site;
             site.ignition = site.ignition.filter(|&event| event >= row);
             if !site.solid {
                 site.thrust *= throttle;

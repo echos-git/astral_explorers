@@ -6,7 +6,7 @@ pub(super) const PHASE: f64 = 5.2;
 const PARK: f64 = VALE_RADIUS + 90_000.;
 const APOAPSIS: f64 = LUNE_ORBIT + 400_000.;
 
-#[derive(Default, Debug)]
+#[derive(Default, Debug, Clone, Copy)]
 pub(super) struct Guidance {
     phase: Phase,
 }
