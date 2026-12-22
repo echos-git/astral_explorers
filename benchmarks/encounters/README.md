@@ -279,3 +279,13 @@ A T-22 turns past a second tank's flat end. Its nose projection toward the other
 With the previous approximation at `0042087`, the nominal tangent gave the neighbour about 0.30 mm/s in a diagnostic with equal initial velocities. A 1 µm overlap registered about 5.8 µs early. With [two-axis casts](../../src/swing.rs) and a 1 nm skin on this trajectory, the largest time error for 0.1–100 µm overlaps in the corrected fixture was 0.54 µs. Tangency and the 0.1 and 1 µm misses left the target undisturbed. At 100 µm the final speed change still differed by about 1.4% with 32 steps. Contact point accuracy on the second cap is a separate check.
 
 Halving the skin for every moving link changed all 168 crash histories and shifted two Lune contact times by picoseconds. Restricting it to the analytic turn retained all 151,200 tick digests and the nine recorded mission contact groups.
+
+## Rim velocity on a circular cap
+
+Run `cargo test --locked --lib rotating_rim_witness` and `cargo test --locked --lib t02_precession_grazes`. The first test separates a tilted rim and the wide end of a frustum by 15 nm. At `b8663fa` the normal distance was small but the contact arm missed by 0.267 mm in either query order. For a spinning part this changes the point velocity. In the precession case 32 steps produced a second push 57 µs after the 100 µm strike.
+
+Once a cast or support query accepts a point, [check the two circular caps](../../src/encounter.rs). When exactly one faces the normal, project the opposing support onto that disk. If it lies inside and the separation is nonnegative the two points attain the separating-plane distance. Use their midpoint for both arms. Keep the original search intervals, overlapping contacts, rim pairs and parallel patches. The opposite, narrow end of the test frustum stays clear.
+
+At 100 µm, the speed imparted to the second tank was 18.646592–18.646635 mm/s across the four time steps. The previous 32-step case reached 18.90349 mm/s. Across 0.1–100 µm the widest speed spread was below 0.00038 mm/s. The tangent and misses stayed clear.
+
+The five recorded flights and nine contact groups matched byte for byte. The [crash sweep](#measuring-crash-ticks) changed 130 of 168 histories after contact. All progressed. A run took 19.49 s of thread CPU over 151,200 ticks, highest scenario p99 4.18 ms. The worst tick, 17.18 ms, repeated on tick 858 of the one-booster powered straight release at tick 60. A diagnostic counted 11,873 ground gap samples in searches longer than 20 probes there. Measure this terrain case separately from the rim fix.

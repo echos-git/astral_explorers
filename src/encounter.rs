@@ -317,6 +317,25 @@ impl Piece {
         }
     }
 
+    fn cap(self, n: Vec3) -> Option<(Vec3, f64, Vec3)> {
+        let Form::Taper {
+            axis,
+            half,
+            base,
+            top,
+        } = self.form
+        else {
+            return None;
+        };
+        let s = axis.dot(n);
+        if s.abs() < 1. - 1e-6 {
+            return None;
+        }
+        let out = axis * 1_f64.copysign(s);
+        let r = if s > 0. { top } else { base };
+        Some((self.offset + out * half, r, out))
+    }
+
     /// Extreme point along a unit direction. Return face centers on a
     /// tie to avoid introducing gratuitous torques at flat interfaces.
     pub(crate) fn support(self, d: Vec3) -> Vec3 {
@@ -507,25 +526,7 @@ pub(crate) struct Disk {
 }
 
 pub(crate) fn cap_disk(a: Path, b: Path, h: Touch) -> Option<Disk> {
-    let face = |path: Path, n: Vec3| {
-        let p = path.piece.rotated(path.spin, h.time);
-        let Form::Taper {
-            axis,
-            half,
-            base,
-            top,
-        } = p.form
-        else {
-            return None;
-        };
-        let s = axis.dot(n);
-        if s.abs() < 1. - 1e-6 {
-            return None;
-        }
-        let out = axis * 1_f64.copysign(s);
-        let r = if s > 0. { top } else { base };
-        Some((p.offset + out * half, r, out))
-    };
+    let face = |path: Path, n: Vec3| path.piece.rotated(path.spin, h.time).cap(n);
     let (u, ra, na) = face(a, h.normal)?;
     let (v, rb, nb) = face(b, h.normal * -1.)?;
     let delta = b.center - a.center + (b.velocity - a.velocity) * h.time;
@@ -906,6 +907,40 @@ impl Pair {
         best
     }
 
+    // A simplex accurate to nanometres along the normal can miss
+    // the contact point by tenths of a millimetre along a spinning
+    // rim. Refine the lever arm only after accepting a contact.
+    fn witness(self, gap: Gap) -> Gap {
+        if gap.upper < 0.
+            || !matches!(
+                (self.a.form, self.b.form),
+                (Form::Taper { .. }, Form::Taper { .. })
+            )
+        {
+            return gap;
+        }
+        // Leave face-to-face patches and rim-to-rim contacts alone.
+        let (center, radius, n, point, side) =
+            match (self.a.cap(gap.normal), self.b.cap(gap.normal * -1.)) {
+                (Some((c, r, n)), None) => (c, r, n, self.delta + self.b.support(n * -1.), 1.),
+                (None, Some((c, r, n))) => (self.delta + c, r, n, self.a.support(n * -1.), -1.),
+                _ => return gap,
+            };
+        let arm = point - center;
+        let distance = arm.dot(n);
+        let radial = arm - n * distance;
+        // Only a projection inside the cap certifies a closest pair.
+        if distance < 0. || radial.dot(radial) > radius * radius {
+            return gap;
+        }
+        Gap {
+            lower: distance,
+            upper: distance,
+            normal: n * side,
+            point: point - n * (0.5 * distance),
+        }
+    }
+
     fn interval(self, hint: Option<Vec3>, stop_above: f64) -> Gap {
         if let Form::Sphere(r) = self.a.form {
             let (distance, out) = self.b.nearest(self.a.offset - self.delta);
@@ -1049,6 +1084,7 @@ pub(crate) fn support(a: Path, b: Path, skin: f64) -> Option<(Touch, f64)> {
     if gap.upper > skin {
         return None;
     }
+    let gap = pair.witness(gap);
     Some((
         Touch {
             time: 0.,
@@ -1300,14 +1336,14 @@ fn advance_convex(
         // simplex tolerance. Keep that witness before the lower
         // bound vanishes and prevents the next positive step.
         if gap.upper <= skin || (gap.lower <= skin && gap.upper <= TOL) {
-            return gap.hit(t, pair.delta);
+            return pair.witness(gap).hit(t, pair.delta);
         }
         if gap.lower <= 0. {
             // At a grazing cylinder/box edge numerical stagnation can
             // straddle zero. Accept a witnessed separation below 1 µm,
             // still three orders below the smallest guide clearance.
             if gap.upper <= GRAZE_GAP {
-                return gap.hit(t, pair.delta);
+                return pair.witness(gap).hit(t, pair.delta);
             }
             return Sweep::Unresolved(t);
         }
@@ -1559,6 +1595,26 @@ mod tests {
         b.velocity = Vec3::Y * 10.;
         b.center = Vec3::Y * -7.5;
         assert!(matches!(sweep(a, b, 1.), Sweep::Clear));
+    }
+
+    #[test]
+    fn rotating_rim_witness_on_a_flat_cap() {
+        let mut rim = path(0., 0., 1.);
+        let axis = Vec3::new(0.6, -0.013, 0.8).normalized();
+        rim.piece = Piece::tapered(Vec3::ZERO, axis, 3.45, 1.325, 1.325);
+        rim.spin = Vec3::Z * 4.5;
+        let tip = rim.piece.support(Vec3::X);
+        let mut cap = path(tip.x + 1. + 1.5e-8, 0., 1.);
+        cap.piece = Piece::tapered(Vec3::ZERO, Vec3::X, 2., 1., 0.25);
+        cap.center.y = 0.13;
+        let fwd = check(sweep(rim, cap, 0.), 0., 0.);
+        let rev = check(sweep(cap, rim, 0.), 0., 0.);
+        for arm in [fwd.arm_a, rev.arm_b] {
+            assert!((arm - tip).len() <= TOL, "{arm:?} vs {tip:?}");
+        }
+        // The same plane outside the small end of the cone is clear.
+        cap.piece = Piece::tapered(Vec3::ZERO, Vec3::X, 2., 0.25, 1.);
+        assert!(matches!(sweep(rim, cap, 0.), Sweep::Clear));
     }
 
     #[test]

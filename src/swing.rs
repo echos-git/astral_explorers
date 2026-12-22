@@ -632,7 +632,7 @@ mod tests {
                         "{depth:e} at {count} steps, {at} vs {expected}"
                     );
                     assert!(kick > 0.0005);
-                    assert!((kick - *response.get_or_insert(kick)).abs() < 0.02 * kick);
+                    assert!((kick - *response.get_or_insert(kick)).abs() < 2e-6);
                 } else {
                     assert_eq!(first, None);
                     assert!(kick < 1e-9);
