@@ -50,9 +50,43 @@ pub(super) struct Pair {
     pub(super) retained: bool,
 }
 
+struct Placed {
+    piece: Piece,
+    offset: Vec3,
+    half: Vec3,
+    radius: f64,
+}
+
+impl Placed {
+    fn new(body: &Rigid, local: Piece) -> Self {
+        let piece = local.transform(|v| body.direction(v));
+        let (offset, size) = piece.bounds();
+        // Allow for transform rounding, including the accepted tolerance
+        // on a restored basis. Only the rejection envelope grows.
+        let radius = (offset.len() + size) * (1. + 1e-9);
+        let pad = radius * 1e-9;
+        Self {
+            piece,
+            offset,
+            half: piece.half_extents() + Vec3::new(pad, pad, pad),
+            radius,
+        }
+    }
+}
+
+/// One separating axis suffices for rejection. Keep centers in the
+/// first member's working frame throughout support, projection and cast.
+struct Cast {
+    centers: [Vec3; 2],
+    gap: f64,
+}
+
 #[derive(Default)]
 pub(super) struct Contacts {
-    paths: Vec<[Path; 2]>,
+    sources: Vec<(usize, Piece)>,
+    indices: Vec<[usize; 2]>,
+    placed: Vec<Placed>,
+    casts: Vec<Cast>,
     points: Vec<(usize, Touch, f64)>,
     rows: Vec<Constraint>,
 }
@@ -94,10 +128,41 @@ impl Mechanism {
             .expect("member of contact pair");
         p.pieces[side] = shape;
         p.retained = false;
+        self.scratch.contacts.invalidate();
     }
 }
 
 impl Contacts {
+    pub fn invalidate(&mut self) {
+        self.indices.clear();
+        self.sources.clear();
+    }
+
+    // The same wheel meets many surfaces. Share the last registered
+    // shape per body, allowing alternating shapes without a global search.
+    fn layout(&mut self, pairs: &[Pair], count: usize) {
+        if self.indices.len() == pairs.len() {
+            return;
+        }
+        self.invalidate();
+        let mut last = vec![None; count];
+        for p in pairs {
+            self.indices.push(std::array::from_fn(|side| {
+                let id = p.ids[side];
+                let local = p.pieces[side];
+                if let Some(i) = last[id]
+                    && self.sources[i] == (id, local)
+                {
+                    return i;
+                }
+                let i = self.sources.len();
+                self.sources.push((id, local));
+                last[id] = Some(i);
+                i
+            }));
+        }
+    }
+
     pub fn reset(pairs: &mut [Pair]) {
         for p in pairs {
             p.state = ContactReading::default();
@@ -129,7 +194,7 @@ impl Contacts {
             }
             // Shared faces, adjacent panels and multiple witnesses can
             // report the same error. Only apply the remaining displacement.
-            let applied = bodies[id].center_in(bodies[a].origin) - self.paths[i][side].center;
+            let applied = bodies[id].center_in(bodies[a].origin) - self.casts[i].centers[side];
             // A released 250 mm wheel can grow by up to 12.49 mm
             // when switching from the rounded tread to the whole rim.
             let depth = (hit.penetration - 2e-6).min(0.013) - applied.dot(n);
@@ -148,22 +213,27 @@ impl Contacts {
 
     fn scan(&mut self, pairs: &mut [Pair], bodies: &[Rigid]) -> bool {
         self.points.clear();
-        self.paths.clear();
+        self.layout(pairs, bodies.len());
+        self.placed.clear();
+        self.placed.extend(
+            self.sources
+                .iter()
+                .map(|&(i, piece)| Placed::new(&bodies[i], piece)),
+        );
+        self.casts.clear();
         let mut impact = false;
         for (i, p) in pairs.iter_mut().enumerate() {
             // The cast, support points and impulse levers all use the
             // first body's local origin, including across a cell boundary.
             let origin = bodies[p.ids[0]].origin;
-            let [a, b] = std::array::from_fn(|j| {
-                let body = &bodies[p.ids[j]];
-                Path {
-                    piece: p.pieces[j].transform(|v| body.direction(v)),
-                    center: body.center_in(origin),
-                    velocity: body.velocity,
-                    spin: body.spin,
-                }
-            });
-            self.paths.push([a, b]);
+            let centers = p.ids.map(|j| bodies[j].center_in(origin));
+            let [x, y] = self.indices[i].map(|j| &self.placed[j]);
+            let d = (centers[1] - centers[0]) + y.offset - x.offset;
+            let half = x.half + y.half;
+            let gap = (d.x.abs() - half.x)
+                .max(d.y.abs() - half.y)
+                .max(d.z.abs() - half.z);
+            self.casts.push(Cast { centers, gap });
             // A solved contact can open by a few micrometres and
             // reclose under load every substep. Keep a near row only
             // after a confirmed touch. The physical gap and the sweep
@@ -171,6 +241,18 @@ impl Contacts {
             let skin = if p.retained { 50e-6 } else { TOUCH };
             p.retained = false;
             p.state.touching = false;
+            if gap > skin + TOUCH {
+                continue;
+            }
+            let [a, b] = std::array::from_fn(|j| {
+                let body = &bodies[p.ids[j]];
+                Path {
+                    piece: self.placed[self.indices[i][j]].piece,
+                    center: centers[j],
+                    velocity: body.velocity,
+                    spin: body.spin,
+                }
+            });
             if let Some((hit, gap)) = encounter::support(a, b, skin) {
                 p.retained = true;
                 p.state.touching = gap <= TOUCH;
@@ -190,9 +272,9 @@ impl Contacts {
     pub fn prepare(&mut self, pairs: &[Pair], motion: &[Motion], h: f64) {
         self.rows.clear();
         self.rows.extend(self.points.iter().map(|&(i, hit, gap)| {
-            let [a, b] = &self.paths[i];
+            let [a, b] = self.casts[i].centers;
             let p = &pairs[i];
-            Constraint::guide(p.ids, hit, b.center - a.center, motion, p.grip, h, gap)
+            Constraint::guide(p.ids, hit, b - a, motion, p.grip, h, gap)
         }));
     }
 
@@ -244,16 +326,23 @@ impl Contacts {
             if p.state.touching {
                 continue;
             }
-            let [a, b] = std::array::from_fn(|j| {
-                // A simultaneous impulse can change the initial rates after
-                // the scans. Only the shape and pose stay valid across it.
-                let old = &bodies[p.ids[j]];
-                let after = &motion[p.ids[j]];
-                Path {
-                    velocity: (old.velocity + after.vel) * 0.5,
-                    spin: (old.spin + after.spin) * 0.5,
-                    ..self.paths[i][j]
-                }
+            // A simultaneous impulse can change the initial rates after
+            // the scan. Recompute the reach on every shortened trial.
+            let cast = &self.casts[i];
+            let shapes = self.indices[i].map(|j| &self.placed[j]);
+            let velocities = p.ids.map(|j| (bodies[j].velocity + motion[j].vel) * 0.5);
+            let spins = p.ids.map(|j| (bodies[j].spin + motion[j].spin) * 0.5);
+            let speed = (velocities[1] - velocities[0]).len()
+                + spins[0].len() * shapes[0].radius
+                + spins[1].len() * shapes[1].radius;
+            if cast.gap > TOUCH + until * speed {
+                continue;
+            }
+            let [a, b] = std::array::from_fn(|j| Path {
+                piece: shapes[j].piece,
+                center: cast.centers[j],
+                velocity: velocities[j],
+                spin: spins[j],
             });
             let next = match encounter::sweep(a, b, until) {
                 Sweep::Clear => continue,
@@ -279,6 +368,54 @@ impl Contacts {
 mod tests {
     use super::super::{Drive, JointKind, Origin};
     use super::*;
+
+    #[test]
+    fn repeated_trial_can_swing_an_offset_tip_through_a_full_turn() {
+        let mut rig = Mechanism::default();
+        let rotor = rig.insert(Rigid::fixed(Vec3::ZERO));
+        let load = rig.insert(Rigid::sphere(Vec3::Y * 2., 0.05, 1.));
+        let tip = Piece::sphere(Vec3::X * 2., 0.05);
+        let target = Piece::sphere(Vec3::ZERO, 0.05);
+        rig.collide([rotor, load], [tip, target], 0.);
+        assert!(!rig.refit());
+        let contacts = &rig.scratch.contacts;
+        let mut rates: Vec<_> = rig.bodies.iter().map(Rigid::motion).collect();
+        let until =
+            |rates: &[Motion], h| contacts.horizon(&rig.pairs, &rig.bodies, rates, h).unwrap();
+        assert_eq!(until(&rates, 0.04), 0.04);
+        // Same poses. An impulse in another row changes the trial spin.
+        rates[rotor.0].spin = Vec3::Z * (2. * std::f64::consts::TAU / 0.04);
+        assert_eq!(until(&rates, 0.005), 0.005);
+        assert!((until(&rates, 0.04) - 0.009681657).abs() < 1e-8);
+        rates[rotor.0].spin = Vec3::ZERO;
+        rates[load.0].vel = (Vec3::X - Vec3::Y) * 40000.;
+        let direct = (2. - 0.1 / 2_f64.sqrt()) / 20000.;
+        assert!((until(&rates, 0.004) - direct).abs() < 1e-10);
+    }
+
+    #[test]
+    fn sharing_a_member_preserves_other_shapes_across_replacement_and_clone() {
+        let mut rig = Mechanism::default();
+        let base = rig.insert(Rigid::fixed(Vec3::ZERO));
+        let load = rig.insert(Rigid::sphere(Vec3::Y, 0.5, 1.));
+        let ball = Piece::sphere(Vec3::ZERO, 0.5);
+        let far = Piece::sphere(Vec3::X * 2., 0.5);
+        let one = rig.collide([base, load], [far, ball], 0.);
+        let two = rig.collide([base, load], [far, ball], 0.);
+        rig.refit();
+        assert_eq!(rig.scratch.contacts.placed.len(), 2);
+        let original = rig.clone();
+        rig.reshape(one, base, ball);
+        rig.refit();
+        assert!(rig.contact(one).touching);
+        assert!(!rig.contact(two).touching);
+        rig.clone_from(&original);
+        rig.refit();
+        assert!(!rig.contact(one).touching);
+        assert!(!rig.contact(two).touching);
+        rig.clone_from(&Mechanism::default());
+        assert!(!rig.refit());
+    }
 
     fn drop_on_pad(origin: Origin, v: Vec3, spin: Vec3) -> [Vec3; 5] {
         // Relative drop 1.25 m at 10 m/s². The time, vertical impulse

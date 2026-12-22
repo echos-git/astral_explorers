@@ -603,7 +603,9 @@ impl Clone for Scratch {
     fn clone(&self) -> Self {
         Self::default()
     }
-    fn clone_from(&mut self, _: &Self) {}
+    fn clone_from(&mut self, _: &Self) {
+        self.contacts.invalidate();
+    }
 }
 
 /// An island of rigid parts, including closed kinematic chains.

@@ -33,16 +33,28 @@ target/release/examples/rover_stress 6 pair --trace - | cmp baseline.ktr -
 
 Observed microseconds per tick for a release run. All 10,800 KTR v1
 records matched byte for byte (165,787,840 bytes). Course 3, tick 377
-(zero based) had the longest tick in both runs. It spans 28 groups of
+(zero based) had the longest tick in each run. It spans 28 groups of
 impacts and many short substeps. Peak tire intrusion was 0.02230 mm.
 
 | Solver | Median | p95 | p99 | Maximum | Over 5 ms |
 |---|---:|---:|---:|---:|---:|
 | General projection, `0bb75d5` | 278.71 | 1400.12 | 3640.92 | 13848.67 | 39 |
 | Rigid guide projection | 230.08 | 1081.75 | 2621.21 | 10857 | 12 |
+| Shared shapes and separation bounds | 181.08 | 873.58 | 2159.92 | 9036.08 | 5 |
 
 The guide already models motors and steering with independent joints.
 There are no implicit shell modes or prescribed surface velocities to
 update during contact projection. Fixed supports still contribute their
 velocity at the contact point. The contact order, iteration cap, impact
 search and friction law are unchanged.
+
+The shape cache shares repeated local geometry on the same member.
+Every accepted pose refreshes the oriented geometry. For each trial the
+solver compares axis separation with the maximum distance the shapes
+can cover under the projected mean translation and spin, including
+offsets from their mass centers. All uncertain pairs still run the full
+cast. The equivalent `6 solo` comparison also matched all 10,800 records.
+
+A longer `24 pair` check found an existing failure at course 23, tick 314.
+With or without the bounds a mounted tire penetrated the floor by
+0.2437404 mm, exceeding the 0.2 mm limit.

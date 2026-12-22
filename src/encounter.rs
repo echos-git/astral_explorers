@@ -31,13 +31,13 @@ pub fn sphere_window(offset: Vec3, velocity: Vec3, radius: f64, duration: f64) -
 
 /// A convex piece in its initial orientation. Axis Y runs from base to
 /// top. Offsets are relative to the mass center, in metres.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Piece {
     offset: Vec3,
     form: Form,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Form {
     Sphere(f64),
     Box {
