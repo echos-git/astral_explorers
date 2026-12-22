@@ -79,7 +79,7 @@ impl Patch {
             let x = (i % SIDE) as f64 - 1.;
             let y = (i / SIDE) as f64 - 1.;
             let unit = tile.cube(x / N as f64, y / N as f64).normalized();
-            let s = terrain.sample(body, unit, width / N as f64);
+            let s = terrain.mesh_sample(body, unit, width / N as f64);
             (unit * (body.radius() + s.height), s)
         });
         let points = Box::new(std::array::from_fn(|i| {

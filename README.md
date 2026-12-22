@@ -40,6 +40,7 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 | Navigate | M toggles the orbital map. Drag to orbit the map pivot, scroll to zoom and use C to restore automatic framing. Comma and period decrease and increase warp. Option-period selects or increases physics warp. |
 | Help and recovery | Click ? or press / for controls. P pauses. Escape or **Menu** opens the flight menu. Choose **Reset to launch pad** or **Return to assembly** there. B also opens it, as does R on craft built without RCS. |
 | Cloud quality | Choose **Menu → Clouds** in flight or on the map. **Balanced** is the default. **Fast** simplifies lighting, **High** resolves fine edges and shadows, and **Off** keeps the atmosphere clear. The choice lasts until you quit. |
+| Ground test | **Esc** then **G** pauses for a 48 m cross-section below the craft. Select a depth and click **Excavate** to cut a 16 m radius, with one level of **Undo** and **Redo**. Cutting the pad exposes the sea. Launch clamps hold until **Space**. **Save Ground** replaces `~/Library/Application Support/Klone Space Program/surface.ter` with the terrain edits for both worlds. Launches start with clean terrain. **Load Ground** restores the edits in the current flight. Press **Esc** twice to resume. |
 | Frame stats | Open the flight menu and click **Debug frame stats** or press **F** there. The setting starts off and lasts until you quit. |
 
 ## Try a design in orbit

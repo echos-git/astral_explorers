@@ -8,6 +8,8 @@ use crate::{
 };
 use klone::flight::{Flight, Status};
 use std::time::Instant;
+#[path = "ground_tools.rs"]
+mod ground_tools;
 #[path = "instruments.rs"]
 mod instruments;
 use crate::chart::Chart;
@@ -71,6 +73,7 @@ pub struct Mission {
     translation_keys: bool,
     pub view: View,
     menu: bool,
+    tools: ground_tools::Tools,
     pub(crate) camera: FlightCamera,
     pub(crate) chart: Chart,
     pending_ticks: f64,
@@ -88,6 +91,7 @@ impl Mission {
             sticks: Sticks::default(),
             view: View::Pilot,
             menu: false,
+            tools: Default::default(),
             camera: FlightCamera::default(),
             chart: Chart::default(),
             pending_ticks: 0.,
@@ -140,6 +144,9 @@ impl Mission {
 
     fn set_menu(&mut self, open: bool) {
         self.menu = open;
+        if !open {
+            self.tools.close();
+        }
         self.sticks = Default::default();
         self.command(Command::Suspend(open));
         self.camera.cancel_drag();
@@ -237,7 +244,11 @@ impl Mission {
 
     fn keys(&mut self, g: &Canvas) {
         if g.hit(27) || g.hit(b'B') || !self.translation_keys && g.hit(b'R') {
-            self.set_menu(!self.menu);
+            if self.tools.open {
+                self.tools.close();
+            } else {
+                self.set_menu(!self.menu);
+            }
             return;
         }
         if self.menu {

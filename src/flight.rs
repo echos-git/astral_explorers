@@ -1134,6 +1134,9 @@ impl Flight {
 
     fn ignite(&mut self) {
         self.topology += 1;
+        if self.ground.on_pad() && !self.terrain.has_launch_deck() {
+            self.ground.release();
+        }
         // The first row can release hardware on ignition.
         let mut origin = None;
         if self.layout.pad.is_some() {

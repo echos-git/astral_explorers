@@ -488,7 +488,9 @@ impl Flight {
         }
         if pilot {
             self.wake();
-            if self.ground.on_pad() {
+            // A preflight craft stays clamped until ignition, so undo
+            // can still put it back on the intact deck before launch.
+            if self.status != Status::Pad && self.ground.on_pad() {
                 self.ground.release();
             }
             self.ground.hulls[self.stages.len() - 1].invalidate_contact();

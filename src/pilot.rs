@@ -59,6 +59,7 @@ pub(super) struct Sticks {
 /// In particular a delayed "cancel warp" cannot accidentally stage the ship.
 #[derive(Debug)]
 pub(super) enum Command {
+    Terrain(klone::terrain::Terrain),
     Program {
         revision: u64,
         code: std::sync::Arc<control::program::Program>,
@@ -97,7 +98,7 @@ pub(crate) struct Run {
     pub(super) computer: Computer,
     pub(super) warp: Warp,
     pub(super) paused: bool,
-    suspended: bool,
+    pub(super) suspended: bool,
     sticks: Sticks,
     pub(super) timing: Timing,
 }
@@ -243,6 +244,11 @@ impl Run {
             self.computer.cancel(&mut self.sim);
         }
         match command {
+            Terrain(next) => {
+                if self.suspended && self.sim.set_terrain(next) > 0 {
+                    self.warp = Warp::REALTIME;
+                }
+            }
             Suspend(on) => {
                 self.suspended = on;
                 if on {

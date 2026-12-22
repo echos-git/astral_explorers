@@ -572,7 +572,13 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
     };
     let (sv, cv) = (Body::Vale.angular_speed() * f.time).sin_cos();
     let (sl, cl) = (Body::Lune.angular_speed() * f.time).sin_cos();
-    let pad = local(Vec3::new(sv, cv, 0.) * flight::VALE_RADIUS - f.pos);
+    // The same remote position suppresses both the deck mesh and
+    // the terrain shader's cutout for the recessed exhaust trench.
+    let pad = if f.terrain().has_launch_deck() {
+        local(Vec3::new(sv, cv, 0.) * flight::VALE_RADIUS - f.pos)
+    } else {
+        Vec3::Y * flight::VALE_RADIUS
+    };
     let firing =
         g.f.model
             .flight(&group.instances, !moon && pad.len() < 260., f);

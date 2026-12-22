@@ -5,6 +5,7 @@ use super::{Body, MAX_HEIGHT, Surface, Vec3, smooth};
 use std::{collections::HashMap, fmt, sync::Arc};
 
 const CELL: f64 = 64.;
+const SHORE: f64 = 8.;
 const MAX_CUTS: usize = 16384;
 const HEADER: &[u8; 4] = b"TER\x01";
 const RECORD: usize = 1 + 5 * size_of::<f64>();
@@ -86,6 +87,8 @@ struct Journal {
     cuts: Vec<Cut>,
     cells: HashMap<[i32; 4], Bucket>,
     slope: [f64; 2],
+    apron: Vec<u16>,
+    deck_removed: bool,
 }
 
 impl Journal {
@@ -106,6 +109,13 @@ impl Journal {
                     let bound = &mut self.slope[body as usize];
                     *bound = bound.max(cell.slope);
                 }
+            }
+        }
+        if cut.body == Body::Vale {
+            let site = (cut.center - Vec3::Y * cut.body.radius()).len();
+            if site < 300. + cut.radius + SHORE {
+                self.apron.push(self.cuts.len() as u16);
+                self.deck_removed |= site < cut.radius + 5.;
             }
         }
         self.cuts.push(cut);
@@ -134,6 +144,11 @@ impl Changes<'_> {
     /// A coarser grid never sampled a fully faded stamp.
     pub fn affects_grid(&self, body: Body, fixed_unit: Vec3, extent: f64, spacing: f64) -> bool {
         let p = fixed_unit * body.radius();
+        let extent = if body == Body::Vale && spacing > 0. {
+            extent + SHORE
+        } else {
+            extent
+        };
         self.removed.iter().chain(self.added).any(|cut| {
             let d = p - cut.center;
             cut.body == body
@@ -144,6 +159,8 @@ impl Changes<'_> {
 }
 
 impl Terrain {
+    pub const MAX_SAVE_BYTES: usize = 8 + MAX_CUTS * RECORD;
+
     fn cuts(&self) -> &[Cut] {
         self.0.as_ref().map_or(&[], |journal| &journal.cuts)
     }
@@ -263,6 +280,34 @@ impl Terrain {
                 ..base
             },
         }
+    }
+
+    pub fn has_launch_deck(&self) -> bool {
+        self.0.as_ref().is_none_or(|j| !j.deck_removed)
+    }
+
+    /// The flat apron is at sea level, so its uncut color marker is
+    /// discontinuous with the depth of a shallow pool. Interpolate a
+    /// signed edge distance there to avoid revealing the mesh grid.
+    /// This display material must never be used as physical bathymetry.
+    pub fn mesh_sample(&self, body: Body, unit: Vec3, spacing: f64) -> Surface {
+        let mut s = self.sample(body, unit, spacing);
+        if let Some(journal) = &self.0
+            && body == Body::Vale
+            && !journal.apron.is_empty()
+            && (unit - Vec3::Y).len() * body.radius() < 300.
+        {
+            let p = unit * body.radius();
+            let mut distance = SHORE;
+            for &i in &journal.apron {
+                let cut = journal.cuts[i as usize];
+                if spacing < 2. * cut.radius {
+                    distance = distance.min((p - cut.center).len() - cut.radius);
+                }
+            }
+            s.material = (32. / SHORE * distance).max(s.material.min(-1.));
+        }
+        s
     }
 
     pub fn surface(&self, body: Body, up: Vec3, time: f64) -> Surface {

@@ -320,6 +320,10 @@ fn main() -> Result<(), &'static str> {
                     }
                 }
                 while let Some(flag) = args.next() {
+                    if flag == "--ground" && mode != "map" {
+                        game.mission().preview_ground();
+                        continue;
+                    }
                     if flag == "--camera" && mode != "map" {
                         let name = args.next().ok_or("Missing camera mode")?;
                         let zoom = number(args.next().ok_or("Missing camera zoom factor")?)?;
@@ -395,7 +399,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--jets]|pad|flight|entry|splash|jets|slide|program FILE|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--jets]|pad|flight|entry|splash|jets|slide|program FILE|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--ground] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }
