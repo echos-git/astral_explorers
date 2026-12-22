@@ -15,6 +15,9 @@ use guide::{Contacts, Pair};
 #[path = "joint_row.rs"]
 mod joint_row;
 use joint_row::{Axis, Row};
+#[path = "wheels.rs"]
+mod wheels;
+pub use wheels::{RunningGear, Wheel};
 
 const LOCK: [f64; 2] = [f64::NEG_INFINITY, f64::INFINITY];
 const SUBSTEP: f64 = 1. / 240.;
@@ -74,6 +77,17 @@ impl Rigid {
         let diagonal = Vec3::new(y * y + z * z, x * x + z * z, x * x + y * y) * (kg / 12.);
         let tensor =
             Tensor::symmetric(|v| Vec3::new(v.x * diagonal.x, v.y * diagonal.y, v.z * diagonal.z));
+        Self::free(center, kg, tensor)
+    }
+
+    /// Solid cylindrical inertia, including the two transverse moments.
+    pub fn disk(center: Vec3, axle: Vec3, radius: f64, width: f64, kg: f64) -> Self {
+        let axis = axle.normalized();
+        assert!(
+            axis.dot(axis) > 0.9999 && radius > 0. && width > 0. && (radius + width).is_finite()
+        );
+        let mut tensor = Tensor::default();
+        tensor.accumulate(Tensor::cylinder(axis, radius, width), kg);
         Self::free(center, kg, tensor)
     }
 
@@ -155,10 +169,16 @@ impl Rigid {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum JointKind {
     Hinge,
     Slider,
+    /// Translation along the guide, with an independently powered
+    /// rotation about the perpendicular axle. Limits and springs act
+    /// on the guide. Commands act on the axle.
+    Wheel {
+        axle: Vec3,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -272,12 +292,15 @@ struct Joint {
     motor_work: f64,
     effort: f64,
     travel: f64,
+    rotation: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub struct Reading {
-    /// Metres for a slider or unwrapped radians for a hinge.
+    /// Metres for a slider or wheel, unwrapped radians for a hinge.
     pub travel: f64,
+    /// Unwrapped shaft angle in radians. Zero for a linear drive.
+    pub rotation: f64,
     pub error: f64,
     pub misalignment: f64,
     pub effort: f64,
@@ -295,23 +318,30 @@ impl Joint {
     fn measure(&self, bodies: &[Rigid]) -> Reading {
         let [(a, [n, u, v]), (b, [axis, guide, third])] = self.frames(bodies);
         let gap = b - a;
-        let (travel, error, misalignment) = match self.kind {
+        let unwrap = |angle: f64| self.rotation + (angle - self.rotation + PI).rem_euclid(TAU) - PI;
+        let (travel, rotation, error, misalignment) = match self.kind {
             JointKind::Slider => {
                 let d = n.dot(gap);
                 (
                     d,
+                    0.,
                     (gap - n * d).len(),
                     0.5 * (n.cross(axis) + u.cross(guide) + v.cross(third)).len(),
                 )
             }
             JointKind::Hinge => {
-                let wrapped = v.dot(guide).atan2(u.dot(guide));
-                let delta = (wrapped - self.travel + PI).rem_euclid(TAU) - PI;
-                (self.travel + delta, gap.len(), n.cross(axis).len())
+                let angle = unwrap(v.dot(guide).atan2(u.dot(guide)));
+                (angle, angle, gap.len(), n.cross(axis).len())
+            }
+            JointKind::Wheel { .. } => {
+                let d = n.dot(gap);
+                let angle = unwrap((-v.dot(axis)).atan2(n.dot(axis)));
+                (d, angle, (gap - n * d).len(), u.cross(guide).len())
             }
         };
         Reading {
             travel,
+            rotation,
             error,
             misalignment,
             effort: self.effort,
@@ -336,7 +366,7 @@ impl Joint {
         let n = a.direction(self.sockets[0].axis);
         let speed = match self.kind {
             JointKind::Hinge => (b.spin - a.spin).dot(n),
-            JointKind::Slider => {
+            JointKind::Slider | JointKind::Wheel { .. } => {
                 let p = b.point(self.sockets[1].local);
                 let at = |item: &Rigid| item.velocity + item.spin.cross(p - item.center);
                 (at(b) - at(a)).dot(n)
@@ -357,10 +387,11 @@ impl Joint {
         let arms = self.pair.map(|i| b - bodies[i].center);
         let gap = b - a;
         let hinge = self.kind == JointKind::Hinge;
-        let turn = if hinge {
-            n.cross(axis)
-        } else {
-            (n.cross(axis) + u.cross(guide) + v.cross(third)) * 0.5
+        let wheel = matches!(self.kind, JointKind::Wheel { .. });
+        let turn = match self.kind {
+            JointKind::Hinge => n.cross(axis),
+            JointKind::Wheel { .. } => u.cross(guide),
+            JointKind::Slider => (n.cross(axis) + u.cross(guide) + v.cross(third)) * 0.5,
         };
         // Predict the common line of action at mid-step. A rotating
         // lever needs a centripetal change of velocity even with zero
@@ -379,11 +410,17 @@ impl Joint {
             let turn = mid.speed(left, right) - start.speed(left, right);
             rows.push(Row::new(self.pair, mid, state, gain * error - turn, LOCK));
         };
-        for d in [u, v] {
-            let nd = middle(d);
-            lock(Axis::line(d, arms), Axis::line(nd, mid_arms), gap.dot(d));
-            lock(Axis::couple(d), Axis::couple(nd), turn.dot(d));
+        // A suspended wheel eliminates the carrier, which would
+        // otherwise put a very small rotational inertia in series
+        // with both motor and suspension. Keep the two free axes.
+        let um = middle(u);
+        let vm = middle(v);
+        lock(Axis::line(u, arms), Axis::line(um, mid_arms), gap.dot(u));
+        if !wheel {
+            lock(Axis::couple(u), Axis::couple(um), turn.dot(u));
         }
+        lock(Axis::line(v, arms), Axis::line(vm, mid_arms), gap.dot(v));
+        lock(Axis::couple(v), Axis::couple(vm), turn.dot(v));
         let nm = middle(n);
         let along = Axis::line(nm, mid_arms);
         let spin = Axis::couple(nm);
@@ -410,7 +447,8 @@ impl Joint {
             };
             if let Some((goal, limit)) = motor {
                 self.motor_row = Some(rows.len());
-                rows.push(Row::new(self.pair, free, state, goal, limit));
+                let drive = if wheel { Axis::couple(um) } else { free };
+                rows.push(Row::new(self.pair, drive, state, goal, limit));
             }
         }
         if let Some(stops) = &mut self.stops {
@@ -481,9 +519,14 @@ impl Mechanism {
         assert!(rating >= 0. && rating.is_finite());
         let n = axis.normalized();
         assert!(n.dot(n) > 0.9999);
-        let guide = n
-            .cross(if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X })
-            .normalized();
+        let guide = if let JointKind::Wheel { axle } = kind {
+            let u = axle.normalized();
+            assert!(u.dot(u) > 0.9999 && n.dot(u).abs() < 1e-9);
+            u
+        } else {
+            n.cross(if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X })
+                .normalized()
+        };
         let id = JointId(self.joints.len());
         self.joints.push(Joint {
             pair: pair.map(|id| id.0),
@@ -501,6 +544,7 @@ impl Mechanism {
             motor_work: 0.,
             effort: 0.,
             travel: 0.,
+            rotation: 0.,
         });
         id
     }
@@ -683,7 +727,9 @@ impl Mechanism {
             if let Some(s) = j.spring {
                 j.damping_loss += s.damping * h * rows[s.row].mean(motion).powi(2);
             }
-            j.travel = j.measure(&self.bodies).travel;
+            let state = j.measure(&self.bodies);
+            j.travel = state.travel;
+            j.rotation = state.rotation;
             impact |= j.strikes_stop(&self.bodies);
         }
         if impact {

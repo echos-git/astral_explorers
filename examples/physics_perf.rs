@@ -5,7 +5,7 @@ use klone::{
     encounter::{self, Path, Piece, Sweep},
     flight::{
         Flight, Vec3,
-        mechanism::{Drive, JointKind, Mechanism, Rigid},
+        mechanism::{Drive, JointKind, Mechanism, Rigid, RunningGear},
     },
 };
 use std::{hint::black_box, time::Instant};
@@ -66,6 +66,19 @@ fn main() {
     measure("Motor hinge (one 60 Hz tick)", 1_000, || {
         dual.clone_from(&rig);
         dual.step(1. / 60., Vec3::ZERO).unwrap();
+        black_box(&dual);
+    });
+    let mut road = Mechanism::default();
+    let gear = RunningGear::install(&mut road, Vec3::ZERO, 1., 9.81);
+    let slab = road.insert(Rigid::fixed(Vec3::Y * -0.5));
+    let tile = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(5., 0.5, 4.));
+    for wheel in gear.wheels {
+        road.collide([slab, wheel.disk], [tile, RunningGear::tread()], 0.95);
+        road.command(wheel.drive, Drive::Rate(-4.));
+    }
+    measure("Four driven wheels (one 60 Hz tick)", 100, || {
+        dual.clone_from(&road);
+        dual.step(1. / 60., Vec3::Y * -9.81).unwrap();
         black_box(&dual);
     });
     let mut pilot = Flight::try_new(&Craft::default()).unwrap();
