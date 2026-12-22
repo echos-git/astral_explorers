@@ -114,6 +114,12 @@ Choose **Esc → Paired run** to drive a second rover beside the step lane. Pres
 
 ## Compare aerodynamic loads
 
+Press **N** or click **Wind** beside the balance controls. The wind tunnel uses the current craft and the same cold-skin forces and heat input as flight. Switch stage layouts with **[** and **]**. Pick **Ascent**, **Sonic** or **Entry**, or drag a slider and scroll over it for fine changes. **G** tests the endpoints of the landing gear stroke.
+
+Select a measurement in **Air Loads** to plot it for angles from −30° to +30°. Drag the graph to sample an angle. Red shading marks predicted fin stall. **Part forces** draws a vector at each physical part. **Heating** scales the markers by heat input. Click a copy to pin it, use the arrows to cycle through all parts, and click **x** to clear the pin. Right-drag to orbit. **N** or **Esc** returns to assembly without changing the craft.
+
+The display assumes steady flow over the undeformed shape, a 288 K skin and a uniform fraction of the selected stage's starting propellant. The moving streaks show air direction only. The graph describes the game model. It does not establish real-world aerodynamic or thermal accuracy. Use `target/release/klone --capture target/tunnel.png bay --wind` for a still frame.
+
 Run `cargo run --release --example wind_tunnel > target/wind.csv` for the default design or add `-- path/to/design.craft` before the redirection. The [exporter](examples/wind_tunnel.rs) samples each stage layout at 10 km over Vale, with its starting propellant, stationary controls and a 288 K skin. It sweeps Mach 0.3, 0.8, 1, 1.2, 2 and 5 at −20° to +20° in 2° steps. Stage indices count down to zero.
 
 Positive incidence tilts the nose toward local +X. A negative pitch slope near zero indicates a restoring response in this plane. The derivative uses ±0.05°. Multiply Reynolds number per metre by the chord in metres. Absorbed power is the instantaneous rate on a cold vehicle. Each row is marked as a game extrapolation. The fin and heating curves have no matched flight or tunnel calibration.

@@ -32,6 +32,20 @@ impl Default for Wind {
     }
 }
 
+impl Wind {
+    /// Travel, positive lift and pitch axes in the assembly frame.
+    pub fn axes(self) -> [Vec3; 3] {
+        let (az, ax) = self.roll.sin_cos();
+        let radial = Vec3::new(ax, 0., az);
+        let (s, c) = self.incidence.sin_cos();
+        [
+            Vec3::Y * c - radial * s,
+            radial * c + Vec3::Y * s,
+            Vec3::Y.cross(radial),
+        ]
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Reading {
     pub center: Vec3,
@@ -48,6 +62,7 @@ pub struct Reading {
     /// Absorbed heat rate at initial skin temperature, in watts.
     pub watts: f64,
     pub stalled: u8,
+    pub has_fins: bool,
     pub fins: [f32; 4],
 }
 
@@ -105,12 +120,7 @@ impl Tunnel {
         }
         let layer = Layer::at(w.altitude).ok_or("Outside the atmosphere")?;
         let speed = w.mach / layer.inverse_sound();
-        let (az, ax) = w.roll.sin_cos();
-        let radial = Vec3::new(ax, 0., az);
-        let axis = Vec3::Y.cross(radial);
-        let (s, c) = w.incidence.sin_cos();
-        let along = Vec3::Y * c - radial * s;
-        let normal = radial * c + Vec3::Y * s;
+        let [along, normal, axis] = w.axes();
         let command = axis * w.control;
         let props = self
             .frame
@@ -156,6 +166,7 @@ impl Tunnel {
             moment: total.torque,
             watts: self.watts.iter().sum(),
             stalled,
+            has_fins: self.frame.has_fins(props),
             fins: self.frame.fin_angles(props, command),
         })
     }

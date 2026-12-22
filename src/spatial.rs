@@ -562,8 +562,19 @@ pub fn bay(
     instances: &[Instance],
     size: StackSize,
 ) -> Camera {
+    bay_pose(g, bay, orbit, instances, size, false)
+}
+
+pub fn bay_pose(
+    g: &mut Canvas,
+    bay: Rect,
+    orbit: &Orbit,
+    instances: &[Instance],
+    size: StackSize,
+    gear_down: bool,
+) -> Camera {
     let cam = bay_camera(bay, orbit, size);
-    g.f.model.update(instances, false, true, &[], &[], &[]);
+    g.f.model.update(instances, gear_down, true, &[], &[], &[]);
     let s = &mut g.f.scene;
     s[42] = size.axial;
     put(s, 39, Vec3::new(-0.43, 0.72, 0.62).normalized());

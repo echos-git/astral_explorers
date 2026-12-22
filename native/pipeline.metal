@@ -94,7 +94,9 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     bool floating=(v.part & 0x10000000u)!=0u;
     // A mesh with moving fins starts with four unindexed hinge records,
     // already transformed with the engine's full editor pose.
-    if(s[2]==1.f && !floating && (v.part & (1u<<27))!=0u) {
+    // The tunnel uses the same station commands as flight. Ordinary
+    // assembly frames clear the angles to zero.
+    if(s[2]<=1.f && !floating && (v.part & (1u<<27))!=0u) {
         uint station=(v.part>>25)&3u;
         float3 axis=vertices[station].normal;
         float3 pivot=vertices[station].pos;

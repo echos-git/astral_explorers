@@ -8,6 +8,7 @@ use gizmo::Tool;
 mod placement;
 mod stages;
 mod weld;
+mod wind;
 use klone::craft::{Craft, PARTS, Part, PlacementError, Profile, Report, Source};
 use placement::{Candidate, Tools};
 use std::collections::VecDeque;
@@ -110,6 +111,7 @@ pub struct Editor {
     pub report: Report,
     revision: u64,
     welding: Option<weld::Preview>,
+    wind: Option<Box<wind::Preview>>,
     selected: Option<usize>,
     grip: Option<Grip>,
     part_window: Option<config::Window>,
@@ -136,6 +138,7 @@ impl Default for Editor {
             report,
             revision: 0,
             welding: None,
+            wind: None,
             selected: None,
             grip: None,
             part_window: None,
@@ -191,6 +194,7 @@ impl Editor {
             .checked_add(1)
             .expect("editor revision exhausted");
         self.welding = None;
+        self.wind = None;
         self.loads = None;
     }
     fn changed(&mut self, report: Report, selected: Option<usize>) {
@@ -1004,6 +1008,22 @@ impl Editor {
         if self.welding.is_some() {
             self.draw_welds(g, time, true);
             return None;
+        }
+        if self.wind.is_some() {
+            self.draw_wind(g, time, true);
+            return None;
+        }
+        if ready
+            && self.part_window.is_none()
+            && (g.hit(b'N') || g.clicked(balance::Balance::wind_button(g.h)))
+        {
+            match self.open_wind() {
+                Ok(()) => {
+                    self.draw_wind(g, time, false);
+                    return None;
+                }
+                Err(error) => self.notify(error),
+            }
         }
         if ready
             && !self.part_window.is_some_and(config::Window::dragging)

@@ -1,0 +1,308 @@
+//! Steady-flow test of the current assembly. The editor owns the
+//! preview until exit. Stage and control changes never edit the craft.
+use super::*;
+use crate::draw::handle::Perspective;
+use klone::{
+    craft::{Group, Instance},
+    flight::{
+        Vec3,
+        wind::{Reading, Site, Tunnel, Wind},
+    },
+};
+
+mod controls;
+mod plot;
+mod view;
+
+const WIDTH: f32 = 286.;
+const HEIGHT: f32 = 644.;
+const PAD: f32 = 16.;
+const CYAN: Color = 0x63dcfaff;
+const HEAT: Color = 0xff975dff;
+const LIFT: Color = 0x89eda6ff;
+const LIMIT: f64 = 30.;
+const SAMPLES: usize = 31;
+const SPACING: f64 = LIMIT * 2. / (SAMPLES - 1) as f64;
+const ANGLES: [&str; 3] = ["-30", "0", "+30"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Overlay {
+    Total,
+    Parts,
+    Heat,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Dial {
+    Mach,
+    Altitude,
+    Incidence,
+    Roll,
+    Control,
+    Fuel,
+    Plot,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Metric {
+    Lift,
+    Drag,
+    Pitch,
+    Heat,
+}
+impl Metric {
+    const ALL: [Self; 4] = [Self::Lift, Self::Drag, Self::Pitch, Self::Heat];
+    fn color(self) -> Color {
+        match self {
+            Self::Lift => LIFT,
+            Self::Drag => CYAN,
+            Self::Pitch => GOLD,
+            Self::Heat => HEAT,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Self::Lift => "Lift",
+            Self::Drag => "Drag",
+            Self::Pitch => "Pitch moment",
+            Self::Heat => "Heat input",
+        }
+    }
+    fn read(self, r: &Reading) -> f64 {
+        match self {
+            Self::Lift => r.lift,
+            Self::Drag => r.drag,
+            Self::Pitch => r.pitch,
+            Self::Heat => r.watts,
+        }
+    }
+    fn unit(self) -> &'static str {
+        match self {
+            Self::Lift | Self::Drag => "N",
+            Self::Pitch => "Nm",
+            Self::Heat => "W",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Sample {
+    values: [f64; 4],
+    stalled: bool,
+}
+
+pub(super) struct Preview {
+    tunnel: Tunnel,
+    row: usize,
+    wind: Wind,
+    applied: Option<(usize, Wind)>,
+    current: Reading,
+    curve: [Sample; SAMPLES],
+    // The editor normally picks an entire symmetry group. Give the
+    // preview mesh independent IDs so the windward side is selectable.
+    instances: Vec<Instance>,
+    overlay: Overlay,
+    metric: Metric,
+    drag: Option<Dial>,
+    pinned: Option<usize>,
+    orbit: spatial::Orbit,
+}
+
+impl Editor {
+    pub(crate) fn open_wind(&mut self) -> Result<(), &'static str> {
+        let tunnel = Tunnel::new(&self.report)?;
+        let mut p = Box::new(Preview {
+            tunnel,
+            row: self.report.groups.len() - 1,
+            wind: Wind {
+                incidence: 8_f64.to_radians(),
+                ..Wind::default()
+            },
+            applied: None,
+            current: Reading::default(),
+            curve: [Sample::default(); SAMPLES],
+            instances: Vec::new(),
+            overlay: Overlay::Total,
+            metric: Metric::Lift,
+            drag: None,
+            pinned: None,
+            orbit: spatial::Orbit::default(),
+        });
+        p.sample(&self.report);
+        self.part_window = None;
+        self.right_click = None;
+        self.wind = Some(p);
+        Ok(())
+    }
+
+    pub(super) fn draw_wind(&mut self, g: &mut Canvas, time: f32, open: bool) {
+        let preview = self.wind.as_mut().expect("wind preview");
+        if preview.draw(g, time, &self.report, open) {
+            self.wind = None;
+        }
+    }
+}
+
+impl Preview {
+    // Only an incidence scrub can keep the existing polar. Finish on
+    // the displayed angle so the per-part buffers describe that pose.
+    fn sample(&mut self, report: &Report) {
+        if self.applied == Some((self.row, self.wind)) {
+            return;
+        }
+        let changed_stage = self.applied.is_none_or(|(row, _)| row != self.row);
+        if changed_stage {
+            let group = &report.groups[self.row];
+            self.instances.clone_from(&group.instances);
+            for (slot, instance) in self.instances.iter_mut().enumerate() {
+                instance.index = slot;
+            }
+            self.pinned = None;
+        }
+        if changed_stage
+            || self.applied.is_none_or(|(_, old)| {
+                Wind {
+                    incidence: self.wind.incidence,
+                    ..old
+                } != self.wind
+            })
+        {
+            for (i, p) in self.curve.iter_mut().enumerate() {
+                let incidence = (SPACING * i as f64 - LIMIT).to_radians();
+                let r = self
+                    .tunnel
+                    .sample(
+                        self.row,
+                        Wind {
+                            incidence,
+                            ..self.wind
+                        },
+                    )
+                    .expect("bounded sweep");
+                *p = Sample {
+                    values: Metric::ALL.map(|m| m.read(&r)),
+                    stalled: r.stalled != 0,
+                };
+            }
+        }
+        self.current = self
+            .tunnel
+            .sample(self.row, self.wind)
+            .expect("bounded controls");
+        self.applied = Some((self.row, self.wind));
+    }
+
+    fn draw(&mut self, g: &mut Canvas, time: f32, report: &Report, open: bool) -> bool {
+        let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
+        let work = rect(WIDTH + 2. * PAD, TOP, g.w - 2. * (WIDTH + 2. * PAD), bay.h);
+        let left = rect(PAD, bay.cy() - HEIGHT * 0.5, WIDTH, HEIGHT);
+        let right = rect(g.w - PAD - WIDTH, left.y, WIDTH, HEIGHT);
+        if !g.i.down && !g.i.released {
+            self.drag = None;
+        }
+        let close = self.header(g, report);
+        self.plot_input(g, right);
+        self.controls(g, left, &report.groups[self.row]);
+        if g.i.released {
+            self.drag = None;
+        }
+        self.sample(report);
+        if g.hit(b'C') {
+            self.orbit = spatial::Orbit::default();
+        }
+        self.orbit.update_bay(g, work, false);
+        g.scene(0, bay, time);
+        let group = &report.groups[self.row];
+        let camera = spatial::bay_pose(
+            g,
+            bay,
+            &self.orbit,
+            &self.instances,
+            group.size,
+            self.wind.gear_down,
+        );
+        g.f.scene[14..18].copy_from_slice(&self.current.fins);
+        let site = self.view(g, &camera, work, time, open);
+        self.summary(g, left);
+        self.results(g, right, site);
+        close || g.hit(27) || (open && g.hit(b'N'))
+    }
+}
+
+// Use engineering prefixes rather than switching the instruments to
+// exponential notation on entry or when testing a small upper stage.
+fn units(v: f64) -> (f64, &'static str) {
+    match v.abs() {
+        a if a >= 1e9 => (1e-9, "G"),
+        a if a >= 1e6 => (1e-6, "M"),
+        a if a >= 1e3 => (1e-3, "k"),
+        _ => (1., ""),
+    }
+}
+fn quantity(g: &mut Canvas, x: f32, y: f32, v: f64, unit: &str, color: Color) {
+    let (k, prefix) = units(v);
+    let n = v * k;
+    let precision = if n.abs() >= 100. { 1 } else { 2 };
+    g.right(
+        x,
+        y,
+        15.,
+        color,
+        MONO,
+        format_args!("{n:.precision$} {prefix}{unit}"),
+    );
+}
+
+#[test]
+fn assembly_wind_controls_keep_the_edited_craft_and_sample_the_visible_stage() {
+    use crate::platform::{Frame, Input, test_input};
+    let mut editor = Editor::default();
+    let original = editor.craft.encode();
+    let mut frame = Frame::default();
+    let run = |e: &mut Editor, f: &mut Frame, i: &Input| {
+        assert!(e.draw(&mut Canvas::new(f, i), 0.).is_none());
+    };
+    let click = |x, y| Input {
+        mx: x,
+        my: y,
+        pressed: true,
+        down: true,
+        ..test_input()
+    };
+    let keypress = |key: u8| {
+        let mut i = test_input();
+        i.hits[key as usize] = 1;
+        i
+    };
+    let button = balance::Balance::wind_button(test_input().height);
+    run(&mut editor, &mut frame, &click(button.cx(), button.cy()));
+    let first = editor.wind.as_ref().unwrap();
+    let mass = first.current.mass;
+    let model = frame.model.revision;
+    assert!(first.current.has_fins);
+    let y = TOP + (test_input().height - TOP - FOOT - HEIGHT) * 0.5;
+    run(&mut editor, &mut frame, &click(245., y + 66.));
+    assert!(editor.wind.as_ref().unwrap().current.watts > 0.);
+    run(&mut editor, &mut frame, &click(258., y + 366.));
+    assert!(frame.scene[14..18].iter().any(|&x| x != 0.));
+    let plot_x = test_input().width - PAD - WIDTH + 64.;
+    run(&mut editor, &mut frame, &click(plot_x, y + 278.));
+    let p = editor.wind.as_ref().unwrap();
+    assert!(p.wind.incidence < -0.49 && p.current.stalled != 0);
+    assert_eq!(model, frame.model.revision);
+    run(&mut editor, &mut frame, &keypress(b'['));
+    let stage = editor.wind.as_ref().unwrap();
+    assert!(stage.current.mass < mass && !stage.current.has_fins);
+    assert_eq!(frame.scene[14..18], [0.; 4]);
+    let drag = stage.current.drag;
+    run(&mut editor, &mut frame, &keypress(b'G'));
+    let p = editor.wind.as_ref().unwrap();
+    assert!(p.wind.gear_down && p.current.drag != drag);
+    assert_eq!(
+        p.tunnel.sites().len(),
+        editor.report.groups[0].instances.len()
+    );
+    run(&mut editor, &mut frame, &keypress(27));
+    assert!(editor.wind.is_none() && editor.undo.is_empty());
+    assert_eq!(original, editor.craft.encode());
+}

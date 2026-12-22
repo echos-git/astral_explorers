@@ -234,6 +234,7 @@ fn main() -> Result<(), &'static str> {
             {
                 match option.as_str() {
                     "--jets" => game.editor.load_jets(),
+                    "--wind" => game.editor.open_wind()?,
                     "--welds" | "--loads" => {
                         let mut craft = klone::craft::Craft::decode(include_str!(
                             "../examples/weld-yard.craft"
@@ -254,7 +255,7 @@ fn main() -> Result<(), &'static str> {
                             game.editor.open_welds();
                         }
                     }
-                    _ => return Err("Expected --welds, --loads or --jets"),
+                    _ => return Err("Expected --welds, --loads, --wind or --jets"),
                 }
             }
             if matches!(mode.as_str(), "entry" | "splash") {
@@ -433,7 +434,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--jets]|pad|flight|entry|splash|jets|slide|program FILE|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--wind|--jets]|pad|flight|entry|splash|jets|slide|program FILE|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

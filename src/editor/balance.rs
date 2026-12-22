@@ -46,7 +46,7 @@ fn thrust_line(report: &Report) -> Option<(Vec3, Vec3)> {
     ))
 }
 
-fn mass_icon(g: &mut Canvas, (x, y): (f32, f32), r: f32) {
+pub(super) fn mass_icon(g: &mut Canvas, (x, y): (f32, f32), r: f32) {
     g.circle(x, y, r + 2., BLACK);
     g.ring(x, y, r, 1.75, GOLD);
     for a in [0., PI] {
@@ -80,7 +80,11 @@ fn arrow(g: &mut Canvas, (x, y): (f32, f32), (u, v): (f32, f32), r: f32) {
 }
 impl Balance {
     pub(super) fn bounds(h: f32) -> Rect {
-        rect(LEFT + 10., h - FOOT - 60., 320., 46.)
+        rect(LEFT + 10., h - FOOT - 60., 425., 46.)
+    }
+    pub(super) fn wind_button(h: f32) -> Rect {
+        let r = Self::bounds(h);
+        rect(r.x + 340., r.y + 7., 77., 32.)
     }
     pub(super) fn switches(&mut self, g: &mut Canvas, report: &Report) {
         let r = Self::bounds(g.h);
@@ -110,8 +114,17 @@ impl Balance {
         key(g, a, "M  Mass", self.mass);
         key(g, b, "J  Thrust", self.thrust);
         key(g, c, "U  Loads", self.loads);
-        if !self.loads && (g.over(a) || g.over(b) || g.over(c)) {
-            let hint = if g.over(a) {
+        let wind = Self::wind_button(g.h);
+        for (dy, pad) in [(-5., 3.), (0., 0.), (5., 3.)] {
+            let x = wind.x - 14.;
+            let y = wind.cy() + dy;
+            g.line((x - 8. + pad, y), (x + 6., y), 2., BLUE);
+        }
+        key(g, wind, "N  Wind", false);
+        if !self.loads && (g.over(a) || g.over(b) || g.over(c) || g.over(wind)) {
+            let hint = if g.over(wind) {
+                "Test lift, drag and heating in the wind tunnel"
+            } else if g.over(a) {
                 "Wet center of mass"
             } else if g.over(c) {
                 "Fitting and wall loads at ignition"
