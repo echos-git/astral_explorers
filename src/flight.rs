@@ -5,6 +5,9 @@ mod atmosphere;
 pub use crate::thermal::PartHeat;
 use atmosphere::air_density;
 pub use atmosphere::{AerodynamicLoad, AirData};
+#[path = "closest.rs"]
+mod closest;
+pub use closest::{ClosestPass, PassError};
 #[path = "contact.rs"]
 mod contact;
 #[cfg(test)]

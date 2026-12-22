@@ -236,14 +236,14 @@ struct Extent {
 /// gives M <= K D / (1 - K h²/8) for the true maximum. The primary
 /// acceleration cancels. Never apply this across a patch change.
 #[derive(Clone, Copy)]
-struct Formation(f64);
+pub(super) struct Formation(f64);
 
 impl Formation {
-    fn bound(self, p: Vec3, q: Vec3) -> f64 {
+    pub(super) fn bound(self, p: Vec3, q: Vec3) -> f64 {
         self.0 * p.dot(p).max(q.dot(q)).sqrt() + 1e-9
     }
 
-    fn new(primary: Body, floor: f64, sag: f64) -> Option<Self> {
+    pub(super) fn new(primary: Body, floor: f64, sag: f64) -> Option<Self> {
         let k = 2. * primary.mu() / floor.powi(3);
         (k * sag < 0.5).then(|| Self(k / (1. - k * sag)))
     }
