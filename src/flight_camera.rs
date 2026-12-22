@@ -168,7 +168,10 @@ impl FlightCamera {
         self.orbit.zoom = zoom.clamp(1e-6, 3.) as f32;
         Ok(())
     }
-    pub fn update(&mut self, g: &Canvas, area: Rect, cycle: bool) {
+    pub fn cancel_drag(&mut self) {
+        self.orbit.drag = None;
+    }
+    pub fn update(&mut self, g: &Canvas, cycle: bool, captured: bool) {
         if cycle {
             self.mode = self.mode.next();
             self.active = None;
@@ -176,7 +179,9 @@ impl FlightCamera {
         if g.hit(b'C') {
             *self = Self::default();
         }
-        self.orbit.navigate(g, area, true, (1e-6, 3.), 0.112);
+        let viewport = rect(0., 0., g.w, g.h);
+        self.orbit
+            .navigate(g, viewport, !captured, (1e-6, 3.), 0.112);
     }
     pub fn active(&self) -> Follow {
         self.active.unwrap_or(self.mode)
@@ -344,6 +349,78 @@ mod tests {
     }
 
     #[test]
+    fn flight_camera_inputs_keep_their_own_view_while_paused() {
+        use crate::{
+            Game,
+            mission::View,
+            platform::{Frame, test_input},
+        };
+
+        let mut game = Game::default();
+        game.launch();
+        let mut frame = Frame::default();
+        let mut input = test_input();
+        input.hits[b'P' as usize] = 1;
+        game.render(&input, &mut frame);
+        let camera = |game: &Game| {
+            let camera = &game.flight.as_ref().unwrap().camera;
+            (camera.mode, camera.orbit.yaw, camera.distance)
+        };
+        let original = camera(&game);
+        input.hits.fill(0);
+        input.mx = input.width - 90.;
+        input.my = 70.;
+        input.pressed = true;
+        input.down = true;
+        game.render(&input, &mut frame);
+        assert_eq!(camera(&game).0, Follow::Free);
+        input.mx = 44.;
+        input.my = 410.;
+        input.pressed = false;
+        game.render(&input, &mut frame);
+        assert!((camera(&game).1 - original.1).abs() < 1e-12);
+
+        // Open sky at the left edge, outside the central framing area.
+        input.down = false;
+        input.right_pressed = true;
+        input.right_down = true;
+        input.scroll = -6.;
+        game.render(&input, &mut frame);
+        input.mx += 45.;
+        input.right_pressed = false;
+        input.scroll = 0.;
+        game.render(&input, &mut frame);
+        let adjusted = camera(&game);
+        assert!((adjusted.1 - original.1).abs() > 0.1);
+        assert!(adjusted.2 > original.2);
+
+        input.hits[b'M' as usize] = 1;
+        game.render(&input, &mut frame);
+        assert!(game.flight.as_ref().unwrap().view == View::Map);
+        input.mx += 350.;
+        game.render(&input, &mut frame);
+        assert!(game.flight.as_ref().unwrap().view == View::Pilot);
+        assert_eq!(camera(&game), adjusted);
+
+        for (key, mode) in [
+            (b'V', Follow::Orbital),
+            (b'V', Follow::Chase),
+            (b'V', Follow::Locked),
+            (b'C', Follow::Auto),
+        ] {
+            let mut input = test_input();
+            input.hits[key as usize] = 1;
+            game.render(&input, &mut frame);
+            assert_eq!(camera(&game).0, mode);
+        }
+        assert_eq!(camera(&game), original);
+        input.hits.fill(0);
+        input.hits[b'B' as usize] = 1;
+        game.render(&input, &mut frame);
+        assert!(game.flight.is_none());
+    }
+
+    #[test]
     fn follow_frames_use_inertial_north_local_horizon_surface_heading_and_ship_roll() {
         let mut f = parking();
         let mut camera = FlightCamera::default();
@@ -410,7 +487,7 @@ mod tests {
         input.my = 320.;
         input.scroll = -200.;
         let mut frame = crate::platform::Frame::default();
-        camera.update(&Canvas::new(&mut frame, &input), AREA, false);
+        camera.update(&Canvas::new(&mut frame, &input), false, false);
         let view = camera.view(AREA, size, &f, 0.);
         assert!(camera.distance > 20_000_000.);
         assert!((view.eye + Vec3::Y * f.pos.len()).len() > f.body.radius());

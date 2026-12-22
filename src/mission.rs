@@ -83,6 +83,18 @@ impl Mission {
             self.paused = !self.paused;
         }
     }
+    fn toggle_view(&mut self) {
+        self.view = match self.view {
+            View::Map => {
+                self.chart.camera.cancel_drag();
+                View::Pilot
+            }
+            View::Pilot => {
+                self.camera.cancel_drag();
+                View::Map
+            }
+        };
+    }
     fn map_action(&mut self, action: MapAction) {
         match action {
             MapAction::Warp(time)
@@ -161,11 +173,7 @@ impl Mission {
             return Action::Retry;
         }
         if g.hit(b'M') {
-            self.view = if self.view == View::Map {
-                View::Pilot
-            } else {
-                View::Map
-            }
+            self.toggle_view();
         }
         let space = g.hit(b' ') || g.hit(13);
         if g.hit(27) || g.hit(b'P') {
@@ -270,8 +278,7 @@ impl Mission {
                 }
                 let area = rect(0., 77., g.w, g.h - 330.);
                 let cycle = g.hit(b'V') || g.clicked(instruments::camera_key(g.w));
-                let controls = rect(260., 99., g.w - 524., g.h - 352.);
-                self.camera.update(g, controls, cycle);
+                self.camera.update(g, cycle, self.flight_control_pressed(g));
                 spatial::pilot(g, area, &mut self.camera, group, &self.sim);
             }
             View::Map => {

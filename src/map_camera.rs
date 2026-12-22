@@ -135,6 +135,10 @@ impl MapCamera {
     pub(super) fn dragging(&self) -> bool {
         self.drag.is_some()
     }
+    pub(crate) fn cancel_drag(&mut self) {
+        self.drag = None;
+        self.editing = false;
+    }
     pub(super) fn navigate(&mut self, g: &Canvas, area: Rect, captured: bool) {
         let i = g.i;
         self.editing = captured && i.down;

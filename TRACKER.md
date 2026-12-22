@@ -8,8 +8,6 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Active · 13, 22, 31** · Configure per-part propellants and decoupler crossfeed. Share routing between the VAB estimate and flight.
 
-**Active · 30, 32** · Improve flight camera follow and staging, map scale and orbit rendering, in-flight events and maneuver editing.
-
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 
@@ -32,9 +30,9 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware across cuts. Verify simultaneous loaded cuts and fragment accounting T04. |
 | 22 | Active | Per-site drag, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
-| 30 | Active | [Local camera](src/spatial.rs), Metal geometry, per-instance impact wear and perspective map. Working on camera follow, zoom, staging and orbit rendering. Terrain patches, timing and T08 remain. |
+| 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [shaded map](src/map_camera.rs) at solar-system scale. Terrain patches, timing and T08 remain. |
 | 31 | Active | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
-| 32 | Active | [Flight instruments](src/instruments.rs), localized impact readouts, attitude, SAS, [maneuver plans](src/planner.rs) and warp. Working on flight events and node editing. Translation, engine roles and T06 remain. |
+| 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
 | 41 | Partial | Rotating support, parked warp, wake on thrust, gear change and staging. Buoyancy, drag, support edits and shoreline T07 remain. |
@@ -103,3 +101,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **31 · VAB part settings.** `cargo test editor::config` passed five cases including right-click versus orbit, live adjustment, undo, symmetry, parking and decoupler settings. Inspected Metal captures of the solid, liquid, tank and stack panels. Load overlay and weld preview remain open.
 
 - **22 · Motor exhaust.** `cargo test throttle_uses_uniforms` passes. Metal flight captures at 42 s and 121 s show three lit engines followed by core thrust alone. Cutting the throttle at 42 s leaves only the two solid plumes. Wider T06 checks remain open.
+
+- **30, 32 · Camera controls.** `cargo test --bin klone flight_camera` passed four cases. A paused flight accepts a mode click and edge zoom, releases the drag on map entry and retains the bearing on return. V cycles modes, C restores Auto and B returns to assembly. `make app` succeeded and `target/release/klone --mission` landed at 1.50 m/s. Full T06 and T08 checks remain open.

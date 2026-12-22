@@ -61,6 +61,21 @@ pub(super) fn camera_key(width: f32) -> Rect {
 }
 
 impl Mission {
+    // Only reserve left presses. Right-drag and scroll are dedicated to
+    // the camera, and a drag that started in the sky can cross a panel.
+    pub(super) fn flight_control_pressed(&self, g: &Canvas) -> bool {
+        let center = g.w * 0.5;
+        g.i.pressed
+            && (g.over(rect(0., 0., 260., 82.))
+                || g.over(rect(g.w - 264., 0., 264., 98.))
+                || g.over(rect(0., g.h - 94., 177., 94.))
+                || g.over(rect(center - 237., g.h - 253., 474., 253.))
+                || g.over(rect(g.w - 244., g.h - 315., 244., 315.))
+                || self.hud.help && g.over(HELP)
+                || (self.paused || matches!(self.sim.status, Status::Crashed | Status::Landed))
+                    && g.over(rect(center - 230., 88., 460., 118.)))
+    }
+
     fn camera_panel(&self, g: &mut Canvas) {
         use crate::spatial::Follow;
         let r = camera_key(g.w);
@@ -280,11 +295,7 @@ impl Mission {
             },
             self.view == View::Map,
         ) {
-            self.view = if self.view == View::Map {
-                View::Pilot
-            } else {
-                View::Map
-            };
+            self.toggle_view();
         }
         if key(g, rect(x + 96., 8., 56., 34.), "VAB", false) {
             return Action::Revert;
