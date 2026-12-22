@@ -3,10 +3,66 @@
 //! span. This uses the same small-displacement kinematics as the frame.
 //! A contact never connects components or opens a propellant route.
 use super::{
-    Deflection, Instance, Loads, MAX_PARTS, Set, Stack, Stress,
+    Deflection, Instance, Loads, MAX_PARTS, Set, Stack, Stress, Structure, Vec3,
     transient::{Ends, Normal},
 };
 use crate::craft::weld::Panel;
+
+/// Separation in metres or the compression and reaction at one end
+/// of the common span. Contact may occur at only one end under bending.
+#[derive(Clone, Copy, Debug)]
+pub enum WallBand {
+    Gap(f64),
+    Bearing { compression: f64, newtons: f64 },
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct WallLoad {
+    pub slots: [usize; 2],
+    /// Midpoint in the same design coordinates as an attachment socket.
+    pub socket: Vec3,
+    pub bands: [WallBand; 2],
+}
+
+impl WallLoad {
+    pub fn newtons(self) -> f64 {
+        self.bands
+            .into_iter()
+            .map(|band| match band {
+                WallBand::Gap(_) => 0.,
+                WallBand::Bearing { newtons, .. } => newtons,
+            })
+            .sum()
+    }
+}
+
+impl Structure {
+    pub fn wall_loads(&self, row: usize) -> impl ExactSizeIterator<Item = WallLoad> + '_ {
+        let stack = &self.stacks[row];
+        // Rebuild emits exactly two end bands for each common span.
+        let (pairs, rest) = stack.walls.rows.as_chunks::<2>();
+        debug_assert!(rest.is_empty());
+        pairs.iter().map(|pair| {
+            let e = pair[0].ends;
+            let band = |r: &Normal| {
+                let gap = stack.clearance(r, &self.pose);
+                if gap < 0. {
+                    WallBand::Bearing {
+                        compression: -gap,
+                        newtons: -gap * r.stiffness,
+                    }
+                } else {
+                    WallBand::Gap(gap)
+                }
+            };
+            WallLoad {
+                slots: [e.a, e.b],
+                socket: stack.members[e.a].center + (e.ra + pair[1].ends.ra) * 0.5,
+                bands: [band(&pair[0]), band(&pair[1])],
+            }
+        })
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Walls {
@@ -147,11 +203,15 @@ impl Stack {
         }
     }
 
-    fn bearing(&self, row: &Normal, pose: &[Deflection]) -> (f64, f64) {
+    fn clearance(&self, row: &Normal, pose: &[Deflection]) -> f64 {
         let e = row.ends;
         let a = pose[self.members[e.a].id].at(e.ra);
         let b = pose[self.members[e.b].id].at(e.rb);
-        let compression = (-(row.gap + row.normal.dot(b - a))).max(0.);
+        row.gap + row.normal.dot(b - a)
+    }
+
+    fn bearing(&self, row: &Normal, pose: &[Deflection]) -> (f64, f64) {
+        let compression = (-self.clearance(row, pose)).max(0.);
         let force = compression * row.stiffness;
         (force, 0.5 * force * compression)
     }
@@ -306,6 +366,13 @@ mod tests {
                 stress.wall_force
             );
             assert!((stress.wall_force - force).abs() < 1e-6);
+            let wall = frame.wall_loads(0).next().unwrap();
+            assert_eq!(wall.slots, [r.ends.a, r.ends.b]);
+            assert_eq!(wall.newtons(), stress.wall_force);
+            assert_eq!(
+                matches!(wall.bands[0], WallBand::Bearing { .. }),
+                scale > 1.
+            );
             let travel = -r.distance(&frame.pose);
             assert!((travel - (applied - force) * compliance).abs() < 1e-10);
             let energy = 0.5 * ((applied - force) * travel + force * force / k);
@@ -345,6 +412,7 @@ mod tests {
             assert!((h - 1. / 960.).abs() < 1e-12);
             assert!(residual.abs() < 1e-8);
             assert_eq!(s.wall_force > 0., available >= 1.);
+            assert_eq!(hit.wall_loads(0).next().unwrap().newtons(), s.wall_force);
             assert!(s.pulse_work <= available + 1e-9);
             if available <= 50. {
                 assert!((s.pulse_work - available).abs() < 1e-8);

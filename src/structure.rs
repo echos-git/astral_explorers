@@ -23,6 +23,7 @@ use crate::{
 use frame::{Compliance, Limits, Section, Set};
 pub use frame::{Deflection, PartPose};
 use wall::Walls;
+pub use wall::{WallBand, WallLoad};
 /// E-folding time of a localized contact impulse in the gameplay shell.
 pub(crate) const PULSE_TIME: f64 = 0.025;
 
@@ -59,14 +60,20 @@ impl AttachmentLoad {
     }
 }
 
+#[derive(Default)]
+pub struct IgnitionLoads {
+    pub joints: Vec<AttachmentLoad>,
+    pub walls: Vec<WallLoad>,
+}
+
 impl Craft {
     /// Static first-ignition readout for the builder. Use the actual
     /// after-release row, at wet mass and full command. Free acceleration
     /// includes any thrust offset. No pad support, air or stabilization.
-    pub fn ignition_loads(&self) -> Vec<AttachmentLoad> {
+    pub fn ignition_loads(&self) -> IgnitionLoads {
         let report = self.check();
         let Some(group) = report.groups.last() else {
-            return Vec::new();
+            return IgnitionLoads::default();
         };
         let mut frame = Structure::from_groups(self, &report, std::iter::once(group));
         let mut loads = [Loads::default(); MAX_PARTS];
@@ -82,7 +89,10 @@ impl Craft {
             &mut loads,
             0.,
         );
-        frame.reactions(0).collect()
+        IgnitionLoads {
+            joints: frame.reactions(0).collect(),
+            walls: frame.wall_loads(0).collect(),
+        }
     }
 }
 

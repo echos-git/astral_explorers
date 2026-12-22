@@ -1,10 +1,10 @@
 //! Optional wet-mass, full-throttle load case. Recompute only after an
 //! accepted edit. Camera motion and socket inspection only project it.
 use super::*;
-use klone::flight::{AttachmentLoad, Vec3};
+use klone::flight::{IgnitionLoads, Vec3};
 
 pub(super) struct Preview {
-    loads: Vec<AttachmentLoad>,
+    loads: IgnitionLoads,
     focus: usize,
 }
 
@@ -31,6 +31,7 @@ impl Preview {
     pub(super) fn new(craft: &Craft) -> Self {
         let loads = craft.ignition_loads();
         let focus = loads
+            .joints
             .iter()
             .enumerate()
             .max_by(|a, b| a.1.utilization().total_cmp(&b.1.utilization()))
@@ -51,20 +52,27 @@ impl Preview {
             let (x, y) = point(c, p);
             view.has(x, y) && !r.has(x, y) && !switches.has(x, y) && c.view_point(p).z > 0.1
         };
-        let n = self.loads.len();
+        let joints = &self.loads.joints;
+        let walls = &self.loads.walls;
+        let n = joints.len() + walls.len();
         let mut nearest = 14_f32.powi(2);
-        for (i, load) in self.loads.iter().enumerate() {
-            if !visible(load.socket) {
+        for (i, socket) in joints
+            .iter()
+            .map(|j| j.socket)
+            .chain(walls.iter().map(|w| w.socket))
+            .enumerate()
+        {
+            if !visible(socket) {
                 continue;
             }
-            let (x, y) = point(c, load.socket);
+            let (x, y) = point(c, socket);
             let d2 = (x - g.mx).powi(2) + (y - g.my).powi(2);
             if d2 < nearest {
                 nearest = d2;
                 self.focus = i;
             }
         }
-        for load in &self.loads {
+        for load in joints {
             if !visible(load.socket) {
                 continue;
             }
@@ -82,6 +90,11 @@ impl Preview {
                 );
             } else {
                 g.ring(x, y, 5., 2.5, hue);
+            }
+        }
+        for wall in walls {
+            if visible(wall.socket) {
+                bearing::marker(g, point(c, wall.socket), *wall);
             }
         }
         panel(g, r);
@@ -116,15 +129,23 @@ impl Preview {
         if key(g, rect(right - 27., y, 27., 25.), ">", false) {
             self.focus = (self.focus + 1) % n;
         }
-        let load = &self.loads[self.focus];
-        if visible(load.socket) {
-            let (x, y) = point(c, load.socket);
+        let (kind, slots, socket) = if let Some(load) = joints.get(self.focus) {
+            (
+                if load.weld { "WELD" } else { "MOUNT" },
+                load.slots,
+                load.socket,
+            )
+        } else {
+            let wall = walls[self.focus - joints.len()];
+            ("PANEL", wall.slots, wall.socket)
+        };
+        if visible(socket) {
+            let (x, y) = point(c, socket);
             g.ring(x, y, 11., 4., BLACK);
             g.ring(x, y, 11., 2., GOLD);
         }
-        let kind = if load.weld { "WELD" } else { "MOUNT" };
         let group = report.groups.last().unwrap();
-        let [a, b] = load.slots.map(|i| group.instances[i].part.spec().label);
+        let [a, b] = slots.map(|i| group.instances[i].part.spec().label);
         g.center(
             glass.cx(),
             y + 4.,
@@ -141,6 +162,14 @@ impl Preview {
             BOLD,
             format_args!("{a}  /  {b}"),
         );
+        let Some(load) = joints.get(self.focus) else {
+            bearing::readout(
+                g,
+                rect(x, y + 60., right - x, 87.),
+                walls[self.focus - joints.len()],
+            );
+            return;
+        };
         // Both gauges have the same 100% endpoint. Reserve a separate
         // monospaced column even when a fitting is far beyond yield.
         let bar_x = x + 61.;
@@ -209,7 +238,7 @@ mod tests {
         let mut e = Editor::default();
         e.show_loads();
         let panel = e.loads.insert(Preview::new(&e.craft));
-        let load = &mut panel.loads[panel.focus];
+        let load = &mut panel.loads.joints[panel.focus];
         load.fitting_ratio = 1.185;
         load.wall_ratio = 123.456;
         let mut frame = Frame::default();
@@ -247,7 +276,8 @@ mod tests {
         input.mx = 0.;
         e.draw(&mut Canvas::new(&mut frame, &input), 0.);
         let panel = e.loads.as_ref().unwrap();
-        assert_eq!(panel.loads.iter().filter(|l| l.weld).count(), 4);
+        assert_eq!(panel.loads.joints.iter().filter(|l| l.weld).count(), 4);
+        assert!(panel.loads.walls.is_empty());
 
         let mut f = Flight::try_new(&e.craft).unwrap();
         // Match the preview's free, non-rotating load case.
@@ -255,8 +285,8 @@ mod tests {
         f.set_sas(false);
         f.set_throttle(1.);
         f.step(0.001);
-        assert_eq!(panel.loads.len(), f.attachment_loads().len());
-        for (a, b) in panel.loads.iter().zip(f.attachment_loads()) {
+        assert_eq!(panel.loads.joints.len(), f.attachment_loads().len());
+        for (a, b) in panel.loads.joints.iter().zip(f.attachment_loads()) {
             assert_eq!(a.slots, b.slots);
             assert!(
                 (a.force - b.force).len() < 1e-5 && (a.torque - b.torque).len() < 1e-5,
@@ -266,6 +296,15 @@ mod tests {
         e.replace(craft);
         assert!(e.loads.is_none());
         e.draw(&mut Canvas::new(&mut frame, &input), 0.);
-        assert!(e.loads.as_ref().unwrap().loads.iter().all(|l| !l.weld));
+        let panel = e.loads.as_mut().unwrap();
+        assert!(panel.loads.joints.iter().all(|l| !l.weld));
+        assert_eq!(panel.loads.walls.len(), 4);
+        panel.focus = panel.loads.joints.len();
+        let mut frame = Frame::default();
+        let mut g = Canvas::new(&mut frame, &input);
+        e.draw(&mut g, 0.);
+        let text = &g.f.texts[..g.text_count];
+        assert_eq!(text.iter().filter(|t| t.text == "Gap").count(), 2);
+        assert!(text.iter().any(|t| t.text == "NORMAL FORCE"));
     }
 }

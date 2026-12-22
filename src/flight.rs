@@ -48,7 +48,9 @@ mod rcs;
 mod rotation;
 #[path = "splash.rs"]
 mod splash;
-pub use crate::craft::structure::{AttachmentLoad, Deflection, PartPose, Stress};
+pub use crate::craft::structure::{
+    AttachmentLoad, Deflection, IgnitionLoads, PartPose, Stress, WallBand, WallLoad,
+};
 use crate::{
     airframe::Airframe,
     craft::{
@@ -1006,6 +1008,12 @@ impl Flight {
 
     pub fn attachment_loads(&self) -> impl ExactSizeIterator<Item = AttachmentLoad> + '_ {
         self.structure.reactions(self.physical_row())
+    }
+
+    /// Potential bearing surfaces within the retained craft, including
+    /// pairs still separated. Does not rebuild any geometry.
+    pub fn wall_loads(&self) -> impl ExactSizeIterator<Item = WallLoad> + '_ {
+        self.structure.wall_loads(self.physical_row())
     }
 
     pub fn stages(&self) -> &[Stage] {

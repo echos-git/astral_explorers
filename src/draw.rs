@@ -1,4 +1,6 @@
 //! Coordinates are logical points, positive Y down. Color is straight RGBA.
+#[path = "bearing.rs"]
+pub mod bearing;
 #[path = "handle.rs"]
 pub mod handle;
 use crate::platform::{self, Frame, Input, Text, Vertex};

@@ -116,6 +116,15 @@ fn stroke(g: &mut Canvas, a: Point, b: Point, hue: Color, width: f32) {
     g.line(a, b, width, hue);
 }
 
+fn poses(f: &Flight, slots: [usize; 2]) -> [PartPose; 2] {
+    slots.map(|slot| {
+        f.part_poses()
+            .get(slot)
+            .copied()
+            .unwrap_or(PartPose::IDENTITY)
+    })
+}
+
 fn connection(
     g: &mut Canvas,
     cam: &Camera,
@@ -123,12 +132,7 @@ fn connection(
     f: &Flight,
     load: &AttachmentLoad,
 ) -> Option<Point> {
-    let poses = load.slots.map(|slot| {
-        f.part_poses()
-            .get(slot)
-            .copied()
-            .unwrap_or(PartPose::IDENTITY)
-    });
+    let poses = poses(f, load.slots);
     let joint = (poses[0].point(load.socket) + poses[1].point(load.socket)) * 0.5;
     let p = project(cam, joint)?;
     let ratio = load.utilization();
@@ -227,9 +231,37 @@ impl History {
                 }
             }
         }
+        // Inspect an open span on hover. Otherwise prefer a loaded
+        // bearing over an elastic joint, but keep overloads visible.
+        let mut bearing = None;
+        let mut prefer_pressure = hovered.is_none() && over == 0;
+        let mut pressed = 0.;
+        for (i, wall) in f.wall_loads().enumerate() {
+            let p = cam.and_then(|c| {
+                let [a, b] = poses(f, wall.slots);
+                project(c, (a.point(wall.socket) + b.point(wall.socket)) * 0.5)
+            });
+            if let Some((x, y)) = p {
+                bearing::marker(g, (x, y), wall);
+                let d = (x - g.mx).powi(2) + (y - g.my).powi(2);
+                if d < nearest && !g.over(panel) {
+                    nearest = d;
+                    prefer_pressure = false;
+                    bearing = Some((i, wall, p));
+                }
+            }
+            if prefer_pressure && wall.newtons() > pressed {
+                pressed = wall.newtons();
+                bearing = Some((i, wall, p));
+            }
+        }
         self.sample(f.time, peak);
         let selected = hovered.or(worst);
-        if let Some((_, _, Some((x, y)))) = selected {
+        let ring = match bearing {
+            Some((_, _, p)) => p,
+            None => selected.and_then(|(_, _, p)| p),
+        };
+        if let Some((x, y)) = ring {
             g.ring(x, y, 11., 4., NIGHT);
             g.ring(x, y, 11., 1.8, GOLD);
         }
@@ -251,6 +283,20 @@ impl History {
         self.plot(g, rect(x, y + 22., end - x - 50., 38.));
         g.right(end, y + 22., 10., RED, MONO, "100%");
         g.right(end, y + 45., 11., MUTED, MONO, "12 s");
+        if let Some((i, wall, _)) = bearing {
+            let [a, b] = wall.slots.map(|i| group.instances[i].part.spec().label);
+            g.txt(
+                x,
+                y + 68.,
+                12.,
+                GOLD,
+                MONO,
+                format_args!("PANEL {:02}", i + 1),
+            );
+            g.right(end, y + 68., 12., WHITE, BOLD, format_args!("{a} / {b}"));
+            bearing::readout(g, rect(x, y + 89., end - x, 61.), wall);
+            return;
+        }
         let Some((index, load, _)) = selected else {
             g.center(
                 panel.cx(),
