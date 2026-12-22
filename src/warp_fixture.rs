@@ -269,7 +269,7 @@ fn t02_formation_with_a_shallow_inclined_crossing() {
 fn warp_sustained() {
     const N: usize = 1000;
     println!(
-        "scene step calls seconds sim_s/s median_us p99_us max_us batches long hits resets intervals gaps casts limited"
+        "scene step calls seconds sim_s/s median_us p99_us max_us batches long direct hits resets intervals gaps casts limited"
     );
     for (scene, source) in [
         ("shells", fleet(N, false, true)),
@@ -297,6 +297,7 @@ fn warp_sustained() {
                 let s = f.encounters;
                 total.batches += s.batches;
                 total.long_coasts += s.long_coasts;
+                total.direct += s.direct;
                 total.cache_hits += s.cache_hits;
                 total.invalidations += s.invalidations;
                 total.curved_intervals += s.curved_intervals;
@@ -312,7 +313,7 @@ fn warp_sustained() {
             elapsed.sort_by(f64::total_cmp);
             let n = elapsed.len();
             println!(
-                "{scene} {h:.4} {n} {:.4} {:.1} {:.2} {:.2} {:.2} {} {} {} {} {} {} {} {}",
+                "{scene} {h:.4} {n} {:.4} {:.1} {:.2} {:.2} {:.2} {} {} {} {} {} {} {} {} {}",
                 f.time,
                 f.time * 1e6 / elapsed.iter().sum::<f64>(),
                 elapsed[n / 2],
@@ -320,6 +321,7 @@ fn warp_sustained() {
                 elapsed[n - 1],
                 total.batches,
                 total.long_coasts,
+                total.direct,
                 total.cache_hits,
                 total.invalidations,
                 total.curved_intervals,
@@ -341,6 +343,7 @@ fn warp_sustained() {
             }
             assert!(!total.limited);
             assert_eq!(total.casts, 0);
+            assert!(total.direct >= N * steps);
             if h > HORIZON {
                 assert_eq!(total.long_coasts, steps);
                 assert_eq!(total.batches, steps);
@@ -389,4 +392,80 @@ fn t02_long_coasts_keep_future_hits_and_patch_changes() {
     assert_eq!(f.time, 900.);
     assert_eq!(f.debris[0].time, 900.);
     assert_eq!(f.collision_count, 0);
+}
+
+#[test]
+fn t02_mixed_coast_preserves_spin_cooling_and_accepted_time() {
+    let mut f = fleet(3, false, true);
+    let mut stage = Flight::try_new(&Craft::decode("KSP6 0 BaEa").unwrap()).unwrap();
+    stage.orbit_test();
+    stage.thermal.seed(
+        1,
+        PartHeat {
+            kelvin: 800.,
+            damage: 0.,
+        },
+    );
+    assert!(stage.stage());
+    let hot = &mut f.debris[2];
+    let (pos, vel) = (hot.pos, hot.vel);
+    *hot = stage.debris.pop().unwrap();
+    (hot.pos, hot.vel) = (pos, vel);
+    assert_eq!(hot.part_heat(0).unwrap().kelvin, 800.);
+    let spin = &mut f.debris[1];
+    let initial = spin.basis();
+    spin.strike(intercraft::Strike {
+        slot: 0,
+        arm: Vec3::Y,
+        impulse: Vec3::Z * 5.,
+        joules: 0.,
+        work: 0.,
+    });
+    let mut ordinary = f.clone();
+    for end in [0.25, 16., 1600.] {
+        assert!(ordinary.unopposed(end, None).is_none());
+        f.time_warp_to(end, 1000.);
+        eprintln!(
+            "mixed {} direct {} batches {} cooling {}",
+            f.time,
+            f.encounters.direct,
+            f.encounters.batches,
+            f.debris[2].part_heat(0).unwrap().kelvin
+        );
+        assert_eq!(f.time, end);
+        assert!(!f.encounters.limited);
+        assert_eq!(
+            f.encounters.direct,
+            f.encounters.batches + f.encounters.cache_hits
+        );
+        for (a, b) in f.debris.iter().zip(&ordinary.debris) {
+            assert_eq!(a.time, end);
+            assert_eq!(a.pos, b.pos);
+            assert_eq!(a.vel, b.vel);
+            assert_eq!(a.collider().coast, b.collider().coast);
+            assert_eq!(a.angular_momentum(), b.angular_momentum());
+            assert_eq!(a.gear(), b.gear());
+            assert_eq!(a.part_heat(0), b.part_heat(0));
+            for (v, w) in a.basis().into_iter().zip(b.basis()) {
+                assert!((v - w).len() < 1e-9);
+            }
+        }
+        assert_ne!(f.debris[1].basis(), initial);
+        assert!(f.debris[2].part_heat(0).unwrap().kelvin < 800.);
+    }
+
+    // The pilot crosses a rate limit before the requested end. Nothing
+    // in the rest of the scene may sample the discarded suffix.
+    let mut f = fleet(1, false, true);
+    f.pos = Vec3::Y * (VALE_RADIUS + 600_005.);
+    f.vel = Vec3::Z * 1700. - Vec3::Y * 10.;
+    let mut control = f.debris[0].clone();
+    f.time_warp_to(100., 100_000.);
+    eprintln!("early stop {} {:?}", f.time, f.encounters);
+    assert!((0.49..0.51).contains(&f.time));
+    assert_eq!(f.encounters.direct, 1);
+    control.step_to(f.time, &f.terrain);
+    assert_eq!(f.debris[0].time, f.time);
+    assert_eq!(f.debris[0].pos, control.pos);
+    assert_eq!(f.debris[0].vel, control.vel);
 }

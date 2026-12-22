@@ -490,6 +490,40 @@ impl Debris {
         }
     }
 
+    /// The intercept search proved the entire interval is a vacuum
+    /// coast on this primary. A quiet rigid part has no other state
+    /// requiring substeps. Always sample its original epoch.
+    pub(super) fn coast_to(&mut self, path: Coast, target: f64, origin: State) -> bool {
+        if self.frame.is_some()
+            || self.feed.thrust != 0.
+            || self.attitude.momentum != Vec3::ZERO
+            || self.gear.moving()
+            || self.thermal.active()
+            || self.parked()
+        {
+            return false;
+        }
+        let Some(local) = path.at(target) else {
+            return false;
+        };
+        let state = local.translated_by(origin);
+        self.time = target;
+        self.pos = state.r;
+        self.vel = state.v;
+        self.motion = Motion::Free(Some(path));
+        self.quiet = 0.;
+        // A first coast after burnout or air exit can still have the
+        // preceding tick's readings. Mirror an unloaded torque sample.
+        let att = &mut self.attitude;
+        att.density = 0.;
+        att.water = None;
+        att.aero_force = Vec3::ZERO;
+        att.drag = 0.;
+        att.stalled = 0;
+        att.parts.fill(Loads::default());
+        true
+    }
+
     pub(super) fn step_to(&mut self, target: f64, terrain: &Terrain) {
         if target <= self.time {
             return;

@@ -67,3 +67,11 @@ When the request exceeds 64 s, the [orbit band search](../../src/orbit_band.rs) 
 For the same three 1,600 s seeks, all three scenes needed three batches each, down from 75 at `d67a9be`. Medians per seek were 6.55 ms for distinct shells, 7.30 ms for one ring and 7.98 ms for the tight formation. The calls still include each body's ordinary integration of the clear interval.
 
 Use `cargo test --locked --lib t02_ -- --nocapture` for the controls. A 1,600 s request must find the counter-orbiting part just before 900 s around both Vale and Lune. An outbound ellipse around Lune must switch to Vale at about 600.167 s with the other body remaining around Lune. Both inclined cases request 128 s, which exercises the long search before the short one.
+
+## Sampling a cleared arc
+
+A single quiet released part can now use the original Kepler epoch once at the accepted end time after a clear search. The [advance](../../src/intercept.rs) takes the pilot's actual endpoint first. Bodies that rotate, burn, articulate or need thermal updates keep stepping. Any free assembly with internal degrees of freedom retains the ordinary fracture trial and retry path.
+
+In `warp_sustained`, 240 ordinary calls per scene sampled 240,000 quiet bodies directly. The three 1,600 s seeks sampled 3,000. End states met the same tolerances. On the same machine the 60 Hz call medians were 69–70 µs, with p99 from 86 to 91 µs. Long seek medians were 111, 180 and 161 µs for distinct, shared and tight scenes respectively. These timings describe simple released parts on clean coasts.
+
+`cargo test --locked --lib t02_mixed -- --nocapture` compares three released parts with ordinary advancement to 1,600 s. One is quiet, a second spins and a third cools from 800 K to 308.57 K. The positions, velocities, epochs, momenta, gear and thermal cells must match exactly. Compare body axes within 1e-9. A 100 s request that reaches an altitude limit after 0.4994494 s must leave the other body at precisely the same early endpoint.

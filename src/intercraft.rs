@@ -2014,7 +2014,13 @@ impl Workspace {
             }
             let mut next_phase = Phase::Free;
             if self.pairs.is_empty() {
-                self.forward(world, until, warp);
+                if local
+                    || !self
+                        .index
+                        .advance_clear(world, until, warp, &mut self.stats)
+                {
+                    self.forward(world, until, warp);
+                }
             } else {
                 let mut max_turn = CONTROL_DT;
                 for &pair in &self.pairs {

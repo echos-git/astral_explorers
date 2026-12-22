@@ -15,6 +15,8 @@ pub struct EncounterStats {
     pub batches: usize,
     /// Long advances cleared by whole-orbit and relative drift bounds.
     pub long_coasts: usize,
+    /// Quiet released bodies sampled directly at the accepted epoch.
+    pub direct: usize,
     /// Pairs that overlapped on the chosen sweep axis, before the
     /// simultaneous displacement bounds and detailed search.
     pub swept_pairs: usize,
@@ -327,6 +329,53 @@ pub(super) enum Screen {
 }
 
 impl Index {
+    /// Valid only immediately after ClearTo. A free assembly can
+    /// fracture before the pilot reaches its endpoint, so the usual
+    /// trial and rollback path still owns those worlds.
+    pub fn advance_clear(
+        &self,
+        f: &mut Flight,
+        target: f64,
+        warp: Option<usize>,
+        stats: &mut EncounterStats,
+    ) -> bool {
+        debug_assert!(f.time >= self.from && target <= self.through);
+        debug_assert_eq!(f.debris.len() + 1, self.certified.len());
+        if f.debris.iter().any(Debris::can_split) {
+            return false;
+        }
+        let start = f.time;
+        f.advance_vehicle(target, warp);
+        if f.time <= start {
+            return true;
+        }
+        // Even a clear interval can end early on a change of warp
+        // band or pilot topology. New pieces have no certified key.
+        let origin = f.body.center(f.time);
+        for (i, part) in f.debris.iter_mut().enumerate() {
+            if let Some(key) = self.certified.get(i + 1)
+                && let Path::Conic(path) = key.path
+                && part.time == start
+                && part.body == key.body
+                && part.coast_to(
+                    path,
+                    f.time,
+                    if part.body == f.body {
+                        origin
+                    } else {
+                        part.body.center(f.time)
+                    },
+                )
+            {
+                stats.direct += 1;
+            } else {
+                part.step_to(f.time, &f.terrain);
+                assert_eq!(part.time, f.time);
+            }
+        }
+        true
+    }
+
     pub fn invalidate(&mut self) {
         self.through = f64::NEG_INFINITY;
     }
