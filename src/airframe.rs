@@ -122,7 +122,8 @@ struct Stack {
     seams: std::sync::Arc<[Seam]>,
     shoulders: Vec<Shoulder>,
     sides: std::sync::Arc<[Side]>,
-    within_bounds: bool,
+    // Sites outside the pose allowance used by the wake table.
+    unbounded: u64,
     thrust_moment: Vec3,
     thrust_axis: Vec3,
     reaction_mask: u64,
@@ -137,7 +138,7 @@ reuse_clone!(Stack {
     seams,
     shoulders,
     sides,
-    within_bounds,
+    unbounded,
     thrust_moment,
     thrust_axis,
     reaction_mask,
@@ -288,7 +289,7 @@ impl Airframe {
             frame.stacks.push(Stack {
                 pressure_bound,
                 sides: Side::bake(&sites, group),
-                within_bounds: true,
+                unbounded: 0,
                 sites,
                 seams: seams.into(),
                 shoulders,
@@ -323,6 +324,14 @@ impl Airframe {
         site.tensor = tensor;
         site.center = center;
         site.axis = axis.normalized();
+        if let Some(side) = stack.sides.get(i) {
+            let bit = 1 << i;
+            if side.current(site) {
+                stack.unbounded &= !bit;
+            } else {
+                stack.unbounded |= bit;
+            }
+        }
         if let Some(fins) = &mut stack.fins
             && fins.site == i
         {
@@ -337,11 +346,6 @@ impl Airframe {
 
     pub(crate) fn refresh_exposure(&mut self, row: usize) {
         let stack = &mut self.stacks[row];
-        stack.within_bounds = stack
-            .sides
-            .iter()
-            .zip(&stack.sites)
-            .all(|(s, p)| s.current(p));
         stack.shoulders.clear();
         for seam in stack.seams.iter() {
             seam.update(&mut stack.sites, &mut stack.shoulders);

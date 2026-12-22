@@ -242,17 +242,21 @@ pub(super) fn shadow(
     let sides = &stack.sides;
     let sites = &stack.sites;
     let target = sides.get(i)?;
-    // The list of nearby columns itself depends on the pose. Changing
-    // only the angular test can miss a previously distant neighbour.
-    let mut mask = if stack.within_bounds {
-        target.nearby
-    } else {
+    // A cached distance or incidence rejection is valid only while
+    // BOTH ends of the pair are within their bake allowances. Always
+    // include moved blockers, even ones absent from the original list.
+    let moved = stack.unbounded;
+    let mut mask = if moved & (1 << i) != 0 {
         target.other_columns
+    } else {
+        let extra = target.other_columns & moved;
+        if speed * speed < target.clear_slope2 * along * along {
+            extra
+        } else {
+            target.nearby | extra
+        }
     };
-    if mask == 0
-        || speed <= 1e-8 * along.abs()
-        || (stack.within_bounds && speed * speed < target.clear_slope2 * along * along)
-    {
+    if mask == 0 || speed <= 1e-8 * along.abs() {
         return None;
     }
     let p = &sites[i];
@@ -362,11 +366,11 @@ mod tests {
                 assert_eq!(w.force, v * (-p));
             }
         }
-        assert!(a.stacks[0].within_bounds);
+        assert_eq!(a.stacks[0].unbounded, 0);
         let offset = a.stacks[0].sites[1].center + Vec3::Y;
         a.reposition(0, 1, Part::TestTank, offset, Vec3::Y, Vec3::X);
         a.refresh_exposure(0);
-        assert!(!a.stacks[0].within_bounds);
+        assert_eq!(a.stacks[0].unbounded, 0b10);
         let (loads, watts) = sample(&a, Vec3::X);
         assert_eq!(watts, [0.5 * face, face]);
         assert_eq!(loads[0].torque, Vec3::Z * (-0.25 * face));
@@ -392,7 +396,7 @@ mod tests {
         let fast = Airframe::new(&report);
         let p = fast.properties(&report.stages().unwrap());
         let mut direct = fast.clone();
-        direct.stacks[p.stack].within_bounds = false;
+        direct.stacks[p.stack].unbounded = u64::MAX;
         for i in 0..360 {
             let angle = (i as f64).to_radians();
             let (s, c) = angle.sin_cos();
@@ -439,6 +443,8 @@ mod tests {
                 Vec3::X,
             );
             changed.refresh_exposure(0);
+            // Returning inside the original allowance reuses the table.
+            assert_eq!(changed.stacks[0].unbounded, if x == 20. { 0 } else { 2 });
             for theta in 0..180 {
                 let (s, c) = (theta as f64 * std::f64::consts::PI / 90.).sin_cos();
                 let flow = Flow {
