@@ -64,6 +64,35 @@ fn a_slow_sweep_can_cross_a_thin_plate_between_clear_endpoints() {
 }
 
 #[test]
+fn t05_a_rotating_graze_uses_the_actual_velocity_before_dropping_a_hit() {
+    let plate = fixed(
+        Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.001, 1., 1.)),
+        Vec3::ZERO,
+    );
+    // A short chord with a spinning offset grazes a face within a
+    // micrometre at both ends. The chord itself approaches the plate.
+    let dt = 0.0001;
+    let (s, c) = (-0.001_f64).sin_cos();
+    let mut pin = fixed(
+        Piece::sphere(Vec3::new(c, s, 0.), 0.001),
+        Vec3::X * (-0.002 - c - 5.2e-8),
+    );
+    pin.spin = Vec3::Z * 20.;
+    let physical = |h: Touch| pin.spin.cross(h.arm_b);
+    let Cast::Hit(hit) = first_contact(&plate, &pin, dt, dt, true, physical, physical) else {
+        panic!("missed a closing tip");
+    };
+    assert!(hit.time > 0. && hit.time < dt / 16.);
+    // For an accelerating assembly the initial surface velocity may
+    // actually be opening. There is no impulse to apply in this case.
+    let opening = |h: Touch| physical(h) - Vec3::X * 0.021;
+    assert!(matches!(
+        first_contact(&plate, &pin, dt, dt, true, opening, physical),
+        Cast::Clear
+    ));
+}
+
+#[test]
 fn t05_grazing_support_follows_a_rail_and_changes_faces_at_its_corner() {
     let plate = fixed(
         Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.001, 1., 1.)),

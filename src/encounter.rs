@@ -375,8 +375,8 @@ pub struct Path {
 }
 
 impl Path {
-    /// Signed overlap along a known unit normal. Only use this after a
-    /// static cast has established that the two convex pieces intersect.
+    /// Signed overlap along a known unit normal. A positive projection
+    /// alone is insufficient to establish a contact.
     pub(crate) fn overlap(self, other: Self, normal: Vec3) -> f64 {
         let delta = self.center - other.center;
         (delta + self.piece.support(normal) - other.piece.support(normal * -1.)).dot(normal)
@@ -546,6 +546,7 @@ pub enum Sweep {
 }
 
 const TOL: f64 = 5e-8;
+const GRAZE_GAP: f64 = 1e-6;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Vertex {
@@ -957,6 +958,30 @@ pub(crate) fn support(a: Path, b: Path, skin: f64) -> Option<(Touch, f64)> {
     ))
 }
 
+/// Return matching, separated witnesses for a graze confined to
+/// the allowed support depth. The projected overlap along linearly
+/// interpolated endpoint normals bounds penetration. As in query(),
+/// (n·d)'' = n·d'' + 2n'·d' for every material point pair.
+pub(crate) fn graze(a: Path, b: Path, normal: Vec3, dt: f64, slop: f64) -> Option<(Touch, Touch)> {
+    let (first, gap) = support(a, b, GRAZE_GAP)?;
+    if gap <= 0. || first.normal.dot(normal) <= 0.995 {
+        return None;
+    }
+    let (x, y) = (a.at(dt), b.at(dt));
+    let (last, gap) = support(x, y, GRAZE_GAP)?;
+    let (n, m) = (first.normal, last.normal);
+    let alignment = n.dot(m);
+    if gap <= 0. || alignment < 0.995 {
+        return None;
+    }
+    let speed = (b.velocity - a.velocity).len() + a.piece.reach(a.spin) + b.piece.reach(b.spin);
+    let curvature = a.piece.curvature(a.spin) + b.piece.curvature(b.spin);
+    let error = (curvature * dt + 2. * (m - n).len() * speed) * (dt * 0.125);
+    let depth = a.overlap(b, n).max(x.overlap(y, m));
+    // The interpolated normal is shortest at the midpoint.
+    (depth + error < slop * (0.5 * (1. + alignment)).sqrt()).then_some((first, last))
+}
+
 /// Maximum gap for prospective support, in metres.
 pub(crate) const SUPPORT_BAND: f64 = 0.00012;
 
@@ -1074,7 +1099,7 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
             // At a grazing cylinder/box edge numerical stagnation can
             // straddle zero. Accept a witnessed separation below 1 µm,
             // still three orders below the smallest guide clearance.
-            if gap.upper <= 1e-6 {
+            if gap.upper <= GRAZE_GAP {
                 return gap.hit(t, delta);
             }
             return Sweep::Unresolved(t);

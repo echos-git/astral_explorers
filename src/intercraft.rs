@@ -680,6 +680,8 @@ fn slide_end(a: Path, b: Path, h: Touch, relative: Vec3, dt: f64) -> Option<Touc
 // Below this normal speed a held contact can follow its face to the
 // end of the step. A faster approach needs an immediate impulse.
 const CLOSING: f64 = 0.025;
+// Position error allowed on resting or sliding supports, in metres.
+const SLOP: f64 = 0.00005;
 
 /// A small displacement does not imply persistent support. A thin feature
 /// can enter and leave the contact band entirely within one slow step.
@@ -711,7 +713,7 @@ fn first_contact(
                 .is_some_and(|(start, _)| start.normal.dot(h.normal) > 0.995))
         && let Some(last) = slide_end(a.at(dt), b.at(dt), h, relative, dt)
     {
-        if until < dt || (end(last).dot(last.normal) >= -1e-5 && last.penetration <= 0.00005) {
+        if until < dt || (end(last).dot(last.normal) >= -1e-5 && last.penetration <= SLOP) {
             return Cast::Clear;
         }
         return Cast::Hit(Touch { time: dt, ..last });
@@ -732,6 +734,20 @@ fn first_contact(
         } else {
             Cast::Clear
         };
+    }
+    // An accelerating graze can bring a trial chord just inside the
+    // tolerance while the actual surfaces are already separating.
+    // Keep the short event unless both endpoints are opening on the
+    // same face and the entire chord stays within support tolerance.
+    if hit.time > 0.
+        && hit.time < dt / 16.
+        && closing * dt < SLOP
+        && initial(hit).dot(hit.normal) > 0.
+        && let Some((first, last)) = encounter::graze(*a, *b, hit.normal, dt, SLOP)
+        && initial(first).dot(first.normal) > 0.
+        && end(last).dot(last.normal) > 0.
+    {
+        return Cast::Clear;
     }
     // A tangent counts geometrically but has no closing speed.
     if hit.time > 0. && closing <= 1e-7 && hit.penetration == 0. {
@@ -1365,7 +1381,6 @@ impl Workspace {
     /// or strain. This keeps a loose spacer from being pushed through
     /// one neighbour when correcting penetration into the other.
     fn separate(&mut self, world: &mut Flight, mutual: usize) {
-        const SLOP: f64 = 0.00005;
         if !self.contacts[..mutual]
             .iter()
             .any(|c| c.hit.penetration > SLOP)
