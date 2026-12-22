@@ -36,3 +36,16 @@ The orbiter starts 700,000 m along +Y with +X speed from binary64 division and s
 
 - The live T-22 and Pico test starts a burn in orbit and follows both mixture exhaustion and an early throttle cut into the next coast. The comparison uses a separate gravity integrator with rocket equation impulses and a moving mass center.
 - The [P3b scene](../../research/reports/P3.md#p3b--find-and-commit-only-the-first-real-event) uses a unit circular path under prescribed thrust. It supplies the force law and a linearly moving second primary to the same integrator, coast sampler and radial event search used by flight and the map. Terrain and warp floors are absent. After cutoff at 1 s the first frame change is at 1.4 s and air entry at 1.428409615548 s. Each time must agree within 1 µs, and transforming back to inertial coordinates must preserve position and velocity. A cutoff at 0.731 s misses the second primary.
+
+## Free precession
+
+Run `cargo test --locked --lib t02_precessing_tank`. A T-22 coasts at 100 km with no thrust or stabilization. Its symmetry axis starts along (0.8, 0, 0.6) and its angular momentum *L* points along +Z. For transverse inertia *A* and axial inertia *C*, the nose circles Z at *|L| / A* = 6 rad/s. The independent comparison constructs the tangent to that circle and measures the additional roll about the nose at *0.6 |L| (1/C − 1/A)*. Each case checks the two basis vectors, kinetic energy, unchanged angular momentum and the retained epoch of the coast.
+
+| Simulated interval | Warp calls | Previous maximum axis error | Analytic maximum axis error |
+|---|---:|---:|---:|
+| One 60 Hz tick | 1 | 8.15 × 10⁻⁶ | 1.22 × 10⁻¹⁶ |
+| 2 s | 1 | 1.50 × 10⁻³ | 2.90 × 10⁻¹⁵ |
+| 2 s | 120 | 9.41 × 10⁻⁴ | 2.24 × 10⁻¹⁵ |
+| 1,024 s | 1 | 0.871 | 3.18 × 10⁻¹² |
+
+Axis error is the Euclidean distance between unit vectors. After 1,024 s the previous midpoint update had 0.416% relative kinetic energy drift. [Analytic free rotation](../../src/rotation.rs) reduced this to 8.88 × 10⁻¹⁶ on the same M3 Max. Eligibility requires exactly equal transverse moments, zero cross moments and zero external torque. Only a single symmetric part can use the longer [quiet coast](../../src/ground.rs) while tumbling. Multi-part assemblies still sample internal loads. Forced and asymmetric rotations retain the midpoint integrator.

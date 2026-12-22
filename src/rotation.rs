@@ -39,6 +39,34 @@ impl Basis {
     }
 }
 
+/// Torque-free symmetric top. The nose precesses about the inertial
+/// angular momentum L at L/I_transverse. Its component along L is
+/// constant, so the remaining roll about the nose has constant rate
+/// too. Apply that roll in the initial frame, then precess both axes.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct FreeSpin {
+    pub precession: Vec3,
+    pub roll: Vec3,
+}
+
+impl FreeSpin {
+    pub fn new(basis: Basis, momentum: Vec3, inertia: Inertia) -> Option<Self> {
+        if !inertia.body.axially_symmetric() {
+            return None;
+        }
+        let inv = inertia.inverse.diag;
+        let axial = momentum.dot(basis.nose) * (inv.y - inv.x);
+        Some(Self {
+            precession: momentum * inv.x,
+            roll: basis.nose * axial,
+        })
+    }
+
+    fn pose(self, basis: Basis, dt: f64) -> Basis {
+        basis.turn(self.roll * dt).turn(self.precession * dt)
+    }
+}
+
 fn diag(a: Vec3, b: Vec3) -> Vec3 {
     Vec3::new(a.x * b.x, a.y * b.y, a.z * b.z)
 }
@@ -343,11 +371,16 @@ impl Attitude {
             .drive(air.props, &mut self.parts, force, wheel, motors - wheel);
         self.basis.world(motors + external)
     }
-    /// Trial and committed poses use the same midpoint update, including
+    /// Trial and committed poses use the same rotation law, including
     /// when a contact search bisects the accepted time step.
     pub fn pose_at(&self, torque: Vec3, i: Inertia, dt: f64) -> Basis {
         if dt == 0. || (torque == Vec3::ZERO && self.momentum == Vec3::ZERO) {
             return self.basis;
+        }
+        if torque == Vec3::ZERO
+            && let Some(spin) = FreeSpin::new(self.basis, self.momentum, i)
+        {
+            return spin.pose(self.basis, dt);
         }
         let mut basis = self.basis;
         let half = self.momentum + torque * (dt * 0.5);
@@ -388,6 +421,46 @@ impl Attitude {
 mod tests {
     use super::*;
     use crate::craft::Part;
+
+    #[test]
+    fn t02_precessing_tank_keeps_phase_at_warp() {
+        let mut start = Flight::try_new(&Craft::decode("KSP6 0 Ba").unwrap()).unwrap();
+        start.orbit_test();
+        start.set_sas(false);
+        // Symmetric top. The nose describes a cone about the fixed
+        // angular momentum +Z. Measure the additional roll relative
+        // to the tangent of that cone, not a rotation at fixed omega.
+        let inertia = start.collider(0).props.inertia.body.diag;
+        let rate = 6.;
+        let l = inertia.x * rate;
+        let roll = 0.6 * l * (1. / inertia.y - 1. / inertia.x);
+        start.attitude.basis = Basis {
+            nose: Vec3::new(0.8, 0., 0.6),
+            right: Vec3::Y,
+        };
+        start.attitude.momentum = Vec3::Z * l;
+        let energy = |f: &Flight| 0.5 * f.collider(0).spin.dot(f.angular_momentum());
+        for (t, count) in [(CONTROL_DT, 1), (2., 1), (2., 120), (1024., 1)] {
+            let mut f = start.clone();
+            for i in 1..=count {
+                f.time_warp_to(t * f64::from(i) / f64::from(count), 50.);
+            }
+            let (s, c) = (t * rate).sin_cos();
+            let nose = Vec3::new(0.8 * c, 0.8 * s, 0.6);
+            let tangent = Vec3::new(-s, c, 0.);
+            let (sr, cr) = (t * roll).sin_cos();
+            let right = tangent * cr + nose.cross(tangent) * sr;
+            assert_eq!(f.time, t);
+            assert_eq!(f.angular_momentum(), start.angular_momentum());
+            let error = (f.direction() - nose).len().max((f.right() - right).len());
+            let drift = (energy(&f) / energy(&start) - 1.).abs();
+            assert_eq!(f.coast_epoch(), Some(0.));
+            assert!(
+                error < 1e-9 && drift < 1e-12,
+                "{t} s in {count} steps, phase {error:e}, energy {drift:e}"
+            );
+        }
+    }
 
     #[test]
     fn sas_offsets_a_single_booster_in_vacuum() {

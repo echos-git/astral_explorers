@@ -504,7 +504,11 @@ impl<'a> Sweep<'a> {
             return 2.;
         }
         let mut cap = start.horizon(self.radius, floor.unwrap_or(0.));
-        if self.attitude.momentum != Vec3::ZERO {
+        // A single symmetric part can precess analytically without
+        // skipping changes of load across any internal attachments.
+        if self.attitude.momentum != Vec3::ZERO
+            && !(self.hull.damage.len() == 1 && self.inertia.body.axially_symmetric())
+        {
             let l = self.attitude.basis.local(self.attitude.momentum);
             let w = self.inertia.inverse.apply(l);
             let moment = w.cross(l);

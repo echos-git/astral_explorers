@@ -71,6 +71,12 @@ impl Tensor {
         }
     }
 
+    /// Exact symmetry about the vehicle's longitudinal axis. Even a
+    /// small imbalance can accumulate phase error over a long coast.
+    pub fn axially_symmetric(self) -> bool {
+        self.diag.x == self.diag.z && self.off == Vec3::ZERO
+    }
+
     pub fn trace(self) -> f64 {
         self.diag.x + self.diag.y + self.diag.z
     }
