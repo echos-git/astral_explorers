@@ -6,6 +6,10 @@
 mod sweep;
 pub use sweep::{Clearance, Travel};
 
+pub(super) fn clear_phase(hull: &super::contact::Hull) -> f64 {
+    sweep::trace(hull).until() / SECONDS
+}
+
 /// Physical position, including a stalled actuator between end stops.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gear {
@@ -26,8 +30,10 @@ pub struct Stroke {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Drive {
-    Extend,
+    /// First allowed stop, in elapsed fractions of a free stroke.
+    Extend(f64),
     Retract,
+    Blocked,
     Jammed,
 }
 
@@ -67,21 +73,70 @@ pub struct LegPose {
 }
 
 impl Gear {
+    /// Every intact ring follows the same command. A split may free
+    /// the feet on either new body while the motor is still switched on.
+    /// Keep the accepted angle, even if the new stop is a few ulps closer.
+    pub(super) fn fit(self, hull: &super::contact::Hull) -> Self {
+        let Self::Travel(mut s) = self else {
+            return self;
+        };
+        if matches!(s.drive, Drive::Extend(_) | Drive::Blocked) {
+            let stop = hull.gear_stop();
+            if stop <= s.phase {
+                s.drive = Drive::Blocked;
+                s.speed = 0.;
+            } else {
+                if s.drive == Drive::Blocked {
+                    s.speed = 1.;
+                }
+                s.drive = Drive::Extend(stop);
+            }
+        }
+        Self::Travel(s)
+    }
+
+    /// A hard obstruction can stop nonzero motion inside an accepted
+    /// interval. The normal end stops already ease to zero speed.
+    pub(super) fn obstruction_time(self) -> f64 {
+        if let Self::Travel(Stroke {
+            phase,
+            drive: Drive::Extend(stop),
+            speed,
+        }) = self
+            && stop < 1.
+            && speed > 0.
+        {
+            (stop - phase) * SECONDS / speed
+        } else {
+            f64::INFINITY
+        }
+    }
+
+    pub fn blocked(self) -> bool {
+        matches!(self, Self::Travel(s) if s.drive == Drive::Blocked)
+    }
+
+    pub(super) fn jammed(self) -> bool {
+        matches!(self, Self::Travel(s) if s.drive == Drive::Jammed)
+    }
+
     pub(super) fn requested(self) -> bool {
-        matches!(self, Self::Travel(s) if s.drive != Drive::Jammed)
+        matches!(self, Self::Travel(s) if matches!(s.drive, Drive::Extend(_) | Drive::Retract))
     }
 
     pub fn moving(self) -> bool {
-        matches!(self, Self::Travel(s) if s.drive != Drive::Jammed && s.speed > 0.)
+        self.requested() && matches!(self, Self::Travel(s) if s.speed > 0.)
     }
 
     pub fn stalled(self) -> bool {
-        matches!(self, Self::Travel(s) if s.drive != Drive::Jammed && s.speed == 0.)
+        self.requested() && matches!(self, Self::Travel(s) if s.speed == 0.)
     }
 
     pub(super) fn with_speed(self, speed: f64) -> Self {
         debug_assert!((0.0..=1.0).contains(&speed));
-        if let Self::Travel(s) = self {
+        if let Self::Travel(s) = self
+            && self.requested()
+        {
             Self::Travel(Stroke { speed, ..s })
         } else {
             self
@@ -107,7 +162,7 @@ impl Gear {
     }
 
     pub(super) fn under_load(self) -> bool {
-        matches!(self, Self::Travel(s) if s.drive != Drive::Jammed && s.speed < 1.)
+        self.requested() && matches!(self, Self::Travel(s) if s.speed < 1.)
     }
 
     pub(super) fn reduced(self, fraction: f64) -> Self {
@@ -123,7 +178,7 @@ impl Gear {
             self,
             Self::Deployed
                 | Self::Travel(Stroke {
-                    drive: Drive::Extend,
+                    drive: Drive::Extend(_) | Drive::Blocked,
                     ..
                 })
         )
@@ -140,11 +195,11 @@ impl Gear {
     pub(super) fn reverse(self) -> Self {
         let (phase, drive) = match self {
             Self::Missing => return self,
-            Self::Stowed => (0., Drive::Extend),
+            Self::Stowed => (0., Drive::Extend(1.)),
             Self::Deployed => (1., Drive::Retract),
             Self::Travel(s) => match s.drive {
-                Drive::Extend => (s.phase, Drive::Retract),
-                Drive::Retract => (s.phase, Drive::Extend),
+                Drive::Extend(_) | Drive::Blocked => (s.phase, Drive::Retract),
+                Drive::Retract => (s.phase, Drive::Extend(1.)),
                 Drive::Jammed => return self,
             },
         };
@@ -167,9 +222,13 @@ impl Gear {
             return self;
         };
         match s.drive {
-            Drive::Extend => {
+            Drive::Extend(stop) => {
                 s.phase += s.speed * dt / SECONDS;
-                if s.phase >= 1. - 1e-12 {
+                if stop < 1. && s.phase >= stop {
+                    s.phase = stop;
+                    s.drive = Drive::Blocked;
+                    s.speed = 0.;
+                } else if stop == 1. && s.phase >= 1. - 1e-12 {
                     return Self::Deployed;
                 }
             }
@@ -179,7 +238,7 @@ impl Gear {
                     return Self::Stowed;
                 }
             }
-            Drive::Jammed => {}
+            Drive::Jammed | Drive::Blocked => {}
         }
         Self::Travel(s)
     }
@@ -211,9 +270,9 @@ impl Gear {
                 let (sn, cs) = (self.fraction() * ARC).sin_cos();
                 let speed = 6. * s.phase * (1. - s.phase) * s.speed * ARC / SECONDS;
                 let rate = match s.drive {
-                    Drive::Extend => speed,
+                    Drive::Extend(_) => speed,
                     Drive::Retract => -speed,
-                    Drive::Jammed => 0.,
+                    Drive::Jammed | Drive::Blocked => 0.,
                 };
                 (sn, cs, rate)
             }

@@ -188,6 +188,7 @@ struct Shape {
     features: Vec<Feature>,
     solids: Vec<Solid>,
     coast_extent: f64,
+    gear_stop: std::sync::OnceLock<f64>,
     cells: Vec<(usize, Cell)>,
 }
 
@@ -565,6 +566,7 @@ impl Hull {
                 features,
                 solids,
                 coast_extent,
+                gear_stop: std::sync::OnceLock::new(),
                 cells,
             }),
             midpoint,
@@ -586,6 +588,15 @@ impl Hull {
         self.shape.frames[slot].id
     }
 
+    /// Only the rest geometry enters this limit. A cloned forecast
+    /// shares the same shape and a crushed support gets a new sweep.
+    pub fn gear_stop(&self) -> f64 {
+        *self
+            .shape
+            .gear_stop
+            .get_or_init(|| super::gear::clear_phase(self))
+    }
+
     pub fn solids(&self) -> &[Solid] {
         &self.shape.solids
     }
@@ -601,6 +612,20 @@ impl Hull {
             return link.piece(self.shape.frames[solid.slot], gear.pose());
         }
         solid.piece
+    }
+
+    /// Rest-frame center of the bearing plane, normal and outward
+    /// direction of one leg. Both the broad phase and the exact bake must use
+    /// this frame even if a clone currently has elastic deflections.
+    pub fn gear_frame(&self, solid: &Solid) -> Option<(Vec3, Vec3, Vec3)> {
+        let (Link::Strut(leg) | Link::Sole(leg)) = solid.gear?;
+        let f = self.shape.frames[solid.slot];
+        let half = f64::from(f.kind.spec().height) * 0.5;
+        Some((
+            f.center + f.axis * (half - HINGE_DEPTH),
+            f.axis,
+            leg.radial(f).normalized(),
+        ))
     }
 
     pub fn hinge_axis(&self, solid: &Solid) -> Vec3 {
@@ -701,6 +726,7 @@ impl Hull {
         }
         if crushed {
             let shape = std::sync::Arc::make_mut(&mut self.shape);
+            shape.gear_stop.take();
             shape.solids.retain_mut(|solid| {
                 let frame = &shape.frames[solid.slot];
                 if self.damage[solid.slot] < 100 && loss[frame.id] >= 1. {

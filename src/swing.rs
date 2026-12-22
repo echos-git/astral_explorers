@@ -66,6 +66,18 @@ impl<'a> Pair<'a> {
         [a.at(t), b.at(t)]
     }
 
+    /// No smooth acceleration bound crosses a hard stop. At most
+    /// two such instants can occur in a pair of articulated bodies.
+    fn section_end(&self, t: f64, mut end: f64) -> f64 {
+        for shape in &self.0 {
+            let stop = shape.gear.obstruction_time();
+            if stop > t && stop < end {
+                end = stop;
+            }
+        }
+        end
+    }
+
     // A positive skin catches a grazing arc just before its turning
     // point. Do not kick a tangent. Certify the complete remaining
     // sweep on the contact plane within 10 nm. Bound the work on
@@ -81,7 +93,8 @@ impl<'a> Pair<'a> {
             margin + (d + v * t - reach).dot(n)
         };
         let mut t = hit.time;
-        let last = gap(end);
+        let mut until = self.section_end(t, end);
+        let mut last = gap(until);
         if last <= 0. {
             return false;
         }
@@ -90,10 +103,18 @@ impl<'a> Pair<'a> {
             if start <= 0. {
                 return false;
             }
-            let Some(step) = encounter::chord_span(start, last, accel, end - t) else {
+            if let Some(step) = encounter::chord_span(start, last, accel, until - t) {
+                t += step;
+            } else if until >= end {
                 return true;
-            };
-            t += step;
+            } else {
+                t = until;
+                until = self.section_end(t, end);
+                last = gap(until);
+                if last <= 0. {
+                    return false;
+                }
+            }
         }
         false
     }
@@ -134,15 +155,28 @@ impl<'a> Pair<'a> {
                 };
             }
         }
-        let cast = encounter::articulated(
-            b.proxy.path.center - a.proxy.path.center,
-            b.proxy.path.velocity - a.proxy.path.velocity,
-            until,
-            av + bv,
-            aa + ba,
-            |t| [a.at(t).piece, b.at(t).piece],
-        );
-        let Cast::Hit(h) = cast else { return cast };
+        let offset = b.proxy.path.center - a.proxy.path.center;
+        let v = b.proxy.path.velocity - a.proxy.path.velocity;
+        let mut t = 0.;
+        let h = loop {
+            let end = self.section_end(t, until);
+            let result =
+                encounter::articulated(offset + v * t, v, end - t, av + bv, aa + ba, |dt| {
+                    [a.at(t + dt).piece, b.at(t + dt).piece]
+                });
+            match result {
+                Cast::Clear if end < until => t = end,
+                Cast::Clear => return Cast::Clear,
+                Cast::Unresolved(span) => return Cast::Unresolved(t + span),
+                Cast::Hit(h) => {
+                    break Touch {
+                        time: t + h.time,
+                        ..h
+                    };
+                }
+            }
+        };
+        let cast = Cast::Hit(h);
         if h.time > 0. {
             return if h.penetration == 0. && self.shallow(h, dt, aa + ba, 1e-8) {
                 Cast::Clear
@@ -216,6 +250,48 @@ mod tests {
             links += 1;
         }
         assert_eq!(links, 8);
+    }
+
+    #[test]
+    fn t02_moving_target_clears_both_ends_but_touches_as_the_gear_stops() {
+        let ship = Craft::decode(include_str!("../examples/gear-fit.craft")).unwrap();
+        let mut f = Flight::try_new(&ship).unwrap();
+        f.rendezvous_test(&Craft::decode("KSP6 0 Ba").unwrap(), Approach::Formation)
+            .unwrap();
+        f.toggle_gear();
+        let dt = CONTROL_DT;
+        let stop = 0.5 * dt;
+        f.gear = f.gear.after(f.gear.obstruction_time() - stop);
+        let blocked = f.gear.after(dt);
+        let a = f.collider(0);
+        let nose = a.basis.nose;
+        // Use the foot opposite the side tank. The target retreats at
+        // 2 m/s, slower than the descending shoe until the motor stops.
+        let sole = a.hull.solids().iter().filter(|s| s.leg()).nth(4).unwrap();
+        let base = a.hull.member_piece(sole, blocked).support(Vec3::Y * -1.);
+        let top = f
+            .collider(1)
+            .contact_piece(0)
+            .unwrap()
+            .0
+            .piece
+            .support(nose);
+        let contact = f.pos + a.basis.world(base - a.props.center) - top;
+        f.debris[0].vel = f.vel - nose * 2.;
+        for depth in [0.0001, 0., -0.0001] {
+            f.debris[0].pos = contact + nose * (2. * stop + depth);
+            let mut w = Workspace::default();
+            let trial = w.trial(&f, dt, None);
+            w.candidates(&f, dt);
+            let at = w.first(&f, &trial, dt, false).unwrap();
+            if depth > 0. {
+                assert!(!w.contacts.is_empty() && (stop - 0.00005..stop).contains(&at));
+                let approach = f.gear.after(at).pose().depth - blocked.pose().depth;
+                assert!((approach + depth + 2. * (stop - at)).abs() < 1e-6);
+            } else {
+                assert!(w.contacts.is_empty());
+            }
+        }
     }
 
     #[test]

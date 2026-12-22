@@ -1095,7 +1095,7 @@ impl Flight {
     }
 
     pub fn gear_jammed(&self) -> bool {
-        matches!(self.gear, Gear::Travel(_)) && !self.gear.requested()
+        self.gear.jammed()
             || self.gear != Gear::Missing
                 && self
                     .group(self.stages.len() - 1)
@@ -1112,7 +1112,18 @@ impl Flight {
         self.wake();
         self.ground.hulls[self.stages.len() - 1].invalidate_contact();
         self.recheck_supports();
-        self.gear = self.gear.reverse();
+        let (hull, _) = self.geometry(self.airframe.properties(&self.stages));
+        self.gear = self.gear.reverse().fit(hull);
+    }
+
+    // Called after ignition, separation and changes of contact shape.
+    // The retained component is always a flight row, even on the deck.
+    fn refit_gear(&mut self) {
+        self.gear = if self.airframe.has_gear(&self.stages) {
+            self.gear.fit(&self.ground.hulls[self.stages.len() - 1])
+        } else {
+            Gear::Missing
+        };
     }
 
     pub fn mass(&self) -> f64 {
@@ -1394,9 +1405,7 @@ impl Flight {
             let cuts = self.structure.stage_release(self.stages.len());
             self.release_debris(&cuts, self.airframe.properties(&self.stages));
         }
-        if !self.airframe.has_gear(&self.stages) {
-            self.gear = Gear::Missing;
-        }
+        self.refit_gear();
         self.status = Status::Flying;
         if let Some(origin) = origin {
             let after = self.airframe.properties(&self.stages);
@@ -1484,9 +1493,7 @@ impl Flight {
         // Recover the pre-cut mass distribution of the retained members
         // before their internal elastic strain unloads.
         self.update_geometry();
-        if !self.airframe.has_gear(&self.stages) {
-            self.gear = Gear::Missing;
-        }
+        self.refit_gear();
         if self.crew.strain > 0.
             && !self
                 .group(self.stages.len() - 1)

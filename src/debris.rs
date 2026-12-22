@@ -211,7 +211,7 @@ impl Debris {
         let props = airframe.moments(0, feed.masses());
         hull.apply_damage(&loss);
         let gear = if airframe.damage_gear(0, &hull.damage) {
-            p.gear
+            p.gear.fit(&hull)
         } else {
             Gear::Missing
         };
@@ -527,9 +527,11 @@ impl Debris {
     fn apply_wear(&mut self) {
         self.hull.apply_damage(&self.loss);
         self.refresh_engines();
-        if !self.airframe.damage_gear(0, &self.hull.damage) {
-            self.gear = Gear::Missing;
-        }
+        self.gear = if self.airframe.damage_gear(0, &self.hull.damage) {
+            self.gear.fit(&self.hull)
+        } else {
+            Gear::Missing
+        };
     }
 
     pub(super) fn displace(&mut self, shift: Vec3) {

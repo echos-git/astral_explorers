@@ -396,6 +396,11 @@ impl<'a> Sweep<'a> {
             // 2.71 rad/s² and a 3.03 m link. Include the cross term
             // between bulk attitude and the leg's own motion.
             envelope.curvature += 20. + 11. * spin;
+            if self.gear.obstruction_time() < dt {
+                // The motor can stop against the airframe while it
+                // still has speed. A smooth chord alone cannot bound it.
+                envelope.rate += super::gear::LINK_SPEED;
+            }
         }
         let across = rate(start).max(rate(end));
         let run = across * dt;
@@ -837,9 +842,7 @@ impl Flight {
                 self.airframe.apply_damage(row, stage, &hull.damage);
             }
         }
-        if !self.airframe.has_gear(&self.stages) {
-            self.gear = Gear::Missing;
-        }
+        self.refit_gear();
         self.check_control();
         self.refresh_valves();
         self.ground.settling = 0.;

@@ -69,27 +69,43 @@ impl Clearance {
     }
 }
 
-fn trace(hull: &Hull) -> Travel {
+pub(super) fn trace(hull: &Hull) -> Travel {
     let mut first = Travel::Clear;
     for (i, a) in hull.solids().iter().enumerate() {
-        if !a.leg() {
+        let Some((origin, axis, radial)) = hull.gear_frame(a) else {
             continue;
-        }
-        let origin = hull.member(a.slot).1;
+        };
         for (j, b) in hull.solids().iter().enumerate() {
             // The strut, bearing and shoe are one mechanism. Other
             // moving rings need only one simultaneous pair query.
             if a.slot == b.slot || (b.leg() && j < i) {
                 continue;
             }
-            let (center, radius) = if b.leg() {
-                (hull.member(b.slot).1, SWING_RADIUS)
+            if let Some((center, other, _)) = hull.gear_frame(b) {
+                let d = center - origin;
+                if d.dot(d) > (2. * SWING_RADIUS).powi(2) {
+                    continue;
+                }
+                // All four links on each ring share one angle. At
+                // that angle every point lies between the hinge and
+                // pin heights, within the 0.39 m shoe radius. Even
+                // with 0.26 degrees of tilt the combined axial span
+                // is < 3.03 + 2 * 0.39 + 4.51 * 0.0046 < 3.9 m.
+                if axis.dot(other) > 0.99999 && d.dot(axis).abs() > 3.9 {
+                    continue;
+                }
             } else {
-                b.piece.bounds()
-            };
-            let delta = center - origin;
-            if delta.dot(delta) > (radius + SWING_RADIUS).powi(2) {
-                continue;
+                let (center, radius) = b.piece.bounds();
+                let d = center - origin;
+                if d.dot(d) > (radius + SWING_RADIUS).powi(2) {
+                    continue;
+                }
+                // The pin never comes closer to the axis than
+                // 1.57 m. Its shoe extends 0.23 m inwards. The inner
+                // edge of the strut stays beyond 1.47 - 0.08 m.
+                if (b.piece.support(radial) - origin).dot(radial) < 1.33 {
+                    continue;
+                }
             }
             if let Some(event) = pair(hull, a, b, first.until()) {
                 first = event;
@@ -169,4 +185,42 @@ fn t02_tank_in_the_middle_of_the_swing_clears_after_staging() {
     assert!(matches!(read(&r.groups[0]), Travel::Clear));
     c.set_pose(5, moved(310)).unwrap();
     assert!(matches!(read(&c.check().groups[1]), Travel::Clear));
+}
+
+#[test]
+fn gear_blocked_by_the_side_stage_can_reverse_and_push_it_away_after_release() {
+    use crate::{craft::Craft, flight::Flight};
+    let craft = Craft::decode(include_str!("../examples/gear-fit.craft")).unwrap();
+    let mut f = Flight::try_new(&craft).unwrap();
+    f.toggle_gear();
+    f.step(3.);
+    let stop = f.gear();
+    let fraction = Gear::preview(1.41085231).fraction();
+    assert!((stop.fraction() - fraction).abs() < 1e-6);
+    assert!(stop.blocked() && !stop.requested() && !f.gear_jammed());
+    assert_eq!(stop.pose().rate, 0.);
+    f.orbit_test();
+    f.step(2.);
+    assert_eq!(f.gear(), stop);
+    assert!(f.time_warp_limit().0 > 1.);
+    f.toggle_gear();
+    f.step(0.5);
+    assert!(f.gear().fraction() < stop.fraction());
+    f.toggle_gear();
+    f.step(0.6);
+    assert_eq!(f.gear(), stop);
+    let t = f.time;
+    assert!(f.stage());
+    assert!(f.gear().moving() && f.gear().fraction() == stop.fraction());
+    assert_eq!(f.debris().len(), 1);
+    let start = (f.debris()[0].pos - f.pos).len();
+    // The shoe is still touching the released object. Every tick
+    // must consume its full interval, even at zero initial separation.
+    for tick in 1..=120 {
+        f.step(1. / 60.);
+        assert!((f.time - t - f64::from(tick) / 60.).abs() < 1e-9);
+    }
+    assert_eq!(f.debris().len(), 1);
+    assert_eq!(f.gear(), Gear::Deployed);
+    assert!((f.debris()[0].pos - f.pos).len() > start);
 }
