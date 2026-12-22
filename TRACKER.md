@@ -6,8 +6,6 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Active · 30, 51** · Profile native-resolution flight frames and stabilize cloud detail through ascent.
-
 1. **01, 04, 30** · Remove the interactive render cap. Keep the independent 60 Hz simulation clock.
 2. **11, 12, 20, 21** · Implement basic intercraft contact, starting with released components, fast crossings, momentum exchange and damage. Reject clear spans cheaply before refining.
 3. **13, 14, 20, 21** · Continue through full intracraft physics, including elastic response, permanent set, welds, loaded cuts and transient response.
@@ -35,7 +33,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware through staging and fracture. [Detached assemblies](src/debris.rs) have independent trajectories, local fuel circuits, continuing thrust and ground contact. Full [inertia tensors](src/inertia.rs) preserve momentum across asymmetric cuts. Verify transient strain and energy transfer in the T04 fixture. |
 | 22 | Partial | Part-specific drag, impact and heat limits, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
-| 30 | Active | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Shared [terrain LOD](src/landscape.rs) and depth with vehicles. [Frame and physics timings](src/frame_stats.rs) appear in flight and on the map. [Frame profiling](benchmarks/frame/README.md) covers capture and presentation. Full T08 remains. |
+| 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Shared [terrain LOD](src/landscape.rs) and depth with vehicles. [Frame and physics timings](src/frame_stats.rs) appear in flight and on the map. [Frame profiling](benchmarks/frame/README.md) covers capture and presentation. Full T08 remains. |
 | 31 | Partial | Paged catalogue, 3D assembly, symmetry, draggable staging, [perspective transform handles](src/editor/handles.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, crew strain and recovery, flight menu with recovery and debug controls, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs), and [physics and time warp](src/mission.rs) with altitude bands. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
@@ -45,7 +43,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Open | Programmable controllers with budgets, leases and faults T06. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Open | Shared-clock multiplayer, docking and impaired-link T10. |
-| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Eclipse checks and full T08 remain. |
+| 51 | Partial | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
@@ -170,3 +168,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **30 · Star field.** Skip zero-intensity cells before calculating star centers and falloff. Compare `map 1500` and `flight 300` in the [native profile](benchmarks/frame/README.md) against b911644. Two 150-frame frozen map runs in alternating order with the high-quality cloud shader gave GPU medians of 1.10 ms before and 0.82 ms after. The orbit medians moved from 2.16–2.19 to 2.00–2.02 ms. Small rounding differences remained in the captures. These are isolated GPU measurements, not presented cadence.
 
 - **01, 04, 30 · Independent live physics.** `cargo test --release --bin klone physics_worker -- --nocapture` matched the synchronous position, velocity, mass and throttle through held input and pause. A reader held an old state during multiple ticks. 200,000 Kestrel publications with a concurrent reader averaged 0.30 µs each locally, without mixed or replayed frames. This measures publication including the atomic exchange, excluding thread wakeup and display latency. The guided mission landed at 1.50 m/s with 48.0% fuel. Full input replay and GPU timing under fleet load remain open.
+
+- **30, 51 · Frame pacing.** Run the [native frame checks](benchmarks/frame/README.md). A 300-frame High trial in orbit on the 120 Hz panel averaged 60.0 fps with p99 presentation interval 16.67 ms and median presentation latency 36.54 ms. The final Balanced offscreen launch had p99 end-to-end 5.73 ms and one frame over budget in 10,000. Six more 600-frame samples covered pad, ascent, orbit, twilight and map with zero over budget. Display sleep prevented the final Balanced presentation run. Verify live simulation, larger workloads and sustained T08 separately.

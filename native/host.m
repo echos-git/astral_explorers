@@ -214,7 +214,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     dispatch_semaphore_t _slots[3];
     int _next;
     NSUInteger _samples;
-    CFTimeInterval _last;
+    CFTimeInterval _last, _presentAt;
     Callback _callback;
     void *_context;
     BOOL _drawing;
@@ -448,7 +448,10 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
             }];
         }
     }
-    if(drawable)[cmd presentDrawable:drawable];
+    if(drawable){
+        if(_presentAt)[cmd presentDrawable:drawable atTime:_presentAt];
+        else [cmd presentDrawable:drawable];
+    }
     // Only the semaphore is captured. No context, input or Rust memory escapes.
     [cmd addCompletedHandler:^(id<MTLCommandBuffer> done){
         dispatch_semaphore_signal(available);
@@ -473,6 +476,18 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     }
     _drawing=YES;
     @autoreleasepool{
+        // On a 120 Hz panel immediate presentation can alternate between
+        // one and three refreshes even when every frame is ready on time.
+        // Allow one frame for work and one extra refresh for composition.
+        // Advance from the prior target to keep callback jitter out of the
+        // schedule. Re-anchor after a stall or a change of display.
+        NSInteger rate=view.preferredFramesPerSecond;
+        if(rate>0 && view.window.screen.maximumFramesPerSecond==2*rate){
+            double period=1./rate;
+            double target=CACurrentMediaTime()+1.5*period;
+            _presentAt+=period;
+            if(fabs(_presentAt-target)>.5*period)_presentAt=target;
+        }else _presentAt=0.;
         MTLRenderPassDescriptor *pass=view.currentRenderPassDescriptor;
         id<CAMetalDrawable> drawable=view.currentDrawable;
         CFTimeInterval now=CACurrentMediaTime();

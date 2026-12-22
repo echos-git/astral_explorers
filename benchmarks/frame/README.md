@@ -14,3 +14,22 @@ CSV rows follow submission order. Times are milliseconds. `callback_ms` includes
 Offscreen `end_to_end_ms` runs from callback start through the completed GPU wait. Onscreen it runs from drawable acquisition start to actual presentation, including queue latency. `gpu_end_ms` and `presented_ms` use the first measured frame's start as origin. `interval_ms` measures successive presentations including the last warmup frame. Zero presentation fields mean offscreen or dropped. Count dropped frames separately. `hitch` flags intervals over 33.33 ms or the equivalent serial elapsed time.
 
 Use presentation intervals for cadence. CPU and GPU work overlap, so adding stage percentiles gives misleading frame times. Save stderr for device and attachment details. Record the display mode, OS, driver, power and thermal state alongside the CSV as described in the [validation plan](../../design/validation.md). These single-craft samples cover a subset of that plan.
+
+## Flight measurements
+
+The 120 Hz panel can present successive frames 8.33 and 25 ms apart even when the app averages 60 fps. At half the display's maximum rate, the renderer requests presentation on a regular clock with one frame for rendering and an extra refresh for composition. It resets the clock when timing slips by more than half a frame. Other rates keep the ordinary Metal presentation path.
+
+On the built-in M3 Max panel, a paced High-quality trial with `flight 295` displayed all 300 measured frames in 5.00 s. The p99 interval was 16.67 ms. Three intervals were 25 ms and three were 8.33 ms. Median callback-to-presentation latency was 36.54 ms, including display queuing. GPU p95 was 7.86 ms and p99 readiness was 13.65 ms. This trial preceded the selector. The display was asleep during the final Balanced presentation check and no drawables arrived.
+
+For a repeatable offscreen run, use the same scene arguments in the serial command above with `KLONE_CLOUDS=balanced KLONE_PROFILE=600`. The Mac reported macOS 27.2.1 (26B131), 36 GiB, nominal thermal state, low power mode off and 3456 × 2234 color, depth and output with 4× MSAA.
+
+| Start | GPU p95 | End-to-end p99 | Maximum |
+|---|---:|---:|---:|
+| `pad` | 1.67 ms | 2.88 ms | 2.91 ms |
+| `flight 20` | 1.96 ms | 2.98 ms | 3.39 ms |
+| `flight 36` | 1.81 ms | 3.44 ms | 3.87 ms |
+| `flight 295` | 1.79 ms | 5.61 ms | 9.44 ms |
+| `flight 365` | 1.52 ms | 2.26 ms | 2.33 ms |
+| `map 540` | 0.98 ms | 1.68 ms | 1.71 ms |
+
+A longer serial launch with `KLONE_CLOUDS=balanced KLONE_PROFILE=10000 target/release/klone --capture target/launch.png flight 0 >target/launch.csv` had p99 GPU time of 3.75 ms, readiness of 5.42 ms and end-to-end time of 5.73 ms. One frame took 19.14 ms through the CPU wait. Its GPU work finished at 11.00 ms. No serial frame exceeded 33.33 ms. The serial results used the render paths at 0d3b972 and the deterministic capture clock. The live simulation worker, competing GPU loads and larger craft need separate timing.
