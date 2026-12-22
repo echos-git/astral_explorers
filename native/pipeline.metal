@@ -46,7 +46,7 @@ struct HullRaster {
     float3 normal;
     float3 eye;
     float4 color;
-    float2 light; // detached (-1), solid (0) or emissive (1), then selection amount
+    float4 light; // material, selection amount, incandescence, burn flag
 };
 float3 readAxis(constant float* s, uint i) {return float3(s[i],s[i+1],s[i+2]);}
 inline float3 rotateFin(float3 v,float3 axis,float sn,float cs) {
@@ -83,10 +83,15 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
         p=throttle>0.f ? p+n*(flicker*sqrt(throttle)-1.f) : float3(0.f);
     }
     uint slot=(v.part>>16)&63u;
+    float2 heat=float2(0.f);
     if(!deck && slot<uint(members[0].shift.w)) {
         MemberPose m=members[slot];
         p=memberRotate(p,m.rotation)+m.shift.xyz;
         n=memberRotate(n,m.rotation);
+        // The integer field on member zero is the table length.
+        float code=fract(m.shift.w);
+        heat.y=step(.5f,code);
+        heat.x=saturate((code-.5f*heat.y)/.45f);
     }
     float3x3 axes=float3x3(readAxis(s,59),readAxis(s,62),readAxis(s,65));
     float3 delta=deck ? readAxis(s,71)+p : readAxis(s,56)+axes*p;
@@ -100,7 +105,7 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     float selectAmount=(float(part)==s[11]) ? .56f :
                        (float(part)==s[69]) ? .42f : (float(part)==s[70] ? .18f : 0.f);
     float material=flame?1.f:(floating?-1.f:0.f);
-    return {clip,normal,-delta,decodeColor(v.color),float2(material,selectAmount)};
+    return {clip,normal,-delta,decodeColor(v.color),float4(material,selectAmount,heat)};
 }
 fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[buffer(0)]]) {
     if(in.light.x>.5f)return in.color;
@@ -117,6 +122,17 @@ fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[b
     if(in.light.x<-.5f) {
         float grey=dot(saturate(c),float3(.21f,.72f,.07f));
         c=float3(.86f,.91f,.98f)*(.13f+.43f*grey+.15f*edge);
+    }
+    if(in.light.w>0.f) {
+        float ash=dot(c,float3(.21f,.72f,.07f));
+        c=ash*float3(.25f,.20f,.16f)+.09f*edge;
+    }
+    if(in.light.z>0.f) {
+        float t=in.light.z;
+        // Red first, then orange and pale yellow at the hottest end.
+        // Compress albedo gradually to preserve panel seams on bright metal.
+        float3 emission=float3(1.06f*t, .52f*t*t*t, .16f*pow(t,6.f));
+        c=c*(1.f-.66f*t)+emission*(.86f+.34f*edge);
     }
     float3 tint=s[11]>=0.f ? float3(.44f,1.f,.66f) : float3(1.f,.66f,.13f);
     float highlightMask=in.light.x<-.5f ? .12f+1.8f*edge : 1.f+.95f*edge;

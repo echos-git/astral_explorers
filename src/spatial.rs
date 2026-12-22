@@ -75,16 +75,33 @@ pub struct Model {
     deck: bool,
     last_pick: Option<(Vec3, Vec3, Option<usize>)>,
 }
-fn append_poses(buffer: &mut Vec<[f32; 8]>, poses: &[flight::PartPose]) -> u32 {
+/// A hot rigid assembly also needs a per-member table. Use the unused
+/// fraction of shift.w for incandescence [0, .45] and a .5 burn flag.
+/// The integer part of the first slot is the exact member count (<=64).
+/// This keeps the 32-byte stride and needs no per-temperature mesh rebuild.
+fn append_poses(
+    buffer: &mut Vec<[f32; 8]>,
+    poses: &[flight::PartPose],
+    count: usize,
+    read: impl Fn(usize) -> Option<flight::PartHeat>,
+) -> (u32, u32) {
     let first = buffer.len();
-    if !poses.is_empty() {
-        debug_assert!(poses.len() <= MAX_PARTS);
-        buffer.extend(poses.iter().map(|p| p.packed()));
-        // The Metal table stores its local slot count in the first
-        // translation's padding. An empty table uses a shared sentinel.
-        buffer[first][7] = poses.len() as f32;
+    debug_assert!(count <= MAX_PARTS && (poses.is_empty() || poses.len() == count));
+    let encoded = |slot: usize| {
+        let cell = read(slot).expect("visible member has no heat store");
+        let glow = ((cell.kelvin as f32 - 650.) / 1200.).clamp(0., 1.);
+        0.45 * glow + if cell.damage >= 1. { 0.5 } else { 0. }
+    };
+    if poses.is_empty() && (0..count).all(|i| encoded(i) == 0.) {
+        return (first as u32, 0);
     }
-    first as u32
+    buffer.extend((0..count).map(|i| {
+        let mut floats = poses.get(i).unwrap_or(&flight::PartPose::IDENTITY).packed();
+        floats[7] = encoded(i);
+        floats
+    }));
+    buffer[first][7] += count as f32;
+    (first as u32, count as u32)
 }
 
 impl Model {
@@ -194,8 +211,8 @@ impl Model {
         );
         let poses = f.part_poses();
         debug_assert!(poses.is_empty() || poses.len() == instances.len());
-        self.active_flex = poses.len();
-        append_poses(&mut self.flex, poses);
+        let (_, count) = append_poses(&mut self.flex, poses, instances.len(), |i| f.part_heat(i));
+        self.active_flex = count as usize;
         firing
     }
     fn hit(&mut self, o: Vec3, d: Vec3) -> Option<usize> {
@@ -568,12 +585,17 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
         put(&mut pose, 3, x);
         put(&mut pose, 6, y);
         put(&mut pose, 9, z);
-        let poses = d.part_poses();
+        let (flex_start, flex_count) = append_poses(
+            &mut g.f.model.flex,
+            d.part_poses(),
+            d.instances().len(),
+            |i| d.part_heat(i),
+        );
         g.f.model.draws.push(DebrisDraw {
             first: cached.first,
             count: cached.count,
-            flex_start: append_poses(&mut g.f.model.flex, poses),
-            flex_count: poses.len() as u32,
+            flex_start,
+            flex_count,
             pose,
         });
     }
@@ -620,6 +642,31 @@ mod tests {
         let target = Vec3::new(2.17, -11.5, -1.2);
         let hit = origin + direction * (target - origin).dot(camera.forward);
         assert!((hit - target).len() < 1e-5);
+    }
+
+    #[test]
+    fn hot_rigid_capsule_reuses_the_cold_mesh() {
+        let mut f = Flight::try_new(&Craft::decode("KSP5 0 Aa").unwrap()).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.pos = Vec3::Y * (flight::VALE_RADIUS + 65_000.);
+        f.vel = f.body.surface_velocity(f.pos) + Vec3::new(3600., -1250., 0.);
+        let mut model = Model::default();
+        model.flight(&f.group(0).instances, false, &f);
+        assert_eq!(model.active_flex, 0);
+        let revision = model.revision;
+        f.step(52.);
+        model.flight(&f.group(0).instances, false, &f);
+        assert_eq!(model.active_flex, 1);
+        assert!(f.part_poses().is_empty());
+        assert_eq!(model.revision, revision);
+        let code = model.flex[0][7];
+        assert_eq!(code.floor(), 1.);
+        assert!((0.2..0.45).contains(&code.fract()));
+        assert_eq!(
+            &model.flex[0][..7],
+            &flight::PartPose::IDENTITY.packed()[..7]
+        );
     }
 
     #[test]

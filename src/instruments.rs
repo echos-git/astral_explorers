@@ -924,15 +924,41 @@ impl Mission {
         let (x, y) = (g.w - 244., g.h - 256.);
         panel(g, rect(x, y - 57., 252., 179.));
         well(g, rect(x + 11., y - 50., 222., 25.));
-        let heat = f.heat_damage();
-        g.txt(x + 19., y - 44., 10., SILVER, BOLD, "HOTTEST PART");
+        let mut heat = 0.0_f64;
+        let (slot, peak) = f
+            .group(f.stages().len() - 1)
+            .instances
+            .iter()
+            .enumerate()
+            .map(|(slot, _)| {
+                let cell = f.part_heat(slot).unwrap();
+                heat = heat.max(cell.damage);
+                (slot, cell.kelvin)
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .unwrap();
+        let mut color = MINT;
+        if peak >= 450. {
+            let spec = f.group(f.stages().len() - 1).instances[slot].part.spec();
+            color = if f.overheated(slot) {
+                RED
+            } else if peak >= 0.8 * spec.heat_limit {
+                AMBER
+            } else {
+                WHITE
+            };
+            g.txt(x + 19., y - 44., 10., SILVER, BOLD, "HEAT");
+            g.txt(x + 60., y - 45., 11., WHITE, NORMAL, spec.title);
+        } else {
+            g.txt(x + 19., y - 44., 10., SILVER, BOLD, "HOTTEST PART");
+        }
         g.right(
             x + 224.,
             y - 46.,
             13.,
-            if heat > 0. { AMBER } else { MINT },
+            color,
             MONO,
-            format_args!("{:.0} K", f.hottest_kelvin()),
+            format_args!("{peak:.0} K"),
         );
         if heat > 0. {
             g.fill(rect(x + 12., y - 29., 220. * heat as f32, 3.), RED);

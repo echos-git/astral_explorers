@@ -149,8 +149,11 @@ fn main() -> Result<(), &'static str> {
         Some("--capture") => {
             let path = args.next().ok_or("--capture requires a PNG path")?;
             let mode = args.next().unwrap_or_default();
-            if !matches!(mode.as_str(), "" | "bay" | "pad" | "flight" | "map") {
-                return Err("Unknown view. Use bay, pad, flight or map");
+            if !matches!(
+                mode.as_str(),
+                "" | "bay" | "pad" | "flight" | "map" | "entry"
+            ) {
+                return Err("Unknown view. Use bay, pad, flight, entry or map");
             }
             if mode == "bay"
                 && let Some(option) = args.next()
@@ -179,6 +182,11 @@ fn main() -> Result<(), &'static str> {
                     _ => return Err("Expected --welds or --loads"),
                 }
             }
+            if mode == "entry" {
+                let craft = klone::craft::Craft::decode("KSP5 0 Aa")?;
+                game.editor.report = craft.check();
+                game.editor.craft = craft;
+            }
             if !mode.is_empty() && mode != "bay" {
                 game.launch();
                 let m = game.flight.as_mut().expect("valid reference craft");
@@ -187,7 +195,16 @@ fn main() -> Result<(), &'static str> {
                 }
                 if mode != "pad" {
                     m.run.sim.launch();
-                    let stop = seconds(args.next(), 115.)?;
+                    let returning = mode == "entry";
+                    if returning {
+                        use klone::flight::{VALE_RADIUS, Vec3};
+                        let f = &mut m.run.sim;
+                        f.set_autopilot(false);
+                        f.set_throttle(0.);
+                        f.pos = Vec3::Y * (VALE_RADIUS + 65_000.);
+                        f.vel = f.body.surface_velocity(f.pos) + Vec3::new(3600., -1250., 0.);
+                    }
+                    let stop = seconds(args.next(), if returning { 52. } else { 115. })?;
                     while m.run.sim.time < stop && m.run.sim.status == Status::Flying {
                         m.advance(0.125);
                     }
@@ -197,7 +214,7 @@ fn main() -> Result<(), &'static str> {
             let mut cursor = None;
             let mut right_click = false;
             let mut args = args.peekable();
-            if matches!(mode.as_str(), "flight" | "map" | "pad") {
+            if matches!(mode.as_str(), "flight" | "entry" | "map" | "pad") {
                 let number = |s: String| {
                     s.parse::<f64>()
                         .ok()
@@ -296,7 +313,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads]|pad|flight|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads]|pad|flight|entry|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }
