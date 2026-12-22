@@ -502,7 +502,8 @@ mod tests {
         assert_eq!(t.display().links, [true, false]);
         t.route(go, Some(Target::Both), [0; 2]);
         assert_eq!(t.display().links, [true, true]);
-        assert_eq!(t.ports[1].submit(PILOT, order), Err(Rejection::StaleLease));
+        let replay = Order::decode(&order.encode().unwrap()).unwrap();
+        assert_eq!(t.ports[1].submit(PILOT, replay), Err(Rejection::StaleLease));
         assert!(!t.tick());
         let next = t.world.partner().unwrap();
         assert!(next.motor_work > free.motor_work);

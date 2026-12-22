@@ -2,6 +2,10 @@
 //! queue. Group control sends one independently checked order per target.
 //! This module checks ownership and scheduling. The caller authenticates
 //! the pilot and validates the physical demand for this vehicle.
+#[path = "rover_order.rs"]
+mod rover_order;
+pub use rover_order::RoverOrderError;
+
 const WINDOW: usize = 8;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,7 +23,7 @@ pub struct Lease {
     owner: u32,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Order<D> {
     pub lease: Lease,
     pub sequence: u64,

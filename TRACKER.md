@@ -17,7 +17,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | ID | State | Present evidence and next gap |
 |---|---|---|
 | 00 | Verified | The [offline build](README.md#run-the-offline-simulation-check) checks Rust and Cargo 1.95.0, runs library tests, compares debug and release [missions](examples/headless.rs) and writes a run manifest. The desktop feature is off for this check. |
-| 01 | Active | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. [Integer epochs and rational tick deadlines](src/epoch.rs) pass rollover and long-offset checks. Typed frames, stale commands and T01a are in progress. |
+| 01 | Active | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. [Integer epochs and rational tick deadlines](src/epoch.rs) pass rollover and long-offset checks. [Rover orders](src/control/rover_order.rs) preserve their original generation through replay. Typed frames and T01a are in progress. |
 | 02 | Partial | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. Add serialized flight checkpoints, transaction and replay checks T09. |
 | 03 | Open | Checkpoint supervisor and exact restart T09. |
 | 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. A [dedicated flight thread](src/physics_worker.rs) publishes coherent snapshots by atomic exchange. Reset retires a busy writer without blocking the UI. Validate compute, replay and presentation T08. |
@@ -46,6 +46,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **01 · Stale command replay.** `cargo test --locked --lib authority` passed three checks. The first rover order format preserves the lease, world, target, revision, sequence, tick and demand in 62 bytes. All 15 input combinations matched fixed bytes. Malformed records, stale leases, duplicate orders and changed targets were rejected. `cargo test --locked --bin klone t06_shared_inputs` also replayed the old brake in a paired run after reconnect. The released rover coasted 1.1101 m with zero motor work. This checks individual commands. World checkpoint and log replay remain under 02.
 
 - **00 · Offline Kestrel.** `CARGO_TARGET_DIR=target/check-headless-00 make headless` from an empty target with the locked dependencies cached passed 199 library tests. Both profiles produced identical reports, landing on Lune at tick 1,289,236 at 1.502735 m/s with 48.0162% fuel. Previously macOS always compiled the native host. `otool -L target/check-headless-00/{debug,release}/examples/headless` now lists only libSystem and `find target/check-headless-00 -name host.o` found nothing. The version check applies to the offline recipe. It leaves the user's rustup default alone.
 
