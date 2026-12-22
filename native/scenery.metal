@@ -36,6 +36,9 @@ inline float3 stars(float2 p,float brightness){
         float n=10.f+float(i)*21.f;
         float2 cell=floor(p/n),q=fract(p/n)-.5f;
         float a=hash2(cell+float(i)*87.f);
+        // A whole cell shares the intensity. Skip position, tint and
+        // falloff where the smoothstep below is exactly zero.
+        if(a<=.74f)continue;
         float2 d=(q-.74f*(float2(hash2(cell+14.f),hash2(cell-4.f))-.5f))*n;
         float r=.31f+.27f*float(i),dist=dot(d,d);
         float intensity=(.17f+.27f*float(i))*smoothstep(.74f,1.f,a);
