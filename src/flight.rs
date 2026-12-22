@@ -670,6 +670,12 @@ impl Flight {
     pub fn delta_v(&self) -> f64 {
         self.stage_delta_v().iter().sum()
     }
+    /// Ideal full-power time to deliver an impulse without staging. Includes
+    /// individual motor cutoffs and changes of feed. Returns None if short.
+    pub fn burn_time(&self, dv: f64) -> Option<f64> {
+        self.routing.burn_time(self.stages.len() - 1, dv)
+    }
+
     /// Kilograms of liquid fuel, oxidizer and solid propellant in the
     /// active group's physical slot. A cut never moves fuel between tanks.
     pub fn propellants(&self, slot: usize) -> Option<[f64; 3]> {

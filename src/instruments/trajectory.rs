@@ -1,7 +1,7 @@
 //! The same coast and selected maneuver as the map. Only an actual event
 //! on the current patch gets a time next to its osculating altitude.
 use super::*;
-use flight::{Flight, Maneuver, Sample};
+use flight::{Maneuver, Sample};
 use std::fmt;
 
 struct Clock(f64);
@@ -100,19 +100,6 @@ fn event(g: &mut Canvas, y: f32, label: &str, color: Color, seconds: f64) {
         MONO,
         format_args!("T- {}", Clock(seconds)),
     );
-}
-
-// Ideal constant full thrust using the current stage and available fuel. The
-// map impulse is instantaneous. A real burn needs a lead on the node.
-fn burn_time(f: &Flight, dv: f64) -> Option<f64> {
-    let stage = f.stages().last()?;
-    let exhaust = stage.isp * flight::G0;
-    let thrust = stage.available_thrust();
-    if thrust <= 0. || exhaust <= 0. {
-        return None;
-    }
-    let propellant = -f.mass() * (-dv / exhaust).exp_m1();
-    (propellant <= stage.fuel).then_some(propellant * exhaust / thrust)
 }
 
 impl Mission {
@@ -235,7 +222,7 @@ impl Mission {
             g.center(r.cx(), y + 98., 12., AMBER, BOLD, "OUTSIDE FORECAST");
         } else if dv < 1e-6 {
             g.center(r.cx(), y + 98., 12., SILVER, BOLD, "TIME MARKER");
-        } else if let Some(seconds) = burn_time(&self.sim, dv) {
+        } else if let Some(seconds) = self.sim.burn_time(dv) {
             g.txt(x, y + 89., 10., SILVER, BOLD, "EST. BURN");
             g.right(
                 right,
@@ -305,8 +292,8 @@ mod tests {
         }
         assert!(labels.contains(&"T- 00:20.3".to_string()));
         assert!(labels.contains(&"START IN".to_string()));
-        assert!(burn_time(f, 75.).is_some_and(|t| t > 0. && t < 10.));
-        assert!(burn_time(f, 1e5).is_none());
+        assert!(f.burn_time(75.).is_some_and(|t| t > 0. && t < 10.));
+        assert!(f.burn_time(1e5).is_none());
         let target = m.chart.target().unwrap();
         assert_eq!(target.0, node.time);
         m.advance(21.);

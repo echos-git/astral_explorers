@@ -97,6 +97,21 @@ impl Pulse {
     }
 }
 
+// One constant-flow interval, ending at the first source change or cutoff.
+// The effective exhaust velocity includes nozzle direction and mixed Isp.
+struct Interval {
+    mass: f64,
+    exhaust: f64,
+    flow: f64,
+    duration: f64,
+}
+impl Interval {
+    fn delta_v(&self) -> f64 {
+        let used = self.duration * self.flow;
+        self.exhaust * (used / (self.mass - used)).ln_1p()
+    }
+}
+
 impl Routing {
     pub(super) fn new(c: &Craft, geometry: &[Instance], cut: &[usize], event: &[usize]) -> Self {
         let mut routes = Self::default();
@@ -295,29 +310,57 @@ impl Routing {
         self.spent_drop(row, &self.tanks)
     }
 
+    fn next_interval(&self, row: usize, tanks: &mut Tanks) -> Option<Interval> {
+        let burn = self.calculate(row, tanks, 1.);
+        if burn.flow <= 0. {
+            return None;
+        }
+        let mass = self
+            .connected(row)
+            .map(|(id, p)| p.dry + tanks[id].iter().sum::<f64>())
+            .sum();
+        burn.debit(tanks, burn.duration);
+        Some(Interval {
+            mass,
+            exhaust: burn.axis.len() * (burn.thrust / burn.flow),
+            flow: burn.flow,
+            duration: burn.duration,
+        })
+    }
+
     /// Fly an ideal full-power sequence on a scratch inventory. Actual
     /// staging is manual and can interrupt any of these intervals early.
     pub(crate) fn forecast(&self, count: usize) -> Vec<f64> {
         let mut tanks = self.tanks;
         let mut result = vec![0.; count];
         for row in (0..count).rev() {
-            let mut mass = self
-                .connected(row)
-                .map(|(id, p)| p.dry + tanks[id].iter().sum::<f64>())
-                .sum::<f64>();
-            while !self.spent_drop(row, &tanks) {
-                let burn = self.calculate(row, &tanks, 1.);
-                if burn.flow <= 0. {
-                    break;
-                }
-                let used = burn.duration * burn.flow;
-                result[row] +=
-                    burn.axis.len() * (burn.thrust / burn.flow) * (used / (mass - used)).ln_1p();
-                mass -= used;
-                burn.debit(&mut tanks, burn.duration);
+            while !self.spent_drop(row, &tanks)
+                && let Some(interval) = self.next_interval(row, &mut tanks)
+            {
+                result[row] += interval.delta_v();
             }
         }
         result
+    }
+
+    /// A maneuver assumes no stage action during the commanded burn.
+    pub(crate) fn burn_time(&self, row: usize, mut dv: f64) -> Option<f64> {
+        if !dv.is_finite() || dv < 0. {
+            return None;
+        }
+        let mut tanks = self.tanks;
+        let mut elapsed = 0.;
+        while dv > 0. {
+            let interval = self.next_interval(row, &mut tanks)?;
+            let available = interval.delta_v();
+            if dv <= available {
+                let used = -interval.mass * (-dv / interval.exhaust).exp_m1();
+                return Some(elapsed + used / interval.flow);
+            }
+            elapsed += interval.duration;
+            dv -= available;
+        }
+        Some(elapsed)
     }
 }
 
@@ -347,6 +390,25 @@ mod tests {
         edit(&mut config);
         c.set_config(i, config).unwrap();
     }
+    #[test]
+    fn maneuver_timing_matches_flight_through_solid_burnout() {
+        let mut c = Craft::default();
+        set(&mut c, 8, |s| s.fuel = 1);
+        let mut f = launch(&c);
+        let initial = f.delta_v();
+        let dt = 2.;
+        let before = f.mass();
+        let used = 90. + 360000. * dt / (335. * G0);
+        let dv = 335. * G0 * (before / (before - used)).ln();
+        close(f.burn_time(dv).unwrap(), dt);
+        assert!(f.burn_time(initial).is_none());
+        close(f.mass(), before);
+        f.step(dt);
+        close(f.mass(), before - used);
+        close(initial - f.delta_v(), dv);
+        close(f.stages()[1].thrust, 360000.);
+    }
+
     #[test]
     fn solid_boosters_ignore_throttle_crossfeed_and_other_motors() {
         let (mut c, _) = Craft::default()
