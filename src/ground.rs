@@ -309,17 +309,47 @@ impl<'a> Sweep<'a> {
             return Ok((end, (b < 0.).then_some(Boundary::Ground)));
         }
         let envelope = self.envelope(start, end, a.min(b.abs()) < contact::SKIN);
-        if b < 0. && self.torque.is_some() && self.hull.rechecking(start.time, a) {
-            // The previous rigid prediction arrived before the flexing
-            // member. Bound the loss of clearance by the initial slope
-            // of the lower chord envelope, including its curvature
-            // allowance. Check the updated shape within one contact
-            // skin or one structural substep, whichever comes first.
-            let speed = (a - b) / dt + 2. * envelope.rate + 0.5 * dt * envelope.curvature;
-            let step = (contact::SKIN / speed).min(CONTROL_DT / 16.);
+        if b < 0.
+            && self.torque.is_some()
+            && let Some(check) = self.hull.rechecking(start.time, a)
+        {
+            // A flexing member withdrew from a predicted contact. A
+            // single retry usually suffices. Bound loss of clearance by
+            // one skin and recompute flex within one structural substep.
+            let cap = CONTROL_DT / 16.;
+            let mut probe = end;
+            let mut bound = envelope;
+            let mut gap = b;
+            if check == contact::Recheck::Repeated {
+                // A long chord converts curvature into a very large
+                // apparent approach speed. Use a shorter chord with at
+                // most half a skin of curvature error at its midpoint.
+                let h = (4. * contact::SKIN / envelope.curvature).sqrt().min(cap);
+                if h < dt && start.time + h > start.time {
+                    probe = sample(start.time + h)?;
+                    gap = self.gap(probe, probe.time - start.time);
+                    if envelope.rate > 0. {
+                        bound = self.envelope(start, probe, true);
+                    }
+                }
+                // The lower chord lies at most e/4 below the lower
+                // endpoint. Take the whole probe when it fits the skin.
+                let span = probe.time - start.time;
+                let sag = span * (0.5 * bound.rate + 0.125 * span * bound.curvature);
+                if (a - gap).max(0.) + sag <= contact::SKIN && span <= cap {
+                    return Ok((probe, Some(Boundary::Ground)));
+                }
+            }
+            let h = probe.time - start.time;
+            let speed = (a - gap) / h + 2. * bound.rate + 0.5 * h * bound.curvature;
+            let step = if speed > 0. {
+                (contact::SKIN / speed).min(cap)
+            } else {
+                cap
+            };
             let t = start.time + step;
             if t > start.time {
-                let at = if t >= end.time { end } else { sample(t)? };
+                let at = if t >= probe.time { probe } else { sample(t)? };
                 return Ok((at, Some(Boundary::Ground)));
             }
         }
@@ -1305,16 +1335,40 @@ mod tests {
         b.local.v = a.local.v;
         assert!(sweep.envelope(a, b, false).rate > 0.);
         assert_eq!(sweep.envelope(a, b, true).rate, 0.);
-        let (at, hit) = sweep
-            .advance(a, b, |t| {
-                let mut arc = a;
-                arc.time = t;
-                arc.local.r = a.local.r + a.local.v * t;
-                Ok(arc)
-            })
-            .unwrap();
+        let sample = |t| {
+            let mut arc = a;
+            arc.time = t;
+            arc.local.r = a.local.r + a.local.v * t;
+            Ok(arc)
+        };
+        let (at, hit) = sweep.advance(a, b, sample).unwrap();
         assert_eq!(hit, Some(Boundary::Ground));
         assert!(at.time > 0. && at.time < dt && sweep.gap(at, at.time).abs() < 2e-9);
+
+        // Now model a flexing contact which twice withdrew from
+        // the predicted impact. The second check should advance on a
+        // local chord, still within one skin of the previous clearance.
+        let props = f.airframe.properties(&f.stages);
+        let mut last = 0.;
+        f.ground.hulls[0].deform(&[Deflection {
+            translation: Vec3::X * 1e-7,
+            ..Default::default()
+        }]);
+        for repeated in [false, true] {
+            if repeated {
+                f.ground.hulls[0].probed(-2., -1.);
+            }
+            f.ground.hulls[0].probed(-1., 0.);
+            let check = f.sweep(props, Some(Vec3::ZERO));
+            let (at, _) = check.advance(a, b, sample).unwrap();
+            let h = at.time;
+            assert!(
+                h > 5. * last && h <= CONTROL_DT / 16.,
+                "{h:e} after {last:e}"
+            );
+            assert!(check.gap(a, 0.) - check.gap(at, h) <= contact::SKIN);
+            last = h;
+        }
     }
 
     #[test]

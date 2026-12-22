@@ -1800,7 +1800,7 @@ impl Flight {
             // Solve simultaneous arrivals against the intact shape,
             // then release the failed load path without firing a stage.
             if boundary == Some(Boundary::Ground) {
-                self.ground.hulls[row].probed(self.time);
+                self.ground.hulls[row].probed(old.time, self.time);
             }
             self.contact_step(elapsed);
             if self.stress.damage >= 1. {

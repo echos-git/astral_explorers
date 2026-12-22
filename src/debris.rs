@@ -647,7 +647,7 @@ impl Debris {
             }
             debug_assert!(dt > 0.);
             if boundary == Some(Boundary::Ground) {
-                self.hull.probed(arc.time);
+                self.hull.probed(start, arc.time);
             }
             let settled = self.contact(&mut arc, dt, terrain);
             if self.failed() {

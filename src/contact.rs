@@ -222,6 +222,12 @@ impl Stamp {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Recheck {
+    First,
+    Repeated,
+}
+
 #[derive(Debug)]
 pub(super) struct Hull {
     shape: std::sync::Arc<Shape>,
@@ -231,7 +237,7 @@ pub(super) struct Hull {
     points: Vec<Point>,
     stamp: Option<Stamp>,
     last_push: f64,
-    last_probe: f64,
+    last_probe: Option<(f64, Recheck)>,
     poses: Vec<PartPose>,
     growth: f64,
 }
@@ -545,7 +551,7 @@ impl Hull {
             points: Vec::with_capacity(capacity),
             stamp: None,
             last_push: f64::NEG_INFINITY,
-            last_probe: f64::NEG_INFINITY,
+            last_probe: None,
             poses: Vec::new(),
             growth: 0.,
         }
@@ -742,7 +748,7 @@ impl Hull {
     pub fn invalidate_contact(&mut self) {
         self.stamp = None;
         self.last_push = f64::NEG_INFINITY;
-        self.last_probe = f64::NEG_INFINITY;
+        self.last_probe = None;
         self.points.clear();
     }
 
@@ -755,12 +761,18 @@ impl Hull {
     /// A predicted touch can withdraw as the structure advances to
     /// the same epoch. This hint can only shorten the next integration.
     /// It never admits an impulse or reuses a previous support.
-    pub fn probed(&mut self, time: f64) {
-        self.last_probe = time;
+    pub fn probed(&mut self, from: f64, time: f64) {
+        let kind = if self.last_probe.is_some_and(|(at, _)| at == from) && self.last_push != from {
+            Recheck::Repeated
+        } else {
+            Recheck::First
+        };
+        self.last_probe = Some((time, kind));
     }
 
-    pub fn rechecking(&self, time: f64, gap: f64) -> bool {
-        gap <= SKIN && time == self.last_probe && !self.poses.is_empty()
+    pub fn rechecking(&self, time: f64, gap: f64) -> Option<Recheck> {
+        let (at, kind) = self.last_probe?;
+        (gap <= SKIN && time == at && !self.poses.is_empty()).then_some(kind)
     }
 
     pub fn clearance(
