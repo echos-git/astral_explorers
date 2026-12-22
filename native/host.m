@@ -13,15 +13,22 @@ typedef struct {
     uint8_t keys[256],hits[256];
 } Input;
 typedef struct {
+    uint32_t first,count;
+    float pose[12];
+} DebrisDraw;
+typedef struct {
     const void *shapes; size_t shapeCount;
     const void *letters; size_t letterCount;
     float scene[84];
     const void *model;
     const uint32_t *indices;
-    size_t modelCount,indexCount,opaqueCount;
+    size_t modelCount,indexCount,activeCount;
     uint64_t revision;
+    const DebrisDraw *debris;
+    size_t debrisCount;
 } Packet;
-_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && sizeof(Packet)==416 && offsetof(Packet,model)==368, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && sizeof(Packet)==432 && offsetof(Packet,model)==368, "Rust bridge layout mismatch");
+_Static_assert(offsetof(Packet,debris)==416 && sizeof(DebrisDraw)==56 && offsetof(DebrisDraw,pose)==8, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
 @interface GameView: MTKView
@@ -205,7 +212,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     input.pressed=false; input.released=false; input.rightPressed=false;input.scroll=0;
     // Commands retain these immutable buffers, so a new craft can replace both
     // without waiting for previous frames to leave the GPU.
-    BOOL showModel=p.scene[34]>0 && p.opaqueCount>0;
+    BOOL showModel=p.scene[34]>0 && p.activeCount>0;
     if(showModel && p.revision!=_revision){
         _model=[_device newBufferWithBytes:p.model length:32*p.modelCount options:MTLResourceStorageModeShared];
         _indices=[_device newBufferWithBytes:p.indices length:4*p.indexCount options:MTLResourceStorageModeShared];
@@ -240,9 +247,21 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         [enc setDepthStencilState:_depth];
         [enc setVertexBuffer:_model offset:0 atIndex:0];
         [enc setVertexBytes:p.scene length:sizeof(p.scene) atIndex:2];
-        size_t count=p.scene[68]>0?p.indexCount:p.opaqueCount;
-        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:count indexType:MTLIndexTypeUInt32
+        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:p.activeCount indexType:MTLIndexTypeUInt32
                        indexBuffer:_indices indexBufferOffset:0];
+        // setVertexBytes copies each pose immediately. Keep the original
+        // camera uniforms intact for the navball and subsequent passes.
+        if(p.debrisCount){
+            float scene[84];
+            memcpy(scene,p.scene,sizeof(scene));
+            for(size_t j=0;j<p.debrisCount;j++){
+                const DebrisDraw *d=&p.debris[j];
+                memcpy(scene+56,d->pose,sizeof(d->pose));
+                [enc setVertexBytes:scene length:sizeof(scene) atIndex:2];
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:d->count indexType:MTLIndexTypeUInt32
+                               indexBuffer:_indices indexBufferOffset:sizeof(uint32_t)*d->first];
+            }
+        }
         [enc setDepthStencilState:nil];
     }
     if(p.scene[82]>0){

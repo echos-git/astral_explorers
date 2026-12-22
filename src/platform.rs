@@ -83,13 +83,17 @@ struct Packet {
     indices: *const u32,
     model_count: usize,
     index_count: usize,
-    opaque_count: usize,
+    active_count: usize,
     revision: u64,
+    debris: *const crate::spatial::DebrisDraw,
+    debris_count: usize,
 }
 // Keep the packet, vertex strides and event layout checked at build time.
 const _: () = {
     assert!(size_of::<Input>() == 544);
-    assert!(size_of::<Packet>() == 416);
+    assert!(size_of::<Packet>() == 432);
+    assert!(std::mem::offset_of!(Packet, debris) == 416);
+    assert!(size_of::<crate::spatial::DebrisDraw>() == 56);
     assert!(size_of::<crate::vehicle::Vertex>() == 32);
     assert!(std::mem::offset_of!(Packet, model) == 368);
     assert!(size_of::<Vertex>() == 12);
@@ -152,8 +156,14 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             indices: self.frame.model.mesh.indices.as_ptr(),
             model_count: self.frame.model.mesh.vertices.len(),
             index_count: self.frame.model.mesh.indices.len(),
-            opaque_count: self.frame.model.opaque_count,
+            active_count: if self.frame.scene[68] > 0. {
+                self.frame.model.active_count
+            } else {
+                self.frame.model.opaque_count
+            },
             revision: self.frame.model.revision,
+            debris: self.frame.model.draws.as_ptr(),
+            debris_count: self.frame.model.draws.len(),
         }
     }
 }

@@ -439,7 +439,7 @@ impl Builder<'_> {
 
     // Four all-moving fins around the exposed thrust frame. Each
     // trapezoid spans 0.8 m with a 1.2 m root chord and a 0.8 m tip chord.
-    fn control_fins(&mut self, tail: f32) {
+    fn control_fins(&mut self, tail: f32, actuated: bool) {
         let part = self.part;
         let hinge = tail - 1.05;
         for station in 0..4 {
@@ -452,7 +452,9 @@ impl Builder<'_> {
 
             // Bits 25..27 select the actuator in vehicleVertex. The mesh
             // remains in its neutral pose until Metal applies the flight angle.
-            self.part = part | (1 << 27) | (station << 25);
+            if actuated {
+                self.part = part | (1 << 27) | (station << 25);
+            }
             let tangent = at(a + FRAC_PI_2, 0., 1.);
             let section = |span: f32| {
                 let leading = hinge - 0.70 + 0.50 * span;
@@ -617,11 +619,22 @@ pub struct Plume {
 }
 
 pub fn build(out: &mut Mesh, instances: &[Instance], deployed: bool, damage: &[u8]) {
+    out.vertices.clear();
+    out.indices.clear();
+    generate(out, instances, deployed, None, damage)
+}
+
+/// Detached hardware shares the main vertex buffer and its index space.
+/// Its control surfaces stay neutral, independent of the pilot's commands.
+pub fn append_debris(out: &mut Mesh, instances: &[Instance], deployed: bool, damage: &[u8]) {
+    debug_assert!(!out.vertices.is_empty());
     generate(out, instances, deployed, None, damage)
 }
 
 pub fn exhaust(out: &mut Mesh, instances: &[Instance], outputs: &[Plume]) {
     debug_assert_eq!(instances.len(), outputs.len());
+    out.vertices.clear();
+    out.indices.clear();
     generate(out, instances, false, Some(outputs), &[])
 }
 
@@ -632,13 +645,12 @@ fn generate(
     outputs: Option<&[Plume]>,
     damage: &[u8],
 ) {
-    out.vertices.clear();
-    out.indices.clear();
     let plume = outputs.is_some();
+    let actuated = !plume && out.vertices.is_empty();
     // Keep the center engine's four unindexed hinge records in the same buffer
     // as the neutral blades. The vertex shader reads them by station, so a
     // tilted engine still turns about its own bearings.
-    if !plume
+    if actuated
         && let Some(engine) = instances
             .iter()
             .find(|v| v.exposed && v.column == 0 && !v.floating && v.part.spec().fins)
@@ -696,7 +708,7 @@ fn generate(
                 if !plume {
                     b.engine(r);
                     if spec.fins && instance.column == 0 {
-                        b.control_fins(h);
+                        b.control_fins(h, actuated);
                     }
                 }
                 b.sides = 32;

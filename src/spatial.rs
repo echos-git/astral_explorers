@@ -7,18 +7,47 @@ use crate::{
 };
 use klone::{
     craft::{Group, Instance, MAX_PARTS, StackSize},
-    flight::{self, Body, Flight, Gear, Status, Vec3},
+    flight::{self, Body, Debris, Flight, Gear, Status, Vec3},
 };
 use std::f32::consts::TAU;
 #[path = "flight_camera.rs"]
 mod flight_camera;
 pub(crate) use flight_camera::{FlightCamera, Follow};
 
+/// Index range in the shared mesh, followed by the camera-relative model
+/// origin and its three axes. Copied by the Metal encoder during the frame.
+#[repr(C)]
+pub struct DebrisDraw {
+    first: u32,
+    count: u32,
+    pose: [f32; 12],
+}
+
+#[derive(Default)]
+struct DebrisMesh {
+    instances: Vec<Instance>,
+    damage: Vec<u8>,
+    deployed: bool,
+    first: u32,
+    count: u32,
+}
+
+impl DebrisMesh {
+    fn matches(&self, d: &Debris) -> bool {
+        self.deployed == (d.gear() == Gear::Deployed)
+            && self.instances == d.instances()
+            && self.damage == d.impact_damage()
+    }
+}
+
 #[derive(Default)]
 pub struct Model {
     pub mesh: Mesh,
     plume: Mesh,
     pub opaque_count: usize,
+    pub active_count: usize,
+    debris: Vec<DebrisMesh>,
+    pub draws: Vec<DebrisDraw>,
     pub revision: u64,
     instances: Vec<Instance>,
     damage: Vec<u8>,
@@ -36,13 +65,21 @@ impl Model {
         deck: bool,
         damage: &[u8],
         outputs: &[Plume],
+        debris: &[Debris],
     ) {
+        self.draws.clear();
         if self.revision != 0
             && self.instances == instances
             && self.deployed == deployed
             && self.deck == deck
             && self.damage == damage
             && self.outputs == outputs
+            && self.debris.len() == debris.len()
+            && self
+                .debris
+                .iter()
+                .zip(debris)
+                .all(|(cached, d)| cached.matches(d))
         {
             return;
         }
@@ -63,15 +100,33 @@ impl Model {
             platform(&mut self.mesh);
         }
         self.opaque_count = self.mesh.indices.len();
-        if outputs.is_empty() {
-            return;
+        if !outputs.is_empty() {
+            vehicle::exhaust(&mut self.plume, instances, outputs);
+            let offset = self.mesh.vertices.len() as u32;
+            self.mesh.vertices.extend_from_slice(&self.plume.vertices);
+            self.mesh
+                .indices
+                .extend(self.plume.indices.iter().map(|i| i + offset));
         }
-        vehicle::exhaust(&mut self.plume, instances, outputs);
-        let offset = self.mesh.vertices.len() as u32;
-        self.mesh.vertices.extend_from_slice(&self.plume.vertices);
-        self.mesh
-            .indices
-            .extend(self.plume.indices.iter().map(|i| i + offset));
+        // Keep all released hulls resident, including those outside the
+        // frustum. Only their poses and visible draw list change with motion.
+        self.active_count = self.mesh.indices.len();
+        self.debris.resize_with(debris.len(), DebrisMesh::default);
+        for (cached, d) in self.debris.iter_mut().zip(debris) {
+            cached.instances.clear();
+            cached.instances.extend_from_slice(d.instances());
+            cached.damage.clear();
+            cached.damage.extend_from_slice(d.impact_damage());
+            cached.deployed = d.gear() == Gear::Deployed;
+            cached.first = self.mesh.indices.len() as u32;
+            vehicle::append_debris(
+                &mut self.mesh,
+                d.instances(),
+                cached.deployed,
+                d.impact_damage(),
+            );
+            cached.count = self.mesh.indices.len() as u32 - cached.first;
+        }
     }
     /// Scale each physical nozzle to its available power. A throttle change
     /// alone only changes the frame uniforms, never the retained mesh.
@@ -98,6 +153,7 @@ impl Model {
             deck,
             f.impact_damage(),
             &outputs[..count],
+            f.debris(),
         );
         firing
     }
@@ -320,6 +376,22 @@ impl Camera {
         let (o, d) = self.ray(g.mx, g.my);
         g.f.model.hit(o, d)
     }
+    /// Bound by the far corners of a camera-aligned box. Use the whole
+    /// drawable because the flight camera's principal point is off center.
+    fn visible(&self, delta: Vec3, radius: f64, width: f32, height: f32) -> bool {
+        let depth = self.forward.dot(delta);
+        // Reject behind the near plane or below 1/8 pixel in diameter.
+        if depth + radius < 0.1 || depth > radius * self.focal * 16. {
+            return false;
+        }
+        let k = (depth + radius) / self.focal;
+        let x = self.right.dot(delta);
+        let y = self.up.dot(delta);
+        x + radius >= -f64::from(self.center.0) * k
+            && x - radius <= f64::from(width - self.center.0) * k
+            && y + radius >= -f64::from(height - self.center.1) * k
+            && y - radius <= f64::from(self.center.1) * k
+    }
     fn submit(&self, s: &mut [f32; 84], right: Vec3, nose: Vec3, deck: Vec3) {
         put(s, 20, self.eye);
         put(s, 23, self.forward);
@@ -336,7 +408,7 @@ impl Camera {
         put(s, 71, deck - self.eye);
     }
 }
-fn put(s: &mut [f32; 84], i: usize, v: Vec3) {
+fn put(s: &mut [f32], i: usize, v: Vec3) {
     s[i..i + 3].copy_from_slice(&[v.x as f32, v.y as f32, v.z as f32]);
 }
 pub fn highlight(g: &mut Canvas, selected: Option<usize>, hovered: Option<usize>) {
@@ -375,7 +447,7 @@ pub fn bay(
     size: StackSize,
 ) -> Camera {
     let cam = bay_camera(bay, orbit, size);
-    g.f.model.update(instances, false, true, &[], &[]);
+    g.f.model.update(instances, false, true, &[], &[], &[]);
     let s = &mut g.f.scene;
     s[42] = size.axial;
     put(s, 39, Vec3::new(-0.43, 0.72, 0.62).normalized());
@@ -412,6 +484,32 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
     s[9] = f.body.radius() as f32;
     // Above the limb the eye can be many radii from the craft's vertical.
     let radial = cam.eye + Vec3::Y * (f.body.radius() + altitude);
+    for (cached, d) in g.f.model.debris.iter().zip(f.debris()) {
+        let delta = local(d.pos - f.pos) - cam.eye;
+        let bound = d.radius();
+        if !cam.visible(delta, bound, g.w, g.h) {
+            continue;
+        }
+        // Planets live in the background pass, outside the hardware depth
+        // buffer. Hide a whole hull only if its sightlines cross the limb.
+        let t = (-radial.dot(delta) / delta.dot(delta).max(1e-12)).clamp(0., 1.);
+        let closest = radial + delta * t;
+        if closest.dot(closest) < (f.body.radius() - bound).powi(2) {
+            continue;
+        }
+        let [x, y, z] = d.basis().map(local);
+        let c = d.center_of_mass();
+        let mut pose = [0.; 12];
+        put(&mut pose, 0, delta - x * c.x - y * c.y - z * c.z);
+        put(&mut pose, 3, x);
+        put(&mut pose, 6, y);
+        put(&mut pose, 9, z);
+        g.f.model.draws.push(DebrisDraw {
+            first: cached.first,
+            count: cached.count,
+            pose,
+        });
+    }
     s[12] = (radial.len() - f.body.radius()).max(0.1) as f32;
     s[10] = if moon { 1. } else { 0. };
     s[14..18].copy_from_slice(&f.fin_angles());
@@ -458,6 +556,41 @@ mod tests {
     }
 
     #[test]
+    fn released_stage_moves_without_rebuilding_the_hulls() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.launch();
+        f.pos = Vec3::Y * 690_000.;
+        f.vel = Vec3::X * 2260.;
+        let input = crate::platform::test_input();
+        let mut frame = crate::platform::Frame::default();
+        let mut camera = FlightCamera::default();
+        let mut draw = |f: &Flight, frame: &mut crate::platform::Frame| {
+            let mut g = Canvas::new(frame, &input);
+            let active = f.group(f.stages().len() - 1);
+            pilot(&mut g, rect(0., 77., 1340., 520.), &mut camera, active, f);
+        };
+        draw(&f, &mut frame);
+        assert!(f.stage());
+        f.set_throttle(1.);
+        draw(&f, &mut frame);
+        // At the instant of release both meshes still share one origin.
+        let [piece] = frame.model.draws.as_slice() else {
+            panic!("missing stage")
+        };
+        assert_eq!(piece.first as usize, frame.model.active_count);
+        assert_eq!(
+            (piece.first + piece.count) as usize,
+            frame.model.mesh.indices.len()
+        );
+        assert_eq!(piece.pose, frame.scene[56..68]);
+        let revision = frame.model.revision;
+        f.step(0.5);
+        draw(&f, &mut frame);
+        assert_ne!(frame.model.draws[0].pose[..3], frame.scene[56..59]);
+        assert_eq!(frame.model.revision, revision);
+    }
+
+    #[test]
     fn throttle_uses_uniforms_but_solid_burnout_retires_its_plume() {
         let mut craft = Craft::empty();
         craft.insert(Part::Core, 0).unwrap();
@@ -500,16 +633,16 @@ mod tests {
         let ring = craft.attach(Part::Booster, 0, 90, 0, 2).unwrap();
         let report = craft.check();
         let mut model = Model::default();
-        model.update(report.instances(), false, true, &[], &[]);
+        model.update(report.instances(), false, true, &[], &[], &[]);
         let revision = model.revision;
         for side in [-1., 1.] {
             let origin = Vec3::new(side * 10., -2.9, 0.);
             assert_eq!(model.hit(origin, Vec3::X * -side), Some(ring));
         }
-        model.update(report.instances(), false, true, &[], &[]);
+        model.update(report.instances(), false, true, &[], &[], &[]);
         assert_eq!(model.revision, revision);
         for _ in 0..2 {
-            model.update(report.instances(), false, true, &[0, 100, 0], &[]);
+            model.update(report.instances(), false, true, &[0, 100, 0], &[], &[]);
         }
         assert_eq!(model.revision, revision + 1);
         let mut tail = [f32::INFINITY; 2];
@@ -521,7 +654,7 @@ mod tests {
         }
         assert!((tail[0] - tail[1] - Part::Booster.crush_depth()).abs() < 1e-5);
         let bare = craft.removed(ring).unwrap().check();
-        model.update(bare.instances(), false, true, &[], &[]);
+        model.update(bare.instances(), false, true, &[], &[], &[]);
         assert_eq!(model.hit(Vec3::new(10., -2.9, 0.), Vec3::X * -1.), Some(0));
         assert_eq!(model.revision, revision + 2);
     }
