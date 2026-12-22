@@ -24,6 +24,21 @@ pub struct Immersion {
 }
 
 impl Flight {
+    /// Widest upright intersection for the surface shader. Offset from
+    /// the mass center in inertial axes, then radius, both in metres.
+    pub fn waterline(&self) -> Option<(Vec3, f64)> {
+        self.immersion()?;
+        let (hull, center) = self.geometry(self.airframe.properties(&self.stages));
+        let basis = self.attitude.basis;
+        let n = basis.local(self.up());
+        let plane = Plane::new(n, n.dot(center) - self.center_altitude());
+        hull.cells()
+            .iter()
+            .filter_map(|&(slot, cell)| cell.deformed(hull.pose(slot)).waterline(plane))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(point, r)| (basis.world(point - center), r))
+    }
+
     /// Bay test for the current design. Place even the parts released on
     /// first ignition over the same patch of ocean before cutting them.
     pub fn drop_offshore(&mut self) {
@@ -296,6 +311,9 @@ mod tests {
         );
         assert_eq!(f.status, Status::Flying);
         assert_eq!(f.guidance(), "Afloat");
+        let (offset, radius) = f.waterline().unwrap();
+        assert!((f.center_altitude() + f.up().dot(offset)).abs() < 1e-7);
+        assert!((1.25..1.33).contains(&radius));
         assert!(min < 1.3 && peak > 1. && peak < 10.);
         assert!(f.impact_damage().iter().all(|&d| d == 0));
         assert!(f.altitude() == 0. && f.touchdown_speed == 0.);

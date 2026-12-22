@@ -6,8 +6,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-1. **15, 22, 41** · Add water entry, buoyancy and drag, mixed shoreline support and stable parking. Continue checking the mission between changes.
-2. **32, 43** · Add translation, engine roles, bounded control programs and shared supply. Exercise T06 on operating vehicles.
+1. **32, 43** · Add translation, engine roles, bounded control programs and shared supply. Exercise T06 on operating vehicles.
+2. **15, 22, 41, 42** · Verify terrain crossings, support invalidation, exposure refresh and the remaining T07 references.
 3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
 **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -41,7 +41,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Open | Programmable controllers with budgets, leases and faults T06. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Open | Shared-clock multiplayer, docking and impaired-link T10. |
-| 51 | Partial | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Eclipse checks and full T08 remain. |
+| 51 | Partial | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Close ocean views use the sky pass and a wrapped planet-fixed ripple field. Eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
@@ -310,3 +310,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **15, 22, 41 · Live water.** `cargo test --lib t07_splash -- --nocapture` drops a 690 kg capsule offshore. A 6.72 g peak and 0.690003 m³ displacement after 20 s, with 0.000048 m/s of residual motion and no ground hit. A separately simulated 3,225 kg released stage was moving and displacing 3.95 m³ at 3 s. Open bells and appendages do not displace water. Part loads, heating exposure, angular response and accepted flight ticks use the same submerged fraction. In 5 cm water, balancing the sustained contact drift lets the rim park in 1.01 s while displacing 0.288 m³. It held its rotating position within 1e−7 m for 12 simulated hours. Tests 133 library and 68 app passed, one timing probe ignored. Strict Clippy passed. The release mission landed at T+21,486.9 s and 1.50 m/s. No slamming, waves or flooding model.
 
 - **32, 41 · Offshore test.** `cargo test --lib t07_splash` checks initial clearance, first-stage release, free float and aground status. `cargo run -- --capture target/sea-drop.png splash 12 --camera free 1.4` shows one Aster over 223.3 m of water, 7.3% submerged, displacing 691 L and supported by 6.75 kN at 12 s. Verified the bay button and HUD in Metal captures. An offshore test uses the current design, normal solid ignition and zero liquid throttle.
+
+- **30, 41, 51 · Sea surface.** `cargo test --lib t07_splash` checks the visible intersection against the physical waterline. `KLONE_PROFILE=180 target/release/klone --capture target/sea-after.png splash 12 --camera free 1.4` ran serial offscreen on the M3 Max at 3456 × 2234, 4× MSAA. Compared to 1c49eaa the median GPU time rose from 1.154 to 1.499 ms. New GPU p95 1.528 ms, maximum serial frame 2.594 ms over 180 frames. This measures a single capsule with no display presentation. The visual contact ring uses the widest upright waterline on the pilot hull. Other pieces still displace water, and shader ripples never apply forces. Rust and AppKit verify the new uniform layout at compile time.

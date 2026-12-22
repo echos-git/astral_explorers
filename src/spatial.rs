@@ -468,7 +468,7 @@ impl Camera {
             && y + radius >= -f64::from(height - self.center.1) * k
             && y - radius <= f64::from(self.center.1) * k
     }
-    fn submit(&self, s: &mut [f32; 84], right: Vec3, nose: Vec3, deck: Vec3) {
+    fn submit(&self, s: &mut crate::platform::Scene, right: Vec3, nose: Vec3, deck: Vec3) {
         put(s, 20, self.eye);
         put(s, 23, self.forward);
         put(s, 26, self.right);
@@ -620,6 +620,28 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
     s[68] = if firing { 1. } else { 0. };
     s[83] = f.throttle as f32;
     cam.submit(s, right, nose, pad);
+    if !moon && altitude < 2500. {
+        // A periodic 64 m texture origin in body-fixed space. Reduce
+        // in f64 while this reference is still precise, then add short
+        // camera-relative offsets in Metal without losing ripples.
+        let ground = up.rotated(Vec3::Z, f.body.angular_speed() * f.time) * f.body.radius();
+        let wrap = |x: f64| x.rem_euclid(64.) as f32;
+        s[84..88].copy_from_slice(&[
+            wrap(ground.x),
+            wrap(ground.y),
+            wrap(ground.z),
+            f.time.rem_euclid(256.) as f32,
+        ]);
+        if let Some((offset, radius)) = f.waterline() {
+            let point = local(offset);
+            s[88..92].copy_from_slice(&[
+                point.x as f32,
+                point.z as f32,
+                radius as f32,
+                (f.surface_velocity().len() * 0.17).min(1.) as f32,
+            ]);
+        }
+    }
 }
 
 #[cfg(test)]

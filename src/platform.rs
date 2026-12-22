@@ -49,11 +49,13 @@ pub struct Text {
     pub font: u32,
     pub text: String,
 }
+pub type Scene = [f32; 92];
+
 pub struct Frame {
     pub vertices: Vec<Vertex>,
     pub texts: Vec<Text>,
     pub active_labels: usize,
-    pub scene: [f32; 84],
+    pub scene: Scene,
     pub model: crate::spatial::Model,
     pub terrain: crate::landscape::Landscape,
 }
@@ -63,7 +65,7 @@ impl Default for Frame {
             vertices: Vec::new(),
             texts: Vec::new(),
             active_labels: 0,
-            scene: [0.; 84],
+            scene: [0.; 92],
             model: Default::default(),
             terrain: Default::default(),
         }
@@ -84,7 +86,7 @@ struct Packet {
     count: usize,
     letters: *const Glyph,
     letter_count: usize,
-    scene: [f32; 84],
+    scene: Scene,
     model: *const crate::vehicle::Vertex,
     indices: *const u32,
     model_count: usize,
@@ -101,16 +103,16 @@ struct Packet {
 // Keep the packet, vertex strides and event layout checked at build time.
 const _: () = {
     assert!(size_of::<Input>() == 544);
-    assert!(size_of::<Packet>() == 464);
-    assert!(std::mem::offset_of!(Packet, flex) == 448);
+    assert!(size_of::<Packet>() == 496);
+    assert!(std::mem::offset_of!(Packet, flex) == 480);
     assert!(klone::craft::MAX_PARTS <= 64);
-    assert!(std::mem::offset_of!(Packet, terrain) == 432);
+    assert!(std::mem::offset_of!(Packet, terrain) == 464);
     assert!(size_of::<crate::landscape::Vertex>() == 32);
     assert!(crate::landscape::COUNT == 81);
-    assert!(std::mem::offset_of!(Packet, debris) == 416);
+    assert!(std::mem::offset_of!(Packet, debris) == 448);
     assert!(size_of::<crate::spatial::DebrisDraw>() == 64);
     assert!(size_of::<crate::vehicle::Vertex>() == 32);
-    assert!(std::mem::offset_of!(Packet, model) == 368);
+    assert!(std::mem::offset_of!(Packet, model) == 400);
     assert!(size_of::<Vertex>() == 12);
     assert!(size_of::<Glyph>() == 20);
     assert!(std::mem::offset_of!(Input, keys) == 30);

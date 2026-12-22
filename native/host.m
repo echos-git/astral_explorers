@@ -21,7 +21,7 @@ typedef struct {
 typedef struct {
     const void *shapes; size_t shapeCount;
     const void *letters; size_t letterCount;
-    float scene[84];
+    float scene[92];
     const void *model;
     const uint32_t *indices;
     size_t modelCount,indexCount,activeCount;
@@ -31,8 +31,8 @@ typedef struct {
     const void *terrain; size_t patchCount;
     const float (*flex)[8]; size_t flexCount;
 } Packet;
-_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && sizeof(Packet)==464 && offsetof(Packet,flex)==448 && offsetof(Packet,terrain)==432 && offsetof(Packet,model)==368, "Rust bridge layout mismatch");
-_Static_assert(offsetof(Packet,debris)==416 && sizeof(DebrisDraw)==64 && offsetof(DebrisDraw,pose)==8 && offsetof(DebrisDraw,flexStart)==56, "Debris layout mismatch");
+_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && sizeof(Packet)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
+_Static_assert(offsetof(Packet,debris)==448 && sizeof(DebrisDraw)==64 && offsetof(DebrisDraw,pose)==8 && offsetof(DebrisDraw,flexStart)==56, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
 // Optional capture benchmark. Each asynchronous writer owns distinct fields
@@ -463,7 +463,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         // camera uniforms intact for the navball and subsequent passes.
         if(p.debrisCount){
             bool bent=p.flexCount!=0;
-            float scene[84];
+            float scene[92];
             memcpy(scene,p.scene,sizeof(scene));
             for(size_t j=0;j<p.debrisCount;j++){
                 const DebrisDraw *d=&p.debris[j];

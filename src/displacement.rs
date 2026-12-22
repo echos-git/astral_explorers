@@ -133,6 +133,24 @@ impl Cell {
     pub fn volume(&self) -> f64 {
         self.volume
     }
+    // For surface shading only. Near-vertical sections have a clear
+    // intersection on the longitudinal axis. Omit shallow intersections
+    // where a circular approximation would cross empty sea.
+    pub(crate) fn waterline(&self, plane: Plane) -> Option<(Vec3, f64)> {
+        let Section::Round { base, top, .. } = self.section else {
+            return None;
+        };
+        let cosine = self.axial.dot(plane.n);
+        if cosine.abs() < 0.85 {
+            return None;
+        }
+        let t = -plane.distance(self.center) / cosine;
+        if t.abs() > self.half {
+            return None;
+        }
+        let r = base + (top - base) * (0.5 + t / (2. * self.half));
+        Some((self.center + self.axial * t, r))
+    }
     pub(crate) fn deformed(self, pose: crate::flight::PartPose) -> Self {
         let turn = |v| pose.direction(v);
         Self {

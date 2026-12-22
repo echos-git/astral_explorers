@@ -46,6 +46,66 @@ inline float3 detail(float3 soil,float3 fixed,float aa,bool lunar,texture3d<floa
     return soil;
 }
 
+// A calm water plane with subpixel-filtered normal detail. The noise
+// volume is already resident for clouds. All scales divide 64 m, all
+// drifts repeat in 256 seconds, including across CPU origin wraps.
+inline float3 waterLight(float3 pigment,float3 p,float3 view,float3 normal,
+                         float aa,float3 sun,float3x3 camera,constant float *s,
+                         texture3d<float> noise,texture2d<float> sky){
+    constexpr sampler waves(coord::normalized,filter::linear,mip_filter::linear,address::repeat);
+    constexpr sampler mirror(coord::normalized,filter::linear,address::clamp_to_edge);
+    float3 q=readAxis(s,84)+bodyAxes(flightBasis(s)*(p+float3(0,s[8],0)),float2(s[52],s[53]));
+    float t=s[87];
+    float lod=log2(max(aa,.0005f)*float(noise.get_width()));
+    float2 drift=noise.sample(waves,q/64.f,level(lod-6.f)).rg;
+    q+=drift.xyx*float3(3.f,2.f,1.f);
+    float2 wide=noise.sample(waves,(q+float3(.25f,.125f,0)*t)/8.f,level(lod-3.f)).rg;
+    float2 fine=noise.sample(waves,(q+float3(-.046875f,0,.078125f)*t)/2.f,level(lod-1.f)).rg;
+    float2 ripples=(wide-float2(.5f,.49f))*.28f+(fine.yx-float2(.49f,.5f))*.21f;
+    ripples*=1.f-smoothstep(.03f,.6f,aa);
+    float foam=0.f;
+    float2 nearHull=p.xz-float2(s[88],s[89]);
+    if(s[90]>0.f){
+        float radius=length(nearHull);
+        float gap=radius-s[90];
+        float fade=1.f-smoothstep(.05f,1.9f+2.f*s[91],gap);
+        float distortion=.12f*(wide.x+fine.y-1.f);
+        float crest=sin(13.f*(gap+distortion)-6.2831853f*t);
+        ripples+=nearHull/max(radius,.01f)*fade*crest*(.045f+.18f*s[91]);
+        float seam=band(gap+distortion-.045f,.052f+.07f*s[91],.07f+aa);
+        foam=seam*(.31f+.55f*fine.x)+fade*s[91]*smoothstep(.78f,1.1f,crest+distortion);
+    }
+    float3 n=normalize(normal+float3(ripples.x,0,ripples.y));
+    float3 bounce=reflect(view,n);
+    bounce.y=max(.016f,bounce.y);
+    float incidence=saturate(-dot(n,view));
+    float fresnel=.025f+.82f*pow(1.f-incidence,5.f);
+    // Project the reflected ray into the existing sky pass. Smoothly
+    // switch to horizon and zenith colors outside that camera frustum.
+    float3 b=transpose(camera)*bounce;
+    float2 uv=(float2(s[32],s[33])+float2(b.x,-b.y)*s[34]/max(.01f,b.z))/float2(s[0],s[1]);
+    float2 edge=min(uv,1.f-uv);
+    float inside=smoothstep(0.f,.12f,min(edge.x,edge.y))*(1.f-smoothstep(.12f,1.8f,aa));
+    float3 skylight=mix(float3(.61f,.79f,.92f),float3(.135f,.34f,.53f),sqrt(saturate(bounce.y)));
+    float3 reflected=mix(skylight*skylight,sky.sample(mirror,uv,level(0.f)).rgb,inside);
+    if(s[90]>0.f && dot(nearHull,nearHull)<1600.f){
+        // The nearby stack occludes part of the reflected sky. Use a
+        // tapered shadow in the water instead of another geometry pass.
+        float along=-dot(nearHull,bounce.xz)/max(.01f,dot(bounce.xz,bounce.xz));
+        float h=max(.05f,s[8]+s[21]+s[57]);
+        float before=length(nearHull+along*bounce.xz);
+        float width=s[90]*(1.f-.6f*saturate(along*bounce.y/max(.01f,h)));
+        float softness=.15f+.19f*abs(along);
+        float shade=band(before,width,softness)*smoothstep(0.f,.15f,along)
+                    *(1.f-smoothstep(.65f*h,h+.1f,along*bounce.y));
+        reflected*=1.f-.91f*shade;
+    }
+    float glint=pow(saturate(dot(bounce,sun)),512.f);
+    float3 base=pigment*float3(1.4f,1.56f,1.35f)+float3(0,.035f,.035f);
+    float3 sea=sqrt(mix(base*base,reflected,fresnel)+float3(.91f,.78f,.62f)*glint);
+    return mix(sea,float3(.79f,.92f,.97f),saturate(foam));
+}
+
 // Positions and normals arrive in camera space, +Z forward.
 struct GroundVertex {
     packed_float3 view, normal;
@@ -106,6 +166,15 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
     float aa=max(length(dfdx(delta)),length(dfdy(delta)));
     if(primary){
         float3 eye=readAxis(s,20);
+        float height=max(s[8],s[12]);
+        if(!lunar && value<0.f && height<2500.f){
+            float3 horizon=mix(soil,float3(.55f,.72f,.84f),1.f-smoothstep(.01f,.28f,-dot(ray,normal)));
+            float3 sea=aa<2.f?waterLight(soil,eye+delta,ray,normal,aa,sun,basis,s,noise,sky):
+                               horizon;
+            sea=mix(sea,horizon,smoothstep(.56f,2.f,aa));
+            float fade=1.f-smoothstep(1200.f,2500.f,height);
+            soil=mix(soil,sea,fade*smoothstep(0.f,1.f,-value));
+        }
         if(aa<100.f&&(lunar||value>0.f)){
             float3 p=eye+delta+float3(0,s[9]+s[8],0);
             float2 spin=lunar?float2(s[54],s[55]):float2(s[52],s[53]);
@@ -113,7 +182,7 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
         }
         // Leave the deck and its recessed exhaust trench to the vehicle mesh.
         if(!lunar && length(readAxis(s,71)+eye)<260.f && length(delta-readAxis(s,71))<4.99f)discard_fragment();
-        if(s[13]<124.f)soil*=1.f-stackShadow(eye.xz+delta.xz,eye,sun,s[13],s);
+        if(s[13]<124.f)soil*=1.f-stackShadow(eye.xz+delta.xz,eye,sun,s[13],s)*(!lunar&&value<0.f?.55f:1.f);
     }
     if(lunar){
         // Soft fill keeps relief legible on the dark side during approach.
