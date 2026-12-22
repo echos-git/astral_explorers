@@ -329,6 +329,48 @@ impl Flight {
         self.vel = Body::Vale.surface_velocity(self.pos);
     }
 
+    pub(super) fn break_attachments(&mut self) {
+        let row = self.stages.len() - 1;
+        let before = self.airframe.properties(&self.stages);
+        let mut pending = [Loads::default(); MAX_PARTS];
+        pending[0] = self.ground.pending[0];
+        for (slot, _, id) in self.structure.attachments(row) {
+            pending[id] = self.ground.pending[slot];
+        }
+        self.last_break = self.stress.part;
+        self.parts_lost += self.structure.detach_failed(&mut self.layout, row);
+
+        // Rebuild only on an actual fracture. Preserve the surviving
+        // thermal history, impact wear, fuel inventory and unspent pulse.
+        self.thermal.rebuild(&self.layout, &self.structure);
+        self.airframe = crate::airframe::Airframe::new(&self.layout);
+        let mut ground = Ground::new(&self.layout, &self.structure);
+        ground.support = Support::Free;
+        ground.loss = self.ground.loss;
+        ground.last_touch = self.ground.last_touch;
+        ground.transmitting = self.ground.transmitting;
+        ground.pending[0] = pending[0];
+        for (slot, _, id) in self.structure.attachments(row) {
+            ground.pending[slot] = pending[id];
+        }
+        for (r, stage) in self.stages.iter_mut().enumerate() {
+            stage.loads.fill(0.);
+            self.layout.routing.update(r, stage);
+            let hull = &mut ground.hulls[r];
+            hull.apply_damage(&ground.loss);
+            self.airframe.apply_damage(r, stage, &hull.damage);
+        }
+        self.ground = ground;
+        self.status = if self.ground.hulls[row].destroyed() {
+            Status::Crashed
+        } else {
+            Status::Flying
+        };
+        self.autopilot = false;
+        self.coast = None;
+        self.after_cut(before, false);
+    }
+
     pub(super) fn contact_step(&mut self, dt: f64) {
         let props = self.airframe.properties(&self.stages);
         let mut arc = self.arc();
@@ -391,8 +433,8 @@ impl Flight {
             for (row, stage) in self.stages.iter_mut().enumerate() {
                 let hull = &mut self.ground.hulls[row];
                 if hull.apply_damage(&self.ground.loss) {
-                    self.routing.apply_damage(row, &hull.damage);
-                    self.routing.update(row, stage);
+                    self.layout.routing.apply_damage(row, &hull.damage);
+                    self.layout.routing.update(row, stage);
                     self.airframe.apply_damage(row, stage, &hull.damage);
                 }
             }
@@ -407,7 +449,8 @@ impl Flight {
         }
         let spin = self.attitude.basis.world(self.angular_velocity())
             + Vec3::Z * self.body.angular_speed();
-        if hit.supported
+        if self.stress.damage < 1.
+            && hit.supported
             && self.surface_velocity().len() < 0.025
             && spin.len() < 0.01
             && self.thrust() == 0.
@@ -497,6 +540,44 @@ mod tests {
         assert_eq!(f.status, Status::Landed, "{:?}", f.stress);
         assert!(f.altitude() < 0.001 && f.impact_damage()[3] > 0);
         assert!(f.touchdown_speed > 13.9);
+    }
+
+    #[test]
+    fn pad_bounce_sheds_a_failed_mount_and_leaves_staging_live() {
+        // Short liquid-engine hop, without the demo's solid boosters.
+        let mut craft = Craft::empty();
+        for part in [
+            Part::Capsule,
+            Part::Tank,
+            Part::Gear,
+            Part::Engine,
+            Part::Split,
+            Part::Adapter,
+            Part::Core,
+            Part::Main,
+        ] {
+            craft.insert(part, craft.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.step(0.75);
+        f.set_throttle(0.);
+        let mass = f.mass();
+        let fuel = f.propellants(6);
+        f.step(5.);
+        assert_eq!(f.status, Status::Landed);
+        assert!((f.touchdown_speed - 9.).abs() < 0.1);
+        assert_eq!((f.last_break, f.parts_lost), (Some(Part::Main), 1));
+        assert!((mass - f.mass() - Part::Main.spec().dry).abs() < 1e-6);
+        assert_eq!(f.propellants(6), fuel);
+        assert_eq!(f.group(1).instances.len(), 7);
+        assert!(f.impact_damage()[6] > 0 && !f.has_fins());
+        assert_eq!(f.stages()[1].available_thrust(), 0.);
+        assert!(f.stage());
+        assert_eq!(f.impact_damage(), [0; 4]);
+        f.set_throttle(1.);
+        f.step(0.5);
+        assert!(f.status == Status::Flying && f.vertical_speed() > 0.);
     }
 
     #[test]

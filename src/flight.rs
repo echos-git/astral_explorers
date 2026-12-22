@@ -14,11 +14,7 @@ mod rotation;
 pub use crate::craft::structure::Stress;
 use crate::{
     airframe::Airframe,
-    craft::{
-        Craft, MAX_PARTS,
-        routing::{Pulse, Routing},
-        structure::Structure,
-    },
+    craft::{Craft, Group, MAX_PARTS, Part, Report, routing::Pulse, structure::Structure},
 };
 pub use prediction::{Apsides, Forecast, Maneuver, NodeState, Patch, Sample};
 use rotation::{Air, Attitude};
@@ -582,7 +578,10 @@ pub struct Flight {
     structure: Structure,
     pub stress: Stress,
     pub touchdown_speed: f64,
-    routing: Routing,
+    layout: Report,
+    /// Most recently broken mount and total parts shed by failures.
+    pub last_break: Option<Part>,
+    pub parts_lost: usize,
     pad_mass: f64,
     gear: Gear,
     coast: Option<Coast>,
@@ -619,7 +618,9 @@ impl Flight {
             attitude: Attitude::new(craft.count()),
             thermal: crate::thermal::Thermal::new(&report, &structure),
             structure,
-            routing: report.routing,
+            layout: report,
+            last_break: None,
+            parts_lost: 0,
             airframe,
             autopilot: false,
             reference: Reference::Auto,
@@ -634,6 +635,10 @@ impl Flight {
         flight.seat_on_pad();
         Ok(flight)
     }
+    pub fn group(&self, row: usize) -> &Group {
+        &self.layout.groups[row]
+    }
+
     pub fn stages(&self) -> &[Stage] {
         &self.stages
     }
@@ -665,7 +670,7 @@ impl Flight {
     }
     /// Remaining ideal burns, in the same order as the VAB rows.
     pub fn stage_delta_v(&self) -> Vec<f64> {
-        self.routing.forecast(self.stages.len())
+        self.layout.routing.forecast(self.stages.len())
     }
     pub fn delta_v(&self) -> f64 {
         self.stage_delta_v().iter().sum()
@@ -673,13 +678,13 @@ impl Flight {
     /// Ideal full-power time to deliver an impulse without staging. Includes
     /// individual motor cutoffs and changes of feed. Returns None if short.
     pub fn burn_time(&self, dv: f64) -> Option<f64> {
-        self.routing.burn_time(self.stages.len() - 1, dv)
+        self.layout.routing.burn_time(self.stages.len() - 1, dv)
     }
 
     /// Kilograms of liquid fuel, oxidizer and solid propellant in the
     /// active group's physical slot. A cut never moves fuel between tanks.
     pub fn propellants(&self, slot: usize) -> Option<[f64; 3]> {
-        self.routing.amounts(self.stages.len() - 1, slot)
+        self.layout.routing.amounts(self.stages.len() - 1, slot)
     }
     fn consume(&mut self, burn: &Pulse, elapsed: f64) {
         if burn.flow <= 0. {
@@ -692,9 +697,9 @@ impl Flight {
         } else {
             elapsed
         };
-        self.routing.consume(burn, dt);
+        self.layout.routing.consume(burn, dt);
         for (row, stage) in self.stages.iter_mut().enumerate() {
-            self.routing.update(row, stage);
+            self.layout.routing.update(row, stage);
         }
     }
     pub fn fuel_fraction(&self) -> f64 {
@@ -870,6 +875,13 @@ impl Flight {
         let before = self.airframe.properties(&self.stages);
         let released = self.stages.pop().unwrap();
         self.ground.cut(&self.structure, self.stages.len());
+        self.after_cut(before, seated);
+        if released.cut_throttle {
+            self.throttle = 0.;
+        }
+        true
+    }
+    fn after_cut(&mut self, before: crate::airframe::Properties, seated: bool) {
         self.stress = Stress {
             damage: self.structure.damage(&self.stages),
             ..Stress::default()
@@ -894,11 +906,8 @@ impl Flight {
         }
         self.attitude.retain_rate(before.inertia, after.inertia);
         self.attitude.fins = Vec3::ZERO;
-        if released.cut_throttle {
-            self.throttle = 0.;
-        }
-        true
     }
+
     pub fn stage(&mut self) -> bool {
         if self.stages.len() > 1 {
             self.wake();
@@ -957,7 +966,6 @@ impl Flight {
         match self.status {
             Status::Pad => "On the pad",
             Status::Landed => "Touchdown",
-            Status::Crashed if self.stress.damage >= 1. => "Structural failure",
             Status::Crashed if self.heat_damage() >= 1. => "Overheated",
             Status::Crashed => "Vehicle lost",
             Status::Flying if !self.autopilot => "Manual flight",
@@ -1013,7 +1021,7 @@ impl Flight {
                 self.stabilize();
             }
             let row = self.stages.len() - 1;
-            let pulse = self.routing.pulse(row, self.throttle);
+            let pulse = self.layout.routing.pulse(row, self.throttle);
             let force = pulse.thrust;
             let mass = self.mass();
             if self.grounded()
@@ -1131,10 +1139,15 @@ impl Flight {
             self.vel = world.v;
             self.body = arc.body;
             self.coast = arc.coast;
-            if self.stress.damage >= 1. || self.heat_damage() >= 1. {
+            if self.heat_damage() >= 1. {
                 self.status = Status::Crashed;
             } else {
+                // Solve simultaneous arrivals against the intact shape,
+                // then release the failed load path without firing a stage.
                 self.contact_step(elapsed);
+                if self.stress.damage >= 1. && self.status != Status::Crashed {
+                    self.break_attachments();
+                }
             }
             if self.status != Status::Flying {
                 self.throttle = 0.;

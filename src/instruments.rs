@@ -1,6 +1,8 @@
 //! Compact flight deck. The ball and all steering cues share one attitude basis.
 use super::{Action, Mission, View, WARP, Warp};
-use crate::{draw::*, editor::Editor};
+use crate::draw::*;
+#[cfg(test)]
+use crate::editor::Editor;
 use klone::flight::{self, Body, Gear, Hold, Reference, Status};
 use std::f32::consts::PI;
 #[path = "instruments/skin.rs"]
@@ -580,7 +582,7 @@ impl Mission {
         );
     }
 
-    fn stages(&mut self, g: &mut Canvas, editor: &Editor, enabled: bool) {
+    fn stages(&mut self, g: &mut Canvas, enabled: bool) {
         let f = &self.sim;
         let count = f.stages().len();
         let base = g.h - 94.;
@@ -590,7 +592,7 @@ impl Mission {
             let y = base - 76. * (i + 1) as f32;
             let index = count - i - 1;
             let active = i == 0;
-            let group = &editor.report.groups[index];
+            let group = f.group(index);
             let amount = stage.fuel_fraction(group.stage.fuel) as f32;
             let stage_dv = remaining[index];
             panel(g, rect(-9., y, 177., 75.));
@@ -717,20 +719,36 @@ impl Mission {
             }
         }
     }
-    fn impact_panel(&self, g: &mut Canvas, editor: &Editor) {
+    fn impact_panel(&self, g: &mut Canvas) {
         let f = &self.sim;
         let damage = f.impact_damage();
         let count = damage.iter().filter(|&&d| d > 0).count();
-        if count == 0 {
+        let lost = f.parts_lost;
+        if count == 0 && lost == 0 {
             return;
         }
-        let parts = &editor.report.groups[f.stages().len() - 1].instances;
-        let h = 34. + 24. * count.min(3) as f32;
+        let parts = &f.group(f.stages().len() - 1).instances;
+        let offset = if lost > 0 { 24. } else { 0. };
+        let h = 34. + offset + 24. * count.min(3) as f32;
         let (x, y) = (g.w - 244., g.h - 315. - h);
         panel(g, rect(x, y, 252., h));
         lamp(g, x + 19., y + 15., AMBER);
-        g.txt(x + 34., y + 9., 11., WHITE, BOLD, "IMPACT DAMAGE");
-        if count > 3 {
+        g.txt(x + 34., y + 9., 11., WHITE, BOLD, "VEHICLE DAMAGE");
+        if let Some(part) = f.last_break {
+            well(g, rect(x + 11., y + 26., 222., 23.));
+            g.txt(x + 19., y + 30., 12., WHITE, NORMAL, part.spec().title);
+            g.right(x + 224., y + 30., 12., RED, MONO, "DETACHED");
+        }
+        if lost > 1 {
+            g.right(
+                x + 224.,
+                y + 9.,
+                11.,
+                SILVER,
+                MONO,
+                format_args!("{lost} LOST"),
+            );
+        } else if count > 3 {
             g.right(
                 x + 224.,
                 y + 9.,
@@ -751,7 +769,7 @@ impl Mission {
             shown |= 1 << slot;
             let part = parts[slot].part;
             let spec = part.spec();
-            let top = y + 26. + 24. * row as f32;
+            let top = y + 26. + offset + 24. * row as f32;
             well(g, rect(x + 11., top, 222., 23.));
             g.txt(x + 19., top + 4., 12., WHITE, NORMAL, spec.title);
             if loss == 100 {
@@ -1042,7 +1060,7 @@ impl Mission {
         }
         Action::Stay
     }
-    pub(super) fn draw_instruments(&mut self, g: &mut Canvas, editor: &Editor) -> Action {
+    pub(super) fn draw_instruments(&mut self, g: &mut Canvas) -> Action {
         let enabled = !self.paused() && matches!(self.sim.status, Status::Pad | Status::Flying);
         if self.view == View::Pilot && self.sim.status == Status::Flying && !self.sim.grounded() {
             self.trajectory(g);
@@ -1051,13 +1069,12 @@ impl Mission {
         self.altimeter(g);
         self.stages(
             g,
-            editor,
             enabled || (!self.paused() && self.sim.status == Status::Landed),
         );
         self.navball(g, enabled);
         if self.view == View::Pilot {
             self.camera_panel(g);
-            self.impact_panel(g, editor);
+            self.impact_panel(g);
             self.attitude(g, enabled);
         }
         self.readout(g);

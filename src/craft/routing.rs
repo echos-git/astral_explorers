@@ -171,6 +171,16 @@ impl Routing {
         routes
     }
 
+    /// Leave inventories indexed by their original pad IDs. A severed
+    /// branch can never become available again, even on a later ignition.
+    pub(crate) fn detach(&mut self, lost: u64) {
+        for (id, site) in self.sites.iter_mut().enumerate() {
+            if lost & (1 << id) != 0 {
+                site.cut = usize::MAX;
+            }
+        }
+    }
+
     pub(crate) fn apply_damage(&mut self, row: usize, damage: &[u8]) {
         for (site, &loss) in self.sites.iter_mut().filter(|p| p.cut <= row).zip(damage) {
             site.loss = loss;

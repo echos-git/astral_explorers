@@ -299,6 +299,7 @@ impl StackSize {
         self.axial + self.overhang
     }
 }
+#[derive(Debug)]
 pub struct Group {
     pub actions: Vec<usize>,
     pub size: StackSize,
@@ -311,7 +312,7 @@ pub struct Group {
     pub dv: f64,
     pub twr: f64,
 }
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Report {
     pub(crate) routing: routing::Routing,
     pub pad: Option<Group>,

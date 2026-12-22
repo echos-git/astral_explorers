@@ -266,9 +266,9 @@ impl Mission {
                 .report
                 .pad
                 .as_ref()
-                .unwrap_or(&editor.report.groups[active])
+                .unwrap_or_else(|| self.sim.group(active))
         } else {
-            &editor.report.groups[active]
+            self.sim.group(active)
         };
         // While the menu owns input the camera and map cannot receive
         // clicks through it. Keep the previous view and pause state.
@@ -305,7 +305,7 @@ impl Mission {
             }
         }
         let parked = self.sim.status == Status::Landed;
-        let action = self.draw_instruments(g, editor);
+        let action = self.draw_instruments(g);
         if parked && self.sim.status == Status::Flying {
             self.warp = Warp::Manual(0);
         }

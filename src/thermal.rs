@@ -84,6 +84,12 @@ impl Thermal {
         }
     }
 
+    pub fn rebuild(&mut self, report: &Report, structure: &Structure) {
+        // Only the exchange graph changes. Temperatures and damage are
+        // already keyed by original hardware ID.
+        self.stacks = Self::new(report, structure).stacks;
+    }
+
     pub fn hottest(&self, stages: &[Stage]) -> f64 {
         self.stacks[stages.len() - 1]
             .stores

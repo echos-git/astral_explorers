@@ -308,6 +308,10 @@ impl Structure {
         stack.balance(&stages[row].loads, omega, loads);
         let mut peak = 0.;
         let mut stress = Stress::default();
+        // A failed section unloads its neighbors. Accrue damage only
+        // through the first failure in this interval, including ties.
+        let mut increments = [0.; MAX_PARTS];
+        let mut fraction = 1_f64;
         for j in &stack.joints {
             let p = stack.members[j.child].center;
             let load = loads[j.child];
@@ -320,15 +324,25 @@ impl Structure {
             let ratio2 = j.ratio_squared(loads[j.child]);
             if ratio2 > peak {
                 peak = ratio2;
-                if stress.damage < 1. {
-                    stress.part = Some(j.part);
-                }
+                stress.part = Some(j.part);
             }
-            let damage = &mut self.damage[j.id];
+
             if ratio2 > 1. {
                 // Finite-duration overstress; twice the yield load uses
                 // the joint's full damage allowance in 350 ms.
-                *damage = (*damage + (ratio2.sqrt() - 1.).powi(2) * dt / 0.35).min(1.);
+                let delta = (ratio2.sqrt() - 1.).powi(2) * dt / 0.35;
+                increments[j.id] = delta;
+                let margin = 1. - self.damage[j.id];
+                if delta > margin {
+                    fraction = fraction.min(margin / delta);
+                }
+            }
+        }
+        for j in &stack.joints {
+            let damage = &mut self.damage[j.id];
+            *damage += increments[j.id] * fraction;
+            if *damage >= 1. - 1e-12 {
+                *damage = 1.;
             }
             if *damage > stress.damage {
                 stress.damage = *damage;
@@ -343,6 +357,73 @@ impl Structure {
 }
 
 impl Structure {
+    /// Resolve cuts against the intact tree, then compact each reachable
+    /// stage in physical order. Original pad IDs never change. The root
+    /// has no attachment, so even the last cut leaves a valid vehicle.
+    pub fn detach_failed(&mut self, report: &mut Report, row: usize) -> usize {
+        let mut slots = 0_u64;
+        let mut lost = 0_u64;
+        // Joints are baked leaves first. Reverse order visits the host
+        // before either end of a side column, including an upper branch.
+        for j in self.stacks[row].joints.iter().rev() {
+            if self.damage[j.id] >= 1. || slots & (1 << j.parent) != 0 {
+                slots |= 1 << j.child;
+                lost |= 1 << j.id;
+            }
+        }
+        assert_ne!(lost, 0);
+        report.routing.detach(lost);
+        report.pad = None;
+        report.groups.truncate(row + 1);
+        self.stacks.truncate(row + 1);
+        let mut previous = 0;
+        for (stack, group) in self.stacks.iter_mut().zip(&mut report.groups) {
+            let mut removed = 0_u64;
+            for j in &stack.joints {
+                if lost & (1 << j.id) != 0 {
+                    removed |= 1 << j.child;
+                }
+            }
+            let mut next = [0; MAX_PARTS];
+            let mut slot = 0;
+            let mut kept = 0;
+            group.instances.retain(|_| {
+                let keep = removed & (1 << slot) == 0;
+                next[slot] = kept;
+                kept += usize::from(keep);
+                slot += 1;
+                keep
+            });
+            group.count = kept - previous;
+            previous = kept;
+            group.size = Default::default();
+            let mut columns = 0_u64;
+            for v in group.instances.iter_mut().rev() {
+                let (top, bottom) = v.depth_bounds();
+                group.size.axial = group.size.axial.max(bottom);
+                group.size.overhang = group.size.overhang.max(-top);
+                v.exposed = columns & (1 << v.column) == 0;
+                columns |= 1 << v.column;
+            }
+            stack.joints.retain_mut(|j| {
+                if lost & (1 << j.id) != 0 {
+                    return false;
+                }
+                j.child = next[j.child];
+                j.parent = next[j.parent];
+                true
+            });
+            stack.members.clear();
+            stack.dry = Moments::default();
+            for &v in &group.instances {
+                let member = Member::bake(v);
+                stack.dry.add(&member, member.dry);
+                stack.members.push(member);
+            }
+        }
+        lost.count_ones() as usize
+    }
+
     /// Stage-local child, stage-local parent and persistent child ID.
     /// The root stays at index 0 with ID 0 through every cut.
     pub fn attachments(&self, row: usize) -> impl Iterator<Item = (usize, usize, usize)> + '_ {

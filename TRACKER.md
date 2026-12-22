@@ -22,10 +22,10 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
 | 13 | Partial | [Explicit stage actions](src/craft/staging.rs) and [per-part propellant routing](src/craft/routing.rs) with separate radial releases. Complete general weld and resource graphs T03–04. |
-| 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts. Full frame, permanent deformation and transient oracle T03 remain. |
+| 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts, including local detachment. Full frame, permanent deformation and transient oracle T03 remain. |
 | 15 | Partial | Rotating surface velocity and angular support on both bodies. Terrain, ridges and revision checks T07 remain. |
 | 20 | Partial | [Profile and foot contact](src/contact.rs), friction and [event timing](src/ground.rs). Grazing refinement, localized impact wear, collapsed legs and crushed nozzles. Certified sweeps, convex pairs, persistent manifolds and mechanisms T05 remain. |
-| 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware across cuts. Verify simultaneous loaded cuts and fragment accounting T04. |
+| 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware through staging and fracture. Verify simultaneous loaded cuts and fragment accounting T04. |
 | 22 | Partial | Per-site drag, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [shaded map](src/map_camera.rs) at solar-system scale. Terrain patches, timing and T08 remain. |
@@ -43,6 +43,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **14, 21 · Pad bounce.** `cargo test pad_bounce` reproduces the 0.75 s liquid-engine hop. Around 9 m/s the Atlas mount fails. The tank contacts the pad, the upper stage stays fueled, and staging and relaunch work. Manual probes at 30, 60, 120 and 240 Hz all settled. The first failing attachment limits the load interval. Detached branches leave the simulation and separation occurs at the end of the physics step. T04 fragment accounting remains open.
 
 - **32 · Flight menu.** Recovery is explicit. Esc, R and B open the menu without replacing the flight. Pause and incident reports never reset a vehicle. Checked the menu controls and reset path with simulated input.
 

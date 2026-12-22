@@ -63,7 +63,9 @@ impl Flight {
         }
         self.throttle = 0.;
         // Additional ignition or empty rows can share a spent supply.
-        while self.stages.last().unwrap().fuel <= 0. || self.routing.spent(self.stages.len() - 1) {
+        while self.stages.last().unwrap().fuel <= 0.
+            || self.layout.routing.spent(self.stages.len() - 1)
+        {
             if !self.separate() {
                 self.autopilot = false;
                 return;
