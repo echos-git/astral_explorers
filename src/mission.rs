@@ -392,7 +392,8 @@ impl Mission {
                 let area = rect(0., 77., g.w, g.h - 330.);
                 let cycle = g.hit(b'V') || g.clicked(instruments::camera_key(g.w));
                 self.camera.update(g, cycle, self.flight_control_pressed(g));
-                spatial::pilot(g, area, &mut self.camera, group, &self.run.sim);
+                let projection = spatial::pilot(g, area, &mut self.camera, group, &self.run.sim);
+                self.hud.draw_forces(g, &projection, group, &self.run.sim);
             }
             View::Map => {
                 g.scene(2, viewport, time);

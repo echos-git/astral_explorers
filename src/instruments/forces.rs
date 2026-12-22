@@ -1,0 +1,372 @@
+//! Optional flight diagnostics. Project only the retained craft, using the
+//! current rendered transforms and the last published simulation state.
+use super::*;
+use crate::{draw::handle::Perspective, spatial::Camera};
+use klone::{
+    craft::Group,
+    flight::{AttachmentLoad, Flight, PartPose, Vec3},
+};
+use std::collections::VecDeque;
+
+const GRAPH_HEIGHT: f32 = 164.;
+const WIDTH: f32 = 256.;
+const GREEN: Color = 0x77edafff;
+const BACK: Color = 0x10161df5;
+type Point = (f32, f32);
+
+#[derive(Default)]
+pub(super) struct Overlays {
+    loads: bool,
+    history: History,
+}
+
+impl Mission {
+    pub(crate) fn show_loads(&mut self) {
+        self.hud.forces.loads = true;
+    }
+}
+
+fn switches(h: f32, f: &Flight) -> Rect {
+    let base = h - 70. - 42. * f.stages().len().min(3) as f32;
+    rect(0., base - 40., 162., 38.)
+}
+
+impl Instruments {
+    pub(super) fn over_forces(&self, g: &Canvas, f: &Flight) -> bool {
+        let r = switches(g.h, f);
+        !self.help
+            && (g.over(r)
+                || self.forces.loads && g.over(rect(0., r.y - GRAPH_HEIGHT, WIDTH, GRAPH_HEIGHT)))
+    }
+
+    pub(in crate::mission) fn draw_forces(
+        &mut self,
+        g: &mut Canvas,
+        cam: &Camera,
+        group: &Group,
+        f: &Flight,
+    ) {
+        if self.help {
+            return;
+        }
+        let r = switches(g.h, f);
+        let loads = rect(7., r.y + 4., 147., 30.);
+        if g.clicked(loads) || g.hit(b'3') {
+            self.forces.loads = !self.forces.loads;
+            self.forces.history.0.clear();
+        }
+        // At planet scale, leave the camera's craft locator legible.
+        let pixels = f64::from(group.size.height()) * cam.view_scale(cam.view_point(Vec3::ZERO).z);
+        let view = (pixels >= 16.).then_some(cam);
+        if self.forces.loads {
+            let panel = rect(-5., r.y - GRAPH_HEIGHT, WIDTH + 5., GRAPH_HEIGHT - 3.);
+            self.forces.history.graph(g, view, group, f, panel);
+        }
+        g.rounded(r, 4., BACK);
+        key(g, loads, "LOADS   3", self.forces.loads);
+    }
+}
+
+fn color(ratio: f64) -> Color {
+    if ratio >= 1. {
+        RED
+    } else if ratio >= 0.75 {
+        AMBER
+    } else {
+        GREEN
+    }
+}
+
+fn project(cam: &Camera, p: Vec3) -> Option<Point> {
+    let v = cam.view_point(p);
+    (v.z >= 0.1).then(|| cam.screen(v))
+}
+
+fn stroke(g: &mut Canvas, a: Point, b: Point, hue: Color, width: f32) {
+    g.line(a, b, width + 2.4, 0x081018dc);
+    g.line(a, b, width, hue);
+}
+
+fn connection(
+    g: &mut Canvas,
+    cam: &Camera,
+    group: &Group,
+    f: &Flight,
+    load: &AttachmentLoad,
+) -> Option<Point> {
+    let poses = load.slots.map(|slot| {
+        f.part_poses()
+            .get(slot)
+            .copied()
+            .unwrap_or(PartPose::IDENTITY)
+    });
+    let joint = (poses[0].point(load.socket) + poses[1].point(load.socket)) * 0.5;
+    let p = project(cam, joint)?;
+    let ratio = load.utilization();
+    let hue = color(ratio);
+    for (slot, pose) in load.slots.into_iter().zip(poses) {
+        let [x, y, z] = group.instances[slot].center().map(f64::from);
+        if let Some(c) = project(cam, pose.point(Vec3::new(x, y, z))) {
+            stroke(g, c, p, hue, if ratio >= 1. { 3. } else { 1.7 });
+        }
+    }
+    let (x, y) = p;
+    g.circle(x, y, 6., NIGHT);
+    if load.weld {
+        g.quad(
+            [(x, y - 5.), (x + 5., y), (x, y + 5.), (x - 5., y)],
+            [hue; 4],
+        );
+    } else {
+        g.ring(x, y, 4., 2., hue);
+    }
+    if ratio >= 1. {
+        g.ring(x, y, 8., 2., RED);
+    }
+    Some(p)
+}
+
+// Ten buckets per second keep brief spikes visible and bound storage at
+// every refresh rate. Bucket by mission time so pausing freezes the plot.
+#[derive(Default)]
+struct History(VecDeque<(u64, f64)>);
+impl History {
+    const SPAN: u64 = 120;
+    fn sample(&mut self, time: f64, value: f64) {
+        let t = (time * 10.).floor() as u64;
+        while self
+            .0
+            .front()
+            .is_some_and(|&(old, _)| t.saturating_sub(old) >= Self::SPAN)
+        {
+            self.0.pop_front();
+        }
+        if let Some((last, peak)) = self.0.back_mut()
+            && *last == t
+        {
+            *peak = peak.max(value);
+        } else {
+            self.0.push_back((t, value));
+        }
+    }
+
+    fn plot(&self, g: &mut Canvas, r: Rect) {
+        let Some(&(now, _)) = self.0.back() else {
+            return;
+        };
+        well(g, r);
+        let scale = self.0.iter().map(|&(_, v)| v).fold(1.2_f64, f64::max);
+        let dy = (r.h - 5.) / scale as f32;
+        let base = r.bottom() - 2.;
+        let w = (r.w - 4.) / Self::SPAN as f32;
+        for &(t, v) in &self.0 {
+            let x = r.right() - 2. - (1 + now - t) as f32 * w;
+            let h = (v as f32 * dy).max(1.);
+            g.fill(rect(x, base - h, w, h), color(v));
+        }
+        g.fill(rect(r.x + 2., base - dy, r.w - 4., 1.), alpha(RED, 190));
+    }
+
+    fn graph(
+        &mut self,
+        g: &mut Canvas,
+        cam: Option<&Camera>,
+        group: &Group,
+        f: &Flight,
+        panel: Rect,
+    ) {
+        let mut peak = 0_f64;
+        let mut over = 0;
+        let mut worst = None;
+        let mut hovered = None;
+        let mut nearest = 14_f32.powi(2);
+        for (index, load) in f.attachment_loads().enumerate() {
+            let ratio = load.utilization();
+            if ratio >= 1. {
+                over += 1;
+            }
+            let p = cam.and_then(|c| connection(g, c, group, f, &load));
+            if worst.is_none() || ratio > peak {
+                peak = ratio;
+                worst = Some((index, load, p));
+            }
+            if let Some((x, y)) = p {
+                let d = (x - g.mx).powi(2) + (y - g.my).powi(2);
+                if d < nearest && !g.over(panel) {
+                    nearest = d;
+                    hovered = Some((index, load, p));
+                }
+            }
+        }
+        self.sample(f.time, peak);
+        let selected = hovered.or(worst);
+        if let Some((_, _, Some((x, y)))) = selected {
+            g.ring(x, y, 11., 4., NIGHT);
+            g.ring(x, y, 11., 1.8, GOLD);
+        }
+        g.rounded(panel, 5., BACK);
+        let (x, y, end) = (13., panel.y + 9., panel.right() - 12.);
+        g.txt(x, y, 12., WHITE, BOLD, "JOINT LOADS");
+        if over > 0 {
+            g.right(end, y, 12., RED, BOLD, format_args!("{over} OVER YIELD"));
+        } else {
+            g.right(
+                end,
+                y,
+                12.,
+                color(peak),
+                MONO,
+                format_args!("PEAK {:.1}%", 100. * peak),
+            );
+        }
+        self.plot(g, rect(x, y + 22., end - x - 50., 38.));
+        g.right(end, y + 22., 10., RED, MONO, "100%");
+        g.right(end, y + 45., 11., MUTED, MONO, "12 s");
+        let Some((index, load, _)) = selected else {
+            g.center(
+                panel.cx(),
+                y + 90.,
+                13.,
+                MUTED,
+                NORMAL,
+                "No connected parts",
+            );
+            return;
+        };
+        let kind = if load.weld { "WELD" } else { "MOUNT" };
+        let [a, b] = load.slots.map(|i| group.instances[i].part.spec().label);
+        g.txt(
+            x,
+            y + 68.,
+            12.,
+            GOLD,
+            MONO,
+            format_args!("{kind} {:02}", index + 1),
+        );
+        g.right(end, y + 68., 12., WHITE, BOLD, format_args!("{a} / {b}"));
+        for (i, (label, v)) in [("Fitting", load.fitting_ratio), ("Wall", load.wall_ratio)]
+            .into_iter()
+            .enumerate()
+        {
+            let top = y + 89. + i as f32 * 19.;
+            g.txt(x, top, 12., SILVER, NORMAL, label);
+            let bar = rect(x + 53., top + 4., 89., 6.);
+            g.fill(bar, SLATE);
+            g.fill(
+                rect(bar.x, bar.y, bar.w * v.min(1.) as f32, bar.h),
+                color(v),
+            );
+            g.right(
+                end,
+                top,
+                12.,
+                color(v),
+                MONO,
+                format_args!("{:.1}%", 100. * v),
+            );
+        }
+        g.txt(
+            x,
+            y + 130.,
+            12.,
+            WHITE,
+            MONO,
+            format_args!("{:.2} kN", load.force.len() * 0.001),
+        );
+        g.right(
+            end,
+            y + 130.,
+            12.,
+            WHITE,
+            MONO,
+            format_args!("{:.2} kN m", load.torque.len() * 0.001),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{Frame, Input, test_input};
+
+    fn render(m: &mut Mission, editor: &Editor, mut i: Input) -> Frame {
+        let mut out = Frame::default();
+        i.dt = 0.;
+        let mut g = Canvas::new(&mut out, &i);
+        m.draw(&mut g, editor, 0., &mut None, &mut Default::default());
+        g.f.active_labels = g.text_count;
+        out
+    }
+
+    fn has(frame: &Frame, label: &str) -> bool {
+        frame.texts[..frame.active_labels]
+            .iter()
+            .any(|t| t.text == label)
+    }
+
+    #[test]
+    fn overload_history_preserves_spikes_and_expires_in_mission_time() {
+        let mut h = History::default();
+        for t in 0..120 {
+            h.sample(0.1 * t as f64, 0.2);
+        }
+        h.sample(11.91, 1.385);
+        h.sample(11.99, 0.2);
+        assert_eq!(h.0.back(), Some(&(119, 1.385)));
+        let mut frame = Frame::default();
+        let r = rect(20., 30., 180., 40.);
+        h.plot(&mut Canvas::new(&mut frame, &test_input()), r);
+        assert!(frame.vertices.iter().any(|v| v.color == RED));
+        assert!(frame.vertices.iter().all(|v| r.inset(-1.).has(v.x, v.y)));
+        h.sample(24., 0.);
+        assert_eq!(h.0.len(), 1);
+        assert_eq!(color(0.75), AMBER);
+        assert_eq!(color(1.), RED);
+    }
+
+    #[test]
+    fn live_graph_tracks_the_retained_craft_and_toggles_while_paused() {
+        let editor = Editor::default();
+        let mut m = Mission::new(&editor).unwrap();
+        let mut input = test_input();
+        let initial = render(&mut m, &editor, input.clone());
+        assert!(!has(&initial, "JOINT LOADS"));
+        let button = initial
+            .texts
+            .iter()
+            .find(|t| t.text == "LOADS   3")
+            .unwrap();
+        input.pressed = true;
+        input.mx = button.x + 5.;
+        input.my = button.y + 4.;
+        assert!(has(&render(&mut m, &editor, input), "JOINT LOADS"));
+        m.run.sim.launch();
+        m.advance(15.);
+        for step in 0..2 {
+            if step == 1 {
+                assert!(m.run.sim.stage());
+            }
+            let frame = render(&mut m, &editor, test_input());
+            let f = &m.run.sim;
+            let peak = f
+                .attachment_loads()
+                .map(|a| a.utilization())
+                .fold(0., f64::max);
+            assert!(has(&frame, "Fitting") && has(&frame, "Wall"));
+            assert!(has(&frame, &format!("{:.1}%", 100. * peak)));
+            assert!(
+                frame
+                    .vertices
+                    .iter()
+                    .all(|v| v.x.is_finite() && v.y.is_finite())
+            );
+        }
+        m.view = View::Map;
+        assert!(!has(&render(&mut m, &editor, test_input()), "JOINT LOADS"));
+        m.view = View::Pilot;
+        m.run.paused = true;
+        let mut input = test_input();
+        input.hits[b'3' as usize] = 1;
+        assert!(!has(&render(&mut m, &editor, input), "JOINT LOADS"));
+    }
+}

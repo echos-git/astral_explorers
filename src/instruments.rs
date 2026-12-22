@@ -5,6 +5,8 @@ use crate::draw::*;
 use crate::editor::Editor;
 use klone::flight::{self, Body, Gear, Hold, Reference, Status};
 use std::f32::consts::PI;
+#[path = "instruments/forces.rs"]
+mod forces;
 #[path = "instruments/jets.rs"]
 mod jets;
 #[path = "instruments/sas.rs"]
@@ -62,6 +64,7 @@ pub(super) struct Instruments {
     pub(super) help: bool,
     dragging: bool,
     data: bool,
+    forces: forces::Overlays,
 }
 fn radial(x: f32, y: f32, r: f32, ang: f32) -> (f32, f32) {
     let (s, c) = ang.sin_cos();
@@ -104,6 +107,7 @@ impl Mission {
             && (g.over(rect(0., 0., 260., 82.))
                 || g.over(rect(g.w - 264., 0., 264., 52.))
                 || g.over(camera_key(g.w))
+                || self.hud.over_forces(g, &self.run.sim)
                 || self.run.sim.has_rcs() && g.over(jets::bounds(g.w))
                 || g.over(rect(0., g.h - 70., 162., 70.))
                 || g.over(rect(center - 237., g.h - 253., 474., 253.))
@@ -1382,6 +1386,7 @@ impl Mission {
                 ("V", "Cycle flight camera"),
                 ("Drag / C", "Orbit / reset view"),
                 ("Scroll", "Zoom"),
+                ("3", "Joint loads"),
                 ("Speed display", "Change reference"),
                 ("SAS symbols", "Direction hold"),
                 ("Click path", "Add maneuver in map"),

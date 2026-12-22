@@ -587,7 +587,14 @@ fn ground_origin(eye: Vec3, lune: Vec3, time: f64) -> Vec3 {
 }
 
 /// The graphics origin follows the vehicle and leaves the conic epoch untouched.
-pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Group, f: &Flight) {
+/// The returned camera projects model-space instruments in the same pose as the mesh.
+pub fn pilot(
+    g: &mut Canvas,
+    area: Rect,
+    camera: &mut FlightCamera,
+    group: &Group,
+    f: &Flight,
+) -> Camera {
     let height = group.size.axial;
     let cam = camera.compose(g, area, group.size, f);
     let up = f.up();
@@ -696,6 +703,17 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
                 (f.surface_velocity().len() * 0.17).min(1.) as f32,
             ]);
         }
+    }
+    // Rotate the camera into the craft's frame after submitting the world view.
+    // This preserves the exact off-center pivot, including during staging.
+    let body = |v: Vec3| Vec3::new(v.dot(right), v.dot(nose), v.dot(right.cross(nose)));
+    Camera {
+        eye: body(cam.eye - cam.tip),
+        tip: Vec3::ZERO,
+        right: body(cam.right),
+        up: body(cam.up),
+        forward: body(cam.forward),
+        ..cam
     }
 }
 
