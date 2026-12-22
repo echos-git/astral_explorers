@@ -10,7 +10,7 @@
 
 Use [WORK_PLAN.md](WORK_PLAN.md) for priorities, milestone order, task IDs, dependencies and exit checks. Read **Current priority** first. The MVP covers a single craft from assembly through landing on Lune. The M0–M6 backlog also includes later work such as intercraft physics and multiplayer.
 
-The work plan has no live completion checklist. For the requested feature, find the relevant task and compare its deliverable and exit check with the implementation in `src/` and `native/`. Look up the corresponding T01–T10 or T01a checks in [design/validation.md](design/validation.md). A feature may already be playable while some of its expanded-prototype checks remain open.
+Check the [live tracker](TRACKER.md) before starting. Find the relevant work-plan IDs and compare their deliverables and exit checks with the code and [validation criteria](design/validation.md). Mark the slice you take as active. Keep the queue, affected rows and verification log current as you work. Include the tracker update in the same commit as the feature or fix, with a reproducible check, observed result and remaining gaps. Mark a task verified only when its whole exit check passes.
 
 For example, task **32** covers pilot controls, trajectory planning and warp. Check the existing flight and map behavior before choosing which part to implement next.
 

@@ -1,0 +1,49 @@
+# Live work tracker
+
+[Work plan](WORK_PLAN.md) · [Validation criteria](design/validation.md) · [Playable build](README.md)
+
+One row per work-plan ID. **Active** means someone is implementing a defined slice. **Partial** means a useful subset exists and the stated gap remains. **Open** means no verified implementation of the deliverable yet. **Verified** requires the entire exit check and linked evidence. The MVP can be playable while expanded checks remain open.
+
+## Current queue
+
+1. **14** · Replace whole-vehicle acceleration damage with local attachment loads, yield and failure.
+2. **15, 20, 22** · Give the craft a physical footprint, resolve impacts and support it on the rotating surface.
+3. **21, 22, 42** · Couple impact loads to the structure, then improve air and heat within the single-craft mission. Keep **23** running as a regression check.
+4. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
+
+## Status and next exit check
+
+| ID | State | Present evidence and next gap |
+|---|---|---|
+| 00 | Partial | Cargo, headless `--mission`, tests and Metal app. Pin toolchain and record run manifest. |
+| 01 | Partial | SI and body transforms in [flight](src/flight.rs). Integer epoch, typed frames, generations and T01a remain. |
+| 02 | Partial | Craft save/load and undo. Add flight checkpoint, transaction and replay checks T09. |
+| 03 | Open | Checkpoint supervisor and exact restart T09. |
+| 04 | Partial | AppKit and Metal host with shared frame data. Validate compute, replay and presentation T08. |
+| 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Independent accuracy and cutoff fixtures T01 remain. |
+| 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
+| 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
+| 13 | Partial | Stack, radial attachments and staged cuts in [craft](src/craft.rs). Add independent weld and resource edges T03–04. |
+| 14 | Active | Local load recovery first. Full frame, permanent deformation and transient oracle T03 remain. |
+| 15 | Partial | Rotating spherical bodies. Check contact geometry, support and terrain revision T07. |
+| 20 | Open | Start with hull and gear against ground. Convex pairs, persistent manifolds and residual time T05 remain. |
+| 21 | Open | Couple transient loads and contact. Verify loaded cuts and fragment accounting T04. |
+| 22 | Partial | Per-site drag, fuel flow and thrust limits in [airframe](src/airframe.rs) and flight. Add physical support, heat and cutoff checks T01, T06, T07. |
+| 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
+| 30 | Partial | [Local camera](src/spatial.rs), Metal geometry and perspective map. Terrain patches, timing and T08 remain. |
+| 31 | Partial | 3D assembly, symmetry, undo and staging. Load overlay and weld preview remain. |
+| 32 | Partial | Attitude, SAS, [maneuver plans](src/planner.rs) and warp. Translation, engine roles and T06 remain. |
+| 33 | Open | Coherent reload, save/restart and mission recording. |
+| 40 | Open | Joints, wheels, suspension and shared control T05. |
+| 41 | Open | Buoyancy, drag, parking, wake and shoreline T07. |
+| 42 | Partial | Face shielding, drag and fins. Mach response, stall, heating, radiation and conduction T07 remain. |
+| 43 | Open | Programmable controllers with budgets, leases and faults T06. |
+| 44 | Open | Conditional energetic events and thermal interactions T06. |
+| 50 | Open | Shared-clock multiplayer, docking and impaired-link T10. |
+| 51 | Partial | [Metal scenery](native/scenery.metal). Physical terrain streaming, reference rays and T08 remain. |
+| 52 | Open | Compare development library swaps with restart T09. |
+| M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
+
+## Verification log
+
+- **Baseline · 73b1aba** — The original single-craft build landed on Lune at 1.50 m/s. This establishes the playable route, without qualifying the expanded work-plan checks.

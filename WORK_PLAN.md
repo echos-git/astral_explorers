@@ -1,5 +1,7 @@
 # Work plan · From review to playable prototype
 
+See the [live tracker](TRACKER.md) for current work, completed slices, verification results and remaining gaps by task ID.
+
 [Project brief](README.md) · [Architecture](ARCHITECTURE.md) · [Positions](design/coordinates.md) · [Simulation rules](design/simulation.md) · [Test definitions and budgets](design/validation.md)
 
 **Current priority.** Implement [the single-craft mission](README.md) from vehicle assembly through launch, staging, transfer, approach and soft landing on Lune. Use simplified stress and aerodynamic models. Keep intercraft physics, docking, online play and fleet benchmarks off the MVP path. The [origin microbenchmark](benchmarks/origins/README.md) measures one CPU operation.
