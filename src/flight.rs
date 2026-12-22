@@ -789,6 +789,7 @@ impl Flight {
         let seated = self.grounded();
         let before = self.airframe.properties(&self.stages);
         let released = self.stages.pop().unwrap();
+        self.ground.cut();
         self.stress = Stress {
             damage: self.structure.damage(&self.stages),
             ..Stress::default()
@@ -983,7 +984,9 @@ impl Flight {
                 )
                 .expect("valid live flight trajectory");
             let elapsed = arc.time - self.time;
-            if force != 0.
+            let reaction = self.ground.transmit(&mut self.attitude.parts, elapsed);
+            if reaction != Vec3::ZERO
+                || force != 0.
                 || old.in_air()
                 || torque != Vec3::ZERO
                 || self.attitude.momentum != Vec3::ZERO
@@ -1014,8 +1017,11 @@ impl Flight {
                 }
                 return;
             }
-            self.load_g =
-                (burn.direction * force + self.attitude.aero_force).len() / (burn.mass * G0);
+            self.load_g = (burn.direction * force
+                + self.attitude.aero_force
+                + self.attitude.basis.world(reaction))
+            .len()
+                / (burn.mass * G0);
             self.attitude.integrate(torque, props.inertia, elapsed);
             if force > 0. {
                 // The fuel removed at this step carries its local velocity.

@@ -10,9 +10,44 @@ pub(super) struct Ground {
     pub on_pad: bool,
     settling: f64,
     touching: bool,
+    // Remaining part-local impulse, used only for the structural response.
+    pending: Vec<crate::airframe::Loads>,
+    transmitting: bool,
 }
 
 impl Ground {
+    pub fn cut(&mut self) {
+        // Stage layouts use compact indices. No force tail may migrate to
+        // a different part. The rigid impulse was already applied in full.
+        self.transmitting = false;
+        self.pending.fill(Default::default());
+        self.settling = 0.;
+        self.touching = false;
+    }
+
+    /// Apply an exponential pulse with a 25 ms time constant. Its integral
+    /// is the contact impulse regardless of how a step was split by the
+    /// impact search. Never feed this force back into the rigid motion.
+    pub fn transmit(&mut self, parts: &mut [crate::airframe::Loads], dt: f64) -> Vec3 {
+        if !self.transmitting || dt <= 0. {
+            return Vec3::ZERO;
+        }
+        let fraction = -(-dt / 0.025).exp_m1();
+        let rate = fraction / dt;
+        self.transmitting = false;
+        let mut force = Vec3::ZERO;
+        for (load, tail) in parts.iter_mut().zip(&mut self.pending) {
+            let f = tail.force * rate;
+            force = force + f;
+            load.force = load.force + f;
+            load.torque = load.torque + tail.torque * rate;
+            tail.force = tail.force * (1. - fraction);
+            tail.torque = tail.torque * (1. - fraction);
+            self.transmitting |= tail.force.dot(tail.force) + tail.torque.dot(tail.torque) > 1e-18;
+        }
+        force
+    }
+
     pub fn new(report: &Report) -> Self {
         let pad = report.pad.as_ref().map(|g| {
             let mut first = Vec3::ZERO;
@@ -29,6 +64,8 @@ impl Ground {
             on_pad: true,
             settling: 0.,
             touching: false,
+            pending: vec![crate::airframe::Loads::default(); report.instances().len()],
+            transmitting: false,
         }
     }
 }
@@ -168,6 +205,11 @@ impl Flight {
             }
         }
         self.ground.touching = true;
+        self.ground.transmitting = true;
+        for (tail, impulse) in self.ground.pending.iter_mut().zip(&self.attitude.parts) {
+            tail.force = tail.force + impulse.force;
+            tail.torque = tail.torque + impulse.torque;
+        }
         let world = arc.world();
         self.pos = world.r;
         self.vel = world.v;
@@ -225,9 +267,10 @@ mod tests {
     }
 
     #[test]
-    fn a_gentle_bare_tank_lands_on_the_rotating_surface_after_settling() {
+    fn bare_tank_supports_a_payload_after_settling_on_the_rotating_surface() {
         let mut craft = Craft::empty();
-        craft.insert(Part::Tank, 0).unwrap();
+        craft.insert(Part::Capsule, 0).unwrap();
+        craft.insert(Part::Tank, 1).unwrap();
         let mut f = Flight::try_new(&craft).unwrap();
         f.launch();
         f.pos = f.pos + Vec3::Y * 0.05;
@@ -235,6 +278,9 @@ mod tests {
         f.step(0.1);
         assert_eq!(f.status, Status::Flying);
         assert!(f.touchdown_speed > 0.9);
+        assert_eq!(f.stress.part, Some(Part::Tank));
+        assert!(f.stress.utilization > 0.01 && f.stress.damage == 0.);
+        assert!(f.peak_g > 1. && f.peak_g < 6.);
         f.step(2.);
         assert_eq!(f.status, Status::Landed);
         assert!(f.altitude() < 0.0001 && f.surface_velocity().len() < 1e-9);
