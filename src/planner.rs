@@ -116,6 +116,9 @@ impl Planner {
     }
 
     fn marker<'a>(&self, i: usize, map: &'a Projection) -> Option<Marker<'a>> {
+        if map.overview() {
+            return None;
+        }
         let index = i.checked_sub(self.first)?;
         let state = self.track.data.nodes.get(index)?;
         Marker::new(
@@ -305,6 +308,7 @@ impl Planner {
             }
         }
         if !captured
+            && !map.overview()
             && self.menu.is_none()
             && !camera.dragging()
             && g.over(area)

@@ -19,6 +19,13 @@ pub(super) struct Pick {
     pub distance_sq: f32,
 }
 
+pub(super) struct Encounter {
+    pub body: Body,
+    pub center: Vec3,
+    pub crossing: Vec3,
+    pub burns: usize,
+}
+
 impl Track {
     pub fn forecast(&mut self, f: &Flight, nodes: &[Maneuver]) {
         f.forecast_into(&mut self.data, nodes);
@@ -34,15 +41,21 @@ impl Track {
     }
     /// Centers of future patches where the primary changes. These are
     /// map coordinates. No display translation feeds back into flight.
-    pub fn encounters(&self) -> impl Iterator<Item = (Body, Vec3)> + '_ {
+    pub fn encounters(&self) -> impl Iterator<Item = Encounter> + '_ {
         self.data
             .patches
             .windows(2)
             .enumerate()
             .filter_map(|(i, pair)| {
                 let old = self.data.samples[pair[0].samples.start].body;
-                let new = self.data.samples[pair[1].samples.start].body;
-                (old != new).then_some((new, self.centers[i + 1]))
+                let next = &pair[1];
+                let body = self.data.samples[next.samples.start].body;
+                (old != body).then(|| Encounter {
+                    body,
+                    center: self.centers[i + 1],
+                    crossing: self.points[next.samples.start],
+                    burns: next.burns,
+                })
             })
     }
     pub fn layout(&mut self, frame: Reference) {
@@ -172,28 +185,29 @@ impl Track {
             } else {
                 PATCH
             };
-            let mut previous = None;
-            if index == 0 {
-                previous = Some(view.origin);
-            }
+            // Sample spacing changes near a boundary. Shade by flight time,
+            // keeping the next segment bright and the distant end legible.
+            let start = self.data.samples[patch.samples.start].time.max(view.now);
+            let end = self.data.samples[patch.samples.end - 1].time;
+            let span = (end - start).max(1e-6);
+            let mut previous = (index == 0).then_some(view.origin);
             for i in patch.samples.clone() {
-                if self.data.samples[i].time < view.now {
+                let time = self.data.samples[i].time;
+                if time < view.now {
                     continue;
                 }
                 let next = map.view_point(self.points[i]);
-                if let Some(last) = previous
-                    && let Some((a, b)) = map.segment(g, last, next)
-                {
-                    let behind = map.occluded((last + next) * 0.5, &view.disks);
-                    let c = if behind { alpha(color, 165) } else { color };
-                    if planned {
-                        dashed(g, a, b, c, &mut phase);
-                    } else {
-                        g.line(a, b, 2.7, 0x02091688);
-                        g.line(a, b, if behind { 1.05 } else { 1.55 }, c);
-                    }
+                if let Some(last) = previous {
+                    let progress = ((time - start) / span) as f32;
+                    view.stroke(g, last, next, color, progress, &mut phase);
                 }
                 previous = Some(next);
+            }
+            if view.closed
+                && !planned
+                && let Some(last) = previous
+            {
+                view.stroke(g, last, view.origin, color, 1., &mut phase);
             }
             let points = [patch.apsides.apo, patch.apsides.peri].map(|pin| {
                 pin.filter(|s| s.time >= view.now)
@@ -204,6 +218,11 @@ impl Track {
                     points,
                     color,
                     primary: index == 0 && !planned,
+                    compact: patch
+                        .apsides
+                        .apo
+                        .or(patch.apsides.peri)
+                        .is_some_and(|s| map.radius(center, s.local_radius()) < 24.),
                 });
             }
         }
@@ -215,6 +234,52 @@ pub(super) struct View<'a> {
     pub disks: [(Vec3, f64); 2],
     pub origin: Vec3,
     pub now: f64,
+    pub closed: bool,
+}
+
+fn shade(color: Color, progress: f32, behind: bool) -> Color {
+    let dim = if color == PLAN { 0.34 } else { 0.61 };
+    let tint = mix(color, 0x081a32ff, progress * dim);
+    if behind { alpha(tint, 172) } else { tint }
+}
+
+#[test]
+fn forecast_fades_without_losing_the_far_side() {
+    for line in [ORBIT, PATCH, PLAN] {
+        let rgb = |t| shade(line, t, false) >> 8;
+        assert!(rgb(0.) > rgb(0.5) && rgb(0.5) > rgb(1.));
+        assert_eq!(shade(line, 0., false), line);
+        let hidden = shade(line, 1., true);
+        assert!((128..255).contains(&(hidden & 255)));
+        assert_eq!(hidden >> 8, rgb(1.));
+    }
+}
+
+impl View<'_> {
+    fn stroke(
+        &self,
+        g: &mut Canvas,
+        from: Vec3,
+        to: Vec3,
+        color: Color,
+        progress: f32,
+        phase: &mut f32,
+    ) {
+        let Some((a, b)) = self.map.segment(g, from, to) else {
+            return;
+        };
+        let behind = self.map.occluded((from + to) * 0.5, &self.disks);
+        let tint = shade(color, progress, behind);
+        if color == PLAN {
+            dashed(g, a, b, tint, phase);
+        } else {
+            if !behind {
+                g.line(a, b, 6., alpha(tint, 28));
+            }
+            g.line(a, b, 3.45, 0x020916ac);
+            g.line(a, b, if behind { 1.3 } else { 2.1 - progress * 0.55 }, tint);
+        }
+    }
 }
 
 fn dashed(g: &mut Canvas, a: Point, b: Point, color: Color, phase: &mut f32) {

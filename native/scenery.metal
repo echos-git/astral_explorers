@@ -218,27 +218,39 @@ inline float crater(float2 uv,float blur){
     return (.49f*q.x-.17f*q.y+.047f)*band(d-radius,.039f,blur+.025f)
              -.077f*band(d,radius-.027f,blur+.038f);
 }
+// Interpolate adjacent slices of value noise in the rotating body frame.
+// A single projected texture stretches continents into streaks at the fold.
+inline float globeNoise(float3 p){
+    float k=.56f,v=0.f;
+    for(int i=0;i<4;++i){
+        float2 shift=float2(17.f,43.f);
+        float2 xy=p.xy+floor(p.z)*shift;
+        v+=k*mix(noise2(xy),noise2(xy+shift),smoothstep(0.f,1.f,fract(p.z)));
+        p=float3(1.63f*p.y+1.23f*p.z,1.63f*p.z-1.23f*p.y,2.04f*p.x)+11.1f;
+        k*=.47f;
+    }
+    return v;
+}
 inline float3 surfaceColor(float3 n,float3 normal,float3 ray,float3 sun,bool lunar){
-    // Fold only the noise inputs, never the surface normal or lighting. Using
-    // the third coordinate keeps the continents continuous at the dateline.
-    float2 uv=n.xz*3.84f+n.y*float2(1.63f,2.79f);
-    float d=fbm(uv+2.08f*noise2(uv*.69f));
+    float d=globeNoise(n*3.58f);
     float lit=dot(normal,sun);
     float light=.201f+.966f*sqrt(saturate(lit));
     if(lunar){
         float3 rock=float3(.417f,.453f,.492f)*(.446f+d);
-        rock+=crater(uv*3.f,.011f)+.64f*crater(uv*10.f,.019f);
+        float3 w=n*n;
+        float3 pits=float3(crater(n.yz*12.f,.01f),crater(n.zx*12.f,.01f),crater(n.xy*12.f,.01f));
+        rock+=dot(w,pits);
         return rock*light;
     }
-    float fine=fbm(uv*18.3f+2.31f*d);
-    float land=smoothstep(.5f,.525f,d+.11f*(fine-.5f)+.32f*smoothstep(.98f,.999f,n.y));
+    float fine=globeNoise(n*38.f);
+    float land=smoothstep(.518f,.539f,d+.23f*(fine-.5f)+.32f*smoothstep(.98f,.999f,n.y));
     float3 ocean=float3(.024f,.115f,.25f)+float3(.035f,.084f,.106f)*d;
     float shine=saturate(dot(reflect(ray,normal),sun));
     ocean+=float3(.69f,.67f,.58f)*pow(shine,89.f)*saturate(3.f*lit);
     float3 continent=mix(float3(.121f,.339f,.223f),float3(.583f,.472f,.308f),smoothstep(.534f,.764f,d))+.136f*(fine-.5f);
     float3 c=mix(ocean,continent,land);
-    float clouds=.67f*fbm(4.37f*uv+float2(3.14f*d,0.f))+.25f*fine+.08f*noise2(uv*89.f);
-    float white=max(smoothstep(.512f,.69f,clouds),smoothstep(.93f,.974f,abs(n.z)+d*.051f));
+    float clouds=.8f*globeNoise(n*float3(13.f,13.f,23.f)+1.6f*d)+.2f*fine;
+    float white=max(smoothstep(.531f,.692f,clouds),smoothstep(.96f,.99f,abs(n.z)+.18f*(fine-.5f)));
     c=mix(c,float3(.889f,.923f,.972f),white)*light;
     float limb=1.f-saturate(-dot(normal,ray));
     float daylight=smoothstep(-.39f,.49f,lit);
@@ -430,29 +442,27 @@ inline float3 chartSky(float2 p,float pixelSize,constant float* s){
     float remaining=1.f;
     float3x3 basis=float3x3(float3(s[19],s[20],s[21]),float3(s[22],s[23],s[24]),
                              float3(s[25],s[26],s[27]));
+    float3 sun=normalize(float3(-.62f,.72f,.39f));
+    float3 direction=basis*ray;
     // Composite front to back. Opaque pixels skip the farther sphere and stars.
     for(int i=0;i<2;++i){
         bool lunar=(b.t<a.t)==(i==0);
         SphereRay hit=lunar?b:a;
-        if(hit.edge>=pixel)continue;
         float4 sphere=lunar?lune:vale;
+        // A subpixel sphere is represented by the CPU's chart symbol.
+        // Avoid reconstructing a normal from two nearly equal distant points.
+        float range=length(sphere.xyz);
+        if(sphere.w<range*pixel)continue;
+        if(!lunar&&range>sphere.w){
+            float clearance=(range-sphere.w)*(range+sphere.w);
+            paintSum+=remaining*limbGlow(hit.edge,clearance,-(basis*sphere.xyz),direction,sun);
+        }
+        if(hit.edge>=pixel)continue;
         float3 normal=normalize(ray*hit.t-sphere.xyz);
         float3 world=basis*normal;
         float angle=lunar?s[29]:s[28];
         float3 n=bodyAxes(world,float2(sin(angle),cos(angle)));
-        float land=fbm(n.xy*3.6f+n.z*2.f);
-        float3 paint;
-        if(lunar){
-            paint=float3(.6f,.64f,.71f)*(.45f+land);
-        }else{
-            paint=mix(float3(.04f,.17f,.32f),float3(.18f,.47f,.37f),
-                      smoothstep(.47f,.51f,land));
-            float clouds=fbm(n.xy*8.f+n.z+2.f*land);
-            paint=mix(paint,float3(.86f,.92f,.97f),smoothstep(.55f,.74f,clouds));
-        }
-        float light=saturate(dot(world,normalize(float3(-.87f,.4f,.5f))));
-        paint*=.2f+1.23f*light;
-        if(!lunar)paint+=float3(.05f,.36f,.83f)*pow(1.f-saturate(-dot(normal,ray)),3.f);
+        float3 paint=surfaceColor(n,world,direction,sun,lunar);
         // Orbiting a low-altitude target can take the eye through the ground.
         // Fade the near surface before crossing it and omit back faces.
         float coverage=1.f-smoothstep(-pixel,pixel,hit.edge);
@@ -461,7 +471,11 @@ inline float3 chartSky(float2 p,float pixelSize,constant float* s){
         remaining*=1.f-coverage;
         if(remaining<=0.f)return paintSum;
     }
-    return paintSum+remaining*stars(p,.71f);
+    // Rotate the inertial star field with the chart, keeping point sources
+    // small even when the chart lens magnifies a local feature.
+    float3 sky=basis*normalize(float3(view.xy,min(view.z,.9f*s[1])));
+    float2 dome=sky.xy*rsqrt(1.f+abs(sky.z));
+    return paintSum+remaining*stars(dome*1360.f+copysign(1521.f,sky.z),1.08f);
 }
 
 float3 scenery(float2 p,constant float* s){

@@ -3,6 +3,11 @@
 use super::*;
 use std::f64::consts::{PI, TAU};
 
+// A 20 Tm eye distance shows roughly 18 Tm in the chart's vertical span.
+// Clamp the *distance*, so zooming from a tiny ascent arc gets the same reach
+// as zooming from the whole Vale system.
+const MAX_DISTANCE: f64 = 20e12;
+
 #[derive(Clone, Copy)]
 struct Framing {
     center: Vec3,
@@ -116,7 +121,7 @@ impl MapCamera {
     pub(crate) fn set_view(&mut self, angle: f64, tilt: f64, zoom: f64) {
         self.angle = angle.to_radians().rem_euclid(TAU);
         self.tilt = tilt.clamp(0., 180.).to_radians();
-        self.zoom = zoom.clamp(1e-8, 48.);
+        self.zoom = zoom.clamp(0., 48.);
     }
     pub(super) fn release_focus(&mut self) {
         self.fixed = None;
@@ -125,7 +130,7 @@ impl MapCamera {
         self.drag = None;
     }
     pub(super) fn magnify(&mut self, factor: f64) {
-        self.zoom = (self.zoom * factor).clamp(1e-8, 48.);
+        self.zoom = (self.zoom * factor).clamp(0., 48.);
     }
     pub(super) fn dragging(&self) -> bool {
         self.drag.is_some()
@@ -162,7 +167,7 @@ impl MapCamera {
     ) -> Projection {
         if self.body != f.body {
             self.body = f.body;
-            if focus != Focus::System {
+            if focus != Focus::System && self.last.is_some() {
                 self.release_focus();
             }
         }
@@ -174,9 +179,8 @@ impl MapCamera {
         let focal = 1.13 * f64::from(area.h);
         let half = 0.5 * f64::from((area.w - 92.).min(area.h - 70.));
         let distance = framing.radius * (focal / half).hypot(1.);
-        // A wheel gesture or a drag locks framing until reset. Back up to
-        // many lunar distances even when starting with a sub-km path.
-        self.zoom = self.zoom.max((distance / (256. * LUNE_ORBIT)).min(0.01));
+        // A wheel gesture or a drag locks framing until reset.
+        self.zoom = self.zoom.max((distance / MAX_DISTANCE).min(1.));
         if focus != Focus::Node && (self.drag.is_some() || self.zoom != 1.) {
             self.fixed = Some(framing);
         }
@@ -198,6 +202,16 @@ impl MapCamera {
             framing.center
         };
         let depth = distance / self.zoom.min(1.);
+        let scale = focal * lens / depth;
+        // Escape trajectories can remain resolvable long after the system
+        // has shrunk to a point. Keep those tracks visible and interactive.
+        let overview = LUNE_ORBIT * scale < 20.
+            && std::iter::once(frame.position(f.sample()))
+                .chain(path.iter().copied())
+                .all(|p| {
+                    let v = p - frame.vale;
+                    v.dot(v) * scale * scale < 400.
+                });
         Projection {
             right,
             up,
@@ -206,7 +220,8 @@ impl MapCamera {
             near: depth * 0.0001,
             focal: focal * lens,
             center: (area.cx(), area.cy()),
-            scale: focal * lens / depth,
+            scale,
+            overview,
         }
     }
 }
@@ -220,8 +235,61 @@ pub(super) struct Projection {
     near: f64,
     center: Point,
     pub(super) scale: f64,
+    overview: bool,
 }
 impl Projection {
+    /// Individual nodes, the ship and the two bodies would overlap at this
+    /// scale. Draw and hit-test the system as one object.
+    pub(super) fn overview(&self) -> bool {
+        self.overview
+    }
+    /// The orbits are now sub-symbol. Measure ranges in the screen-parallel
+    /// plane through Vale. These are ruler ticks, independent of orbital tilt.
+    pub(super) fn draw_overview(&self, g: &mut Canvas, vale: Vec3) -> bool {
+        let v = self.view_point(vale);
+        if v.z < self.near {
+            return false;
+        }
+        let (x, y) = self.screen(v);
+        let scale = self.view_scale(v.z);
+        let step = scale_length(scale);
+        for i in 1..=6 {
+            let distance = step * f64::from(i);
+            let r = (distance * scale) as f32;
+            let strength = (1. - r / (g.h * 0.52)).clamp(0., 1.);
+            if strength == 0. {
+                break;
+            }
+            let line = alpha(BLUE, (80. * strength) as u8);
+            g.ring(x, y, r, 0.85, line);
+            for j in 0..24 {
+                let (s, c) = (std::f32::consts::TAU * j as f32 / 24.).sin_cos();
+                let p = |r| (x + c * r, y + s * r);
+                g.line(p(r - 3.), p(r + 3.), 1., line);
+            }
+            if strength > 0.24 && (step * scale >= 76. || i % 2 == 0) {
+                let (value, unit) = distance_units(step);
+                let length = value * f64::from(i);
+                g.rounded(rect(x + r - 34., y - 10., 68., 20.), 4., DARK);
+                g.center(
+                    x + r,
+                    y - 7.,
+                    12.,
+                    MUTED,
+                    MONO,
+                    format_args!("{length:.0} {unit}"),
+                );
+            }
+        }
+        let target = rect(x - 50., y - 16., 100., 58.);
+        let color = if g.over(target) { GOLD } else { ORBIT };
+        g.circle(x, y, 14., DARK);
+        g.ring(x, y, 11., 1.6, color);
+        g.circle(x, y, 5., color);
+        g.rounded(rect(x - 50., y + 20., 100., 22.), 4., DARK);
+        g.center(x, y + 23., 13., color, BOLD, "VALE / LUNE");
+        g.clicked(target)
+    }
     pub(super) fn view_point(&self, p: Vec3) -> Vec3 {
         self.view_vector(p - self.eye)
     }
@@ -351,6 +419,71 @@ mod tests {
         craft::Craft,
         flight::{LUNE_G, lune_vel},
     };
+
+    #[test]
+    fn solar_scale_from_local_and_system_framing() {
+        let f = Flight::try_new(&Craft::default()).unwrap();
+        let area = rect(210., 105., 925., 500.);
+        for focus in [Focus::Path, Focus::Body, Focus::System] {
+            let frame = Reference::new(&f, focus);
+            let arc = [frame.position(f.sample()) + Vec3::X * 20.];
+            let mut camera = MapCamera::default();
+            camera.set_view(31., 68., 0.);
+            let m = camera.view(area, focus, frame, &f, &arc, false);
+            assert!(m.overview());
+            let height = f64::from(area.h) / m.scale;
+            assert!((17e12..18e12).contains(&height));
+            let step = scale_length(m.scale);
+            assert!((54.0..=135.).contains(&(step * m.scale)));
+            assert_eq!(distance_units(step), (2., "Tm"));
+            let p = m.project(frame.vale).unwrap();
+            assert!(area.has(p.0, p.1));
+            // A gesture at the limit must immediately move away from it.
+            camera.magnify(2.);
+            let closer = camera.view(area, focus, frame, &f, &arc, false);
+            assert!((closer.scale / m.scale - 2.).abs() < 1e-12);
+            camera.release_focus();
+            assert!(!camera.view(area, focus, frame, &f, &arc, false).overview());
+        }
+    }
+
+    #[test]
+    fn a_resolved_escape_stays_visible_past_lunar_scale() {
+        let f = Flight::try_new(&Craft::default()).unwrap();
+        let area = rect(210., 105., 925., 500.);
+        let frame = Reference::new(&f, Focus::Path);
+        let mut camera = MapCamera::default();
+        let path = [Vec3::X * 3e9];
+        let m = camera.view(area, Focus::Path, frame, &f, &path, false);
+        assert!(m.scale * LUNE_ORBIT < 20.);
+        assert!(!m.overview());
+        assert!(distance_sq(m.project(path[0]).unwrap(), m.project(frame.vale).unwrap()) > 400.);
+    }
+
+    #[test]
+    fn only_the_far_side_of_the_planet_is_occluded() {
+        let f = Flight::try_new(&Craft::default()).unwrap();
+        let frame = Reference::new(&f, Focus::Body);
+        let mut camera = MapCamera::default();
+        camera.set_view(0., 0., 1.);
+        let m = camera.view(
+            rect(210., 105., 925., 500.),
+            Focus::Body,
+            frame,
+            &f,
+            &[],
+            false,
+        );
+        let disks = [
+            (m.view_point(frame.vale), VALE_RADIUS),
+            (m.view_point(frame.lune), LUNE_RADIUS),
+        ];
+        let hidden = |p| m.occluded(m.view_point(p), &disks);
+        assert!(hidden(Vec3::new(0., 0., -690_000.)));
+        assert!(!hidden(Vec3::new(0., 0., 690_000.)));
+        assert!(!hidden(Vec3::new(1_000_000., 0., -690_000.)));
+    }
+
     #[test]
     fn tilted_lunar_apsides_share_one_projected_focus() {
         let mut f = Flight::try_new(&Craft::default()).unwrap();

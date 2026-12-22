@@ -5,6 +5,7 @@ pub(super) struct Pair {
     pub points: [Option<(Point, Sample)>; 2],
     pub color: Color,
     pub primary: bool,
+    pub compact: bool,
 }
 
 pub(super) fn draw(
@@ -44,13 +45,26 @@ pub(super) fn draw(
                 continue;
             }
             let row = rect(g.w - 194., 208. + i as f32 * 50., 169., 50.);
+            // At system scale the ship can cover the entire parking orbit.
+            // The matching instrument row still reveals the event on demand.
+            if pair.compact && !(pair.primary && g.over(row)) {
+                continue;
+            }
             let near_ship = ship.is_some_and(|s| distance_sq(s, p) < 18. * 18.);
             // Keep labels in the same place as the spacecraft flies past. Its
             // symbol fits inside the larger ring when both points coincide.
             if near_ship {
                 g.ring(p.0, p.1, 17., 1.6, color);
             } else {
-                marker(g, p, color);
+                let (x, y) = p;
+                let sign = if i == 0 { 1. } else { -1. };
+                g.circle(x, y, 7., DARK);
+                g.triangle(
+                    (x, y - sign * 6.),
+                    (x - 5., y + sign * 4.),
+                    (x + 5., y + sign * 4.),
+                    color,
+                );
             }
             let label = tags.callout(g, area, p, ["Ap", "Pe"][i], color);
             if !allow_hover {

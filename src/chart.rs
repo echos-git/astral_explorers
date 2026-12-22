@@ -23,7 +23,7 @@ use planner::Planner;
 const PLAN: Color = 0xffbf47ff;
 const ORBIT: Color = 0x54efffff;
 const PATCH: Color = 0xc6a0ffff;
-const TRAIL: Color = 0xa1bdd6da;
+const TRAIL: Color = 0xa1bdd69c;
 const DARK: Color = 0x071019ee;
 type Point = (f32, f32);
 
@@ -101,12 +101,7 @@ impl Chart {
         self.focus = Focus::Node;
         self.camera.release_focus();
     }
-    pub fn draw(&mut self, g: &mut Canvas, f: &Flight, warping: bool) -> MapAction {
-        let area = rect(210., 105., g.w - 415., g.h - 350.);
-        if g.hit(b'C') {
-            self.camera = MapCamera::default();
-            self.focus = Focus::Path;
-        }
+    pub(crate) fn refresh(&mut self, f: &Flight) {
         // Coasting does not invalidate an epoch. Extend the forecast when
         // an apsis passes or the moving start leaves a visible gap.
         let data = &self.coast.data;
@@ -133,6 +128,14 @@ impl Chart {
             self.dirty = false;
         }
         self.planner.refresh(f, refresh);
+    }
+    pub fn draw(&mut self, g: &mut Canvas, f: &Flight, warping: bool) -> MapAction {
+        let area = rect(210., 105., g.w - 415., g.h - 350.);
+        if g.hit(b'C') {
+            self.camera = MapCamera::default();
+            self.focus = Focus::Path;
+        }
+        self.refresh(f);
         let first_burn = self.planner.preview_start();
         let mut frame = Reference::new(f, self.focus);
         self.coast.layout(frame);
@@ -142,7 +145,7 @@ impl Chart {
             .track
             .encounters()
             .chain(self.coast.encounters())
-            .find_map(|(body, center)| (body == Body::Lune).then_some(center));
+            .find_map(|e| (e.body == Body::Lune).then_some(e.center));
         frame.node = self.planner.focus();
         if self.focus == Focus::Node && frame.node.is_none() {
             self.focus = Focus::Path;
@@ -163,152 +166,7 @@ impl Chart {
             &fit.points[start..],
             closed && first_burn.is_none(),
         );
-        // In node focus, draw the moon at the predicted encounter so a
-        // close-up can be inspected against its surface.
-        let mut rendered = frame;
-        if let Some((_, center, body)) = frame.node
-            && self.focus == Focus::Node
-        {
-            match body {
-                Body::Lune => rendered.lune = center,
-                Body::Vale => rendered.vale = center,
-            }
-        }
-        map.submit(g, rendered, f.time);
-        let here = frame.position(f.sample());
-        let ship = map.project(here);
-        if !frame.lunar && map.scale * LUNE_ORBIT < g.w as f64 * 6. {
-            let mut last = map.view_point(frame.vale + Vec3::Y * LUNE_ORBIT);
-            for i in 1..=256 {
-                let (x, y) = (i as f64 * std::f64::consts::TAU / 256.).sin_cos();
-                let p = map.view_point(frame.vale + Vec3::new(x, y, 0.) * LUNE_ORBIT);
-                if let Some((a, b)) = map.segment(g, last, p) {
-                    g.line(a, b, 0.9, 0x869abb72);
-                }
-                last = p;
-            }
-        }
-        // Show the future disc and transition outline without text pinned
-        // to either of them. A different plan can have a different encounter.
-        let mut moon = rendered.lune;
-        let mut vale = rendered.vale;
-        for (body, center) in self.coast.encounters().chain(
-            self.planner
-                .track
-                .encounters()
-                .filter(|_| first_burn.is_some()),
-        ) {
-            let last = if body == Body::Lune {
-                &mut moon
-            } else {
-                &mut vale
-            };
-            if (center - *last).len() * map.scale > 1.
-                && (center - rendered.center(body)).len() * map.scale > 1.
-            {
-                map.sphere_outline(g, center, body.radius(), false);
-            }
-            *last = center;
-        }
-        map.sphere_outline(g, moon, LUNE_SOI, true);
-        let disks = [
-            (map.view_point(rendered.vale), VALE_RADIUS),
-            (map.view_point(rendered.lune), LUNE_RADIUS),
-        ];
-        let origin = map.view_point(here);
-        let view = map_track::View {
-            map: &map,
-            disks,
-            origin,
-            now: f.time,
-        };
-        let mut last = origin;
-        for &s in self.flown.iter().rev() {
-            let next = map.view_point(if f.body == Body::Lune {
-                s.pos - lune_pos(s.time) + frame.lune
-            } else {
-                s.pos + frame.vale
-            });
-            if let Some((a, b)) = map.segment(g, last, next) {
-                if distance_sq(a, b) < 2. {
-                    continue;
-                }
-                g.line(
-                    a,
-                    b,
-                    0.95,
-                    if map.occluded((last + next) * 0.5, &disks) {
-                        alpha(TRAIL, 95)
-                    } else {
-                        TRAIL
-                    },
-                );
-            }
-            last = next;
-        }
-        self.pins.clear();
-        self.coast.plot(g, &view, &mut self.pins, 0);
-        if closed
-            && let Some(&last) = self.coast.points.last()
-            && let Some((a, b)) = map.segment(g, map.view_point(last), origin)
-        {
-            g.line(a, b, 1.4, ORBIT);
-        }
-        if let Some(burn) = first_burn {
-            self.planner.track.plot(g, &view, &mut self.pins, burn);
-        }
-        let tags = &mut self.tags;
-        tags.used.clear();
-        let over_node = if self.planner.active() {
-            tags.reserve(rect(10., 100., 233., 390.));
-            self.planner.reserve(tags, &map, area, g)
-        } else {
-            false
-        };
-        if let Some(p) = ship {
-            let i = self
-                .coast
-                .data
-                .samples
-                .partition_point(|s| s.time <= f.time);
-            let heading = self
-                .coast
-                .points
-                .get(i)
-                .and_then(|&s| map.project(s))
-                .or_else(|| map.project(here + f.direction() * (25. / map.scale)))
-                .unwrap_or(p);
-            spacecraft(g, p, heading);
-        }
-        let apsis_hover = apsis_ui::draw(g, area, tags, &self.pins, f.time, ship, !over_node);
-        if let Some(p) = ship {
-            tags.reserve(rect(p.0 - 16., p.1 - 16., 32., 32.));
-        }
-        for impact in [
-            self.coast.impact(),
-            first_burn.and_then(|_| self.planner.track.impact()),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if let Some(p) = map.project(impact)
-                && ship.is_none_or(|q| distance_sq(p, q) > 1024.)
-            {
-                marker(g, p, RED);
-                tags.callout(g, area, p, "IMPACT", RED);
-            }
-        }
-        for (c, r, name) in [
-            (rendered.vale, VALE_RADIUS, "VALE"),
-            (rendered.lune, LUNE_RADIUS, "LUNE"),
-        ] {
-            if let Some(p) = map.project(c) {
-                if map.radius(c, r) < 3. {
-                    g.circle(p.0, p.1, 3., MUTED);
-                }
-                tags.callout(g, area, p, name, WHITE);
-            }
-        }
+        let apsis_hover = self.plot(g, f, area, frame, &map, closed);
         let flow = planner::Interaction {
             area,
             map: &map,
@@ -319,7 +177,8 @@ impl Chart {
             apsis_hover,
         };
         let action = self.planner.interact(g, flow, &mut self.camera);
-        if !self.planner.active() && f.status == Status::Flying && !f.grounded() {
+        if !map.overview() && !self.planner.active() && f.status == Status::Flying && !f.grounded()
+        {
             let hint = rect(14., 107., 213., 30.);
             g.rounded(hint, 5., DARK);
             g.center(
@@ -354,6 +213,206 @@ impl Chart {
         }
         self.panel(g, f, map.scale);
         action
+    }
+
+    fn plot(
+        &mut self,
+        g: &mut Canvas,
+        f: &Flight,
+        area: Rect,
+        frame: Reference,
+        map: &map_camera::Projection,
+        closed: bool,
+    ) -> Option<(Sample, Color)> {
+        // In node focus, draw the moon at the predicted encounter so a
+        // close-up can be inspected against its surface.
+        let mut rendered = frame;
+        if let Some((_, center, body)) = frame.node
+            && self.focus == Focus::Node
+        {
+            match body {
+                Body::Lune => rendered.lune = center,
+                Body::Vale => rendered.vale = center,
+            }
+        }
+        map.submit(g, rendered, f.time);
+        if map.overview() {
+            if map.draw_overview(g, frame.vale) {
+                self.focus = Focus::System;
+                self.camera.release_focus();
+            }
+            return None;
+        }
+        let first_burn = self.planner.preview_start();
+        let here = frame.position(f.sample());
+        let ship = map.project(here);
+        let disks = [
+            (map.view_point(rendered.vale), VALE_RADIUS),
+            (map.view_point(rendered.lune), LUNE_RADIUS),
+        ];
+        if !frame.lunar && map.scale * LUNE_ORBIT < g.w as f64 * 6. {
+            let radial = frame.lune - frame.vale;
+            let mut last = map.view_point(frame.lune);
+            for i in 1..=256 {
+                let turn = f64::from(i) / 256.;
+                let (s, c) = (turn * std::f64::consts::TAU).sin_cos();
+                let p = map.view_point(frame.vale + radial * c + radial.clockwise() * s);
+                if let Some((a, b)) = map.segment(g, last, p) {
+                    let behind = map.occluded((last + p) * 0.5, &disks);
+                    let fade = if behind {
+                        45
+                    } else {
+                        (190. - 128. * turn) as u8
+                    };
+                    g.line(a, b, 1.15, alpha(0xabc5e8ff, fade));
+                }
+                last = p;
+            }
+        }
+        // The future disc and transition outline can differ between plans.
+        // Label the crossing itself, keeping the actual body unobscured.
+        let mut moon = rendered.lune;
+        let mut vale = rendered.vale;
+        let encounters = || {
+            self.coast.encounters().chain(
+                self.planner
+                    .track
+                    .encounters()
+                    .filter(|e| first_burn.is_some_and(|burn| e.burns >= burn)),
+            )
+        };
+        for event in encounters() {
+            let (body, center) = (event.body, event.center);
+            let last = if body == Body::Lune {
+                &mut moon
+            } else {
+                &mut vale
+            };
+            if (center - *last).len() * map.scale > 1.
+                && (center - rendered.center(body)).len() * map.scale > 1.
+            {
+                map.sphere_outline(g, center, body.radius(), false);
+            }
+            *last = center;
+        }
+        map.sphere_outline(g, moon, LUNE_SOI, true);
+        let origin = map.view_point(here);
+        let view = map_track::View {
+            map,
+            disks,
+            origin,
+            now: f.time,
+            closed,
+        };
+        let mut last = origin;
+        for &s in self.flown.iter().rev() {
+            let next = map.view_point(if f.body == Body::Lune {
+                s.pos - lune_pos(s.time) + frame.lune
+            } else {
+                s.pos + frame.vale
+            });
+            if let Some((a, b)) = map.segment(g, last, next) {
+                if distance_sq(a, b) < 2. {
+                    continue;
+                }
+                g.line(
+                    a,
+                    b,
+                    0.95,
+                    if map.occluded((last + next) * 0.5, &disks) {
+                        alpha(TRAIL, 95)
+                    } else {
+                        TRAIL
+                    },
+                );
+            }
+            last = next;
+        }
+        self.pins.clear();
+        self.coast.plot(g, &view, &mut self.pins, 0);
+        if let Some(burn) = first_burn {
+            self.planner.track.plot(g, &view, &mut self.pins, burn);
+        }
+        let tags = &mut self.tags;
+        tags.used.clear();
+        let over_node = if self.planner.active() {
+            tags.reserve(rect(10., 100., 233., 390.));
+            self.planner.reserve(tags, map, area, g)
+        } else {
+            false
+        };
+        if let Some(p) = ship {
+            let i = self
+                .coast
+                .data
+                .samples
+                .partition_point(|s| s.time <= f.time);
+            let heading = self
+                .coast
+                .points
+                .get(i)
+                .and_then(|&s| map.project(s))
+                .or_else(|| map.project(here + f.direction() * (25. / map.scale)))
+                .unwrap_or(p);
+            spacecraft(g, p, heading);
+        }
+        let apsis_hover = apsis_ui::draw(g, area, tags, &self.pins, f.time, ship, !over_node);
+        if let Some(p) = ship {
+            tags.reserve(rect(p.0 - 16., p.1 - 16., 32., 32.));
+        }
+        for impact in [
+            self.coast.impact(),
+            first_burn.and_then(|_| self.planner.track.impact()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(p) = map.project(impact)
+                && ship.is_none_or(|q| distance_sq(p, q) > 1024.)
+            {
+                let (x, y) = p;
+                g.circle(x, y, 8., DARK);
+                for d in [-4., 4.] {
+                    g.line((x - 4., y - d), (x + 4., y + d), 2.45, RED);
+                }
+                tags.callout(g, area, p, "IMPACT", RED);
+            }
+        }
+        for event in encounters() {
+            if let Some(p @ (x, y)) = map.project(event.crossing)
+                && area.has(x, y)
+                && map.radius(event.crossing, LUNE_SOI) > 20.
+                && ship.is_none_or(|q| distance_sq(p, q) > 1024.)
+            {
+                let color = if event.burns > 0 { PLAN } else { PATCH };
+                let text = if event.body == Body::Lune {
+                    "LUNE ENTRY"
+                } else {
+                    "LUNE EXIT"
+                };
+                g.circle(x, y, 7., DARK);
+                g.quad(
+                    [(x, y - 6.), (x + 6., y), (x, y + 6.), (x - 6., y)],
+                    [color; 4],
+                );
+                tags.callout(g, area, p, text, color);
+            }
+        }
+        for (c, r, name) in [
+            (rendered.vale, VALE_RADIUS, "VALE"),
+            (rendered.lune, LUNE_RADIUS, "LUNE"),
+        ] {
+            if let Some(p) = map.project(c) {
+                let radius = map.radius(c, r);
+                if radius < 3. && ship.is_none_or(|s| distance_sq(p, s) > 16. * 16.) {
+                    g.circle(p.0, p.1, 3., MUTED);
+                }
+                if radius < 80. || distance_sq(p, (g.mx, g.my)) < 35. * 35. {
+                    tags.callout(g, area, p, name, WHITE);
+                }
+            }
+        }
+        apsis_hover
     }
 }
 
@@ -409,11 +468,6 @@ impl Reference {
 
 fn distance_sq(a: Point, b: Point) -> f32 {
     (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2)
-}
-
-fn marker(g: &mut Canvas, p: Point, color: Color) {
-    g.circle(p.0, p.1, 6., DARK);
-    g.ring(p.0, p.1, 4., 2.2, color);
 }
 
 fn spacecraft(g: &mut Canvas, (x, y): Point, heading: Point) {
@@ -626,16 +680,7 @@ impl Chart {
             self.camera = MapCamera::default();
         }
         // The perspective ruler measures distance in the plane of the pivot.
-        let target = 135. / scale;
-        let unit = 10_f64.powf(target.log10().floor());
-        let length = unit
-            * if target >= 5. * unit {
-                5.
-            } else if target >= 2. * unit {
-                2.
-            } else {
-                1.
-            };
+        let length = scale_length(scale);
         let width = (length * scale) as f32;
         let center = r.cx();
         let y = r.bottom() + 45.;
@@ -649,24 +694,41 @@ impl Chart {
             1.6,
             WHITE,
         );
-        if length >= 1000. {
-            g.center(
-                center,
-                y - 24.,
-                13.,
-                WHITE,
-                MONO,
-                format_args!("{:.0} km", length / 1000.),
-            );
-        } else {
-            g.center(
-                center,
-                y - 24.,
-                13.,
-                WHITE,
-                MONO,
-                format_args!("{length:.0} m"),
-            );
-        }
+        let (value, unit) = distance_units(length);
+        g.center(
+            center,
+            y - 24.,
+            13.,
+            WHITE,
+            MONO,
+            format_args!("{value:.0} {unit}"),
+        );
+    }
+}
+
+/// Major divisions of the map ruler and the distant range rings.
+fn scale_length(scale: f64) -> f64 {
+    let target = 135. / scale;
+    let unit = 10_f64.powf(target.log10().floor());
+    unit * if target >= 5. * unit {
+        5.
+    } else if target >= 2. * unit {
+        2.
+    } else {
+        1.
+    }
+}
+
+fn distance_units(metres: f64) -> (f64, &'static str) {
+    if metres >= 1e12 {
+        (metres / 1e12, "Tm")
+    } else if metres >= 1e9 {
+        (metres / 1e9, "Gm")
+    } else if metres >= 1e6 {
+        (metres / 1e6, "Mm")
+    } else if metres >= 1e3 {
+        (metres / 1e3, "km")
+    } else {
+        (metres, "m")
     }
 }
