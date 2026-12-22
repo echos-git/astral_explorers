@@ -5,7 +5,7 @@ use crate::{
     flight::{Gear, Stage, Vec3},
     inertia::{Inertia, Tensor},
 };
-use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+use std::f64::consts::{FRAC_1_SQRT_2, PI};
 
 const MAX_THROW: f64 = PI / 12.;
 #[path = "exposure.rs"]
@@ -172,6 +172,22 @@ struct Fins {
     radial: [Vec3; 4],
 }
 impl Fins {
+    /// Use the same orthonormal basis and lever arm on a fresh bake
+    /// and after flex. The source pose can be single precision.
+    fn at(site: usize, center: Vec3, axis: Vec3, right: Vec3, height: f64) -> Self {
+        let front = right.cross(axis).normalized();
+        let right = axis.cross(front);
+        let a = (right + front) * FRAC_1_SQRT_2;
+        let b = (right - front) * FRAC_1_SQRT_2;
+        Self {
+            locked: false,
+            site,
+            center: center + axis * (1.05 - 0.5 * height),
+            axis,
+            radial: [a, b, a * -1., b * -1.],
+        }
+    }
+
     // Positive hinge rotation about R sends the leading edge toward R × Y.
     // The resulting normal force in forward flight gives a moment along
     // arm.y * R - radius * Y. The tail's arm.y is negative.
@@ -262,16 +278,8 @@ impl Airframe {
                     thrust_share: 0.,
                 });
                 if spec.fins && instance.column == 0 && instance.exposed {
-                    fins = Some(Fins {
-                        locked: false,
-                        site: i,
-                        center: vector(pose.point([0., 1.05 - spec.height, 0.])),
-                        axis,
-                        radial: std::array::from_fn(|j| {
-                            let (x, z) = (FRAC_PI_4 + j as f64 * FRAC_PI_2).sin_cos();
-                            vector(pose.direction([x as f32, 0., z as f32])).normalized()
-                        }),
-                    });
+                    let right = vector(pose.direction([1., 0., 0.]));
+                    fins = Some(Fins::at(i, p, axis, right, height));
                 }
             }
             // Bound force per squared maximum local speed, before any
@@ -319,11 +327,12 @@ impl Airframe {
         let spec = kind.spec();
         let site = &mut stack.sites[i];
         let height = f64::from(spec.height);
+        let axis = axis.normalized();
         let mut tensor = Tensor::cylinder(axis, f64::from(spec.width) * 0.5, height);
         tensor.accumulate(Tensor::shift(center), 1.);
         site.tensor = tensor;
         site.center = center;
-        site.axis = axis.normalized();
+        site.axis = axis;
         if let Some(side) = stack.sides.get(i) {
             let bit = 1 << i;
             if side.current(site) {
@@ -335,12 +344,10 @@ impl Airframe {
         if let Some(fins) = &mut stack.fins
             && fins.site == i
         {
-            let front = right.cross(axis);
-            fins.center = center + axis * (1.05 - 0.5 * height);
-            fins.axis = axis;
-            let u = std::f64::consts::FRAC_1_SQRT_2;
-            let (a, b) = ((right + front) * u, (right - front) * u);
-            fins.radial = [a, b, a * -1., b * -1.];
+            *fins = Fins {
+                locked: fins.locked,
+                ..Fins::at(i, center, axis, right, height)
+            };
         }
     }
 

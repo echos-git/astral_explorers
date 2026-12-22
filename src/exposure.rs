@@ -491,6 +491,95 @@ mod tests {
     }
 
     #[test]
+    fn t07_flexed_stack_matches_rebuild_and_unculled_forces() {
+        use crate::airframe::{Entry, vector};
+        use crate::craft::MAX_PARTS;
+        let report = Craft::default().check();
+        let launch = report.groups.last().unwrap();
+        let original = &launch.instances;
+        let mut changed = Airframe::fragment(original);
+        let tail = changed.stacks[0].fins.unwrap().site;
+        let side = original.iter().position(|p| p.column != 0).unwrap();
+        for tilt in [1, -4, 0] {
+            let mut parts = original.clone();
+            parts[tail].pose.rotation = [tilt, 3 * tilt, -tilt];
+            parts[side].x += 0.008 * f32::from(tilt);
+            parts[0].z += 0.0002 * f32::from(tilt);
+            for i in [0, side, tail] {
+                let pose = parts[i].transform();
+                changed.reposition(
+                    0,
+                    i,
+                    parts[i].part,
+                    vector(pose.center()),
+                    vector(pose.direction([0., 1., 0.])),
+                    vector(pose.direction([1., 0., 0.])),
+                );
+            }
+            changed.refresh_exposure(0);
+            assert_eq!(
+                changed.stacks[0].unbounded,
+                if tilt == 0 {
+                    0
+                } else {
+                    (1 << side) | (1 << tail)
+                }
+            );
+            let rebuilt = Airframe::fragment(&parts);
+            let mut direct = rebuilt.clone();
+            direct.stacks[0].unbounded = u64::MAX;
+            for mach in [0.3, 0.8, 1., 1.2, 2., 5.] {
+                for deg in (-20..=20).step_by(2) {
+                    let (s, c) = (deg as f64).to_radians().sin_cos();
+                    let flow = Flow {
+                        density: 0.025,
+                        inverse_sound: 1. / 310.,
+                        velocity: Vec3::new(0.8 * s, c, -0.6 * s) * (mach * 310.),
+                        omega: Vec3::new(0.3, 0.5, 0.7),
+                        fins: Vec3::new(0.75, 0.45, -0.25),
+                    };
+                    for gear in [Gear::Stowed, Gear::Deployed] {
+                        let sample = |frame: &Airframe| {
+                            let p = frame.moments(0, launch.stage.loads.iter().copied());
+                            let mut sites = [Loads::default(); MAX_PARTS];
+                            let mut watts = [0.; MAX_PARTS];
+                            let mut stalled = 0;
+                            let w = frame.loads(
+                                p,
+                                gear,
+                                flow,
+                                Some(Readings {
+                                    entry: Some(Entry::cold(flow.density, 238.)),
+                                    sites: &mut sites,
+                                    watts: &mut watts,
+                                    stalled: &mut stalled,
+                                }),
+                            );
+                            (
+                                w.force,
+                                w.torque,
+                                sites.map(|l| (l.force, l.torque)),
+                                watts,
+                                stalled,
+                            )
+                        };
+                        let expected = sample(&direct);
+                        for (path, frame) in [("rebuilt", &rebuilt), ("flexed", &changed)] {
+                            let observed = sample(frame);
+                            assert!(
+                                observed == expected,
+                                "{path}, tilt {tilt} Mach {mach} incidence {deg} gear {gear:?}, force error {} N, moment error {} Nm",
+                                (observed.0 - expected.0).len(),
+                                (observed.1 - expected.1).len()
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn t07_shoulder_area_center_and_heat_follow_the_current_seam() {
         let mut craft = Craft::empty();
         for i in 0..2 {
