@@ -246,3 +246,26 @@ On M3 Max the first 405 ticks of that run matched the previous digest sequence. 
 [Trace comparison](#comparing-crash-histories) with `89fb5af` found matching digests throughout 164 runs, including all 24 scale runs. The four differences start at ticks 405 and 396 with powered releases at 120 and 125, and at 797 and 358 for unpowered and powered releases at 270, all with steering. A diagnostic build additionally checked 513 uniformly spaced poses on each of the five rejected spans. The smallest sampled gap on each was positive, ranging from 3.6 to 42.8 nm. The chord bounds remain the acceptance test. All four runs kept their debris counts. Across all runs the highest p95 / p99 were 2.16 / 3.90 ms, the peak was 7.89 ms, and eight scenarios crossed 5 ms at least once.
 
 A separate experiment rejected tapered profiles by their axial and radial projections. Eight boosters at release 60 under power without steering took 2,128 detailed casts at tick 253 instead of 3,682. Across the 24 scale cases, thread CPU time changed from 5.405 s to 5.402 s. The extra tests were left out.
+
+## Transient solver scratch space
+
+On M3 Max, sampling the first four seconds of `wreck_perf --cpu --scale 60` at 1 ms intervals put about a quarter of the leaf samples in [the structural solve](../../src/transient.rs). A temporary counter at `Step::solve` recorded 1,119,345 solves with two active members across the scale run. The fixed stack capacity is 64. Previously three 3,072-byte arrays were initialized in full on every solve, plus the active-set and response buffers.
+
+The solver now initializes only the active span. Each scratch slice is filled before it is read. The member ordering, arithmetic, tolerances, step limits and solver capacity stay the same. The [crash histories](#comparing-crash-histories) matched all 151,200 digests against `099fcd9`. Specializing the two-part case gave no consistent extra saving in the scale run and was left out.
+
+For one pass run the following in a release build. Compare with the parent using the same toolchain. Each pass covers 24 scale runs plus 12 release runs. Sum `cpu_total_ms` and separately take the highest `cpu_p95_ms`, `cpu_p99_ms` and `cpu_max_ms` across the 36 rows.
+
+```sh
+cargo build --frozen --release --example wreck_perf
+target/release/examples/wreck_perf --cpu --scale 60
+for tick in 110 120 125; do
+    target/release/examples/wreck_perf --cpu "$tick"
+done
+```
+
+Four paired passes alternating execution order gave the following medians. Some runs overlapped other development work. The total times ranged from 6.74 to 7.74 s before and 6.29 to 6.93 s after. This measures the physics thread in crash replays. Full-panel frame delivery remains a separate check.
+
+| Build | Total CPU (s) | Highest p95 (ms) | Highest p99 (ms) | Highest tick (ms) |
+|---|---:|---:|---:|---:|
+| Before | 6.846 | 2.174 | 3.853 | 7.835 |
+| Active slices | 6.462 | 2.027 | 3.639 | 7.277 |
