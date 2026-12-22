@@ -1,17 +1,25 @@
 //! Free-body section loads on the current single-mount assemblies. The
 //! forces across a cut are determined by equilibrium alone while each cut
 //! has exactly one attachment. A redundant weld will require a stiffness solve.
+#[path = "frame.rs"]
+mod frame;
 use super::{Craft, Instance, MAX_PARTS, Part, RAIL_DEPTH, Report};
 use crate::{
     airframe::Loads,
     flight::{Stage, Vec3},
     inertia::Tensor,
 };
+pub use frame::Deflection;
+use frame::{Compliance, Section};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stress {
     /// Largest combined section load, relative to first yield.
     pub utilization: f64,
+    /// Largest relative displacement of a member center, in metres.
+    pub flex: f64,
+    /// Recoverable strain energy in the loaded component, in joules.
+    pub elastic_energy: f64,
     /// Worst irreversible damage on a retained attachment, 1 at failure.
     pub damage: f64,
     /// Outboard part at the most loaded attachment. Failure takes priority.
@@ -26,6 +34,7 @@ fn vector([x, y, z]: [f32; 3]) -> Vec3 {
 
 #[derive(Debug, Clone, Copy)]
 struct Member {
+    id: usize,
     center: Vec3,
     dry: f64,
     own: Tensor,
@@ -33,12 +42,13 @@ struct Member {
 }
 
 impl Member {
-    fn bake(v: Instance) -> Self {
+    fn bake(id: usize, v: Instance) -> Self {
         let spec = v.part.spec();
         let pose = v.transform();
         let radius = f64::from(spec.width) * 0.5;
         let axis = vector(pose.direction([0., 1., 0.])).normalized();
         Self {
+            id,
             center: vector(pose.center()),
             dry: spec.dry,
             pod: v.part.pod(),
@@ -79,6 +89,7 @@ struct Joint {
     normal: Vec3,
     inv_force: f64,
     inv_moment: f64,
+    flexibility: Compliance,
 }
 
 impl Joint {
@@ -108,6 +119,17 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
     let mut attach = |child: usize, parent: usize, normal: Vec3, socket: Vec3, radius: f64| {
         let inv_force = (600_000. * radius).recip();
         let part = parts[child].part;
+        let normal = normal.normalized();
+        let half = |v: Instance| {
+            Compliance::beam(
+                socket - vector(v.center()),
+                Section::shell(f64::from(v.part.spec().width) * 0.5),
+            )
+        };
+        // The opposite wrench on the child is subtracted at the same
+        // socket. Its compliance therefore adds to the parent half.
+        let flexibility =
+            half(parts[parent]) + half(parts[child]) + Compliance::socket(normal, radius);
         order.push(Joint {
             id: child,
             child,
@@ -119,7 +141,8 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
                 None
             },
             socket,
-            normal: normal.normalized(),
+            normal,
+            flexibility,
             inv_force,
             inv_moment: inv_force / radius,
         });
@@ -199,6 +222,13 @@ struct Stack {
     dry: Moments,
 }
 
+struct Relief {
+    mass: f64,
+    center: Vec3,
+    inverse: Tensor,
+    cabin_g: f64,
+}
+
 impl Stack {
     fn bake(members: Vec<Member>, joints: Vec<Joint>) -> Self {
         let mut dry = Moments::default();
@@ -215,7 +245,7 @@ impl Stack {
     // Subtract the free rigid acceleration from each applied wrench.
     // Keeping products of inertia here is important for an offset load:
     // the residuals must sum to zero in both force and moment.
-    fn balance(&self, propellant: &[f64; MAX_PARTS], omega: Vec3, loads: &mut [Loads]) -> f64 {
+    fn balance(&self, propellant: &[f64; MAX_PARTS], omega: Vec3, loads: &mut [Loads]) -> Relief {
         let mut moments = self.dry;
         for (p, &kg) in self.members.iter().zip(propellant) {
             if kg > 0. {
@@ -234,9 +264,8 @@ impl Stack {
         // Euler's equation in the current vehicle frame.
         let mut tensor = moments.tensor;
         tensor.accumulate(Tensor::shift(center), -mass);
-        let alpha = tensor
-            .inverse()
-            .apply(torque - omega.cross(tensor.apply(omega)));
+        let inverse = tensor.inverse();
+        let alpha = inverse.apply(torque - omega.cross(tensor.apply(omega)));
         let mut cabin_a2 = 0_f64;
         for ((p, load), &kg) in self.members.iter().zip(loads).zip(propellant) {
             let r = p.center - center;
@@ -248,17 +277,82 @@ impl Stack {
             load.force = load.force - a * m;
             load.torque = load.torque - (p.own.apply(alpha) + omega.cross(p.own.apply(omega))) * m;
         }
-        cabin_a2.sqrt() / crate::flight::G0
+        Relief {
+            mass,
+            center,
+            inverse,
+            cabin_g: cabin_a2.sqrt() / crate::flight::G0,
+        }
+    }
+
+    /// The force sweep provided the exact wrench at each seam. Walk
+    /// root-first to accumulate displacements at the opposite ends.
+    fn flex(
+        &self,
+        relief: Relief,
+        fuel: &[f64; MAX_PARTS],
+        loads: &[Loads],
+        pose: &mut [Deflection],
+        stress: &mut Stress,
+    ) {
+        let mut translation = Vec3::ZERO;
+        let mut rotation = Vec3::ZERO;
+        pose[0] = Deflection::default();
+        for j in self.joints.iter().rev() {
+            let parent = &self.members[j.parent];
+            let child = &self.members[j.child];
+            let load = loads[j.child];
+            let relative = j.flexibility.displacement(load);
+            stress.elastic_energy += 0.5 * relative.work(load);
+            let moved = pose[parent.id].shifted(child.center - parent.center)
+                + relative.shifted(child.center - j.socket);
+            pose[child.id] = moved;
+            let m = child.dry + fuel[j.child];
+            let arm = child.center - relief.center;
+            translation = translation + moved.translation * m;
+            rotation =
+                rotation + (arm.cross(moved.translation) + child.own.apply(moved.rotation)) * m;
+        }
+        // Remove all six rigid modes in the instantaneous mass metric.
+        // Slot zero was only an integration origin. Its trial twist is
+        // zero so it contributes nothing to the sums above.
+        let bulk = Deflection {
+            translation: translation * relief.mass.recip(),
+            rotation: relief.inverse.apply(rotation),
+        };
+        let mut peak = 0_f64;
+        for p in &self.members {
+            let value = pose[p.id] - bulk.shifted(p.center - relief.center);
+            pose[p.id] = value;
+            peak = peak.max(value.translation.dot(value.translation));
+        }
+        stress.flex = peak.sqrt();
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct Structure {
     stacks: std::sync::Arc<Vec<Stack>>,
     damage: [f64; MAX_PARTS],
+    pose: Vec<Deflection>,
 }
 
+reuse_clone!(Structure {
+    stacks,
+    damage,
+    pose
+});
+
 impl Structure {
+    pub fn deflection(&self, row: usize, slot: usize) -> Option<Deflection> {
+        let id = self.stacks[row].members.get(slot)?.id;
+        Some(self.pose[id])
+    }
+
+    pub fn relax(&mut self) {
+        self.pose.fill(Deflection::default());
+    }
+
     pub fn new(craft: &Craft, report: &Report) -> Self {
         let pad = report.instances();
         let order = joints(craft, report);
@@ -277,7 +371,7 @@ impl Structure {
                         && (p.index, p.column) == (v.index, v.column)
                     {
                         slots[id] = Some(members.len());
-                        members.push(Member::bake(*v));
+                        members.push(Member::bake(id, *v));
                     }
                 }
                 assert_eq!(members.len(), group.instances.len());
@@ -297,6 +391,7 @@ impl Structure {
         Self {
             stacks: std::sync::Arc::new(stacks),
             damage: [0.; MAX_PARTS],
+            pose: vec![Deflection::default(); pad.len()],
         }
     }
 
@@ -323,8 +418,9 @@ impl Structure {
         let stack = &self.stacks[row];
         let loads = &mut loads[..stack.members.len()];
         let mut peak = 0.;
+        let relief = stack.balance(&stages[row].loads, omega, loads);
         let mut stress = Stress {
-            cabin_g: stack.balance(&stages[row].loads, omega, loads),
+            cabin_g: relief.cabin_g,
             ..Stress::default()
         };
         // A failed section unloads its neighbors. Accrue damage only
@@ -370,6 +466,13 @@ impl Structure {
                 }
             }
         }
+        stack.flex(
+            relief,
+            &stages[row].loads,
+            loads,
+            &mut self.pose,
+            &mut stress,
+        );
         stress.utilization = peak.sqrt();
         stress
     }
@@ -484,12 +587,10 @@ impl Structure {
                 j.parent = next[j.parent];
                 true
             });
-            stack.members.clear();
+            stack.members.retain(|m| lost & (1 << m.id) == 0);
             stack.dry = Moments::default();
-            for &v in &group.instances {
-                let member = Member::bake(v);
-                stack.dry.add(&member, member.dry);
-                stack.members.push(member);
+            for member in &stack.members {
+                stack.dry.add(member, member.dry);
             }
         }
         lost.count_ones() as usize
@@ -579,8 +680,21 @@ mod tests {
         assert!(loads[2].torque.len() < 1e-4 && loads[2].force.len() < 1e-4);
         loads.fill(Loads::default());
         loads[1].force = Vec3::new(102., 2000., 13.);
-        frame.update(&stages, Vec3::new(0.2, 0.3, 0.4), &mut loads, 0.1);
+        let stress = frame.update(&stages, Vec3::new(0.2, 0.3, 0.4), &mut loads, 0.1);
         assert!(loads[0].torque.len() < 1e-8 && loads[0].force.len() < 1e-8);
+        assert!(stress.flex > 0. && stress.elastic_energy > 0.);
+        let (mut translation, mut rotation) = (Vec3::ZERO, Vec3::ZERO);
+        for (i, m) in frame.stacks[0].members.iter().enumerate() {
+            let kg = m.dry + stages[0].loads[i];
+            let twist = frame.deflection(0, i).unwrap();
+            translation = translation + twist.translation * kg;
+            rotation =
+                rotation + (m.center.cross(twist.translation) + m.own.apply(twist.rotation)) * kg;
+        }
+        assert!(translation.len() < 1e-12 && rotation.len() < 1e-12);
+        loads.fill(Loads::default());
+        let unloaded = frame.update(&stages, Vec3::ZERO, &mut loads, 5.);
+        assert_eq!((unloaded.elastic_energy, unloaded.flex), (0., 0.));
     }
 
     #[test]

@@ -20,7 +20,7 @@ pub use intercraft::Collision;
 mod prediction;
 #[path = "rotation.rs"]
 mod rotation;
-pub use crate::craft::structure::Stress;
+pub use crate::craft::structure::{Deflection, Stress};
 use crate::{
     airframe::Airframe,
     craft::{Craft, Group, MAX_PARTS, Part, Report, routing::Pulse, structure::Structure},
@@ -774,6 +774,16 @@ impl Flight {
         &self.layout.groups[row]
     }
 
+    /// Small motion relative to the rigid vehicle pose, by physical slot.
+    pub fn deflection(&self, slot: usize) -> Option<Deflection> {
+        let row = if self.status == Status::Pad && self.layout.pad.is_some() {
+            self.stages.len()
+        } else {
+            self.stages.len() - 1
+        };
+        self.structure.deflection(row, slot)
+    }
+
     pub fn stages(&self) -> &[Stage] {
         &self.stages
     }
@@ -1037,6 +1047,7 @@ impl Flight {
         true
     }
     fn after_cut(&mut self, before: crate::airframe::Properties, seated: bool) {
+        self.structure.relax();
         self.stress = Stress {
             damage: self.structure.damage(&self.stages),
             ..Stress::default()
@@ -1345,6 +1356,9 @@ impl Flight {
                     elapsed,
                 );
             } else {
+                if self.stress.elastic_energy > 0. {
+                    self.structure.relax()
+                }
                 self.stress = Stress {
                     damage: self.stress.damage,
                     ..Stress::default()
