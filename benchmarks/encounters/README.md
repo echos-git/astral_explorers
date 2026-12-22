@@ -289,3 +289,9 @@ Once a cast or support query accepts a point, [check the two circular caps](../.
 At 100 µm, the speed imparted to the second tank was 18.646592–18.646635 mm/s across the four time steps. The previous 32-step case reached 18.90349 mm/s. Across 0.1–100 µm the widest speed spread was below 0.00038 mm/s. The tangent and misses stayed clear.
 
 The five recorded flights and nine contact groups matched byte for byte. The [crash sweep](#measuring-crash-ticks) changed 130 of 168 histories after contact. All progressed. A run took 19.49 s of thread CPU over 151,200 ticks, highest scenario p99 4.18 ms. The worst tick, 17.18 ms, repeated on tick 858 of the one-booster powered straight release at tick 60. A diagnostic counted 11,873 ground gap samples in searches longer than 20 probes there. Measure this terrain case separately from the rim fix.
+
+## Competing hits during a reversal
+
+Run `cargo test --locked --lib t02_reversing_spin`. The last case puts two neighbours on opposite sides of the turning tank. One end reaches across 0.328 mm at 3 ms and the other across 0.283 mm at 2.5 ms. At `43d8bd0` testing the later hit first reduced the rotational allowance to 0.126 mm. Even with the 0.12 mm support band, the bounding box rejected the closer neighbour. Traversing in reverse found the correct 2.5 ms contact.
+
+The displacement term *k t (1 − t/D)* for a trial of length *D* peaks at *k D/4*. Cutting the search off at *T < D* only justifies reducing the uniform rotation and linear motion by *T/D*. Retain the full deviation for translation and rotation in the [box check](../../src/intercraft.rs). Both orders now select the nearer tank within 1 µs. The wider bound retained all 168 crash histories and the five mission files.

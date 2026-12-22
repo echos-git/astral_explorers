@@ -695,6 +695,21 @@ mod tests {
                 assert!((push - *coarse.get_or_insert(push)).abs() < 1e-6);
             }
         }
+
+        // Opposite ends tilt toward different neighbours. Processing
+        // the 3 ms strike first must not hide the 2.5 ms strike.
+        f.debris.push(f.debris[0].clone());
+        let mut w = Workspace::default();
+        f.debris[0].pos = f.pos + Vec3::Z * (2. * r + tip(0.18 * dt));
+        f.debris[1].pos = f.pos - Vec3::Z * (2. * r + tip(0.15 * dt));
+        let trial = w.trial(&f, dt, None);
+        w.candidates(&f, dt);
+        for _ in 0..2 {
+            let at = w.first(&f, &trial, dt, false).unwrap();
+            assert!((at - 0.15 * dt).abs() < 1e-6);
+            assert_eq!(w.contacts[0].ids, [0, 2]);
+            w.pairs.reverse();
+        }
     }
 
     #[test]

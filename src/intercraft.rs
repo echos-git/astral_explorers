@@ -1076,11 +1076,10 @@ impl Proxy {
     // Bound translation and rotation independently along each axis.
     // Preserve the full neighbour band for resting constraints.
     #[inline]
-    fn overlaps(&self, other: &Self, delta: Vec3, drift: Vec3, dt: f64, translation: f64) -> bool {
+    fn overlaps(&self, other: &Self, delta: Vec3, drift: Vec3, dt: f64, deviation: f64) -> bool {
         let half = self.half + other.half;
-        let margin = (self.rotation_speed + other.rotation_speed) * dt
-            + encounter::SUPPORT_BAND
-            + translation;
+        let margin =
+            (self.rotation_speed + other.rotation_speed) * dt + encounter::SUPPORT_BAND + deviation;
         delta.x.abs() <= half.x + margin + drift.x.abs() * dt
             && delta.y.abs() <= half.y + margin + drift.y.abs() * dt
             && delta.z.abs() <= half.z + margin + drift.z.abs() * dt
@@ -1459,8 +1458,7 @@ impl Workspace {
             // interior by at most |bend| * dt / 4. Skip the curved
             // path when all points stay within the numerical skin.
             let arm = distance + radius;
-            let rate = deviation * arm;
-            let sag = rate * dt * 0.25;
+            let sag = deviation * arm * dt * 0.25;
             let radius = radius + deviation * distance * dt * 0.25;
             self.solids.push(Proxy {
                 path,
@@ -1471,7 +1469,7 @@ impl Workspace {
                 center: offset,
                 radius,
                 half: piece.half_extents(),
-                rotation_speed: speed + radius * angular_speed + rate * 0.25,
+                rotation_speed: speed + radius * angular_speed,
             });
         }
         self.sweeps[id] = BodySweep {
@@ -1574,12 +1572,18 @@ impl Workspace {
                 for y in &self.solids[self.sweeps[b].solids.clone()] {
                     let v = y.path.velocity - x.path.velocity;
                     let delta = d + (y.center - x.center);
-                    if !x.overlaps(y, delta, v, earliest, sag)
+                    // An earlier hit shortens the linear and uniform
+                    // rotation sweeps. The quadratic departure from
+                    // either chord can peak before that hit, so keep
+                    // its full bound even on a prefix of the trial.
+                    let turn = x.sag + y.sag;
+                    if !x.overlaps(y, delta, v, earliest, sag + turn)
                         || sphere_window(delta, v, x.radius + y.radius + sag, earliest).is_none()
                     {
                         continue;
                     }
-                    let slow = (v.len() + speed + x.rotation_speed + y.rotation_speed) * dt < 0.018;
+                    let slow =
+                        (v.len() + speed + x.rotation_speed + y.rotation_speed) * dt + turn < 0.018;
                     self.stats.casts += 1;
                     let initial = |h: Touch| dv + bv.surface(y, h.arm_b) - av.surface(x, h.arm_a);
                     let finish = |h: Touch| {
