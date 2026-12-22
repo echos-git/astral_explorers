@@ -20,6 +20,7 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
                     texture2d<float,access::write> sky [[texture(1)]],
                     texture3d<float> noise [[texture(2)]],
                     texture2d<float,access::write> transmission [[texture(3)]],
+                    texturecube<float> weather [[texture(4)]],
                     uint2 gid [[thread_position_in_grid]]){
     float2 size=float2(sky.get_width(),sky.get_height());
     float2 p=(float2(gid)+.5f)*float2(s[0],s[1])/size;
@@ -63,11 +64,11 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
     float3 fixedSun=bodyAxes(basis*sun,spin);
     float origin=dot(eye,ray);
     int quality=int(s[s[2]<1.5f?18:30]);
-    CloudLight cloud=marchClouds(fixedPath,fixedRay,fixedSun,pixel,origin,noise,quality);
+    CloudLight cloud=marchClouds(fixedPath,fixedRay,fixedSun,pixel,origin,noise,weather,quality);
     float groundLight=cloud.transmission;
     if(quality>=CloudsBalanced&&path.end<0.f&&groundLight>.01f){
         float footprint=pixel*max(0.f,path.end-origin);
-        groundLight*=cloudShadow(fixedPath.closest+path.end*fixedRay,fixedSun,footprint,noise);
+        groundLight*=cloudShadow(fixedPath.closest+path.end*fixedRay,fixedSun,footprint,noise,weather);
     }
     if(cloud.transmission<1.f){
         // Integrate the air in front of the opacity-weighted cloud depth

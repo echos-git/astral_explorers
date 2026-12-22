@@ -10,13 +10,15 @@ target/check-sky
 
 The probe dispatches the production optical table and tests 196 rays. The mask covers 10 m to 300 km, seven elevations relative to the geometric horizon and four solar elevations. The reference integrates each view segment and its sunlight in double precision with 512 midpoint samples each. The check repeats at 256 to estimate convergence. It compares linear single scattering before exposure, sky filtering, stars or clouds. The luminance floor is 0.0001 per unit solar irradiance. Limits are 0.25 stops at p95, 0.02 stops for reference refinement and 0.02 maximum absolute RGB transmittance error.
 
-A white 3D texture forces a solid cloud layer for the same rays. Check that rays ending below the layer and those missing it from space see no cloud. Rays through the full layer should transmit under 2%. This tests shell clipping and extinction independently of the noise pattern.
+White noise and weather textures force a solid cloud layer for the same rays. Check that rays ending below the layer and those missing it from space see no cloud. Rays through the full layer should transmit under 2%. This tests shell clipping and extinction independently of the noise pattern.
 
 Three additional rays at 1 km check horizon filtering. Below the horizon the ground hides the far cloud layer. The tangent ray should transmit about half the light, and the ray above the horizon should transmit under 2%.
 
 At the flight camera’s minimum clearance of 0.55 m, 96 rays sweep the azimuth at 0.5°, 1° and 3° below horizontal. Each air column must agree with a 64-step double-precision reference within 0.5%. The terrain shader uses the column to weight haze and shadows, so even a short path with nearly full transmission can cause visible flicker if its estimated length varies with the view.
 
-The ascent regression uses the baked 96³ volume. It follows 288 grazing directions at eight heights spaced 10 m apart starting at 12.6 km. A second integrator samples the same density with 50 m steps from the eye. High must stay below 0.02 RMS error for transmission and 0.01 for its change between adjacent frames. Balanced allows 0.015 for the change. Fast uses a coarser field and allows 0.16 and 0.015 respectively. Off must transmit exactly 1. The comparison separates real changes in cloud coverage from sampling artifacts.
+The ascent regression uses the baked 96³ volume and weather cube. It follows 288 grazing directions at eight heights spaced 10 m apart starting at 12.6 km. A second integrator samples the same density with 50 m steps from the eye. High must stay below 0.02 RMS error for transmission and 0.01 for its change between adjacent frames. Balanced allows 0.015 for the change. Fast uses a coarser field and allows 0.16 and 0.015 respectively. Off must transmit exactly 1. The comparison separates real changes in cloud coverage from sampling artifacts.
+
+To catch a repeating grid, sample density at the ends of 31, 37 and 43 km chords on a 604 km sphere. At each of two filter levels, compare mean squared differences over 1,024 azimuths along each planet and formation axis. A repeat makes the 37 km difference smaller than its neighbors. The ratio must exceed 0.85, and distant filtering must preserve broad variation while suppressing detail at 500 m. The probe also straddles every cube edge at weather mip levels 0 and 2.
 
 ## Visual checks
 
@@ -25,14 +27,18 @@ cargo build --release --locked
 target/release/klone --capture target/below.png flight 22
 target/release/klone --capture target/inside.png flight 29
 target/release/klone --capture target/above.png flight 45
+target/release/klone --capture target/low-orbit.png flight 90
 target/release/klone --capture target/limb.png flight 300
 target/release/klone --capture target/dusk.png flight 370
 target/release/klone --capture target/globe.png map 540
+target/release/klone --capture target/fronts.png map 540 20 70 1.4
 ```
 
-Follow cloud bases through the ascent, check the blue limb against the stars and inspect the terminator. The 3.1–5.8 km cloud shell rotates with Vale. A 96³ periodic two-channel texture stores broad features and cellular detail with mipmaps. The march clips each step to its own shell interval, uses deterministic midpoints and filters the noise by distance from the eye. On High, spacing grows from 125 to 350 m with the width of a sky texel. The march stops below 1% transmission. High uses three sunward probes for self-shadow. Foreground haze is evaluated at the opacity-weighted mean cloud distance. Ground shadows use the reference sphere. Thin clouds at grazing angles are the hardest case for the bounded step count.
+Follow cloud bases through the ascent, check the blue limb against the stars and inspect the terminator. The 3.1–5.8 km cloud shell rotates with Vale. At startup, four circulation centers curl a noisy pressure field into broken fronts. A 256² RGBA8 cube face stores moisture, relative cloud height and two displacement components. Sampling by direction gives continuous coverage at the poles. The displacement bends the 37 km formation texture so nearby copies have different outlines. The 96³ volume still supplies local billows and 4.7 km erosion on separate axes. Each density sample trades the old 371 km coverage lookup for one cube lookup. Nearby lighting probes reuse that result.
 
-The sky pass reruns without history or camera-cut dependencies. At 3456 × 2234 its two outputs are 1152 × 745, about 7.4 MiB together. The static 256 × 128 optical table and noise volume with mipmaps take about 2 MiB total. The main scene stays at drawable resolution.
+The march clips each step to its own shell interval, uses deterministic midpoints and filters the noise by distance from the eye. On High, spacing grows from 125 to 350 m with the width of a sky texel. The march stops below 1% transmission. High uses three sunward probes for self-shadow. Foreground haze is evaluated at the opacity-weighted mean cloud distance. Ground shadows use the reference sphere. Thin clouds at grazing angles are the hardest case for the bounded step count.
+
+The sky pass reruns without history or camera-cut dependencies. At 3456 × 2234 its two outputs are 1152 × 745, about 7.4 MiB together. The static 256 × 128 optical table and noise volume with mipmaps take about 2 MiB together. All six weather faces and their mipmaps add 2 MiB. The main scene stays at drawable resolution.
 
 ## Quality and cost
 
@@ -45,7 +51,7 @@ Select **Menu → Clouds** or set `KLONE_CLOUDS` before launch. These settings c
 | Balanced (default) | 190–440 m | One sun probe, fine erosion, ground shadows | 1.88 ms | 2.46 ms |
 | High | 125–350 m | Three sun probes, fine erosion, ground shadows | 2.40 ms | 3.05 ms |
 
-These are full command buffer times for one short serial run per mode on the M3 Max at 3456 × 2234 with 4× MSAA. Compare with Off to estimate incremental cost. For example, enabling Balanced added about 0.96 ms at the median in this climb. This estimate varies with GPU clocks and scene. [Measure presentation separately](../frame/README.md).
+These are full command buffer times for one short serial run per mode before the weather change on the M3 Max at 3456 × 2234 with 4× MSAA. Compare with Off to estimate incremental cost. For example, enabling Balanced added about 0.96 ms at the median in this climb. This estimate varies with GPU clocks and scene. [Measure presentation separately](../frame/README.md).
 
 ```sh
 for mode in off fast balanced high; do

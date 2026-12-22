@@ -55,6 +55,7 @@ int main(void){ @autoreleasepool {
     enum { H=sizeof(heights)/sizeof(double), E=sizeof(elevations)/sizeof(double),
            S=sizeof(suns)/sizeof(double), count=H*E*S, low=96, total=count+3+low };
     enum { frames=8, tracks=24*12, ascent=frames*tracks };
+    enum { azimuths=1024, axes=6, weatherCount=axes*azimuths };
     Ray rays[total+ascent];
     int used=0;
     for(int i=0;i<H;i++){
@@ -96,9 +97,10 @@ int main(void){ @autoreleasepool {
     source=[source stringByAppendingString:
         @"\nstruct Ray {float3 eye,ray,sun; float pixel,height;};"
          "kernel void probe(device const Ray* rays [[buffer(0)]],device float4* out [[buffer(1)]],"
-         "texture2d<float> table [[texture(0)]],texture3d<float> noise [[texture(1)]],uint i [[thread_position_in_grid]]){"
+         "texture2d<float> table [[texture(0)]],texture3d<float> noise [[texture(1)]],"
+         "texturecube<float> globe [[texture(2)]],uint i [[thread_position_in_grid]]){"
          "Ray r=rays[i]; AirPath p=airPath(r.eye,r.ray,r.pixel,r.height);"
-         "CloudLight c=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,CloudsHigh);"
+         "CloudLight c=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,globe,CloudsHigh);"
          "out[2*i+1]=float4(c.direct,c.ambient,c.distance,c.transmission);"
          "if(noise.get_width()==1){out[2*i]=clearAir(p,r.ray,r.sun,table);return;}"
          // Uniform 50 m midpoints from the eye through both layers. Share
@@ -108,15 +110,47 @@ int main(void){ @autoreleasepool {
          "    float d=(float(j)+.5f)*.05f; float3 q=r.eye+d*r.ray; float h=cloudHeight(q);"
          "    if(h<=0.f||h>=1.f) continue;"
          "    float lod=log2(max(.035f,.6f*d*r.pixel)*float(noise.get_width())/37.f);"
-         "    mass+=cloudDensity(q,h,lod,noise,cloudCoverage(q,lod,noise),true);"
+         "    mass+=cloudDensity(q,h,lod,noise,cloudWeather(q,lod,globe),true);"
          "} float4 modes=float4(exp(-3.4f*.05f*mass));"
          "for(int level=CloudsOff;level<CloudsHigh;level++)"
-         "    modes[level]=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,level).transmission;"
-         "out[2*i]=modes;}"];
+         "    modes[level]=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,globe,level).transmission;"
+         "out[2*i]=modes;}"
+         // Both endpoints of each chord have the same height. Rotate each
+         // pair about both the planet and the formation axes. This catches a
+         // rotated but still regularly repeating lattice.
+         "float field(float x,float2 v,uint axis,float lod,texture3d<float> noise,texturecube<float> globe){"
+         "    float3 p=float3(x,sqrt(604.f*604.f-x*x)*v);"
+         "    p=axis%3==0?p:(axis%3==1?p.zxy:p.yzx);"
+         "    if(axis>=3)p=(2.f*(p+p.zxy)-p.yzx)/3.f;"
+         "    return cloudDensity(p,cloudHeight(p),lod,noise,cloudWeather(p,lod,globe),true);"
+         "}"
+         "kernel void probeWeather(device float4* out [[buffer(0)]],texture3d<float> noise [[texture(0)]],"
+         "    texturecube<float> globe [[texture(1)]],uint2 id [[thread_position_in_grid]],uint2 size [[threads_per_grid]]){"
+         "    float a=2.f*M_PI_F*float(id.x)/float(size.x); float2 v=float2(cos(a),sin(a));"
+         "    for(int k=0;k<2;k++){"
+         "        float lod=k==0?-2.f:3.f; float4 diff;"
+         "        for(int j=0;j<3;j++){"
+         "            float x=15.5f+3.f*float(j);"
+         "            diff[j]=field(x,v,id.y,lod,noise,globe)-field(-x,v,id.y,lod,noise,globe);"
+         "        }"
+         "        diff.w=field(18.5f,v,id.y,lod,noise,globe)-field(18.f,v,id.y,lod,noise,globe);"
+         "        out[2*(id.y*size.x+id.x)+k]=diff*diff;"
+         "    }"
+         // Step across each edge in both directions at full and reduced resolution.
+         "    float t=2.f*(float(id.x)+.5f)/float(size.x)-1.f; float4 jump=0.f;"
+         "    for(int j=0;j<4;++j){"
+         "        float side=(j&1)?1.f:-1.f;"
+         "        float2 edge=j<2?float2(side,t):float2(t,side);"
+         "        float3 u=weatherDirection(edge*.99999f,id.y), v=weatherDirection(edge*1.00001f,id.y);"
+         "        for(int lod=0;lod<=5;lod+=5)"
+         "            jump=max(jump,abs(cloudWeather(u,lod,globe)-cloudWeather(v,lod,globe)));"
+         "    }"
+         "    out[(2*size.y+id.y)*size.x+id.x]=jump;"
+         "}"];
     id<MTLLibrary> lib=[gpu newLibraryWithSource:source options:nil error:&err];
     if(!lib){NSLog(@"%@",err);return 1;}
     id<MTLBuffer> input=[gpu newBufferWithBytes:rays length:sizeof(rays) options:MTLResourceStorageModeShared];
-    id<MTLBuffer> output=[gpu newBufferWithLength:2*(total+ascent)*sizeof(simd_float4) options:MTLResourceStorageModeShared];
+    id<MTLBuffer> output=[gpu newBufferWithLength:(2*(total+ascent)+3*weatherCount)*sizeof(simd_float4) options:MTLResourceStorageModeShared];
     MTLTextureDescriptor *desc=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR16Float width:256 height:128 mipmapped:NO];
     desc.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
     id<MTLTexture> table=[gpu newTextureWithDescriptor:desc];
@@ -128,8 +162,14 @@ int main(void){ @autoreleasepool {
     id<MTLTexture> noise=[gpu newTextureWithDescriptor:volume];
     uint16_t white=0xffff;
     [noise replaceRegion:MTLRegionMake3D(0,0,0,1,1,1) mipmapLevel:0 slice:0 withBytes:&white bytesPerRow:2 bytesPerImage:2];
+    MTLTextureDescriptor *cube=[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm size:1 mipmapped:NO];
+    cube.storageMode=MTLStorageModeShared;
+    id<MTLTexture> globe=[gpu newTextureWithDescriptor:cube];
+    uint32_t solid=0xffffffff;
+    for(int i=0;i<6;i++)
+        [globe replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 slice:i withBytes:&solid bytesPerRow:4 bytesPerImage:4];
     id<MTLCommandBuffer> cmd=[[gpu newCommandQueue] commandBuffer];
-    for(NSString *name in @[@"bakeAir",@"probe",@"bakeClouds",@"probe"]){
+    for(NSString *name in @[@"bakeAir",@"probe",@"bakeClouds",@"bakeWeather",@"probe",@"probeWeather"]){
         id<MTLComputePipelineState> pipeline=[gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&err];
         if(!pipeline){NSLog(@"%@",err);return 1;}
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
@@ -137,10 +177,16 @@ int main(void){ @autoreleasepool {
         [enc setTexture:table atIndex:0];
         if([name isEqual:@"probe"]){
             [enc setTexture:noise atIndex:1];
+            [enc setTexture:globe atIndex:2];
             int first=noise.width==1?0:total;
             [enc setBuffer:input offset:first*sizeof(Ray) atIndex:0];
             [enc setBuffer:output offset:2*first*sizeof(simd_float4) atIndex:1];
             [enc dispatchThreads:MTLSizeMake(first?ascent:total,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+        }else if([name isEqual:@"probeWeather"]){
+            [enc setTexture:noise atIndex:0];
+            [enc setTexture:globe atIndex:1];
+            [enc setBuffer:output offset:2*(total+ascent)*sizeof(simd_float4) atIndex:0];
+            [enc dispatchThreads:MTLSizeMake(azimuths,axes,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
         }else if([name isEqual:@"bakeClouds"]){
             volume.width=volume.height=volume.depth=96;
             volume.mipmapLevelCount=7;
@@ -149,9 +195,17 @@ int main(void){ @autoreleasepool {
             noise=[gpu newTextureWithDescriptor:volume];
             [enc setTexture:noise atIndex:0];
             [enc dispatchThreads:MTLSizeMake(96,96,96) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
+        }else if([name isEqual:@"bakeWeather"]){
+            cube=[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm size:256 mipmapped:YES];
+            cube.storageMode=MTLStorageModePrivate;
+            cube.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+            globe=[gpu newTextureWithDescriptor:cube];
+            [enc setTexture:globe atIndex:0];
+            [enc dispatchThreads:MTLSizeMake(256,256,6) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
             [enc endEncoding];
             id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
             [blit generateMipmapsForTexture:noise];
+            [blit generateMipmapsForTexture:globe];
             [blit endEncoding];
             continue;
         }else{
@@ -163,6 +217,28 @@ int main(void){ @autoreleasepool {
     [cmd waitUntilCompleted];
     assert(cmd.status==MTLCommandBufferStatusCompleted);
     simd_float4 *result=output.contents;
+    // Compare the 37 km shape period to neighboring chord lengths. At
+    // distance, filtering should remove fine detail but leave broad weather.
+    for(int axis=0;axis<axes;axis++){
+        simd_double4 d[2]={0};
+        for(int i=0;i<azimuths;i++)for(int k=0;k<2;k++){
+            int index=2*(total+ascent+axis*azimuths+i)+k;
+            d[k]+=__builtin_convertvector(result[index],simd_double4)/azimuths;
+        }
+        assert(d[0].w>.001&&d[0].y>.01&&d[0].x+d[0].z>.02&&d[1].x+d[1].z>.01);
+        double nearRatio=2.*d[0].y/(d[0].x+d[0].z), farRatio=2.*d[1].y/(d[1].x+d[1].z);
+        double fine=d[1].w/d[0].w, broad=d[1].y/d[0].y;
+        printf("%s %c, 37 km / controls near %.3f far %.3f, far / near 0.5 km %.3f 37 km %.3f\n",
+               axis<3?"Planet":"Formation",'X'+axis%3,nearRatio,farRatio,fine,broad);
+        assert(nearRatio>.85&&farRatio>.85&&fine<.25&&broad>.20);
+    }
+    float maxJump=0.f;
+    for(int i=0;i<weatherCount;i++){
+        simd_float4 jump=result[2*(total+ascent+weatherCount)+i];
+        maxJump=fmaxf(maxJump,simd_reduce_max(jump));
+    }
+    printf("Maximum weather channel step across cube edges %.5f\n",maxJump);
+    assert(maxJump<.01f);
     float below=result[2*count+1].w, limb=result[2*count+3].w, above=result[2*count+5].w;
     printf("Cloud transmission below / at / above the horizon %.3f / %.3f / %.3f\n",below,limb,above);
     assert(below==1.f&&fabsf(limb-.5f)<.03f&&above<.02f);

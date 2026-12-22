@@ -1,4 +1,4 @@
-// A small, periodic 3D field reused at weather, formation and erosion scales.
+// A small, periodic 3D field reused at formation and erosion scales.
 // These lattice searches run only at initialization. The march uses filtered
 // texture reads, including across the poles and the texture's repeat edges.
 inline float3 cellRandom(int3 cell,int period){
@@ -42,6 +42,54 @@ kernel void bakeClouds(texture3d<float,access::write> volume [[texture(0)]],
     volume.write(float4(base,detail,0,1),gid);
 }
 
+// Work in body directions, including at the poles and across cube edges.
+// The signs invert Metal's cube lookup for the +X,-X,+Y,-Y,+Z,-Z faces.
+inline float3 weatherDirection(float2 uv,uint face){
+    float u=uv.x,v=uv.y;
+    switch(face){
+        case 0:return float3(1,-v,-u);
+        case 1:return float3(-1,-v,u);
+        case 2:return float3(u,1,v);
+        case 3:return float3(u,-1,-v);
+        case 4:return float3(u,-v,1);
+        default:return float3(-u,-v,-1);
+    }
+}
+
+// Turn a broad front around a pressure centre. Vary the turn with
+// distance so a band passing the centre curls into a trailing arm.
+inline float3 cyclone(float3 n,float3 pole,float strength){
+    float c=dot(n,pole);
+    float angle=strength*exp(-18.f*(1.f-c));
+    return pole*c+(n-pole*c)*cos(angle)+cross(pole,n)*sin(angle);
+}
+inline float weatherNoise(float3 p){
+    return cloudNoise(fract(p/64.f),64);
+}
+kernel void bakeWeather(texturecube<float,access::write> globe [[texture(0)]],
+                        uint3 gid [[thread_position_in_grid]]){
+    float2 uv=(float2(gid.xy)+.5f)*(2.f/float(globe.get_width()))-1.f;
+    float3 n=normalize(weatherDirection(uv,gid.z));
+    float3 q=cyclone(n,normalize(float3(.45f,1.f,.23f)),4.6f);
+    q=cyclone(q,normalize(float3(-.71f,.67f,-.39f)),-5.4f);
+    q=cyclone(q,normalize(float3(-.48f,-.52f,.68f)),4.f);
+    q=cyclone(q,normalize(float3(.92f,-.19f,-.32f)),-4.8f);
+
+    // A warped pressure field gives long, broken fronts. Independently
+    // varying moisture and instability allow both thin decks and tall towers.
+    float3 bend=float3(weatherNoise(q*5.f+4.f),weatherNoise(q*5.f+17.f),weatherNoise(q*5.f-10.f));
+    float3 field=q+.23f*(bend-.5f);
+    float pressure=weatherNoise(field*4.4f+7.f);
+    float fine=weatherNoise(field*17.1f-5.f);
+    float front=1.f-smoothstep(.025f,.15f,abs(pressure+.13f*(fine-.5f)-.5f));
+    float moisture=.27f*(weatherNoise(field*3.1f-3.f)-.5f)+.19f*(weatherNoise(q*2.8f-18.f)-.5f);
+    float broken=weatherNoise(field*9.2f+11.f);
+    float humidity=.475f+moisture+.37f*(broken-.5f)+.24f*(fine-.5f)+.185f*(front-.38f);
+    float towers=saturate(.62f+1.7f*(bend.z-.5f)+.4f*(broken-.5f)-.19f*front);
+    float2 flow=float2(weatherNoise(field*13.1f+23.f),weatherNoise(field*15.4f-25.f));
+    globe.write(float4(humidity,towers,flow),gid.xy,gid.z);
+}
+
 constant float cloudBase=valeRadius+3.1f;
 constant float cloudTop=valeRadius+5.8f;
 constexpr sampler cloudSampler(coord::normalized,filter::linear,mip_filter::linear,address::repeat);
@@ -49,14 +97,21 @@ constexpr sampler cloudSampler(coord::normalized,filter::linear,mip_filter::line
 inline float cloudHeight(float3 p){
     return (length(p)-cloudBase)/(cloudTop-cloudBase);
 }
-inline float cloudCoverage(float3 p,float lod,texture3d<float> noise){
-    return noise.sample(cloudSampler,p/371.f+float3(.17f,.32f,.84f),level(max(0.f,lod-3.f))).r;
+inline float4 cloudWeather(float3 p,float lod,texturecube<float> weather){
+    constexpr sampler globe(coord::normalized,filter::linear,mip_filter::linear);
+    // A weather texel spans roughly eight 96³ formation texels.
+    return weather.sample(globe,p,level(max(0.f,lod-3.f)));
 }
-inline float cloudDensity(float3 p,float h,float lod,texture3d<float> noise,float coverage,bool detail){
+inline float cloudDensity(float3 p,float h,float lod,texture3d<float> noise,float4 weather,bool detail){
     if(h<=0.f||h>=1.f)return 0.f;
-    float2 shape=noise.sample(cloudSampler,p/37.f,level(lod)).rg;
-    float envelope=smoothstep(0.f,.16f,h)*(1.f-smoothstep(.42f,1.f,h));
-    float density=1.45f*(coverage-.5f)+.92f*(shape.r-.5f)+.54f*(shape.g-.5f)+.32f*envelope-.31f;
+    // Rotate the shape lattice away from the erosion axes. The two local
+    // wind components bend it differently on opposite sides of a front.
+    float2 d=(weather.ba-.5f)*30.f;
+    float3 shapePos=(2.f*(p+p.yzx)-p.zxy)/3.f+float3(d,.64f*d.x-.76f*d.y);
+    float2 shape=noise.sample(cloudSampler,shapePos/37.f,level(lod)).rg;
+    float top=.6f+.4f*weather.g;
+    float envelope=smoothstep(.01f,.16f,h)*(1.f-smoothstep(.36f*top,top,h));
+    float density=1.34f*(weather.r-.5f)+.92f*(shape.r-.5f)+.54f*(shape.g-.5f)+.32f*envelope-.31f;
     if(density<=0.f)return 0.f;
     if(detail){
         float2 erosion=noise.sample(cloudSampler,p/4.7f,level(lod+3.f)).rg;
@@ -76,7 +131,7 @@ struct CloudLight {
 // Keep these values aligned with CloudQuality in src/clouds.rs.
 enum CloudQuality { CloudsOff, CloudsFast, CloudsBalanced, CloudsHigh };
 inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
-                              float origin,texture3d<float> noise,int quality){
+                              float origin,texture3d<float> noise,texturecube<float> weather,int quality){
     CloudLight cloud={0.f,0.f,0.f,1.f};
     if(quality==CloudsOff)return cloud;
     float side2=dot(path.closest,path.closest);
@@ -108,7 +163,7 @@ inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
         float lod=log2(max(filterWidth,radius*.6f)*float(noise.get_width())/37.f);
         float3 p=path.closest+mid*ray;
         float h=cloudHeight(p);
-        float coverage=cloudCoverage(p,lod,noise);
+        float4 coverage=cloudWeather(p,lod,weather);
         float density=cloudDensity(p,h,lod,noise,coverage,!fast);
         if(density<=0.f)continue;
         // Reuse broad weather coverage across the sun probes. Fast
@@ -142,7 +197,8 @@ inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
 
 // Project a soft shadow onto the reference surface. The same coverage and
 // height profile determine the shadow and visible cloud, including at dusk.
-inline float cloudShadow(float3 ground,float3 sun,float footprint,texture3d<float> noise){
+inline float cloudShadow(float3 ground,float3 sun,float footprint,
+                          texture3d<float> noise,texturecube<float> weather){
     float b=dot(ground,sun);
     if(b<=0.f)return 1.f;
     float lod=max(0.f,log2(max(.01f,footprint)*float(noise.get_width())/37.f));
@@ -152,7 +208,7 @@ inline float cloudShadow(float3 ground,float3 sun,float footprint,texture3d<floa
         float r=mix(cloudBase,cloudTop,h);
         float t=sqrt(b*b+(r-valeRadius)*(r+valeRadius))-b;
         float3 q=ground+t*sun;
-        float coverage=cloudCoverage(q,lod,noise);
+        float4 coverage=cloudWeather(q,lod,weather);
         depth+=cloudDensity(q,h,lod,noise,coverage,false);
     }
     return 1.f-.53f*smoothstep(0.f,.3f*valeRadius,b)*(1.f-exp(-2.f*depth));
