@@ -128,3 +128,63 @@ and maximum rose to 1.815, 7.274 and 15.821 ms. Acceptance took 0.013,
 0.024 and 2.248 ms respectively. The request maximum was 0.721 ms.
 Resident size after 100, 500 and 1,000 loads was 9,486,336, 9,732,096
 and 9,715,712 bytes. The largest sample was 9,797,632 bytes.
+
+## First correct Metal frame
+
+The [track supervisor](../../examples/track_restart.rs) starts a fresh
+desktop process per frame. The checker itself can build without desktop
+features. Run on macOS with a Metal device.
+
+```sh
+set -e
+export RUSTC_WRAPPER=
+/usr/bin/time -p cargo build --frozen --release --bin klone
+/usr/bin/time -p cargo build --frozen --release --bin klone
+codesign --verify --verbose target/release/klone
+cargo build --frozen --release --no-default-features --example track_restart
+target/release/examples/track_restart target/release/klone 100 >target/track-restarts.csv
+```
+
+The first process saves and renders the paired course at 8.6 s. The
+supervisor drives a second course directly, releasing each pilot on wheel
+loss. It requires the entire KTR record to match. It publishes a same-width
+centimetre substitution with a fresh outer checksum in a separate directory.
+The game must exit with status 1 before any frame or PNG. A truncated next
+slot stays in the real store throughout the timed restarts. Every restart
+must report generation 1, tick 516, 8.600000000 s, impact cursor 527,
+two changed topologies and both links down.
+
+The timer starts immediately before process launch. The game reports
+completion after the GPU wait, before readback. Only qualifying images
+count. Times include startup, checkpoint recovery, pipeline setup, rendering
+and the report reaching the supervisor. Exit times also include BGRA
+transfer and PNG encoding. Neither includes building or presentation.
+
+On the same M3 Max, 100/100 fresh processes matched all 5,184,000 BGRA
+bytes and every PNG byte at 1440 × 900 with 4× MSAA. Nearest ranks follow.
+
+| Metric | Median | p95 | p99 | Maximum |
+|---|---:|---:|---:|---:|
+| First correct frame (ms) | 117.077 | 124.227 | 127.705 | 129.599 |
+| Exit (ms) | 157.073 | 164.725 | 169.322 | 170.063 |
+| Resident bytes at completion | 45,957,120 | 46,186,496 | 47,022,080 | 47,120,384 |
+
+A separate `/usr/bin/time -l` run of the normal resume capture above
+reported 63,979,520 bytes maximum RSS and 497,009,408 bytes peak memory
+footprint. The OS metrics overlap. Do not sum them.
+
+Builds used Rust 1.95.0, the release profile and a fresh source tree at
+`e431a76` with the offscreen completion marker. An empty target took 21.40 s,
+an unchanged build 0.13 s, and adding raw readback to the native host and
+relinking took 19.32 s. The linker supplied the executable signature.
+`codesign --verify --verbose` took 0.01 s. This measures local executable
+builds. Distribution signing and optional code swaps are outside this test.
+
+**Image repeatability.** An earlier exact comparison stopped on restart
+53. Two of 200 identical captures of the same saved state reproduced the
+same blue-channel difference, 61 versus 60 at (870, 628). The checker
+reports exact pixel and file equality separately. It accepts at most one
+level of error in a single RGB byte over the entire frame and prints the
+location and values. It requires exact alpha and simulation state.
+`cargo test --frozen --no-default-features --example track_restart`
+exercises the bounds, including a second changed channel.

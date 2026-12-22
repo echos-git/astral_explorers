@@ -710,12 +710,28 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     do {
         @autoreleasepool {if(![self render:pass drawable:nil])return NO;}
     } while(_profile && _profile->next<_profile->count);
+    const char *report=_profile ? NULL : getenv("KLONE_FIRST_FRAME");
+    if(report){
+        // The offscreen render waits for successful GPU completion.
+        // Report before PNG readback, color conversion and encoding.
+        fprintf(stderr,"KLONE_FIRST_FRAME %llu\n",(unsigned long long)kl_resident_bytes());
+        fflush(stderr);
+    }
     if(_profile && ![_profile report])return NO;
     CGColorSpaceRef colors=CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGContextRef ctx=CGBitmapContextCreate(NULL,w,h,8,w*4,colors,kCGBitmapByteOrder32Little|kCGImageAlphaPremultipliedFirst);
     CGColorSpaceRelease(colors);
     if(!ctx)return NO;
     [dest getBytes:CGBitmapContextGetData(ctx) bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
+    if(report && !strcmp(report,"bgra")){
+        // Optional raw readback for the restart supervisor. Only the
+        // supervisor requests this binary stream on standard output.
+        size_t bytes=w*h*4;
+        if(fwrite(CGBitmapContextGetData(ctx),1,bytes,stdout)!=bytes || fflush(stdout)){
+            CGContextRelease(ctx);
+            return NO;
+        }
+    }
     CGImageRef image=CGBitmapContextCreateImage(ctx);
     CGImageDestinationRef file=CGImageDestinationCreateWithURL((__bridge CFURLRef)[NSURL fileURLWithPath:path],CFSTR("public.png"),1,NULL);
     BOOL ok=NO;
