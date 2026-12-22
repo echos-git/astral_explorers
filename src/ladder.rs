@@ -273,6 +273,7 @@ fn t03_equal_impulse_distinguishes_short_pulse_from_full_period() {
         springs: &[spring],
         history: &history,
         damping: 0.,
+        patch: &[],
     };
     for duration in [0.01, std::f64::consts::TAU / 10.] {
         let mut x = [Deflection::default(); 2];
@@ -454,7 +455,6 @@ fn coupled(tool: Tool, reverse: bool) -> Record {
         normal: Vec3::X,
         gap,
         stiffness: K,
-        force: 0.,
     };
     let mut points = [point(HIT, 0., 0.), point(HIT + 1, 0.5, CLEARANCE)];
     let patch = match tool {
@@ -508,18 +508,25 @@ fn coupled(tool: Tool, reverse: bool) -> Record {
             springs: &stack.springs,
             history: &history,
             damping: 0.,
+            patch,
         };
-        assert!(step.acceleration(h, &x, &v, &external, &mut a, patch));
-        step.commit(h, &mut x, &mut v, &a);
+        assert!(step.acceleration(h, &x, &v, &external, &mut a, &mut [0.; 4]));
         for c in &*patch {
-            actual.sample(c.ends.b - HIT, c.force, h);
+            let start = c.gap + c.distance(&x);
+            let end = start + h * (c.distance(&v) + 0.5 * h * c.distance(&a));
+            actual.sample(c.ends.b - HIT, c.mean(start, end).0, h);
         }
+        step.commit(h, &mut x, &mut v, &a);
     }
     let (p, spin, mut energy) = totals(&v);
     energy += actual.sink;
     for c in &*patch {
         energy += 0.5 * K * compression(c, &x).powi(2);
-        assert_eq!(c.force, 0., "contact still active after separation");
+        assert_eq!(
+            compression(c, &x),
+            0.,
+            "contact still active after separation"
+        );
     }
     for link in &stack.springs {
         let strain = link.elastic(&x, &history);
@@ -532,7 +539,7 @@ fn coupled(tool: Tool, reverse: bool) -> Record {
     }
     assert!((p - p0).len() < 1e-6 && (spin - l0).len() < 1e-6);
     assert!(
-        (energy - e0 - 0.05).abs() < 0.001 * (e0 + 0.05),
+        (energy - e0 - 0.05).abs() < 1e-8 * (e0 + 0.05),
         "{tool:?} final {energy} J"
     );
     actual

@@ -108,8 +108,6 @@ pub(super) struct Normal {
     pub normal: Vec3,
     pub gap: f64,
     pub stiffness: f64,
-    /// Scratch during the trial, compressive force in N on success.
-    pub force: f64,
 }
 
 impl Normal {
@@ -117,9 +115,28 @@ impl Normal {
         self.normal.dot(self.ends.relative(x).translation)
     }
 
-    fn load(&self, gap: f64) -> Loads {
+    /// Work-conjugate average force and the magnitude of its derivative
+    /// with respect to the midpoint gap. On a crossing only part of the
+    /// chord is compressed. Integrate that triangle exactly. In all four
+    /// cases F * (end - start) is the decrease in contact spring energy.
+    pub(super) fn mean(&self, start: f64, end: f64) -> (f64, f64) {
+        let k = self.stiffness;
+        if start >= 0. && end >= 0. {
+            (0., 0.)
+        } else if start <= 0. && end <= 0. {
+            (-0.5 * k * (start + end), k)
+        } else if start > 0. {
+            let fraction = -end / (start - end);
+            (-0.5 * k * end * fraction, k * fraction * (2. - fraction))
+        } else {
+            let fraction = -start / (end - start);
+            (-0.5 * k * start * fraction, k * fraction * fraction)
+        }
+    }
+
+    fn load(&self, force: f64) -> Loads {
         Loads {
-            force: self.normal * (gap * self.stiffness),
+            force: self.normal * force,
             torque: Vec3::ZERO,
         }
     }
@@ -130,10 +147,11 @@ pub(super) struct Step<'a> {
     pub springs: &'a [Spring],
     pub history: &'a [Set],
     pub damping: f64,
+    pub patch: &'a [Normal],
 }
 
 impl Step<'_> {
-    fn multiply(&self, p: &[Deflection], out: &mut [Loads], half: f64, patch: &[Normal]) {
+    fn multiply(&self, p: &[Deflection], out: &mut [Loads], half: f64, tangent: &[f64]) {
         let beta = half * (half + self.damping);
         for ((w, &x), m) in out.iter_mut().zip(p).zip(self.masses) {
             *w = m.apply(x);
@@ -142,9 +160,9 @@ impl Step<'_> {
             let load = link.k.load(link.ends.relative(p));
             link.ends.scatter(out, load, beta);
         }
-        for c in patch {
-            if c.force > 0. {
-                c.ends.scatter(out, c.load(c.distance(p)), half * half);
+        for (c, &k) in self.patch.iter().zip(tangent) {
+            if k > 0. {
+                c.ends.scatter(out, c.load(c.distance(p) * k), half * half);
             }
         }
     }
@@ -152,7 +170,7 @@ impl Step<'_> {
     /// Mass-preconditioned conjugate gradients. Every input is immutable
     /// until the residual and the contact active set have passed. A failed
     /// trial can be discarded and split without applying any impulse.
-    fn solve(&self, half: f64, patch: &[Normal], r: &mut [Loads], a: &mut [Deflection]) -> bool {
+    fn solve(&self, half: f64, tangent: &[f64], r: &mut [Loads], a: &mut [Deflection]) -> bool {
         let n = r.len();
         let mut p = [Deflection::default(); MAX_PARTS];
         let mut product = [Loads::default(); MAX_PARTS];
@@ -168,7 +186,7 @@ impl Step<'_> {
             return norm.is_finite();
         }
         for _ in 0..64 {
-            self.multiply(&p[..n], &mut product[..n], half, patch);
+            self.multiply(&p[..n], &mut product[..n], half, tangent);
             let mut denom = 0.;
             for i in 0..n {
                 denom += p[i].work(product[i]);
@@ -197,11 +215,11 @@ impl Step<'_> {
         false
     }
 
-    /// Solve all touching members together. Each normal carries its
-    /// compressive midpoint force on success. A negative gap closes the
-    /// contact. If the active set changes, discard this acceleration and
-    /// solve again at the same instant. The caller can shorten the step
-    /// on a cycle without rolling back physical state.
+    /// Solve unilateral and bonded reactions together. Each Newton
+    /// correction uses a nonnegative tangent stiffness. The constitutive
+    /// residual is checked at the solved end gap, including contact that
+    /// starts or ends within this interval. Only scratch is changed if a
+    /// trial needs subdivision.
     #[must_use]
     pub fn acceleration(
         &self,
@@ -210,7 +228,7 @@ impl Step<'_> {
         v: &[Deflection],
         f: &[Loads],
         a: &mut [Deflection],
-        patch: &mut [Normal],
+        scratch: &mut [f64],
     ) -> bool {
         let n = self.masses.len();
         let half = 0.5 * h;
@@ -219,9 +237,11 @@ impl Step<'_> {
         for i in 0..n {
             sample[i] = x[i] + v[i] * (half + self.damping);
         }
-        let predictor = |c: &Normal| c.gap + c.distance(x) + half * c.distance(v);
-        for c in &mut *patch {
-            c.force = (-predictor(c) * c.stiffness).max(0.);
+        let count = self.patch.len();
+        let (source, tangent) = scratch[..2 * count].split_at_mut(count);
+        for (i, c) in self.patch.iter().enumerate() {
+            let start = c.gap + c.distance(x);
+            (source[i], tangent[i]) = c.mean(start, start + h * c.distance(v));
         }
         for _ in 0..8 {
             rhs[..n].copy_from_slice(&f[..n]);
@@ -229,25 +249,56 @@ impl Step<'_> {
                 let load = link.k.load(link.elastic(&sample, self.history));
                 link.ends.scatter(&mut rhs, load, -1.);
             }
-            for c in &*patch {
-                if c.force > 0. {
-                    c.ends.scatter(&mut rhs, c.load(predictor(c)), -1.);
+            for (c, &p) in self.patch.iter().zip(&*source) {
+                if p != 0. {
+                    c.ends.scatter(&mut rhs, c.load(p), 1.);
                 }
             }
-            if !self.solve(half, patch, &mut rhs[..n], a) {
+            let active = if tangent.iter().any(|&k| k > 0.) {
+                &*tangent
+            } else {
+                &[]
+            };
+            if !self.solve(half, active, &mut rhs[..n], a) {
                 return false;
             }
             let mut matched = true;
-            for c in &mut *patch {
-                let gap = predictor(c) + half * half * c.distance(a);
-                matched &= (c.force > 0.) == (gap < 0.) || gap.abs() < 1e-14;
-                c.force = (-gap * c.stiffness).max(0.);
+            for (i, c) in self.patch.iter().enumerate() {
+                let start = c.gap + c.distance(x);
+                let delta = half * half * c.distance(a);
+                let end = start + h * c.distance(v) + 2. * delta;
+                let (force, k) = c.mean(start, end);
+                // The affine prediction was source - tangent * delta.
+                let predicted = source[i] - tangent[i] * delta;
+                matched &= (force - predicted).abs() <= 1e-12 * c.stiffness;
+                source[i] = force + k * delta;
+                tangent[i] = k;
             }
             if matched {
                 return true;
             }
         }
         false
+    }
+
+    /// The response to pulse strength is affine only while every
+    /// spring stays on the same side of its rest gap. The two extreme
+    /// trials bound all intermediate strengths in that case.
+    fn same_branch(
+        &self,
+        h: f64,
+        x: &[Deflection],
+        v: &[Deflection],
+        free: &[Deflection],
+        full: &[Deflection],
+    ) -> bool {
+        self.patch.iter().all(|c| {
+            let start = c.gap + c.distance(x);
+            let end = start + h * c.distance(v);
+            let a = end + 0.5 * h * h * c.distance(free);
+            let b = end + 0.5 * h * h * c.distance(full);
+            (start >= 0. && a >= 0. && b >= 0.) || (start <= 0. && a <= 0. && b <= 0.)
+        })
     }
 
     /// Commit once, returning the energy dissipated by viscous strain
@@ -401,11 +452,12 @@ impl Structure {
             x[slot] = self.pose[p.id];
             v[slot] = self.rates[p.id];
         }
+        let (increments, wall) = self.scratch.split_at_mut(self.damage.len());
         let mut state = Material {
             history: &mut self.history,
             damage: &mut self.damage,
             jammed: &mut self.jammed,
-            increments: &mut self.scratch,
+            increments,
         };
         let mut stress = Stress::default();
         let mut elapsed = 0.;
@@ -414,18 +466,22 @@ impl Structure {
         let mut step_size = 1. / 960.;
         let nominal = (dt / step_size).ceil().max(1.);
         step_size = dt / nominal;
-        while elapsed < dt {
+        'substeps: while elapsed < dt {
             let h = step_size.min(dt - elapsed);
             let decay = -(-h / PULSE_TIME).exp_m1();
             let fraction = (-elapsed / PULSE_TIME).exp() * decay;
             let rate = fraction / h;
-            for i in 0..n {
-                force[i] = Loads {
-                    force: loads[i].force + tail[i].force * rate,
-                    torque: loads[i].torque + tail[i].torque * rate,
-                };
-            }
-            let relief = stack.balance(fuel, omega, &mut force[..n]);
+            let drive = |force: &mut [Loads], scale: f64| {
+                let rate = scale * rate;
+                for i in 0..n {
+                    force[i] = Loads {
+                        force: loads[i].force + tail[i].force * rate,
+                        torque: loads[i].torque + tail[i].torque * rate,
+                    };
+                }
+                stack.balance(fuel, omega, force)
+            };
+            let relief = drive(&mut force[..n], 1.);
             if elapsed == 0. {
                 project(stack, &masses, &relief, &mut x, self.reference);
                 project(stack, &masses, &relief, &mut v, Deflection::default());
@@ -435,32 +491,86 @@ impl Structure {
                 springs: &stack.springs,
                 history: state.history,
                 damping: 0.0015,
+                patch: &stack.walls.rows,
             };
-            if !step.acceleration(h, &x, &v, &force, &mut a, &mut []) {
+            if !step.acceleration(h, &x, &v, &force, &mut a, wall) {
                 assert!(h > 1e-9, "non-finite or invalid transient response");
                 step_size = h * 0.5;
                 continue;
             }
             let mut work = projected_work(tail, &v, &a, h, fraction);
             if work > remaining {
-                // Solve the same linear system once without this pulse.
-                // Interpolate only internal acceleration. Bulk velocity
+                // Solve again without this pulse. Only internal motion
+                // is limited by the work budget. Bulk velocity
                 // and its integrated proper acceleration keep the full
                 // impulse that actually stopped the component.
                 force[..n].copy_from_slice(&loads[..n]);
                 stack.balance(fuel, omega, &mut force[..n]);
                 let mut base = [Deflection::default(); MAX_PARTS];
-                if !step.acceleration(h, &x, &v, &force, &mut base, &mut []) {
+                if !step.acceleration(h, &x, &v, &force, &mut base, wall) {
                     assert!(h > 1e-9, "invalid unforced frame response");
                     step_size = h * 0.5;
                     continue;
                 }
                 let off = projected_work(tail, &v, &base, h, fraction);
-                let scale = admissible_fraction(off, work, remaining).min(1.);
-                for i in 0..n {
-                    a[i] = base[i] + (a[i] - base[i]) * scale;
+                let mut scale = admissible_fraction(off, work, remaining).min(1.);
+                if step.same_branch(h, &x, &v, &base, &a) {
+                    for i in 0..n {
+                        a[i] = base[i] + (a[i] - base[i]) * scale;
+                    }
+                    work = remaining;
+                } else {
+                    // A partial pulse may not reach the same walls.
+                    // With positive tangent stiffness its projected
+                    // velocity increases with pulse strength. Bracket
+                    // the strength, using the last two velocity samples
+                    // to predict the next quadratic work curve. Keep
+                    // the best admissible state if the iteration stalls.
+                    let mut interval = (0., 1.);
+                    let mut prior = (0., off);
+                    let mut accepted = 0.;
+                    for _ in 0..8 {
+                        if scale == 0. {
+                            break;
+                        }
+                        drive(&mut force[..n], scale);
+                        if !step.acceleration(h, &x, &v, &force, &mut a, wall) {
+                            assert!(h > 1e-9, "invalid partial contact response");
+                            step_size = h * 0.5;
+                            continue 'substeps;
+                        }
+                        let unit = projected_work(tail, &v, &a, h, fraction);
+                        work = scale * unit;
+                        if (work - remaining).abs() <= 1e-12 * remaining.max(1.) {
+                            work = work.min(remaining);
+                            break;
+                        }
+                        if work <= remaining {
+                            interval.0 = scale;
+                            accepted = work;
+                            base[..n].copy_from_slice(&a[..n]);
+                        } else {
+                            interval.1 = scale;
+                        }
+                        let slope = (unit - prior.1) / (scale - prior.0);
+                        let offset = unit - scale * slope;
+                        prior = (scale, unit);
+                        let next = if slope > 0. && offset + slope > remaining {
+                            admissible_fraction(offset, offset + slope, remaining)
+                        } else {
+                            0.
+                        };
+                        scale = if interval.0 < next && next < interval.1 {
+                            next
+                        } else {
+                            (interval.0 + interval.1) * 0.5
+                        };
+                    }
+                    if work > remaining {
+                        a[..n].copy_from_slice(&base[..n]);
+                        work = accepted;
+                    }
                 }
-                work = remaining;
             }
             stress.pulse_work += work;
             // Lost energy not coupled into this interval decays with
@@ -519,6 +629,7 @@ impl Structure {
             stress.plastic_energy += set.dissipated;
             stress.permanent = stress.permanent.max(j.limits.travel(set.rest()));
         }
+        stack.wall_energy(&self.pose, &mut stress);
         // Require a quiet interval, so a single oscillator turning point
         // cannot put the structure to sleep. Reuse storage on the next hit.
         if stress.vibration_energy + stress.damping_loss < 1e-6 {

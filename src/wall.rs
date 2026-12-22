@@ -80,7 +80,6 @@ impl Walls {
                         // introduce a preload solely from that tolerance.
                         gap: span.gap.max(0.),
                         stiffness,
-                        force: 0.,
                     });
                 }
             }
@@ -311,6 +310,47 @@ mod tests {
             assert!((travel - (applied - force) * compliance).abs() < 1e-10);
             let energy = 0.5 * ((applied - force) * travel + force * force / k);
             assert!((stress.elastic_energy - energy).abs() < 1e-6);
+        }
+        // A brief impact can engage the panel only partway through
+        // a step. An exhausted pulse must not borrow future work.
+        for (load, impulse, available) in [
+            (1.05, 0., 0.),
+            (0.9999, 10_000., 0.001),
+            (0.9999, 10_000., 1.),
+            (0.9999, 10_000., 50.),
+            (0.9999, 10_000., 1e6),
+        ] {
+            let mut hit = frame.clone();
+            let start = solve(&mut hit, load * touch);
+            let mut tail = bearing(impulse).map(|w| crate::craft::structure::Impact {
+                force: w.force,
+                torque: w.torque,
+                joules: 0.,
+            });
+            tail[r.ends.a].joules = available;
+            let (s, h) = hit.respond(
+                &stages,
+                Vec3::ZERO,
+                &[Loads::default(); 5],
+                &mut tail,
+                1. / 960.,
+                |_, _| {},
+            );
+            let end = s.elastic_energy + s.damping_loss + s.plastic_energy + s.vibration_energy;
+            let residual = end - start.elastic_energy - s.pulse_work;
+            eprintln!(
+                "budget {available} J, wall {:.4}->{:.4} N, work {:.9}, residual {residual:.3e}, h {h}",
+                start.wall_force, s.wall_force, s.pulse_work
+            );
+            assert!((h - 1. / 960.).abs() < 1e-12);
+            assert!(residual.abs() < 1e-8);
+            assert_eq!(s.wall_force > 0., available >= 1.);
+            assert!(s.pulse_work <= available + 1e-9);
+            if available <= 50. {
+                assert!((s.pulse_work - available).abs() < 1e-8);
+            }
+            let left = tail[r.ends.a].joules;
+            assert!((s.pulse_work + s.pulse_loss + left - available).abs() < 1e-8);
         }
         let pressure = solve(&mut frame, 1.05 * touch).wall_force;
         frame.damage[3] = 1.;
