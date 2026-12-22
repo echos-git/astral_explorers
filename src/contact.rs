@@ -677,6 +677,15 @@ impl Hull {
         }
         let mut result = Contact::default();
         let mut total = Loads::default();
+        let mut budget = super::impulse::Loss::default();
+        if self.points.len() > 1 {
+            for point in &self.points {
+                let impulse = point.normal * point.push + point.friction;
+                let mid = (before.at(point.arm) + motion.at(point.arm)) * 0.5;
+                budget.add(-impulse.dot(mid));
+            }
+        }
+        let scale = budget.scale();
         for point in &self.points {
             let impulse = point.normal * point.push + point.friction;
             if point.push == 0. && point.separating {
@@ -687,7 +696,7 @@ impl Hull {
             result.speed = result.speed.max(before.at(point.arm).len());
             let damage = &mut loss[frame.id];
             if point.push > 0. && *damage < 1. {
-                let work = point.damaging_work(&before, &motion);
+                let work = point.damaging_work(&before, &motion) * scale;
                 if work > 0. {
                     *damage = (*damage + work / frame.kind.spec().impact).min(1.);
                     result.damaged |= percent(*damage) != self.damage[point.part];

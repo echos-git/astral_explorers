@@ -62,3 +62,27 @@ pub(super) fn friction(
         next
     }
 }
+
+/// All simultaneous contacts sharing moving bodies have one finite work
+/// budget. A row can return energy along another contact. Clipping that
+/// negative term before summing would let the group spend too much.
+#[derive(Default, Clone, Copy)]
+pub(super) struct Loss {
+    net: f64,
+    removed: f64,
+}
+
+impl Loss {
+    pub fn add(&mut self, signed: f64) {
+        self.net += signed;
+        self.removed += signed.max(0.);
+    }
+
+    pub fn scale(self) -> f64 {
+        if self.net >= self.removed {
+            1.
+        } else {
+            self.net.max(0.) / self.removed
+        }
+    }
+}

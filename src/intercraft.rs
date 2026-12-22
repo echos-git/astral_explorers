@@ -23,6 +23,9 @@ pub struct Collision {
     pub parts: [Part; 2],
     pub position: Vec3,
     pub closing_speed: f64,
+    /// Net impulse applied to bodies[1] across the entire contact patch.
+    pub impulse: Vec3,
+    /// This pair's share of the group's mechanical loss, in joules.
     pub dissipated: f64,
 }
 
@@ -227,6 +230,21 @@ impl Motion {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Material {
+    grip: f64,
+    restitution: f64,
+    cushion: f64,
+    max_return: f64,
+}
+
+const HARDWARE: Material = Material {
+    grip: 0.45,
+    restitution: 0.12,
+    cushion: 2.,
+    max_return: 2.,
+};
+
 struct Constraint {
     ids: [usize; 2],
     slots: [usize; 2],
@@ -237,6 +255,8 @@ struct Constraint {
     rebound: f64,
     push: f64,
     slide: Vec3,
+    grip: f64,
+    loss: f64,
 }
 
 impl Constraint {
@@ -251,6 +271,8 @@ impl Constraint {
             rebound: 0.,
             push: 0.,
             slide: Vec3::ZERO,
+            grip: 0.,
+            loss: 0.,
         }
     }
 
@@ -259,16 +281,11 @@ impl Constraint {
         motion[b].at(self.hit.arm_b) - motion[a].at(self.hit.arm_a)
     }
 
-    fn prepare(&mut self, world: &Flight, motion: &[Motion]) {
+    fn prepare(&mut self, d: Vec3, motion: &[Motion], material: Material) {
         let [a, b] = self.ids;
         // Re-integrating to impact includes accelerations and moving fuel
         // centers. Recover one common point, so the two torques also cancel
         // about any fixed origin. Evaluate its arms in the translating frame.
-        let d = if a > world.debris.len() {
-            Vec3::ZERO
-        } else {
-            world.collider(b).pos - world.collider(a).pos
-        };
         let point = (self.hit.arm_a + self.hit.arm_b + d) * 0.5;
         self.hit.arm_a = point;
         self.hit.arm_b = point - d;
@@ -278,7 +295,13 @@ impl Constraint {
         self.normal_mass = (an + bn).recip();
         self.tangent_mass = (at + bt).recip();
         self.before = self.relative(motion);
-        self.rebound = ((-self.before.dot(n) - 2.) * 0.12).clamp(0., 2.);
+        self.grip = material.grip;
+        self.rebound = ((-self.before.dot(n) - material.cushion) * material.restitution)
+            .clamp(0., material.max_return);
+    }
+
+    fn impulse(&self) -> Vec3 {
+        self.hit.normal * self.push + self.slide
     }
 
     fn apply(&self, motion: &mut [Motion], impulse: Vec3) {
@@ -299,12 +322,69 @@ impl Constraint {
             self.relative(motion),
             n,
             self.tangent_mass,
-            0.45 * push,
+            self.grip * push,
         );
         let ds = slide - self.slide;
         self.apply(motion, ds);
         self.slide = slide;
         super::impulse::settled(dp, ds, self.normal_mass, self.tangent_mass)
+    }
+}
+
+#[derive(Default)]
+struct Account {
+    parent: usize,
+    loss: super::impulse::Loss,
+}
+
+impl Account {
+    fn root(accounts: &mut [Self], mut i: usize) -> usize {
+        while accounts[i].parent != i {
+            let parent = accounts[i].parent;
+            accounts[i].parent = accounts[parent].parent;
+            i = accounts[i].parent;
+        }
+        i
+    }
+
+    // Prescribed moving supports participate through *relative* work.
+    // A ground row is private to its moving body, so unrelated impacts
+    // on the same planet cannot subsidize one another.
+    fn settle(rows: &mut [Constraint], motion: &[Motion], accounts: &mut Vec<Self>) {
+        accounts.clear();
+        accounts.extend((0..motion.len()).map(|i| Self {
+            parent: i,
+            ..Self::default()
+        }));
+        for c in rows.iter() {
+            let [a, b] = c.ids.map(|i| Self::root(accounts, i));
+            if a != b {
+                accounts[a.max(b)].parent = a.min(b);
+            }
+        }
+        for c in rows.iter_mut() {
+            let root = Self::root(accounts, c.ids[0]);
+            let mid = (c.before + c.relative(motion)) * 0.5;
+            let signed = -c.impulse().dot(mid);
+            accounts[root].loss.add(signed);
+            c.loss = signed.max(0.);
+        }
+        for c in rows {
+            let root = Self::root(accounts, c.ids[0]);
+            c.loss *= accounts[root].loss.scale();
+        }
+    }
+}
+
+fn solve(rows: &mut [Constraint], motion: &mut [Motion], iterations: usize) {
+    for _ in 0..iterations {
+        let mut quiet = true;
+        for c in rows.iter_mut() {
+            quiet &= c.project(motion);
+        }
+        if quiet {
+            break;
+        }
     }
 }
 
@@ -325,6 +405,7 @@ pub(super) struct Workspace {
     ranges: Vec<Range<usize>>,
     solids: Vec<Proxy>,
     contacts: Vec<Constraint>,
+    accounts: Vec<Account>,
     motion: Vec<Motion>,
 }
 
@@ -635,7 +716,13 @@ impl Workspace {
             );
         }
         for c in &mut self.contacts {
-            c.prepare(world, &self.motion);
+            let [a, b] = c.ids;
+            let delta = if a >= count {
+                Vec3::ZERO
+            } else {
+                world.collider(b).pos - world.collider(a).pos
+            };
+            c.prepare(delta, &self.motion, HARDWARE);
         }
         // Seed a face impact uniformly. A sequential first iterate on a
         // tall stack would use most of its normal impulse at the first rim.
@@ -696,22 +783,45 @@ impl Workspace {
                 i = end;
             }
         }
-        for _ in 0..if self.contacts.len() > mutual { 48 } else { 16 } {
-            let mut quiet = true;
-            for c in &mut self.contacts {
-                quiet &= c.project(&mut self.motion);
+        let iterations = if self.contacts.len() > mutual { 48 } else { 16 };
+        solve(&mut self.contacts, &mut self.motion, iterations);
+        Account::settle(&mut self.contacts, &self.motion, &mut self.accounts);
+        // All rows from one body pair are contiguous. Keep a single
+        // event with the full impulse and loss. The strongest point
+        // identifies the contact position and the participating parts.
+        for patch in self.contacts[..mutual].chunk_by(|a, b| a.ids == b.ids) {
+            let Some(c) = patch
+                .iter()
+                .filter(|c| c.push > 0. && c.before.dot(c.hit.normal) < -0.25)
+                .max_by(|a, b| a.push.total_cmp(&b.push))
+            else {
+                continue;
+            };
+            let [a, b] = c.ids.map(|id| world.collider(id));
+            let [x, y] = c.slots;
+            let event = Collision {
+                time: world.time,
+                bodies: c.ids,
+                parts: [a.hull.member(x).0, b.hull.member(y).0],
+                position: a.pos + c.hit.arm_a,
+                closing_speed: -c.before.dot(c.hit.normal),
+                impulse: patch.iter().fold(Vec3::ZERO, |sum, p| sum + p.impulse()),
+                dissipated: patch.iter().map(|p| p.loss).sum(),
+            };
+            if world
+                .last_collision
+                .is_none_or(|old| old.time != world.time || old.dissipated < event.dissipated)
+            {
+                world.last_collision = Some(event);
             }
-            if quiet {
-                break;
-            }
+            world.collision_count += 1;
         }
         let mut last_pair = None;
-        let mut counted = None;
         for c in &self.contacts {
             let [a, b] = c.ids;
             let [x, y] = c.slots;
             let n = c.hit.normal;
-            let impulse = n * c.push + c.slide;
+            let impulse = c.impulse();
             if a >= count {
                 world.deliver(
                     b,
@@ -727,7 +837,6 @@ impl Workspace {
             }
             let closing = -c.before.dot(n);
             let mid = (c.before + c.relative(&self.motion)) * 0.5;
-            let energy = (-impulse.dot(mid)).max(0.);
             let slip = c.before + n * closing;
             let normal_loss = if closing > 2. {
                 (-c.push * n.dot(mid)).max(0.) * (1. - (2. / closing).powi(2))
@@ -741,7 +850,7 @@ impl Workspace {
             };
             // Charge the two struck members at most the work actually
             // dissipated. No damage for quiet support or a tangent.
-            let work = 0.5 * energy.min(normal_loss + slide_loss);
+            let work = 0.5 * c.loss.min(normal_loss + slide_loss);
             // Remove overlap geometrically without a bias in velocity.
             // Multiple contacts between a pair share one correction.
             let first = last_pair != Some(c.ids);
@@ -762,29 +871,6 @@ impl Workspace {
             } else {
                 Vec3::ZERO
             };
-            if closing > 0.25 && c.push > 0. {
-                let va = world.collider(a);
-                let vb = world.collider(b);
-                let parts = [va.hull.member(x).0, vb.hull.member(y).0];
-                let event = Collision {
-                    time: world.time,
-                    bodies: c.ids,
-                    parts,
-                    position: va.pos + c.hit.arm_a,
-                    closing_speed: closing,
-                    dissipated: energy,
-                };
-                if world
-                    .last_collision
-                    .is_none_or(|old| old.time != world.time || old.dissipated < energy)
-                {
-                    world.last_collision = Some(event);
-                }
-                if counted != Some(c.ids) {
-                    world.collision_count += 1;
-                    counted = Some(c.ids);
-                }
-            }
             world.deliver(
                 a,
                 Strike {
@@ -1155,3 +1241,7 @@ mod tests {
         assert_eq!(close.coast_epoch(), Some(0.));
     }
 }
+
+#[cfg(test)]
+#[path = "impact_fixture.rs"]
+mod fixture;
