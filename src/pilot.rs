@@ -1,7 +1,10 @@
 //! Authoritative flight controls and fixed-rate stepping. No rendering or
 //! wall-clock dependencies. Live flight and headless missions use this path.
 use super::MapAction;
-use klone::flight::{Flight, Hold, Status, TIME_WARP_RATES};
+use klone::{
+    control,
+    flight::{Flight, Hold, Status, TIME_WARP_RATES, Vec3},
+};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +49,7 @@ pub(super) struct Sticks {
     pub yaw: i8,
     pub roll: i8,
     pub throttle: i8,
+    pub translation: [i8; 3],
 }
 
 /// Edge commands are interpreted once, against the writer's current state.
@@ -63,6 +67,8 @@ pub(super) enum Command {
     Map(MapAction),
     Gear,
     Sas,
+    Rcs,
+    Priority,
     Autopilot,
     Hold(Hold),
     Reference,
@@ -174,11 +180,12 @@ impl Run {
                     && time.is_finite()
                     && time > self.sim.time =>
             {
-                // Match the engines-off forecast. This also releases the
-                // mission pilot but leaves manual SAS and pointing holds intact.
+                // Match the engines-off forecast. Keep manual wheel
+                // damping but disarm jets that could deflect the orbit.
                 if self.sim.autopilot {
                     self.sim.set_sas(true);
                 }
+                self.sim.set_rcs(false);
                 self.sim.set_throttle(0.);
                 if !self.sim.under_thrust() {
                     self.warp = Warp::ToNode(time);
@@ -209,6 +216,7 @@ impl Run {
                 if on {
                     self.sticks = Default::default();
                     self.sim.steer(0., 0., 0.);
+                    self.sim.translate(Vec3::ZERO);
                 }
             }
             Pause => self.toggle_pause(),
@@ -247,6 +255,7 @@ impl Run {
                 }
                 if input == Default::default() {
                     self.sim.steer(0., 0., 0.);
+                    self.sim.translate(Vec3::ZERO);
                 }
             }
             _ if self.paused() || self.sim.status == Status::Crashed => return,
@@ -263,6 +272,17 @@ impl Run {
             Sas => {
                 self.warp.cancel();
                 self.sim.set_sas(!self.sim.sas());
+            }
+            Rcs => {
+                self.warp.cancel();
+                self.sim.set_rcs(!self.sim.rcs() && self.sim.has_rcs());
+            }
+            Priority => {
+                let next = match self.sim.rcs_priority() {
+                    control::Priority::Attitude => control::Priority::Translation,
+                    control::Priority::Translation => control::Priority::Attitude,
+                };
+                self.sim.set_rcs_priority(next);
             }
             Autopilot => {
                 self.warp.cancel();
@@ -304,6 +324,16 @@ impl Run {
             }
             self.sim
                 .steer(input.pitch.into(), input.yaw.into(), input.roll.into());
+            if self.sim.rcs() {
+                let [x, y, z] = input.translation.map(f64::from);
+                let axes = Vec3::new(x, y, z);
+                if axes != self.sim.translation() {
+                    self.sim.translate(axes);
+                    if axes != Vec3::ZERO {
+                        self.warp = Warp::REALTIME;
+                    }
+                }
+            }
             if input.throttle != 0 {
                 let next = self.sim.throttle + f64::from(input.throttle) * (0.63 / 60.);
                 self.sim.set_throttle(next.clamp(0., 1.));

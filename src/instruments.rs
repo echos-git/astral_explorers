@@ -5,6 +5,8 @@ use crate::draw::*;
 use crate::editor::Editor;
 use klone::flight::{self, Body, Gear, Hold, Reference, Status};
 use std::f32::consts::PI;
+#[path = "instruments/jets.rs"]
+mod jets;
 #[path = "instruments/skin.rs"]
 mod skin;
 #[path = "instruments/trajectory.rs"]
@@ -51,7 +53,7 @@ const NIGHT: Color = 0x0c141bff;
 const GLOW: Color = 0xc8ff48ff;
 const SILVER: Color = 0xd1dee7ff;
 const SLATE: Color = 0x233441ff;
-pub(super) const HELP: Rect = rect(14., 118., 302., 463.);
+pub(super) const HELP: Rect = rect(14., 118., 302., 509.);
 
 #[derive(Default)]
 pub(super) struct Instruments {
@@ -102,6 +104,7 @@ impl Mission {
         g.i.pressed
             && (g.over(rect(0., 0., 260., 82.))
                 || g.over(rect(g.w - 264., 0., 264., 98.))
+                || self.run.sim.has_rcs() && g.over(jets::bounds(g.w))
                 || g.over(rect(0., g.h - 94., 177., 94.))
                 || g.over(rect(center - 237., g.h - 253., 474., 253.))
                 || g.over(rect(g.w - 244., g.h - 315., 244., 315.))
@@ -1252,6 +1255,8 @@ impl Mission {
                 ("Z / X", "Full / cut thrust"),
                 ("H / G", "Pilot / gear"),
                 ("T", "Toggle SAS rate damping"),
+                ("R / Y", "RCS / priority if fitted"),
+                ("I K   J L   U O", "Fore / lateral / vertical"),
                 (", / .", "Warp down / up"),
                 ("Option + .", "Physics warp in space"),
                 ("M / P", "Map / pause"),
@@ -1336,6 +1341,9 @@ impl Mission {
         self.navball(g, enabled);
         if self.view == View::Pilot {
             self.camera_panel(g);
+            if self.run.sim.has_rcs() {
+                self.jets(g, manual && self.run.sim.status != Status::Crashed);
+            }
             self.impact_panel(g);
             self.attitude(g, enabled);
         }

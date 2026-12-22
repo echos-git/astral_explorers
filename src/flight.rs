@@ -1168,6 +1168,9 @@ impl Flight {
     fn after_cut(&mut self, before: crate::airframe::Properties, seated: bool, carry: Momentum) {
         self.attitude.water = None;
         self.reaction.release();
+        if !self.has_rcs() {
+            self.set_rcs(false);
+        }
         // Recover the pre-cut mass distribution of the retained members
         // before their internal elastic strain unloads.
         self.update_geometry();

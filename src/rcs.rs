@@ -145,7 +145,9 @@ impl Flight {
         };
         if self.reaction.axes != Vec3::ZERO {
             self.reaction.request = None;
-            self.set_autopilot(false);
+            if self.autopilot {
+                self.set_autopilot(false);
+            }
             self.wake();
         }
     }

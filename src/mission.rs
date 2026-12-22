@@ -63,6 +63,9 @@ pub struct Mission {
     pub run: Visible<Run>,
     worker: Option<Worker<Run>>,
     sticks: Sticks,
+    // Fixed at launch. Losing a jet while holding I must never turn
+    // a translation command into main throttle.
+    translation_keys: bool,
     pub view: View,
     menu: bool,
     pub(crate) camera: FlightCamera,
@@ -75,6 +78,7 @@ impl Mission {
         let mut sim = Flight::try_new(&editor.craft)?;
         sim.set_autopilot(true);
         Ok(Self {
+            translation_keys: sim.has_rcs(),
             run: Visible::new(Run::new(sim)),
             worker: None,
             sticks: Sticks::default(),
@@ -212,7 +216,7 @@ impl Mission {
     }
 
     fn keys(&mut self, g: &Canvas) {
-        if g.hit(27) || g.hit(b'R') || g.hit(b'B') {
+        if g.hit(27) || g.hit(b'B') || !self.translation_keys && g.hit(b'R') {
             self.set_menu(!self.menu);
             return;
         }
@@ -248,9 +252,22 @@ impl Mission {
             ),
             pitch: axis(g.held(b'W'), g.held(b'S')),
             roll: axis(g.held(b'E'), g.held(b'Q')),
+            translation: if self.translation_keys {
+                [
+                    axis(g.held(b'L'), g.held(b'J')),
+                    axis(g.held(b'I'), g.held(b'K')),
+                    axis(g.held(b'U'), g.held(b'O')),
+                ]
+            } else {
+                [0; 3]
+            },
             throttle: axis(
-                g.held(b'I') || g.i.keys[platform::UP] != 0 || g.i.keys[platform::SHIFT] != 0,
-                g.held(b'K') || g.i.keys[platform::DOWN] != 0 || g.i.keys[platform::CONTROL] != 0,
+                !self.translation_keys && g.held(b'I')
+                    || g.i.keys[platform::UP] != 0
+                    || g.i.keys[platform::SHIFT] != 0,
+                !self.translation_keys && g.held(b'K')
+                    || g.i.keys[platform::DOWN] != 0
+                    || g.i.keys[platform::CONTROL] != 0,
             ),
         };
         if input != self.sticks {
@@ -259,6 +276,14 @@ impl Mission {
         }
         if self.paused() || self.run.sim.status == Status::Crashed {
             return;
+        }
+        if self.translation_keys {
+            if g.hit(b'R') {
+                self.command(Command::Rcs);
+            }
+            if g.hit(b'Y') {
+                self.command(Command::Priority);
+            }
         }
         for (key, command) in [
             (b'G', Command::Gear),
@@ -362,6 +387,73 @@ fn warp_fixture() -> Mission {
     mission.run.sim.step(540.);
     mission.run.sim.set_throttle(0.);
     mission
+}
+
+#[test]
+fn rcs_flight_deck_releases_keys_and_never_maps_a_held_jet_to_throttle() {
+    use klone::{
+        control::Priority,
+        craft::{Craft, EngineRole},
+        flight::{VALE_RADIUS, Vec3},
+    };
+    let mut game = crate::Game::default();
+    let mut craft = Craft::decode("KSP6 0 AaEaBaDa").unwrap();
+    let mut engine = craft.config(3).unwrap();
+    engine.role = EngineRole::Reaction;
+    craft.set_config(3, engine).unwrap();
+    game.editor.report = craft.check();
+    game.editor.craft = craft;
+    game.launch();
+    let m = game.mission();
+    m.space();
+    m.run.sim.set_throttle(0.);
+    m.run.sim.pos = Vec3::Y * (VALE_RADIUS + 100_000.);
+    m.run.sim.vel = Vec3::X * 2246.;
+    m.advance(0.2);
+    m.map_action(MapAction::Warp(60.));
+    assert!(matches!(m.run.warp, Warp::ToNode(_)));
+    let mut frame = platform::Frame::default();
+    let mut input = platform::test_input();
+    input.hits[b'R' as usize] = 1;
+    input.keys[b'L' as usize] = 1;
+    game.render(&input, &mut frame);
+    let m = game.mission();
+    assert!(m.run.sim.rcs() && !m.menu);
+    assert_eq!(m.run.warp, Warp::REALTIME);
+    assert!(
+        frame.texts[..frame.active_labels]
+            .iter()
+            .any(|t| t.text == "JET LIMIT")
+    );
+    input.hits.fill(0);
+    input.hits[b'Y' as usize] = 1;
+    input.keys.fill(0);
+    input.keys[b'I' as usize] = 1;
+    game.render(&input, &mut frame);
+    assert_eq!(game.mission().run.sim.rcs_priority(), Priority::Translation);
+    assert!(game.mission().run.sim.engine_output(3) > 0.);
+    assert_eq!(frame.scene[68], 1.);
+    input.hits.fill(0);
+    input.keys.fill(0);
+    input.focus_lost = true;
+    game.render(&input, &mut frame);
+    let m = game.mission();
+    m.advance(0.05);
+    assert!(!m.run.sim.under_thrust());
+    assert_eq!(m.run.sim.translation(), Vec3::ZERO);
+    m.map_action(MapAction::Warp(60.));
+    assert!(!m.run.sim.rcs());
+    m.map_action(MapAction::Cancel);
+    input.focus_lost = false;
+    input.hits[b'R' as usize] = 1;
+    input.keys[b'I' as usize] = 1;
+    game.render(&input, &mut frame);
+    game.mission().space();
+    input.hits.fill(0);
+    game.render(&input, &mut frame);
+    assert!(!game.mission().run.sim.has_rcs());
+    assert_eq!(game.mission().sticks.throttle, 0);
+    assert_eq!(game.mission().run.sim.throttle, 0.);
 }
 
 #[test]

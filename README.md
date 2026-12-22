@@ -33,13 +33,20 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 | Save and load | S and L in Place mode. One local slot in `~/Library/Application Support/Klone Space Program/kestrel.craft`. KSP6 stores weld pairs and liquid engine roles. Older craft files do not load. Unknown versions and incompatible mounts leave the current design untouched. |
 | Fly manually | H toggles the mission pilot. W/S pitch, A/D yaw and Q/E roll about vehicle axes. Steering cancels automatic pointing. |
 | Stabilize | T toggles SAS rate damping. With SAS off, releasing the keys leaves the craft spinning until a torque slows it. The flight panel shows turn rate, drag and the four fin deflections. |
-| Set thrust | Shift/Ctrl or I/K change throttle. Drag the THR gauge, use Z for full thrust or X to cut thrust. |
+| Set thrust | Shift/Ctrl and the up/down arrows change throttle. I/K also work on craft built without RCS. Drag the THR gauge, use Z for full thrust or X to cut thrust. |
+| Translate | On craft built with reaction or shared motors, R arms RCS. Hold I/K to move toward the nose/tail, J/L left/right or U/O along the local +Z/−Z axis. Y changes priority. |
 | Stage and land | Space activates the highest numbered stage. Press again to work down to stage 0. G toggles all attached landing gear. |
 | Flight camera | Press V or click the camera mode below the top-right toolbar. Drag with either mouse button to orbit, scroll from close-up to planetary distance and press C to reset to Auto. |
 | Navigate | M toggles the orbital map. Drag to orbit the map pivot, scroll to zoom and use C to restore automatic framing. Comma and period decrease and increase warp. Option-period selects or increases physics warp. |
-| Help and recovery | Click ? or press / for controls. P pauses. Escape or **Menu** opens the flight menu. Choose **Reset to launch pad** or **Return to assembly** there. R and B also open the menu. |
+| Help and recovery | Click ? or press / for controls. P pauses. Escape or **Menu** opens the flight menu. Choose **Reset to launch pad** or **Return to assembly** there. B also opens it, as does R on craft built without RCS. |
 | Cloud quality | Choose **Menu → Clouds** in flight or on the map. **Balanced** is the default. **Fast** simplifies lighting, **High** resolves fine edges and shadows, and **Off** keeps the atmosphere clear. The choice lasts until you quit. |
 | Frame stats | Open the flight menu and click **Debug frame stats** or press **F** there. The setting starts off and lasts until you quit. |
+
+## Fly with reaction control
+
+Right-click a liquid engine in assembly and set its role. Activate its stage and arm **RCS**. Translation commands up to 1 m/s² along each vehicle axis. **Attitude first** minimizes moment error before movement error. A single side jet may stay shut if firing it would cause a spin. **Move first** accepts that spin to reach the requested acceleration. SAS and the steering keys can also use the jets. The main throttle still controls **Shared** engines when RCS is off.
+
+**UNMET** shows the magnitudes of the remaining jet force and moment demands before wheel and fin assistance. **JET LIMIT** lights above 1 N or 1 N·m. Jets need both liquid resources, a clear feed and an active stage. Their display shows the last integration interval. A held key stays assigned to translation even after the last jet drops.
 
 ## Drop a design into the sea
 
@@ -116,7 +123,7 @@ For a first manual landing, let guidance handle transfer and most braking. Take 
 1. Open the map with **M**. Press **P** to plan with the clock stopped. Click a trajectory to place a node, or click an **Ap** or **Pe** marker or label to snap to that event.
 2. Drag the numbered center along the incoming path to change the burn time. Pull the green handles for prograde or retrograde, pink for normal or anti-normal, and blue for radial out or in. The handles follow the orbit in 3D. If they overlap, rotate the map to separate them. The left panel also accepts horizontal drags, scrolling and **−** / **+** adjustments at the selected step size in seconds or m/s.
 3. Click the dashed path to plan another burn. Select a node by its number or the panel arrows. **N** toggles a close view of the selected maneuver. **Right-click the numbered center** to switch the handles to **−1 orbit**, **+1 orbit** and **Delete**. Right-click again or click away to dismiss. A shift keeps the burn components and uses the incoming orbit’s period. A grey button means the shift would enter the past, cross another burn or leave the available uninterrupted vacuum orbit. **Remove** and the **Delete** key also work.
-4. **Warp to Node** cuts thrust, releases the mission pilot and pauses at the selected time. **Cancel Warp** or **Space** interrupts the trip. At arrival, press **P** or **Space** to resume at 1×. The blue navball cue indicates the selected burn direction.
+4. **Warp to Node** cuts thrust, disarms RCS, releases the mission pilot and pauses at the selected time. **Cancel Warp** or **Space** interrupts the trip. At arrival, press **P** or **Space** to resume at 1×. The blue navball cue indicates the selected burn direction.
 
 Planning changes neither fuel nor velocity. The preview applies instantaneous velocity changes, while actual burns take time and require manual steering and throttle. Fly the nodes in order. Warping directly to a later node skips any earlier burns. Forecasts stop at impact, four changes of primary or the simulation work limit.
 
