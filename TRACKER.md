@@ -17,7 +17,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | ID | State | Present evidence and next gap |
 |---|---|---|
 | 00 | Verified | The [offline build](README.md#run-the-offline-simulation-check) checks Rust and Cargo 1.95.0, runs library tests, compares debug and release [missions](examples/headless.rs) and writes a run manifest. The desktop feature is off for this check. |
-| 01 | Active | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. [Integer epochs and rational tick deadlines](src/epoch.rs) pass rollover and long-offset checks. [Rover orders](src/control/rover_order.rs) preserve their original generation through replay. Typed frames and T01a are in progress. |
+| 01 | Active | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. [Integer epochs and rational tick deadlines](src/epoch.rs) pass rollover and long-offset checks. [Rover orders](src/control/rover_order.rs) preserve their original generation through replay. T01a drift, recentering and [translated supports](src/guide.rs) pass. Checking frame conversions and relative velocity. |
 | 02 | Partial | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. Add serialized flight checkpoints, transaction and replay checks T09. |
 | 03 | Open | Checkpoint supervisor and exact restart T09. |
 | 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. A [dedicated flight thread](src/physics_worker.rs) publishes coherent snapshots by atomic exchange. Reset retires a busy writer without blocking the UI. Validate compute, replay and presentation T08. |
@@ -46,6 +46,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **01 · Slow drift and moving supports.** `cargo test --locked --lib flight::mechanism:: -- --nocapture` passed 15 tests. The original solver kept ±0.1 mm/s at 100 m through 600 ticks, a midpoint recenter and in-memory restore with up to 7.5 km/s common motion. The largest drift error was 1.265 pm. A single-precision accumulator lost every step. All 18 translations of the moving, rotating pad through ±150 billion metres preserved the 0.5 s touchdown, gaps, impulses and final momentum. Serialized restore and fleet-scale narrowing remain open.
 
 - **01 · Stale command replay.** `cargo test --locked --lib authority` passed three checks. The first rover order format preserves the lease, world, target, revision, sequence, tick and demand in 62 bytes. All 15 input combinations matched fixed bytes. Malformed records, stale leases, duplicate orders and changed targets were rejected. `cargo test --locked --bin klone t06_shared_inputs` also replayed the old brake in a paired run after reconnect. The released rover coasted 1.1101 m with zero motor work. This checks individual commands. World checkpoint and log replay remain under 02.
 

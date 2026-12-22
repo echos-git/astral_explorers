@@ -945,6 +945,61 @@ mod tests {
     fn mass(at: Vec3) -> Rigid {
         Rigid::block(at, Vec3::new(0.05, 0.05, 0.05), 1.)
     }
+
+    #[test]
+    fn t01a_slow_drift_survives_recenter_and_restore() {
+        const DT: f64 = 1. / 120.;
+        // An f32 position accumulator at 100 m loses every 0.833 µm step.
+        assert_eq!(100_f32 + (1e-4 * DT) as f32, 100.);
+        let half_ulp = f64::from(100_f32.next_up() - 100.) * 0.5;
+        let mut worst = 0_f64;
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            let parent = Origin::new(axis * 150_000_000_000.);
+            for speed in [0., 7500.] {
+                let bulk = axis * speed;
+                let mut rig = Mechanism::default();
+                let pair = [-1., 1.].map(|sign| {
+                    let velocity = axis * (speed + sign * 1e-4) - bulk;
+                    rig.insert(
+                        mass(axis * 100.)
+                            .based_at(parent)
+                            .moving(velocity, Vec3::ZERO),
+                    )
+                });
+                for _ in 0..300 {
+                    rig.step(DT, Vec3::ZERO).unwrap();
+                }
+                // Compare an uninterrupted run, a local origin change, and
+                // a restore from the same physical state without solver scratch.
+                let mut fixed_origin = rig.clone();
+                for id in pair {
+                    rig.recenter(id, Origin::new(parent.0 + axis * 100.));
+                }
+                let mut restored = rig.clone();
+                for tick in 301..=600 {
+                    for world in [&mut rig, &mut fixed_origin, &mut restored] {
+                        world.step(DT, Vec3::ZERO).unwrap();
+                    }
+                    for (id, sign) in pair.into_iter().zip([-1., 1.]) {
+                        let body = rig.body(id);
+                        let pos = body.center_in(parent);
+                        assert_eq!(pos, restored.body(id).center_in(parent));
+                        assert_eq!(body.velocity(), restored.body(id).velocity());
+                        let expected = 100. + sign * f64::from(tick) * 1e-4 / 120.;
+                        for p in [pos, fixed_origin.body(id).center_in(parent)] {
+                            let error = (p - axis * expected).len();
+                            assert!(error < 1e-6);
+                            worst = worst.max(error);
+                            let view = p.dot(axis) as f32;
+                            assert!((f64::from(view) - expected).abs() <= half_ulp);
+                        }
+                    }
+                }
+            }
+        }
+        eprintln!("worst slow drift error {worst:e} m, f32 half spacing {half_ulp:e} m");
+    }
+
     #[test]
     fn slider_saturates_then_coasts_after_cutoff_and_support_release() {
         let mut rig = Mechanism::default();

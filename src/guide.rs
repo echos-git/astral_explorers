@@ -243,11 +243,10 @@ impl Contacts {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Drive, JointKind};
+    use super::super::{Drive, JointKind, Origin};
     use super::*;
 
-    #[test]
-    fn t07_moving_pad_in_constant_gravity() {
+    fn drop_on_pad(origin: Origin, v: Vec3, spin: Vec3) -> [Vec3; 5] {
         // Relative drop 1.25 m at 10 m/s². The time, vertical impulse
         // and mechanical loss must be independent of platform motion.
         let up = Vec3::Y;
@@ -255,45 +254,82 @@ mod tests {
         let deck = Piece::cuboid(up * -0.25, Vec3::X, up, Vec3::new(4., 0.25, 4.));
         let box_shape = Piece::cuboid(Vec3::ZERO, Vec3::X, up, size * 0.5);
         let gravity = up * -10.;
+        let mut rig = Mechanism::default();
+        let pad = rig.insert(Rigid::support(Vec3::ZERO, v, spin).based_at(origin));
+        let load = rig.insert(
+            Rigid::block(up * 1.75, size, 1000.)
+                .moving(v, spin)
+                .based_at(origin),
+        );
+        let pair = rig.collide([pad, load], [deck, box_shape], 0.8);
+        let gap = |rig: &Mechanism| {
+            rig.body(load).center_in(origin) - rig.body(pad).center_in(origin) - up * 0.5
+        };
+        let dt = 1e-5;
+        rig.step(0.5 - dt, gravity).unwrap();
+        assert!(!rig.contact(pair).touching && rig.contact(pair).impulse == Vec3::ZERO);
+        assert!((gap(&rig).y - 5. * dt + 5. * dt * dt).abs() < 1e-10);
+        rig.step(dt, gravity).unwrap();
+        let hit = rig.contact(pair);
+        let at_hit = gap(&rig);
+        assert!(hit.touching && at_hit.len() <= TOUCH);
+        assert!((hit.impulse - up * 5000.).len() < 1e-5);
+        // A conservative cast may stop inside the contact margin.
+        // Include the unspent potential energy at that height.
+        assert!((hit.loss + 10000. * at_hit.y - 12500.).abs() < 1e-5);
+        rig.step(2., gravity).unwrap();
+        let hold = rig.contact(pair);
+        assert!(hold.touching && gap(&rig).len() < 1e-6);
+        assert!((hold.impulse - up * 20000.).len() < 1e-4);
+        assert!(hold.loss.abs() < 1e-4);
+        assert!((rig.body(load).velocity() - v).len() < 1e-7);
+        assert!((rig.body(load).spin() - spin).len() < 1e-7);
+        assert!((rig.body(pad).center_in(origin) - v * 2.5).len() < 1e-9);
+        let right = Vec3::X.rotated(up, spin.y * 2.5);
+        assert!((rig.body(pad).direction(Vec3::X) - right).len() < 1e-10);
+        assert!((rig.body(load).direction(Vec3::X) - right).len() < 1e-6);
+        [
+            at_hit,
+            hit.impulse,
+            gap(&rig),
+            hold.impulse,
+            rig.body(load).momentum(),
+        ]
+    }
+
+    #[test]
+    fn t07_moving_pad_in_constant_gravity() {
         for (v, spin) in [
             (Vec3::ZERO, Vec3::ZERO),
-            (Vec3::new(100.01, 2., -3.), up * 0.65),
+            (Vec3::new(100.01, 2., -3.), Vec3::Y * 0.65),
         ] {
-            let mut rig = Mechanism::default();
-            let pad = rig.insert(Rigid::support(Vec3::ZERO, v, spin));
-            let load = rig.insert(Rigid::block(up * 1.75, size, 1000.).moving(v, spin));
-            let pair = rig.collide([pad, load], [deck, box_shape], 0.8);
-            let gap = |rig: &Mechanism| rig.body(load).center() - rig.body(pad).center() - up * 0.5;
-            let dt = 1e-5;
-            rig.step(0.5 - dt, gravity).unwrap();
-            assert!(!rig.contact(pair).touching && rig.contact(pair).impulse == Vec3::ZERO);
-            assert!((gap(&rig).y - 5. * dt + 5. * dt * dt).abs() < 1e-10);
-            rig.step(dt, gravity).unwrap();
-            let hit = rig.contact(pair);
-            eprintln!("pad {v:?} contact {hit:?} gap {:?}", gap(&rig));
-            assert!(hit.touching && gap(&rig).len() <= TOUCH);
-            assert!((hit.impulse - up * 5000.).len() < 1e-5);
-            // A conservative cast may stop inside the contact margin.
-            // Include the unspent potential energy at that height.
-            assert!((hit.loss + 10000. * gap(&rig).y - 12500.).abs() < 1e-5);
-            rig.step(2., gravity).unwrap();
-            let hold = rig.contact(pair);
-            eprintln!("support {hold:?} gap {:?}", gap(&rig));
-            assert!(hold.touching && gap(&rig).len() < 1e-6);
-            assert!((hold.impulse - up * 20000.).len() < 1e-4);
-            assert!(hold.loss.abs() < 1e-4);
-            assert!((rig.body(load).velocity() - v).len() < 1e-7);
-            assert!((rig.body(load).spin() - spin).len() < 1e-7);
-            assert!((rig.body(pad).center() - v * 2.5).len() < 1e-9);
-            let right = Vec3::X.rotated(up, spin.y * 2.5);
-            assert!((rig.body(pad).direction(Vec3::X) - right).len() < 1e-10);
-            assert!((rig.body(load).direction(Vec3::X) - right).len() < 1e-6);
+            let [gap, hit, rest, hold, _] = drop_on_pad(Origin::default(), v, spin);
+            eprintln!("pad {v:?} contact {hit:?} gap {gap:?}, support {hold:?} gap {rest:?}");
+        }
+    }
+
+    #[test]
+    fn t01a_rotating_pad_across_origins() {
+        let run = |parent| {
+            drop_on_pad(
+                Origin::new(parent),
+                Vec3::new(100.01, 2., -3.),
+                Vec3::Y * 0.65,
+            )
+        };
+        let local = run(Vec3::ZERO);
+        for distance in [600_000., 7_000_000., 150_000_000_000.] {
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                for sign in [-1., 1.] {
+                    let parent = axis * (distance * sign);
+                    assert_eq!(run(parent), local, "parent {parent:?}");
+                }
+            }
         }
     }
 
     #[test]
     fn guide_across_origins() {
-        use super::super::Origin;
         let size = Vec3::new(0.1, 0.06, 0.2);
         let car = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, size * 0.5);
         let wall = Piece::cuboid(Vec3::X * 0.053, Vec3::X, Vec3::Y, Vec3::new(0.001, 0.1, 2.));
