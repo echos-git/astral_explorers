@@ -117,21 +117,76 @@ fn noise(p: Vec3, scale: f64, seed: u32) -> f64 {
     (layer(z) * (1. - w) + layer(z + 1) * w) * (2. / u32::MAX as f64) - 1.
 }
 
+const HILLS: [(f64, f64, u32); 6] = [
+    (15000., 320., 75),
+    (5200., 169., 17),
+    (1750., 87., 11),
+    (540., 27., 64),
+    (160., 6., 81),
+    (41., 0.95, 47),
+];
+
+fn coastline(p: Vec3) -> f64 {
+    noise(p, 215000., 42) + 0.48 * noise(p, 87000., 38) + 0.24 * noise(p, 35000., 91) - 0.14
+}
+
+/// Split the terrain error into smooth curvature and a slope only
+/// for corners reachable by the footprint's one-metre stencil. Using
+/// the planet-wide slope on a horizontal slide forces nanosecond
+/// steps as clearance goes to zero. Neither height nor normals change.
+pub(crate) fn vale_bounds(fixed: Vec3, reach: f64) -> (f64, f64) {
+    // Smoothstep interpolation of [-1,1] corners gives partials at
+    // most 3 / scale and a gradient norm below 5.2 / scale.
+    const D: f64 = 5.2;
+    let p = fixed * Body::Vale.radius();
+    let site = (p - Vec3::Y * Body::Vale.radius()).len();
+    let coast = coastline(p);
+    let plain = 0.42 - site / 68000.;
+    // The two coast branches differ at a rate below 0.00011/m.
+    let mut rate = if (coast - plain).abs() <= 0.00011 * reach {
+        0.6
+    } else {
+        0.
+    };
+    let mut coast = coast.max(plain);
+    let mut hills = 0.;
+    for (scale, amplitude, seed) in HILLS {
+        let n = noise(p, scale, seed);
+        coast += n * (scale / 120000.);
+        hills += amplitude * (0.44 - n.abs());
+        if n.abs() <= D * reach / scale {
+            rate += 2.1 * amplitude * D / scale;
+        }
+    }
+    let ridge = noise(p, 39000., 16).abs();
+    if ridge <= D * reach / 39000. {
+        rate += 1470. * 4. * D / 39000.;
+    }
+    let relief = 440. + hills * 2.1 + 1470. * (1. - ridge).powi(4);
+    // Sum of all relief gradients < 3.2. The 55 m floor and
+    // transition to the seabed can introduce additional corners.
+    if (relief - 55.).abs() <= 3.2 * reach {
+        rate += 3.2;
+    }
+    let shore = if coast.abs() <= 0.00036 * reach {
+        0.6
+    } else {
+        0.
+    };
+    // Even the earliest end of the apron blend lies at 6300 m.
+    // Bound the smooth bands by second derivatives (noise Hessian
+    // norm <= 30 / scale²), with room for the varying stencil normal.
+    let weight = smooth(300., 6300., site + reach);
+    (rate * weight + shore, 0.1 + 5. * weight)
+}
+
 fn vale(p: Vec3, spacing: f64) -> Surface {
     let site = (p - Vec3::Y * Body::Vale.radius()).len();
-    let mut coast =
-        noise(p, 215000., 42) + 0.48 * noise(p, 87000., 38) + 0.24 * noise(p, 35000., 91) - 0.14;
+    let mut coast = coastline(p);
     // Keep the spaceport on a coastal plain with a level concrete apron.
     coast = coast.max(0.42 - site / 68000.);
     let mut hills = 0.;
-    for (scale, amplitude, seed) in [
-        (15000., 320., 75),
-        (5200., 169., 17),
-        (1750., 87., 11),
-        (540., 27., 64),
-        (160., 6., 81),
-        (41., 0.95, 47),
-    ] {
+    for (scale, amplitude, seed) in HILLS {
         if spacing >= scale {
             break;
         }

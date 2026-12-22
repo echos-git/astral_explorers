@@ -362,15 +362,23 @@ impl<'a> Sweep<'a> {
             if !solid && self.terrain.surface(body, up, start.time).material < -(run + 2.) {
                 return envelope;
             }
+            let (corners, bend) = crate::terrain::vale_bounds(fixed, run + 2.);
+            envelope.rate += corners * scale * across;
+            // Curve of the terrain itself plus acceleration along
+            // the slope, in rotating body coordinates.
+            let turn = body.angular_speed();
+            let accel = ((end.local.v - start.local.v).cross(up)).len() / dt
+                + 2. * travel * turn
+                + body.radius() * turn * turn
+                + 2. * travel * travel / body.radius();
+            envelope.curvature +=
+                scale * (bend * (across + spin).powi(2) + terrain_slope(body) * accel);
+            return envelope;
         }
 
-        // The one-metre slope stencil adds two varying components to
-        // the support normal, multiplied by the longest possible arm.
-        // Lunar relief is smooth away from the elevation clamp. Vale
-        // has absolute-value ridges and needs a linear term near cusps.
-        if body == Body::Lune
-            && self.terrain.height(body, up, start.time).abs() + 50. * (run + 2.)
-                < crate::terrain::MAX_HEIGHT
+        // Lunar relief is smooth away from the elevation clamp.
+        if self.terrain.height(body, up, start.time).abs() + 50. * (run + 2.)
+            < crate::terrain::MAX_HEIGHT
         {
             envelope.curvature += 20. * scale * (across + spin).powi(2);
         } else {
@@ -1141,6 +1149,41 @@ mod tests {
         let applied = f.ground.transmit(&mut loads, dt);
         assert!((applied * dt - Vec3::Y * 60.).len() < 1e-9);
         assert!((loads[slot(0)].torque * dt - Vec3::Z * 4.).len() < 1e-9);
+    }
+
+    #[test]
+    fn t07_shallow_slide_just_outside_the_apron_finishes_in_one_search() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Tank, 0).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        let sweep = f.sweep(f.airframe.properties(&f.stages), None);
+        // Reproduce the rotating site, speed and sub-micrometre
+        // clearance of wreckage that needed thousands of prefixes.
+        let mut a = f.arc();
+        a.local.r = Vec3::new(-323.293, VALE_RADIUS, -76.728);
+        let up = a.local.r.normalized();
+        for _ in 0..3 {
+            a.local.r = a.local.r + up * (0.515e-6 - sweep.gap(a, 0.));
+        }
+        let drift = a.body.surface_velocity(a.local.r) + Vec3::new(-4.26, 0., -15.6);
+        for speed in [-0.1, 0.1] {
+            a.local.v = drift + up * speed;
+            let sample = |t: f64| {
+                let mut arc = a;
+                arc.time = t;
+                arc.local.r = a.local.r + a.local.v * t;
+                arc
+            };
+            let end = sample(0.005483525);
+            let (at, hit) = sweep.advance(a, end, |t| Ok(sample(t))).unwrap();
+            if speed < 0. {
+                assert_eq!(hit, Some(Boundary::Ground));
+                assert!(at.time > 0. && at.time < end.time && sweep.gap(at, at.time).abs() < 2e-9);
+            } else {
+                assert!(hit.is_none() && at.time == end.time);
+            }
+        }
     }
 
     #[test]
