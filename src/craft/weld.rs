@@ -21,8 +21,8 @@ fn vec([x, y, z]: [f32; 3]) -> Vec3 {
     Vec3::new(x.into(), y.into(), z.into())
 }
 
-#[derive(Clone, Copy)]
-struct Panel {
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Panel {
     center: Vec3,
     axis: Vec3,
     radius: f64,
@@ -34,7 +34,20 @@ struct Panel {
     direct_parent: Option<usize>,
 }
 
+/// Geometry shared by weld previews and compression-only contact.
+pub(super) struct Span {
+    pub midpoint: Vec3,
+    pub axis: Vec3,
+    pub half: f64,
+    pub normal: Vec3,
+    pub gap: f64,
+}
+
 impl Panel {
+    pub(super) fn tank(v: Instance) -> Option<Self> {
+        v.part.tank().then(|| Self::new(v, 0, None))
+    }
+
     fn new(v: Instance, barrier: usize, direct_parent: Option<usize>) -> Self {
         let spec = v.part.spec();
         Self {
@@ -49,12 +62,22 @@ impl Panel {
     }
 
     fn seam(self, side: Self, slots: Pair) -> Option<WeldSite> {
-        // Do not double an existing wall fitting or tie two members of
-        // one column together. Use only parallel cylindrical tank panels.
-        if self.column == side.column
-            || side.direct_parent == Some(slots[0] as usize)
-            || self.axis.dot(side.axis) < 0.99996
-        {
+        if side.direct_parent == Some(slots[0] as usize) {
+            return None;
+        }
+        let span = self.overlap(side)?;
+        Some(WeldSite {
+            slots,
+            socket: span.midpoint,
+            normal: span.normal,
+            radius: 0.8_f64.min(self.radius.min(side.radius)).min(span.half),
+            blocked: self.barrier != side.barrier,
+            installed: false,
+        })
+    }
+
+    pub(super) fn overlap(self, side: Self) -> Option<Span> {
+        if self.column == side.column || self.axis.dot(side.axis) < 0.99996 {
             return None;
         }
         let axis = (self.axis + side.axis).normalized();
@@ -77,13 +100,12 @@ impl Panel {
         let normal = transverse * spacing.recip();
         let socket =
             self.center + axis * (0.5 * (start + end)) + normal * (self.radius + 0.5 * gap);
-        Some(WeldSite {
-            slots,
-            socket,
+        Some(Span {
+            midpoint: socket,
+            axis,
+            half: overlap * 0.5,
             normal,
-            radius: 0.8_f64.min(self.radius.min(side.radius)).min(0.5 * overlap),
-            blocked: self.barrier != side.barrier,
-            installed: false,
+            gap,
         })
     }
 }

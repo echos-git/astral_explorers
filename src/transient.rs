@@ -59,7 +59,7 @@ impl Ends {
 
     /// Scatter a socket wrench using the transpose of the very same
     /// operator. Equal and opposite forces act at one point in space.
-    fn scatter(self, out: &mut [Loads], w: Loads, scale: f64) {
+    pub(super) fn scatter(self, out: &mut [Loads], w: Loads, scale: f64) {
         let f = w.force * scale;
         let m = w.torque * scale;
         out[self.a].force = out[self.a].force - f;
@@ -113,7 +113,7 @@ pub(super) struct Normal {
 }
 
 impl Normal {
-    fn distance(&self, x: &[Deflection]) -> f64 {
+    pub(super) fn distance(&self, x: &[Deflection]) -> f64 {
         self.normal.dot(self.ends.relative(x).translation)
     }
 

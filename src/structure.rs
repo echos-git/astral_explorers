@@ -12,6 +12,8 @@ mod factor;
 mod frame;
 #[path = "transient.rs"]
 mod transient;
+#[path = "wall.rs"]
+mod wall;
 use super::{Craft, Instance, MAX_PARTS, Part, RAIL_DEPTH, Report};
 use crate::{
     airframe::Loads,
@@ -20,6 +22,7 @@ use crate::{
 };
 use frame::{Compliance, Limits, Section, Set};
 pub use frame::{Deflection, PartPose};
+use wall::Walls;
 /// E-folding time of a localized contact impulse in the gameplay shell.
 pub(crate) const PULSE_TIME: f64 = 0.025;
 
@@ -91,6 +94,8 @@ pub struct Stress {
     pub flex: f64,
     /// Recoverable strain energy in the loaded component, in joules.
     pub elastic_energy: f64,
+    /// Sum of compression forces between unbonded tank panels, in N.
+    pub wall_force: f64,
     /// Kinetic energy relative to bulk motion, in joules.
     pub vibration_energy: f64,
     /// Vibration spent on contacts since the last frame response. This
@@ -372,6 +377,7 @@ struct Stack {
     joints: Vec<Joint>,
     closure: closure::Closure,
     springs: Vec<transient::Spring>,
+    walls: Walls,
     dry: Moments,
 }
 
@@ -394,6 +400,7 @@ impl Stack {
         Self {
             closure: closure::Closure::new(tree, extra),
             springs: transient::springs(&members, &joints),
+            walls: Walls::default(),
             members,
             joints,
             dry,
@@ -433,12 +440,15 @@ impl Stack {
         let (tree, extra) = self.links();
         self.closure = closure::Closure::new(tree, extra);
         self.springs = transient::springs(&self.members, &self.joints);
+        let mut walls = std::mem::take(&mut self.walls);
+        walls.rebuild(self);
+        self.walls = walls;
     }
 
     /// Leaves first, gathering residuals at each center then shifting
     /// them to the supporting socket. The root must be in equilibrium.
-    fn reactions(&self, loads: &mut [Loads], history: &[Set], q: &mut [f64]) {
-        let (tree, extra) = self.links();
+    fn gather(&self, loads: &mut [Loads]) {
+        let (tree, _) = self.links();
         for j in tree {
             let p = self.members[j.child].center;
             let load = loads[j.child];
@@ -449,6 +459,11 @@ impl Stack {
                 + (p - self.members[j.parent].center).cross(load.force);
             loads[j.child].torque = load.torque + (p - j.socket).cross(load.force);
         }
+    }
+
+    fn reactions(&self, loads: &mut [Loads], history: &[Set], q: &mut [f64]) {
+        self.gather(loads);
+        let (tree, extra) = self.links();
         if !extra.is_empty() {
             self.closure.enforce(tree, extra, loads, history, q);
         }
@@ -571,6 +586,7 @@ impl Stack {
             peak = peak.max(value.translation.dot(value.translation));
         }
         stress.flex = peak.sqrt();
+        self.wall_energy(pose, stress);
     }
 }
 
@@ -707,6 +723,7 @@ impl Structure {
             s.plastic_energy += h.dissipated;
             s.elastic_energy += h.elastic;
         }
+        stack.wall_energy(&self.pose, &mut s);
         s
     }
 
@@ -725,8 +742,11 @@ impl Structure {
             let mut loads = [Loads::default(); MAX_PARTS];
             let fuel = &stages[row].loads;
             let relief = stack.balance(fuel, Vec3::ZERO, &mut loads);
-            let q = &mut self.scratch[..6 * stack.links().1.len()];
+            let (q, wall) = self.scratch.split_at_mut(6 * stack.links().1.len());
             stack.reactions(&mut loads, &self.history, q);
+            if !stack.walls.rows.is_empty() {
+                stack.press(&mut loads, &self.history, q, wall);
+            }
             stack.flex(
                 relief,
                 fuel,
@@ -782,18 +802,25 @@ impl Structure {
                         })
                     })
                     .collect();
-                Stack::bake(members, joints)
+                Stack::bake(members, joints).with_walls(Walls::from_parts(&group.instances))
             })
             .collect();
         Self::from_stacks(stacks, pad.len(), order.len() + 1)
     }
 
+    fn workspace(stacks: &[Stack], links: usize, members: usize) -> usize {
+        links
+            + 6 * (links - members)
+            + 2 * stacks.iter().map(|s| s.walls.rows.len()).max().unwrap_or(0)
+    }
+
     fn from_stacks(stacks: Vec<Stack>, members: usize, links: usize) -> Self {
         assert!(links >= members);
+        let space = Self::workspace(&stacks, links, members);
         Self {
             stacks: std::sync::Arc::new(stacks),
             damage: vec![0.; links],
-            scratch: vec![0.; links + 6 * (links - members)],
+            scratch: vec![0.; space],
             pose: vec![Deflection::default(); members],
             reference: Deflection::default(),
             rates: Vec::new(),
@@ -851,6 +878,7 @@ impl Structure {
             dry,
             closure: Default::default(),
             springs: Vec::new(),
+            walls: old.walls.remap(&slots),
         };
         stack.reconnect();
         let mut new = Self::from_stacks(vec![stack], n, links);
@@ -906,8 +934,9 @@ impl Structure {
         // through the first failure in this interval, including ties.
         let (increments, remaining) = self.scratch.split_at_mut(self.damage.len());
         let (tree, extra) = stack.links();
-        let q = &mut remaining[..6 * extra.len()];
+        let (q, wall) = remaining.split_at_mut(6 * extra.len());
         stack.reactions(loads, &self.history, q);
+        let pressing = !stack.walls.rows.is_empty() && stack.press(loads, &self.history, q, wall);
         let mut state = Material {
             history: &mut self.history,
             damage: &mut self.damage,
@@ -917,10 +946,17 @@ impl Structure {
         let peak = state.advance(stack, &mut stress, dt, |i, _| {
             (stack.wrench(i, loads, q), None)
         });
-        if !extra.is_empty() && peak > 1. && dt > 0. {
+        if peak > 1. && dt > 0. {
             // Plastic flow changed compatibility under this very load.
-            stack.closure.apply(tree, loads, q, 1.);
-            stack.closure.enforce(tree, extra, loads, &self.history, q);
+            if pressing {
+                stack.adjust(loads, &self.history, q, wall, -1.);
+            } else if !extra.is_empty() {
+                stack.closure.apply(tree, loads, q, 1.);
+                stack.closure.enforce(tree, extra, loads, &self.history, q);
+            }
+            if !stack.walls.rows.is_empty() {
+                stack.press(loads, &self.history, q, wall);
+            }
         }
         stack.flex(
             relief,
@@ -1140,7 +1176,9 @@ impl Structure {
     pub fn stage_release(&self, row: usize) -> Release {
         assert!(row > 0);
         let from = &self.stacks[row];
-        let cuts = Release::partition(from, &self.history, |j| j.release == Some((row - 1) as u8));
+        let mut cuts =
+            Release::partition(from, &self.history, |j| j.release == Some((row - 1) as u8));
+        cuts.energy += from.unseat(&self.pose, cuts.components());
         debug_assert_eq!(
             cuts.lost.count_ones() as usize,
             from.members.len() - self.stacks[row - 1].members.len()
@@ -1149,9 +1187,10 @@ impl Structure {
     }
 
     pub fn failed_release(&self, row: usize) -> Release {
-        Release::partition(&self.stacks[row], &self.history, |j| {
-            self.damage[j.id] >= 1.
-        })
+        let from = &self.stacks[row];
+        let mut cuts = Release::partition(from, &self.history, |j| self.damage[j.id] >= 1.);
+        cuts.energy += from.unseat(&self.pose, cuts.components());
+        cuts
     }
 
     /// A failed mount may still be held by extra seams. Split fuel
@@ -1226,12 +1265,17 @@ impl Structure {
                 true
             });
             stack.members.retain(|m| lost & (1 << m.id) == 0);
+            stack.walls = Walls::from_parts(&group.instances);
             stack.reconnect();
             stack.dry = Moments::default();
             for member in &stack.members {
                 stack.dry.add(member, member.dry);
             }
         }
+        self.scratch.resize(
+            Self::workspace(stacks, self.damage.len(), self.pose.len()),
+            0.,
+        );
         lost.count_ones() as usize
     }
 
