@@ -898,11 +898,18 @@ impl Editor {
             ("Del", "Remove"),
             ("Z / Y", "Undo / redo"),
         ] {
+            let width = crate::platform::measure(binding, 12., MONO)
+                + 7.
+                + crate::platform::measure(action, 12., NORMAL);
+            if x + width > g.w - 438. {
+                break;
+            }
             g.txt(x, y + 14., 12., WHITE, MONO, binding);
             x += crate::platform::measure(binding, 12., MONO) + 7.;
             g.txt(x, y + 14., 12., STEEL, NORMAL, action);
             x += crate::platform::measure(action, 12., NORMAL) + 22.;
         }
+        crate::ui_scale::selector(g, rect(g.w - 427., y + 7., 147., 30.), true);
         let x = g.w - 208.;
         g.txt(x - 49., y + 15., 12., STEEL, MONO, "VIEW");
         for (j, label) in ["-", "+"].into_iter().enumerate() {

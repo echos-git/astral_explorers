@@ -446,7 +446,10 @@ fn flight_pitch_keys_move_the_nose_up_and_down() {
 #[test]
 fn orbit_test_from_the_bay_keeps_the_edited_vehicle_and_pilot_controls() {
     use klone::flight::VALE_RADIUS;
-    let mut game = crate::Game::default();
+    let mut game = crate::Game {
+        ui_scale: crate::ui_scale::UiScale::MAX,
+        ..Default::default()
+    };
     let original = game.editor.craft.encode();
     let mut frame = platform::Frame::default();
     let mut input = platform::test_input();

@@ -468,7 +468,7 @@ impl Mission {
         if self.tools.open {
             return self.ground_menu(g);
         }
-        let r = rect(g.w * 0.5 - 194., g.h * 0.5 - 238., 388., 476.);
+        let r = rect(g.w * 0.5 - 194., g.h * 0.5 - 265., 388., 530.);
         g.fill(rect(0., 0., g.w, g.h), 0x040c1588);
         panel(g, r);
         screw(g, r.x + 15., r.y + 16.);
@@ -483,7 +483,8 @@ impl Mission {
                 ..row(155.)
             },
         );
-        let debug = row(229.);
+        crate::ui_scale::selector(g, row(229.), false);
+        let debug = row(283.);
         if g.clicked(debug) || g.hit(b'F') {
             *frame_stats = frame_stats.is_none().then(FrameStats::new);
         }
@@ -506,11 +507,11 @@ impl Mission {
         );
         if key(g, row(47.), "CLOSE MENU    ESC", true) {
             self.set_menu(false);
-        } else if key(g, row(283.), "GROUND TEST    G", false) || g.hit(b'G') {
+        } else if key(g, row(337.), "GROUND TEST    G", false) || g.hit(b'G') {
             self.tools.open = true;
-        } else if key(g, row(351.), "RESET TO LAUNCH PAD", false) {
+        } else if key(g, row(405.), "RESET TO LAUNCH PAD", false) {
             return Action::Retry;
-        } else if key(g, row(405.), "RETURN TO ASSEMBLY", false) {
+        } else if key(g, row(459.), "RETURN TO ASSEMBLY", false) {
             return Action::Revert;
         }
         Action::Stay

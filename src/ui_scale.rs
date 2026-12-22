@@ -1,0 +1,155 @@
+//! One scale for HUD geometry, labels, hit testing and the GPU's screen coordinates.
+use crate::draw::*;
+use std::{fs, io, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct UiScale(u8);
+
+impl Default for UiScale {
+    fn default() -> Self {
+        Self(100)
+    }
+}
+
+impl UiScale {
+    const MIN: Self = Self(70);
+    pub const MAX: Self = Self(120);
+
+    // Reserve the 1340 x 850 layout for the largest setting. Even there,
+    // the fixed-width toolbars and both side panels have room to fit.
+    pub fn factor(self) -> f32 {
+        self.0 as f32 / Self::MAX.0 as f32
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        let n = s.parse::<u8>().ok()?;
+        ((Self::MIN.0..=Self::MAX.0).contains(&n) && n.is_multiple_of(10)).then_some(Self(n))
+    }
+
+    fn path() -> io::Result<PathBuf> {
+        let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("No home folder"))?;
+        Ok(PathBuf::from(home).join("Library/Application Support/Klone Space Program/ui.settings"))
+    }
+
+    fn decode(s: &str) -> Option<Self> {
+        Self::parse(s.trim().strip_prefix("1 ")?)
+    }
+
+    pub fn startup(interactive: bool) -> Result<Self, &'static str> {
+        if let Some(s) = std::env::var_os("KLONE_UI_SCALE") {
+            return s
+                .to_str()
+                .and_then(Self::parse)
+                .ok_or("KLONE_UI_SCALE expects 70, 80, 90, 100, 110 or 120");
+        }
+        if interactive && let Ok(s) = Self::path().and_then(fs::read_to_string) {
+            return Ok(Self::decode(&s).unwrap_or_default());
+        }
+        Ok(Self::default())
+    }
+
+    pub fn persist(self) -> io::Result<()> {
+        let path = Self::path()?;
+        fs::create_dir_all(path.parent().unwrap())?;
+        fs::write(path, format!("1 {}\n", self.0))
+    }
+}
+
+// The current frame keeps its original transform. Apply the change to
+// the entire next frame so pressing a button cannot shift its own hit box.
+pub fn selector(g: &mut Canvas, row: Rect, compact: bool) {
+    let mut x = row.x;
+    if compact {
+        g.txt(x, row.cy() - 7., 12., MUTED, BOLD, "UI");
+        x += 23.;
+    } else {
+        well(g, row);
+        g.txt(x + 14., row.cy() - 7., 12., WHITE, BOLD, "UI SCALE");
+        x += 103.;
+        if key(
+            g,
+            rect(row.right() - 88., row.y + 5., 83., 34.),
+            "Default",
+            false,
+        ) {
+            g.ui_scale = UiScale::default();
+        }
+    }
+    let h = row.h.min(34.);
+    for (dx, label, end, step) in [(0., "-", UiScale::MIN, -10), (92., "+", UiScale::MAX, 10)] {
+        let r = rect(x + dx, row.cy() - h * 0.5, 32., h);
+        if g.ui_scale == end {
+            g.center(r.cx(), r.cy() - 8., 12., DIM, BOLD, label);
+        } else if key(g, r, label, false) {
+            g.ui_scale.0 = g.ui_scale.0.saturating_add_signed(step);
+        }
+    }
+    let percent = g.ui_scale.0;
+    g.center(
+        x + 62.,
+        row.cy() - 8.,
+        13.,
+        WHITE,
+        MONO,
+        format_args!("{percent}%"),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        Game,
+        platform::{Frame, measure, test_input},
+    };
+
+    #[test]
+    fn scale_file_rejects_invalid_steps_and_unknown_versions() {
+        assert_eq!(UiScale::decode("1 80\n"), Some(UiScale(80)));
+        for s in ["", "2 80", "1 255", "1 0", "1 95", "1 70 120"] {
+            assert!(UiScale::decode(s).is_none());
+        }
+    }
+
+    #[test]
+    fn scale_buttons_follow_the_rendered_labels_across_screens() {
+        let mut game = Game::default();
+        let mut frame = Frame::default();
+        let click = |game: &mut Game, frame: &mut Frame, title: &str| {
+            game.render(&test_input(), frame);
+            let button = frame.texts[..frame.active_labels]
+                .iter()
+                .skip_while(|t| matches!(game.screen, crate::Screen::Bay) && t.text != "UI")
+                .find(|t| t.text == title)
+                .unwrap();
+            let mut mouse = test_input();
+            mouse.mx = button.x + 0.5 * measure(&button.text, button.size, button.font);
+            mouse.my = button.y + button.size * 0.5;
+            mouse.pressed = true;
+            game.render(&mouse, frame);
+        };
+        for expected in [90, 80, 70, 70] {
+            click(&mut game, &mut frame, "-");
+            assert_eq!(game.ui_scale, UiScale(expected));
+        }
+        game.launch();
+        let mut esc = test_input();
+        esc.hits[27] = 1;
+        game.render(&esc, &mut frame);
+        for expected in [80, 90, 100, 110, 120, 120] {
+            click(&mut game, &mut frame, "+");
+            assert_eq!(game.ui_scale, UiScale(expected));
+        }
+        click(&mut game, &mut frame, "Default");
+        assert_eq!(game.ui_scale, UiScale(100));
+        click(&mut game, &mut frame, "-");
+        click(&mut game, &mut frame, "RESET TO LAUNCH PAD");
+        let i = test_input();
+        game.render(&i, &mut frame);
+        assert_eq!(game.ui_scale, UiScale(90));
+        let scale = game.ui_scale.factor();
+        assert!((frame.scene[80] * scale - i.width * 0.5).abs() < 0.01);
+        assert!((frame.scene[81] * scale - (i.height - 119. * scale)).abs() < 0.01);
+        assert_eq!(frame.scene[82], 92.);
+    }
+}

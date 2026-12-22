@@ -10,6 +10,7 @@ mod model;
 mod platform;
 mod spatial;
 mod terrain_quality;
+mod ui_scale;
 mod vehicle;
 
 use draw::Canvas;
@@ -33,6 +34,7 @@ struct Game {
     frame_stats: Option<frame_stats::FrameStats>,
     clouds: clouds::CloudQuality,
     terrain_quality: terrain_quality::TerrainQuality,
+    ui_scale: ui_scale::UiScale,
     elapsed: f32,
     realtime: bool,
 }
@@ -81,7 +83,7 @@ impl Game {
         }
         self.elapsed += input.dt.clamp(0., 0.1);
         frame.terrain_quality = self.terrain_quality;
-        let mut c = Canvas::new(frame, input);
+        let mut c = Canvas::scaled(frame, input, self.ui_scale);
         if let Screen::Flight(mission) = &mut self.screen {
             if let Some(stats) = &mut self.frame_stats {
                 stats.sample(std::time::Instant::now());
@@ -122,6 +124,14 @@ impl Game {
                 None => {}
             }
         }
+        if self.ui_scale != c.ui_scale {
+            self.ui_scale = c.ui_scale;
+            if self.realtime
+                && let Err(error) = self.ui_scale.persist()
+            {
+                eprintln!("Could not save the UI scale ({error})");
+            }
+        }
         // Keep unused text buffers for the next screen transition.
         c.f.active_labels = c.text_count;
     }
@@ -141,6 +151,7 @@ fn main() -> Result<(), &'static str> {
     let mut game = Game::default();
     let mode = args.next();
     if matches!(mode.as_deref(), None | Some("--capture")) {
+        game.ui_scale = ui_scale::UiScale::startup(mode.is_none())?;
         game.clouds = clouds::CloudQuality::startup()?;
         game.terrain_quality = terrain_quality::TerrainQuality::startup()?;
     }
@@ -198,6 +209,7 @@ fn main() -> Result<(), &'static str> {
                     args.next().as_deref(),
                     game.clouds,
                     game.terrain_quality,
+                    game.ui_scale,
                 );
             }
             if !matches!(

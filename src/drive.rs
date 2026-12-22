@@ -321,6 +321,7 @@ pub fn capture(
     lane: Option<&str>,
     clouds: crate::clouds::CloudQuality,
     terrain_quality: crate::terrain_quality::TerrainQuality,
+    ui_scale: crate::ui_scale::UiScale,
 ) -> Result<(), &'static str> {
     if time > 120. {
         return Err("Expected up to two minutes of driving");
@@ -350,7 +351,7 @@ pub fn capture(
     let mut camera = TrackCamera::default();
     platform::screenshot(path, 1440, 900, move |i, f| {
         f.terrain_quality = terrain_quality;
-        let mut c = Canvas::new(f, i);
+        let mut c = Canvas::scaled(f, i, ui_scale);
         camera.draw(&mut c, &view.data, view.peer.as_ref(), view.target, false);
         panel::hud(&mut c, &view, lane);
         c.f.scene[18] = clouds as u8 as f32;
@@ -371,7 +372,10 @@ mod tests {
 
     #[test]
     fn live_drive_pause_and_return_preserve_the_bay() {
-        let mut game = Game::default();
+        let mut game = Game {
+            ui_scale: crate::ui_scale::UiScale::MAX,
+            ..Default::default()
+        };
         let mut f = Frame::default();
         let mut i = test_input();
         let design = game.editor.craft.encode();

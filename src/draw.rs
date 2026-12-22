@@ -94,11 +94,17 @@ pub struct Canvas<'a> {
     pub my: f32,
     pub tr: Transform,
     pub scale: f32,
+    pub ui_scale: crate::ui_scale::UiScale,
     pub text_count: usize,
 }
 impl<'a> Canvas<'a> {
+    #[cfg(test)]
     pub fn new(f: &'a mut Frame, i: &'a Input) -> Self {
-        let scale = (i.width / 1340.).min(i.height / 850.).clamp(0.25, 1.7);
+        Self::scaled(f, i, crate::ui_scale::UiScale::MAX)
+    }
+
+    pub fn scaled(f: &'a mut Frame, i: &'a Input, ui_scale: crate::ui_scale::UiScale) -> Self {
+        let scale = (i.width / 1340.).min(i.height / 850.).clamp(0.25, 1.7) * ui_scale.factor();
         let (w, h) = (i.width / scale, i.height / scale);
         f.scene.fill(0.);
         f.terrain.begin();
@@ -113,6 +119,7 @@ impl<'a> Canvas<'a> {
             my: i.my / scale,
             tr: Transform::ID,
             scale,
+            ui_scale,
             text_count: 0,
         }
     }
