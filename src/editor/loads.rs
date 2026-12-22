@@ -1,7 +1,7 @@
 //! Optional wet-mass, full-throttle load case. Recompute only after an
 //! accepted edit. Camera motion and socket inspection only project it.
 use super::*;
-use klone::flight::{IgnitionLoads, Vec3};
+use klone::flight::{Actuator, IgnitionLoads, Loss, Vec3};
 
 pub(super) struct Preview {
     loads: IgnitionLoads,
@@ -30,12 +30,17 @@ fn point(c: &spatial::Camera, p: Vec3) -> (f32, f32) {
 impl Preview {
     pub(super) fn new(craft: &Craft) -> Self {
         let loads = craft.ignition_loads();
-        let focus = loads
-            .joints
-            .iter()
-            .enumerate()
-            .max_by(|a, b| a.1.utilization().total_cmp(&b.1.utilization()))
-            .map_or(0, |p| p.0);
+        let focus = loads.first.map_or_else(
+            || {
+                loads
+                    .joints
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.utilization().total_cmp(&b.1.utilization()))
+                    .map_or(0, |p| p.0)
+            },
+            |first| first.index,
+        );
         Self { loads, focus }
     }
     pub(super) fn draw(
@@ -156,14 +161,45 @@ impl Preview {
             MONO,
             format_args!("{kind}  {:02} / {n:02}{path}", self.focus + 1),
         );
-        g.center(
-            glass.cx(),
-            y + 32.,
-            15.,
-            WHITE,
-            BOLD,
-            format_args!("{a}  /  {b}"),
-        );
+        let names = format_args!("{a}  /  {b}");
+        if let Some(first) = self.loads.first.filter(|first| first.index == self.focus) {
+            g.txt(x, y + 32., 15., WHITE, BOLD, names);
+            let label = match first.loss {
+                Loss::Break => "BREAK",
+                Loss::Jam => "JAM",
+            };
+            if first.seconds < 0.01 {
+                g.right(
+                    right,
+                    y + 33.,
+                    13.,
+                    RED,
+                    MONO,
+                    format_args!("IF HELD   {label} <0.01 s"),
+                );
+            } else {
+                g.right(
+                    right,
+                    y + 33.,
+                    13.,
+                    RED,
+                    MONO,
+                    format_args!("IF HELD   {label} {:.2} s", first.seconds),
+                );
+            }
+        } else if let Some(Actuator::Margin(m)) = joints.get(self.focus).map(|j| j.actuator) {
+            g.txt(x, y + 32., 15., WHITE, BOLD, names);
+            g.right(
+                right,
+                y + 33.,
+                13.,
+                STEEL,
+                MONO,
+                format_args!("JAM MARGIN  {:.2} mm", m * 1000.),
+            );
+        } else {
+            g.center(glass.cx(), y + 32., 15., WHITE, BOLD, names);
+        }
         let Some(load) = joints.get(self.focus) else {
             bearing::readout(
                 g,

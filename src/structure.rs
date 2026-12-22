@@ -10,6 +10,9 @@ pub use bracket::MountState;
 mod factor;
 #[path = "frame.rs"]
 mod frame;
+#[path = "strain_limit.rs"]
+mod strain_limit;
+pub use strain_limit::{Actuator, IgnitionLimit, Loss};
 #[path = "transient.rs"]
 mod transient;
 #[path = "wall.rs"]
@@ -51,6 +54,7 @@ pub struct AttachmentLoad {
     pub torque: Vec3,
     pub fitting_ratio: f64,
     pub wall_ratio: f64,
+    pub actuator: Actuator,
     pub damage: f64,
 }
 
@@ -64,6 +68,7 @@ impl AttachmentLoad {
 pub struct IgnitionLoads {
     pub joints: Vec<AttachmentLoad>,
     pub walls: Vec<WallLoad>,
+    pub first: Option<IgnitionLimit>,
     cycles: closure::Cycles,
 }
 
@@ -109,10 +114,23 @@ impl Craft {
             &mut loads,
             0.,
         );
+        let joints: Vec<_> = frame.reactions(0).collect();
+        let stack = &frame.stacks[0];
+        let first = stack
+            .joints
+            .iter()
+            .zip(&joints)
+            .enumerate()
+            .filter_map(|(i, (j, load))| j.ignition_limit(i, load))
+            .min_by(|a, b| a.seconds.total_cmp(&b.seconds))
+            .filter(|limit| {
+                limit.seconds <= report.routing.pulse(report.groups.len() - 1, 1.).duration
+            });
         IgnitionLoads {
-            joints: frame.reactions(0).collect(),
+            joints,
+            first,
             walls: frame.wall_loads(0).collect(),
-            cycles: frame.stacks[0].closure.cycles.clone(),
+            cycles: stack.closure.cycles.clone(),
         }
     }
 }
@@ -669,7 +687,15 @@ impl Structure {
                 let m = &stack.members[i];
                 self.pose[m.id].shifted(j.socket - m.center)
             });
-            let load = spring.k.load(b - a - self.history[j.id].rest());
+            let rest = self.history[j.id].rest();
+            let load = spring.k.load(b - a - rest);
+            let actuator = if !j.actuator() {
+                Actuator::Passive
+            } else if self.jammed & (1 << j.id) != 0 {
+                Actuator::Jammed
+            } else {
+                Actuator::Margin((j.limits.jam - j.limits.travel(rest)).max(0.))
+            };
             AttachmentLoad {
                 slots,
                 weld: j.id >= self.pose.len(),
@@ -679,6 +705,7 @@ impl Structure {
                 torque: load.torque,
                 fitting_ratio: j.ratio_squared(load).sqrt(),
                 wall_ratio: j.wall_ratio_squared(load, &stack.members).sqrt(),
+                actuator,
                 damage: self.damage[j.id],
             }
         })
@@ -1052,7 +1079,7 @@ impl Material<'_> {
             if ratio2 > 1. {
                 // Finite-duration overstress; twice the yield load uses
                 // the joint's full damage allowance in 350 ms.
-                let delta = (ratio2.sqrt() - 1.).powi(2) * dt / 0.35;
+                let delta = (ratio2.sqrt() - 1.).powi(2) * dt / strain_limit::OVERLOAD_SECONDS;
                 self.increments[j.id] = delta;
                 let margin = 1. - self.damage[j.id];
                 if delta > margin {
@@ -1091,7 +1118,7 @@ impl Material<'_> {
                     travel.map(|_| &stack.springs[i].k),
                 );
                 let rest = history.rest();
-                if (j.part.gear() || j.part.spec().thrust > 0.)
+                if j.actuator()
                     && *self.jammed & (1_u64 << j.id) == 0
                     && j.limits.reached(rest, j.limits.jam)
                 {

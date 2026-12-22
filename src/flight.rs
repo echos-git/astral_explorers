@@ -49,7 +49,8 @@ mod rotation;
 #[path = "splash.rs"]
 mod splash;
 pub use crate::craft::structure::{
-    AttachmentLoad, Deflection, IgnitionLoads, PartPose, PathLink, Stress, WallBand, WallLoad,
+    Actuator, AttachmentLoad, Deflection, IgnitionLimit, IgnitionLoads, Loss, PartPose, PathLink,
+    Stress, WallBand, WallLoad,
 };
 use crate::{
     airframe::Airframe,
@@ -2441,6 +2442,13 @@ mod tests {
         );
         f.apply_failures(0);
         assert!(f.jammed(1) && !f.jammed(4));
+        let latch = |f: &Flight| {
+            f.attachment_loads()
+                .find(|j| j.slots[1] == 1)
+                .unwrap()
+                .actuator
+        };
+        assert_eq!(latch(&f), Actuator::Jammed);
         let fuel = f.propellants(0);
         f.ground.release();
         f.pos = Vec3::Y * 700_000.;
@@ -2453,6 +2461,7 @@ mod tests {
         f.debris[0].pos.z += 100.;
         f.step(CONTROL_DT);
         assert!(f.jammed(1) && !f.jammed(2));
+        assert_eq!(latch(&f), Actuator::Jammed);
         assert_eq!(f.stress.permanent, peak.permanent);
         assert_eq!(f.stress.elastic_energy, 0.);
         assert!(f.stress.flex > 0. && f.stress.flex < peak.flex);

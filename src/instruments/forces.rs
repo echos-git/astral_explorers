@@ -6,11 +6,11 @@ mod aero;
 use crate::{draw::handle::Perspective, spatial::Camera};
 use klone::{
     craft::Group,
-    flight::{AttachmentLoad, Flight, PartPose, Vec3},
+    flight::{Actuator, AttachmentLoad, Flight, PartPose, Vec3},
 };
 use std::collections::VecDeque;
 
-const GRAPH_HEIGHT: f32 = 164.;
+const GRAPH_HEIGHT: f32 = 184.;
 const WIDTH: f32 = 256.;
 const GREEN: Color = 0x77edafff;
 const BACK: Color = 0x10161df5;
@@ -155,6 +155,9 @@ fn connection(
     }
     if ratio >= 1. {
         g.ring(x, y, 8., 2., RED);
+    }
+    if load.actuator == Actuator::Jammed {
+        stroke(g, (x - 6., y + 6.), (x + 6., y - 6.), RED, 2.);
     }
     Some(p)
 }
@@ -301,7 +304,7 @@ impl History {
                 format_args!("PANEL {:02}", i + 1),
             );
             g.right(end, y + 68., 12., WHITE, BOLD, format_args!("{a} / {b}"));
-            bearing::readout(g, rect(x, y + 89., end - x, 61.), wall);
+            bearing::readout(g, rect(x, y + 89., end - x, 81.), wall);
             return;
         }
         let Some((index, load, _)) = selected else {
@@ -364,6 +367,47 @@ impl History {
             MONO,
             format_args!("{:.2} kN m", load.torque.len() * 0.001),
         );
+        let hue = color(load.damage);
+        let row = y + 149.;
+        match load.actuator {
+            Actuator::Passive => {
+                g.txt(x, row, 12., MUTED, NORMAL, "Permanent damage");
+                g.right(
+                    end,
+                    row,
+                    12.,
+                    hue,
+                    MONO,
+                    format_args!("{:.1}%", load.damage * 100.),
+                );
+            }
+            actuator => {
+                g.txt(
+                    x,
+                    row,
+                    12.,
+                    hue,
+                    MONO,
+                    format_args!("DMG {:.1}%", load.damage * 100.),
+                );
+                if let Actuator::Margin(m) = actuator {
+                    if m < 0.00001 {
+                        g.right(end, row, 12., AMBER, MONO, "JAM MARGIN <0.01 mm");
+                    } else {
+                        g.right(
+                            end,
+                            row,
+                            12.,
+                            MUTED,
+                            MONO,
+                            format_args!("JAM MARGIN {:.2} mm", m * 1000.),
+                        );
+                    }
+                } else {
+                    g.right(end, row, 12., RED, BOLD, "JAMMED");
+                }
+            }
+        }
     }
 }
 
