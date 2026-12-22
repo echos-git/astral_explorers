@@ -25,6 +25,7 @@ impl Strip {
 const HALF: f64 = 0.4;
 const OFFSET: f64 = HALF * 0.5773502691896258;
 const STRIPS: [Strip; 2] = [Strip::at(HALF - OFFSET), Strip::at(HALF + OFFSET)];
+const PROFILE_DRAG: f64 = 0.014;
 
 /// A bounded game polar in sine space. Attached flow reaches a smooth
 /// maximum, separates, then tends to plate pressure at broadside. No
@@ -32,11 +33,15 @@ const STRIPS: [Strip; 2] = [Strip::at(HALF - OFFSET), Strip::at(HALF + OFFSET)];
 fn polar(sine: f64, mach: f64, wave: f64) -> (f64, f64) {
     let x = sine.abs().min(1.);
     let stall = 0.27564 - 0.16 * (wave - 1.);
-    let slope = (2.85 + 0.7 * (wave - 1.)) / (1. + 0.16 * (mach - 1.).clamp(0., 4.));
+    let scale = (2.85 + 0.7 * (wave - 1.)) / (1. + 0.16 * (mach - 1.).clamp(0., 4.));
     if x <= stall {
-        return (slope * sine * (1. - 0.2 * (x / stall).powi(4)), 0.);
+        // The short fins build lift more slowly near trim. Fit the
+        // low-speed slope to the finite-wing comparison in benchmarks/air.
+        // At z = 1 the factor is 0.8 and d(Cn)/d(sine) is zero.
+        let z = (x / stall).powi(2);
+        return (scale * sine * (0.77 + z * (0.46 - 0.43 * z)), 0.);
     }
-    let peak = 0.8 * slope * stall;
+    let peak = 0.8 * scale * stall;
     let low = peak * 0.63;
     let smooth = |t: f64| t * t * (3. - 2. * t);
     let end = stall + 0.115;
@@ -80,7 +85,7 @@ impl Fins {
                 let q = -0.5 * flow.density * strip.area;
                 // Pressure drag follows directly from the normal load.
                 // Add skin/profile drag along the chord only once.
-                let cd = 0.014 * wave + 0.16 * separated;
+                let cd = PROFILE_DRAG * wave + 0.16 * separated;
                 let force = normal * (q * speed2 * cn) + chord * (q * cd * along * speed);
                 total.apply(arm, force);
                 if let Some(out) = &mut parts {
@@ -101,6 +106,31 @@ impl Fins {
 mod tests {
     use super::*;
     use crate::{airframe::Airframe, craft::Craft, flight::Gear};
+
+    #[test]
+    fn t07_short_fin_lift_near_trim() {
+        // NACA RM L52G18, pp. 3–4, Fig. 2. Bracket the exposed
+        // aspect ratio with rectangular wings at Re = 3 million.
+        // This constrains only the low-speed attached lift scale.
+        for mach in [0.08, 0.11] {
+            let lift = |degrees: f64| {
+                let (s, c) = degrees.to_radians().sin_cos();
+                let wave = wave_drag(mach);
+                let (cn, separated) = polar(s, mach, wave);
+                assert_eq!(separated, 0.);
+                (cn - PROFILE_DRAG * wave * s) * c
+            };
+            let slope = (lift(0.05) - lift(-0.05)) / 0.1;
+            let target = 0.029 + 0.6 * (0.044 - 0.029);
+            assert!((slope - target).abs() < 0.001);
+            assert!((0.11..0.19).contains(&lift(4.)) && (0.22..0.40).contains(&lift(8.)));
+            eprintln!(
+                "Mach {mach} dCL/deg {slope:.5}, CL at 4° {:.4}, 8° {:.4}",
+                lift(4.),
+                lift(8.)
+            );
+        }
+    }
 
     #[test]
     fn t07_mirrored_fins_peak_and_recover_through_stall() {
