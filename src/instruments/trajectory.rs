@@ -314,6 +314,12 @@ mod tests {
         let eta = m.chart.coast().impact.unwrap().time - m.run.sim.time;
         assert!(transfer.contains(&format!("T- {}", Clock(eta))));
         m.view = View::Map;
-        assert!(render(&mut m, &editor).contains(&Clock(eta).to_string()));
+        let labels = render(&mut m, &editor);
+        assert!(labels.contains(&Clock(eta).to_string()));
+        assert!(
+            !labels
+                .iter()
+                .any(|s| matches!(s.as_str(), "LUNE ENTRY" | "LUNE EXIT"))
+        );
     }
 }

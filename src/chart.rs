@@ -296,7 +296,7 @@ impl Chart {
             });
         }
         // The future disc and transition outline can differ between plans.
-        // Label the crossing itself, keeping the actual body unobscured.
+        // Mark a crossing with a diamond. Leave the label space for apsides.
         let mut moon = rendered.lune;
         let mut vale = rendered.vale;
         let encounters = || {
@@ -420,17 +420,11 @@ impl Chart {
                 && ship.is_none_or(|q| distance_sq(p, q) > 1024.)
             {
                 let color = if event.burns > 0 { PLAN } else { PATCH };
-                let text = if event.body == Body::Lune {
-                    "LUNE ENTRY"
-                } else {
-                    "LUNE EXIT"
-                };
                 g.circle(x, y, 7., DARK);
                 g.quad(
                     [(x, y - 6.), (x + 6., y), (x, y + 6.), (x - 6., y)],
                     [color; 4],
                 );
-                tags.callout(g, area, p, text, color);
             }
         }
         for (c, r, name) in [
