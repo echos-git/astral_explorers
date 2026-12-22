@@ -1386,7 +1386,7 @@ impl Mission {
                 ("V", "Cycle flight camera"),
                 ("Drag / C", "Orbit / reset view"),
                 ("Scroll", "Zoom"),
-                ("3", "Joint loads"),
+                ("3 / 4", "Joint loads / air forces"),
                 ("Speed display", "Change reference"),
                 ("SAS symbols", "Direction hold"),
                 ("Click path", "Add maneuver in map"),

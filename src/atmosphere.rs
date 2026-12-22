@@ -1,6 +1,10 @@
 //! Vale's still, rotating atmosphere. These are authored game curves.
 //! Sampling the environment is independent of vehicle shape and motion.
-use super::{ATMOSPHERE, Body, Flight};
+use super::{ATMOSPHERE, Body, Flight, VALE_RADIUS, Vec3};
+use crate::{
+    airframe::{Loads, Readings},
+    craft::MAX_PARTS,
+};
 
 pub(super) fn air_density(height: f64) -> f64 {
     if height >= ATMOSPHERE {
@@ -58,7 +62,71 @@ pub struct AirData {
     /// Total off-axis angle in radians. Zero at rest, π when tail first.
     pub incidence: f64,
 }
+
+/// One physical part's aerodynamic wrench in vehicle axes. Drag and lift
+/// use the same air-relative velocity axis for the whole vehicle, even
+/// when spin gives individual parts different local airspeeds.
+#[derive(Clone, Copy, Debug)]
+pub struct AerodynamicLoad {
+    /// Part center in metres from the model tip, including structural flex.
+    pub center: Vec3,
+    /// Force parallel to the air-relative velocity in newtons.
+    pub drag: Vec3,
+    /// Remaining transverse force in newtons.
+    pub lift: Vec3,
+    /// Intrinsic moment about this center in N·m, including fin offsets.
+    pub couple: Vec3,
+}
+
 impl Flight {
+    /// Sample only air forces, in the active group's physical slot order.
+    /// The integration scratch also contains thrust and other forces, so
+    /// replay the pressure solve on demand against this immutable snapshot.
+    /// Returns no samples on the ground or outside Vale's atmosphere.
+    pub fn aerodynamic_loads(&self) -> impl ExactSizeIterator<Item = AerodynamicLoad> + Clone + '_ {
+        let row = self.stages.len() - 1;
+        let mut sites = [Loads::default(); MAX_PARTS];
+        let mut count = 0;
+        let mut along = Vec3::ZERO;
+        let state = self.arc().local;
+        if self.body == Body::Vale
+            && !self.grounded()
+            && let Some(layer) = Layer::at(state.r.len() - VALE_RADIUS)
+        {
+            let props = self.airframe.properties(&self.stages);
+            let air = self.attitude.air(&self.airframe, props, self.gear);
+            air.loads(
+                state,
+                layer,
+                Some(Readings {
+                    entry: None,
+                    sites: &mut sites,
+                    watts: &mut [0.; MAX_PARTS],
+                    stalled: &mut 0,
+                }),
+            );
+            along = self
+                .attitude
+                .basis
+                .local(state.v - self.body.surface_velocity(state.r))
+                .normalized();
+            count = self.group(row).instances.len();
+        }
+        sites
+            .into_iter()
+            .take(count)
+            .enumerate()
+            .map(move |(slot, load)| {
+                let drag = along * load.force.dot(along);
+                AerodynamicLoad {
+                    center: self.ground.hulls[row].member(slot).1,
+                    drag,
+                    lift: load.force - drag,
+                    couple: load.torque,
+                }
+            })
+    }
+
     pub fn air_data(&self) -> Option<AirData> {
         if self.body != Body::Vale {
             return None;
@@ -87,10 +155,46 @@ impl Flight {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        craft::Craft,
-        flight::{VALE_RADIUS, Vec3},
-    };
+    use crate::craft::Craft;
+
+    #[test]
+    fn aerodynamic_loads_reconstruct_flight_forces_and_moments_across_staging() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        assert_eq!(f.aerodynamic_loads().len(), 0);
+        f.set_autopilot(true);
+        f.launch();
+        f.step(32.);
+        assert!(f.under_thrust());
+        f.vel = f.vel + f.right() * 16.;
+        f.attitude.fins = Vec3::new(0.1, -0.2, 0.6);
+        let check = |f: &Flight| {
+            let props = f.airframe.properties(&f.stages);
+            let air = f.attitude.air(&f.airframe, props, f.gear);
+            let layer = Layer::at(f.center_altitude()).unwrap();
+            let expected = air.loads(f.arc().local, layer, None);
+            let v = f.attitude.basis.local(f.surface_velocity()).normalized();
+            let loads = f.aerodynamic_loads();
+            assert_eq!(loads.len(), f.group(f.stages.len() - 1).instances.len());
+            let mut force = Vec3::ZERO;
+            let mut moment = Vec3::ZERO;
+            for part in loads {
+                assert!(part.drag.cross(v).len() < 1e-8);
+                assert!(part.lift.dot(v).abs() < 1e-8);
+                let net = part.drag + part.lift;
+                force = force + net;
+                moment = moment + (part.center - props.center).cross(net) + part.couple;
+            }
+            assert!(force.dot(v) < 0. && force.cross(v).len() > 1.);
+            assert!((force - expected.force).len() < 1e-8);
+            assert!((moment - expected.torque).len() < 1e-7);
+        };
+        check(&f);
+        assert!(f.stage());
+        check(&f);
+        f.pos = Vec3::Y * (VALE_RADIUS + ATMOSPHERE);
+        assert_eq!(f.aerodynamic_loads().len(), 0);
+    }
+
     #[test]
     fn t07_directional_top_grazes_and_brief_entries() {
         use crate::flight::{Arc, Boundary, Burn, Coast, Shell, State, VALE_MU};

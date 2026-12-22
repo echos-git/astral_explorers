@@ -1,6 +1,8 @@
 //! Optional flight diagnostics. Project only the retained craft, using the
 //! current rendered transforms and the last published simulation state.
 use super::*;
+#[path = "aero.rs"]
+mod aero;
 use crate::{draw::handle::Perspective, spatial::Camera};
 use klone::{
     craft::Group,
@@ -17,10 +19,15 @@ type Point = (f32, f32);
 #[derive(Default)]
 pub(super) struct Overlays {
     loads: bool,
+    aero: bool,
     history: History,
 }
 
 impl Mission {
+    pub(crate) fn show_aero(&mut self) {
+        self.hud.forces.aero = true;
+    }
+
     pub(crate) fn show_loads(&mut self) {
         self.hud.forces.loads = true;
     }
@@ -34,9 +41,9 @@ fn switches(h: f32, f: &Flight) -> Rect {
 impl Instruments {
     pub(super) fn over_forces(&self, g: &Canvas, f: &Flight) -> bool {
         let r = switches(g.h, f);
-        !self.help
-            && (g.over(r)
-                || self.forces.loads && g.over(rect(0., r.y - GRAPH_HEIGHT, WIDTH, GRAPH_HEIGHT)))
+        let height = if self.forces.loads { GRAPH_HEIGHT } else { 0. }
+            + if self.forces.aero { aero::HEIGHT } else { 0. };
+        !self.help && (g.over(r) || g.over(rect(0., r.y - height, WIDTH, height)))
     }
 
     pub(in crate::mission) fn draw_forces(
@@ -50,7 +57,11 @@ impl Instruments {
             return;
         }
         let r = switches(g.h, f);
-        let loads = rect(7., r.y + 4., 147., 30.);
+        let loads = rect(6., r.y + 4., 76., 30.);
+        let air = rect(85., r.y + 4., 70., 30.);
+        if g.clicked(air) || g.hit(b'4') {
+            self.forces.aero = !self.forces.aero;
+        }
         if g.clicked(loads) || g.hit(b'3') {
             self.forces.loads = !self.forces.loads;
             self.forces.history.0.clear();
@@ -58,12 +69,21 @@ impl Instruments {
         // At planet scale, leave the camera's craft locator legible.
         let pixels = f64::from(group.size.height()) * cam.view_scale(cam.view_point(Vec3::ZERO).z);
         let view = (pixels >= 16.).then_some(cam);
+        if self.forces.aero {
+            let bottom = if self.forces.loads {
+                r.y - GRAPH_HEIGHT
+            } else {
+                r.y
+            };
+            aero::draw(g, view, group, f, bottom, self.forces.loads);
+        }
         if self.forces.loads {
             let panel = rect(-5., r.y - GRAPH_HEIGHT, WIDTH + 5., GRAPH_HEIGHT - 3.);
             self.forces.history.graph(g, view, group, f, panel);
         }
         g.rounded(r, 4., BACK);
         key(g, loads, "LOADS   3", self.forces.loads);
+        key(g, air, "AERO   4", self.forces.aero);
     }
 }
 
@@ -368,5 +388,54 @@ mod tests {
         let mut input = test_input();
         input.hits[b'3' as usize] = 1;
         assert!(!has(&render(&mut m, &editor, input), "JOINT LOADS"));
+    }
+
+    #[test]
+    fn air_vectors_only_appear_with_airflow_and_can_share_the_view() {
+        let editor = Editor::default();
+        let mut m = Mission::new(&editor).unwrap();
+        let mut input = test_input();
+        input.hits[b'4' as usize] = 1;
+        let pad = render(&mut m, &editor, input);
+        assert!(has(&pad, "NO AIR LOAD"));
+        m.run.sim.launch();
+        m.advance(32.);
+        m.show_loads();
+        let f = &m.run.sim;
+        let before = (f.time, f.pos, f.vel, f.mass());
+        let expected = f
+            .aerodynamic_loads()
+            .fold(Vec3::ZERO, |sum, part| sum + part.drag);
+        let frame = render(&mut m, &editor, test_input());
+        assert!(has(&frame, "JOINT LOADS") && has(&frame, "AIR FORCES"));
+        assert!(has(&frame, &format!("{:.2} kN", expected.len() * 0.001)));
+        let f = &m.run.sim;
+        assert_eq!(before, (f.time, f.pos, f.vel, f.mass()));
+        let arrows = |frame: &Frame, color| {
+            frame
+                .vertices
+                .iter()
+                .any(|v| v.x > 300. && v.color == color)
+        };
+        for hue in [aero::DRAG, aero::LIFT] {
+            assert!(arrows(&frame, hue));
+        }
+        let mut orbit = Mission::new(&editor).unwrap();
+        orbit.run.sim.orbit_test();
+        let button = frame.texts.iter().find(|t| t.text == "AERO   4").unwrap();
+        let vacuum = render(
+            &mut orbit,
+            &editor,
+            Input {
+                mx: button.x + 5.,
+                my: button.y + 4.,
+                pressed: true,
+                ..test_input()
+            },
+        );
+        assert!(has(&vacuum, "VACUUM") && !has(&vacuum, "JOINT LOADS"));
+        for hue in [aero::DRAG, aero::LIFT] {
+            assert!(!arrows(&vacuum, hue));
+        }
     }
 }

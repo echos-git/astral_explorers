@@ -3,8 +3,8 @@
 #[path = "atmosphere.rs"]
 mod atmosphere;
 pub use crate::thermal::PartHeat;
-pub use atmosphere::AirData;
 use atmosphere::air_density;
+pub use atmosphere::{AerodynamicLoad, AirData};
 #[path = "contact.rs"]
 mod contact;
 #[path = "debris.rs"]

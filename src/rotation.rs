@@ -129,7 +129,12 @@ impl Air<'_> {
         (self.frame.pressure_bound(self.props), offset)
     }
 
-    fn loads(self, s: State, layer: atmosphere::Layer, parts: Option<Readings<'_>>) -> Loads {
+    pub(super) fn loads(
+        self,
+        s: State,
+        layer: atmosphere::Layer,
+        parts: Option<Readings<'_>>,
+    ) -> Loads {
         let v = self.basis.local(s.v - Body::Vale.surface_velocity(s.r));
         let omega = self.omega - self.basis.local(Body::Vale.rotation().spin());
         self.frame.loads(
