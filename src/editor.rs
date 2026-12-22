@@ -1,4 +1,5 @@
 use crate::{draw::*, model, spatial};
+mod balance;
 mod floating;
 mod gizmo;
 use gizmo::Tool;
@@ -142,6 +143,7 @@ pub struct Editor {
     grip: Option<Grip>,
     orbit: spatial::Orbit,
     tools: Tools,
+    balance: balance::Balance,
     handle: Option<gizmo::Drag>,
     copy: usize,
     stage_scroll: usize,
@@ -161,6 +163,7 @@ impl Default for Editor {
             grip: None,
             orbit: spatial::Orbit::default(),
             tools: Tools::default(),
+            balance: balance::Balance::default(),
             handle: None,
             copy: 0,
             stage_scroll: 0,
@@ -433,7 +436,7 @@ impl Editor {
     }
     fn in_bay(&mut self, g: &mut Canvas, bay: Rect, show_ruler: bool) -> Option<Candidate> {
         let work = rect(LEFT, bay.y, bay.w - LEFT - RIGHT, bay.h);
-        let over_tools = g.over(Tools::bounds(g.w));
+        let over_tools = g.over(Tools::bounds(g.w)) || g.over(balance::Balance::bounds(g.h));
         self.orbit.update_bay(
             g,
             work,
@@ -479,7 +482,7 @@ impl Editor {
                 match candidate {
                     Ok(edit) => {
                         let parked = edit.craft.is_floating(edit.index);
-                        floating::draw_bay(
+                        let view = floating::draw_bay(
                             g,
                             bay,
                             &self.orbit,
@@ -488,6 +491,7 @@ impl Editor {
                             if parked { edit.report.size } else { size },
                             edit.lift,
                         );
+                        self.balance.markers(g, &view, &edit.report, edit.lift);
                         if parked {
                             spatial::highlight(g, None, Some(edit.index));
                             let y = work.y + 87.;
@@ -532,6 +536,7 @@ impl Editor {
         let size = self.report.size;
         let height = size.height();
         let camera = floating::draw_bay(g, bay, &self.orbit, &self.craft, &self.report, size, 0.);
+        self.balance.markers(g, &camera, &self.report, 0.);
         let hover =
             if inside && self.grip.is_none() && !g.i.right_down && (!g.i.down || g.i.pressed) {
                 camera.pick(g)
@@ -837,6 +842,7 @@ impl Editor {
         // Text is composited after all plates, so hide the ruler behind the
         // open specification panel, including its floating height label.
         let preview = self.in_bay(g, bay, hover.is_none());
+        self.balance.switches(g, &self.report);
         self.telemetry(g, preview.as_ref());
         let had_selection = self.selected.is_some() && preview.is_none();
         self.stages(g, preview.as_ref());

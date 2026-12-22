@@ -6,8 +6,6 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Also active · 31.** Vehicle balance indicators.
-
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and support-aware cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 
@@ -31,7 +29,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 22 | Partial | Per-site drag, fuel flow, thrust limits, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Local camera](src/spatial.rs), Metal geometry and perspective map. Terrain patches, timing and T08 remain. |
-| 31 | Active | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs) and detachable, reusable assemblies. Load overlay and weld preview remain. |
+| 31 | Partial | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Partial | Restyled [flight instruments](src/instruments.rs), attitude, SAS, [maneuver plans](src/planner.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
@@ -71,3 +69,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **31 · Assembly copies.** `cargo test copy` and `cargo test floating` check source independence, undo, mounted children, persistence and physical part limits. The copied branch stays out of flight mass until attached. Cross-design libraries remain outside this slice.
 
 - **20 · Grazing impacts.** `cargo test high_speed_graze` previously missed a 20 km/s pass whose endpoints both cleared the surface by over 0.2 mm. The impact now stops on approach. Raising the path by 50 µm preserves the original coast even when sampled at closest approach. Refinement uses an estimated curvature and at most 64 subdivisions. Extremely shallow grazes can still escape detection.
+
+- **31 · Balance markers.** `cargo test balance` passed with a 1 m offset and a 90° engine rotation. Wet mass includes fuel, parked copies have no effect and a blank first event draws no thrust vector. The markers describe the pad and first activation. Dynamic load overlays and weld previews remain open.

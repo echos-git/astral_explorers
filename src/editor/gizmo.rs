@@ -140,6 +140,7 @@ impl Editor {
         craft.set_pose(index, pose).ok()?;
         let report = craft.check();
         let camera = floating::draw_bay(g, bay, &self.orbit, &craft, &report, self.report.size, 0.);
+        self.balance.markers(g, &camera, &report, 0.);
         spatial::highlight(g, Some(index), None);
         if let Some(part) = self.focus_part(&craft, &report, index) {
             self.handles(g, &camera, part, false);
