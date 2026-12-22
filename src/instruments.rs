@@ -1300,7 +1300,7 @@ impl Mission {
         } else if f.autopilot {
             "H   Take control"
         } else {
-            "W/S  Pitch   A/D  Yaw   Q/E  Roll"
+            "S Up   W Down   A/D Yaw   Q/E Roll"
         };
         g.center(x + 122., y + 79., 12., WHITE, BOLD, hint);
         if f.crew_strain() >= 0.005 && f.status != Status::Crashed {
@@ -1384,7 +1384,7 @@ impl Mission {
             g.txt(r.x + 18., r.y + 12., 14., WHITE, BOLD, "FLIGHT CONTROLS");
             for (i, (key, name)) in [
                 ("Space", "Ignite / separate"),
-                ("W S    A D    Q E", "Pitch / yaw / roll"),
+                ("S Up  W Down", "A/D yaw    Q/E roll"),
                 ("Shift / Ctrl", "Throttle up / down"),
                 ("Z / X", "Full / cut thrust"),
                 ("H / G", "Pilot / gear"),

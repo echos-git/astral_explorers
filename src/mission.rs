@@ -281,7 +281,7 @@ impl Mission {
                 g.held(b'D') || g.i.keys[platform::RIGHT] != 0,
                 g.held(b'A') || g.i.keys[platform::LEFT] != 0,
             ),
-            pitch: axis(g.held(b'W'), g.held(b'S')),
+            pitch: axis(g.held(b'S'), g.held(b'W')),
             roll: axis(g.held(b'E'), g.held(b'Q')),
             translation: if self.translation_keys {
                 [
@@ -422,6 +422,25 @@ fn warp_fixture() -> Mission {
     mission.run.sim.step(540.);
     mission.run.sim.set_throttle(0.);
     mission
+}
+
+#[test]
+fn flight_pitch_keys_move_the_nose_up_and_down() {
+    for (key, sign) in [(b'S', 1.), (b'W', -1.)] {
+        let mut m = Mission::new(&Editor::default()).unwrap();
+        m.run.sim.orbit_test();
+        let up = m.run.sim.right().cross(m.run.sim.direction());
+        let mut input = platform::test_input();
+        input.keys[key as usize] = 1;
+        m.keys(&Canvas::new(&mut platform::Frame::default(), &input));
+        m.advance(0.125);
+        assert!(m.run.sim.direction().dot(up) * sign > 1e-5);
+
+        input.keys[b'W' as usize] = 1;
+        input.keys[b'S' as usize] = 1;
+        m.keys(&Canvas::new(&mut platform::Frame::default(), &input));
+        assert_eq!(m.sticks.pitch, 0);
+    }
 }
 
 #[test]
