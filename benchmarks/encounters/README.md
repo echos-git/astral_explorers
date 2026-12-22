@@ -38,7 +38,7 @@ The formation row of `warp_population` places the same bodies 10 m apart along o
 
 For conics sharing one primary until the common horizon, the maximum difference in accelerations scales with the distance between the two paths. The [bound](../../src/intercept.rs) includes a curvature allowance between endpoints. Apply it relative to the pilot only when this tightens every sweep. A second bound applies to each surviving pair. The world still advances on its original conics.
 
-`cargo test --locked --lib t02_formation -- --nocapture` puts a separator on a slightly larger orbit inclined by 0.035 radians. At ±32 s from closest approach, both radial Y gaps exceed the tank diameter. The paths with 1 mm of transverse overlap at closest approach touch on the flat ends at 31.9607262668 s. Moving the outer orbit 2 mm farther out leaves the whole 64 s clear.
+`cargo test --locked --lib t02_formation -- --nocapture` puts a separator on a slightly larger orbit inclined by 0.035 radians. At ±32 s from closest approach, both radial Y gaps exceed the tank diameter. The paths with 1 mm of transverse overlap at closest approach touch on the flat ends at 31.9607262668 s. Moving the outer orbit 2 mm farther out leaves the whole interval clear.
 
 ## When the bounding spheres overlap
 
@@ -59,3 +59,11 @@ At `8617ab8` the first tight 1,600 s request stopped at 256 s after 4,096 interv
 | Distinct YZ | 320 | 274 | 430 | 11.53 | 138,781 |
 | Shared YZ | 274 | 280 | 421 | 11.50 | 131,516 |
 | Tight YZ | 269 | 275 | 388 | 11.64 | 137,574 |
+
+## Whole-orbit screening
+
+When the request exceeds 64 s, the [orbit band search](../../src/orbit_band.rs) can clear up to 2,048 s in a single batch. It requires a single primary and well-conditioned ellipses that cannot reach the atmosphere, ground or a patch boundary. Sort expanded periapsis-to-apoapsis ranges. Within each overlapping group choose one common rotation vector. The unit direction to each body turns at specific angular momentum divided by squared distance. A bound on the difference from the common rotation at both apsides bounds angular drift throughout the group. Inflate by both that drift and the radial range before testing for overlap. A possible overlap returns the request to chronological screening.
+
+For the same three 1,600 s seeks, all three scenes needed three batches each, down from 75 at `d67a9be`. Medians per seek were 6.55 ms for distinct shells, 7.30 ms for one ring and 7.98 ms for the tight formation. The calls still include each body's ordinary integration of the clear interval.
+
+Use `cargo test --locked --lib t02_ -- --nocapture` for the controls. A 1,600 s request must find the counter-orbiting part just before 900 s around both Vale and Lune. An outbound ellipse around Lune must switch to Vale at about 600.167 s with the other body remaining around Lune. Both inclined cases request 128 s, which exercises the long search before the short one.

@@ -88,11 +88,11 @@ fn warp_population() {
     }
 }
 
-fn crossing(n: usize, polar: bool, body: Body) -> (Flight, f64, f64) {
+fn crossing(n: usize, polar: bool, body: Body, meeting: f64) -> (Flight, f64, f64) {
     let mut f = fleet(n, false, polar);
     let speed = (body.mu() / R).sqrt();
     let w = speed / R;
-    let phase = w * 32.;
+    let phase = w * meeting;
     let (s, c) = (phase * 2.).sin_cos();
     let side = if polar { Vec3::Z } else { Vec3::X };
     let b = f.debris.last_mut().unwrap();
@@ -110,8 +110,8 @@ fn crossing(n: usize, polar: bool, body: Body) -> (Flight, f64, f64) {
             b.pos = origin.r + b.pos;
         }
     }
-    // The two counter-orbiting centres meet at 32 s. Their separation
-    // is along the tangent there and has length 2R sin(w (32 - t)).
+    // The two counter-orbiting centres meet at a known epoch. Separation
+    // is along the tangent there and has length 2R sin(w (meeting - t)).
     // The cylinders stay parallel to X. Either the round walls meet
     // in the YZ plane or their flat caps overlap along X first.
     let gap = if polar {
@@ -122,13 +122,17 @@ fn crossing(n: usize, polar: bool, body: Body) -> (Flight, f64, f64) {
     };
     let angle = (gap / (2. * R)).asin();
     let projection = if polar { 1. } else { phase.cos() };
-    (f, 32. - angle / w, 2. * speed * angle.cos() * projection)
+    (
+        f,
+        meeting - angle / w,
+        2. * speed * angle.cos() * projection,
+    )
 }
 
 #[test]
 fn t02_fleet_catches_an_offscreen_counter_orbit_in_both_planes() {
     for polar in [false, true] {
-        let (mut f, expected, closing) = crossing(1000, polar, Body::Vale);
+        let (mut f, expected, closing) = crossing(1000, polar, Body::Vale, 32.);
         f.time_warp_to(64., 1000.);
         eprintln!(
             "polar={polar} expected={expected:.12} time={:.12} stats={:?}",
@@ -157,7 +161,7 @@ fn t02_fleet_catches_an_offscreen_counter_orbit_in_both_planes() {
 #[test]
 fn t02_fleet_warp_schedules_share_the_same_first_hit() {
     for body in [Body::Vale, Body::Lune] {
-        let (original, expected, closing) = crossing(9, true, body);
+        let (original, expected, closing) = crossing(9, true, body, 32.);
         for stride in [1, 20, 3840] {
             let mut f = original.clone();
             let mut intervals = 0;
@@ -236,7 +240,8 @@ fn t02_formation_with_a_shallow_inclined_crossing() {
         let entry = -(caps / (r * tilt)).asin() / (VALE_MU / r.powi(3)).sqrt();
         let delta = circle(r, tangent, entry).0 - circle(R, Vec3::Z, entry).0;
         assert_eq!(delta.y.hypot(delta.z) < width, excess < 0.);
-        f.time_warp_to(64., 1000.);
+        f.time_warp_to(128., 1000.);
+        assert_eq!(f.encounters.long_coasts, 0);
         eprintln!(
             "excess {excess} expected {:.10} time {:.10} {:?}",
             32. + entry,
@@ -251,7 +256,7 @@ fn t02_formation_with_a_shallow_inclined_crossing() {
         } else {
             // Within the cap interval the Y separation is minimal at
             // the midpoint, where it already exceeds the diameter.
-            assert_eq!(f.time, 64.);
+            assert_eq!(f.time, 128.);
             assert_eq!(f.collision_count, 0);
         }
     }
@@ -264,7 +269,7 @@ fn t02_formation_with_a_shallow_inclined_crossing() {
 fn warp_sustained() {
     const N: usize = 1000;
     println!(
-        "scene step calls seconds sim_s/s median_us p99_us max_us batches hits resets intervals gaps casts limited"
+        "scene step calls seconds sim_s/s median_us p99_us max_us batches long hits resets intervals gaps casts limited"
     );
     for (scene, source) in [
         ("shells", fleet(N, false, true)),
@@ -291,6 +296,7 @@ fn warp_sustained() {
                 elapsed.push(timer.elapsed().as_secs_f64() * 1e6);
                 let s = f.encounters;
                 total.batches += s.batches;
+                total.long_coasts += s.long_coasts;
                 total.cache_hits += s.cache_hits;
                 total.invalidations += s.invalidations;
                 total.curved_intervals += s.curved_intervals;
@@ -306,13 +312,14 @@ fn warp_sustained() {
             elapsed.sort_by(f64::total_cmp);
             let n = elapsed.len();
             println!(
-                "{scene} {h:.4} {n} {:.4} {:.1} {:.2} {:.2} {:.2} {} {} {} {} {} {} {}",
+                "{scene} {h:.4} {n} {:.4} {:.1} {:.2} {:.2} {:.2} {} {} {} {} {} {} {} {}",
                 f.time,
                 f.time * 1e6 / elapsed.iter().sum::<f64>(),
                 elapsed[n / 2],
                 elapsed[(n * 99).div_ceil(100) - 1],
                 elapsed[n - 1],
                 total.batches,
+                total.long_coasts,
                 total.cache_hits,
                 total.invalidations,
                 total.curved_intervals,
@@ -334,6 +341,52 @@ fn warp_sustained() {
             }
             assert!(!total.limited);
             assert_eq!(total.casts, 0);
+            if h > HORIZON {
+                assert_eq!(total.long_coasts, steps);
+                assert_eq!(total.batches, steps);
+            }
         }
     }
+}
+
+#[test]
+fn t02_long_coasts_keep_future_hits_and_patch_changes() {
+    for body in [Body::Vale, Body::Lune] {
+        let (mut f, expected, closing) = crossing(9, true, body, 900.);
+        f.time_warp_to(1600., 1000.);
+        eprintln!(
+            "{body:?} at {} expected {expected} {:?}",
+            f.time, f.encounters
+        );
+        let hit = f.last_collision.unwrap();
+        assert_eq!(hit.bodies, [0, 9]);
+        assert_eq!(f.time, hit.time);
+        assert!((hit.time - expected).abs() < 5e-8);
+        assert!((hit.closing_speed - closing).abs() < 1e-6);
+        assert_eq!(f.encounters.long_coasts, 0);
+        assert!(!f.encounters.limited);
+    }
+
+    // Two nonintersecting orbits around Lune, but the pilot's ellipse
+    // extends beyond its sphere of influence. A radial proof must expire
+    // early enough to process the escape and recheck both primaries.
+    let (mut f, _, _) = crossing(1, true, Body::Lune, 900.);
+    let origin = Body::Lune.center(0.);
+    let r = LUNE_SOI - 30_000.;
+    f.pos = origin.r + Vec3::Y * r;
+    f.vel = origin.v + Vec3::Z * (LUNE_MU / r).sqrt() + Vec3::Y * 50.;
+    f.time_warp_to(900., 1000.);
+    eprintln!(
+        "escape at {:?}, {} {:?}",
+        f.coast_epoch(),
+        f.time,
+        f.encounters
+    );
+    assert_eq!(f.encounters.long_coasts, 0);
+    assert_eq!(f.body, Body::Vale);
+    assert_eq!(f.debris[0].body, Body::Lune);
+    assert!(f.coast_epoch().unwrap() > 500.);
+    assert_eq!(f.time, 900.);
+    assert_eq!(f.debris[0].time, 900.);
+    assert_eq!(f.collision_count, 0);
 }

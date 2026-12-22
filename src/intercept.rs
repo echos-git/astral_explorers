@@ -4,6 +4,8 @@ use super::{ground::Parked, *};
 use crate::encounter::sphere_window;
 #[path = "coast_gap.rs"]
 mod coast_gap;
+#[path = "orbit_band.rs"]
+mod orbit_band;
 use coast_gap::Gap;
 
 pub(super) const HORIZON: f64 = 64.;
@@ -11,6 +13,8 @@ pub(super) const HORIZON: f64 = 64.;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct EncounterStats {
     pub batches: usize,
+    /// Long advances cleared by whole-orbit and relative drift bounds.
+    pub long_coasts: usize,
     /// Pairs that overlapped on the chosen sweep axis, before the
     /// simultaneous displacement bounds and detailed search.
     pub swept_pairs: usize,
@@ -311,6 +315,7 @@ pub(super) struct Index {
     through: f64,
     certified: Vec<Key>,
     gaps: Vec<Gap>,
+    bands: Vec<orbit_band::Band>,
     keys: Vec<Key>,
     extents: Vec<Extent>,
 }
@@ -365,6 +370,26 @@ impl Index {
         // failed rebuild must never leave old paths with new proofs.
         self.invalidate();
         self.gaps.clear();
+        // Try at most once per request. Unknown or intersecting bands
+        // must not repeat this work on every short search window.
+        let long_end = target.min(start + 2048.);
+        if stats.batches == 0
+            && long_end - start > HORIZON
+            && orbit_band::clear(
+                f,
+                long_end - start,
+                &self.keys,
+                &mut self.bands,
+                &mut stats.swept_pairs,
+            )
+        {
+            stats.batches += 1;
+            stats.long_coasts += 1;
+            self.from = start;
+            self.through = long_end;
+            self.certified.clone_from(&self.keys);
+            return Screen::ClearTo(long_end);
+        }
         let end = start + dt;
         self.extents.clear();
         let mut floor = Some(f64::INFINITY);
