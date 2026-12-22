@@ -2,7 +2,7 @@
 //! cached in the rotating frame. Only camera-relative vertices reach Metal.
 use klone::{
     flight::{Body, Vec3},
-    terrain::{self, MAX_HEIGHT},
+    terrain::{MAX_HEIGHT, Terrain},
 };
 use std::collections::HashMap;
 
@@ -12,6 +12,7 @@ const ROW: usize = N + 1;
 pub const COUNT: usize = ROW * ROW;
 
 #[repr(C)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Vertex {
     view: [f32; 3],
     normal: [f32; 3],
@@ -71,14 +72,14 @@ struct Patch {
 }
 
 impl Patch {
-    fn generate(body: Body, tile: Tile, width: f64) -> Self {
+    fn generate(terrain: &Terrain, body: Body, tile: Tile, width: f64) -> Self {
         // A one-sample border gives adjacent tiles matching central differences.
         const SIDE: usize = ROW + 2;
         let grid: [_; SIDE * SIDE] = std::array::from_fn(|i| {
             let x = (i % SIDE) as f64 - 1.;
             let y = (i / SIDE) as f64 - 1.;
             let unit = tile.cube(x / N as f64, y / N as f64).normalized();
-            let s = terrain::sample(body, unit, width / N as f64);
+            let s = terrain.sample(body, unit, width / N as f64);
             (unit * (body.radius() + s.height), s)
         });
         let points = Box::new(std::array::from_fn(|i| {
@@ -102,6 +103,7 @@ impl Patch {
 pub struct Landscape {
     pub vertices: Vec<Vertex>,
     cache: [HashMap<Tile, Patch>; 2],
+    terrain: Terrain,
     frame: u64,
 }
 
@@ -112,7 +114,8 @@ pub struct View {
     pub time: f64,
 }
 
-struct Observer {
+struct Observer<'a> {
+    terrain: &'a Terrain,
     body: Body,
     axes: [Vec3; 3],
     eye: Vec3,
@@ -135,7 +138,27 @@ impl Landscape {
         }
     }
 
-    pub fn draw(&mut self, body: Body, from_center: Vec3, view: &View) {
+    fn sync(&mut self, terrain: &Terrain) {
+        if self.terrain.same_snapshot(terrain) {
+            return;
+        }
+        let changed = terrain.changes_since(&self.terrain);
+        for (body, cache) in [Body::Vale, Body::Lune].into_iter().zip(&mut self.cache) {
+            cache.retain(|&tile, _| {
+                // Normalization of a cube face is nonexpanding. Include
+                // both corner half-widths and the ghost ring used for
+                // normals, including samples across an adjacent face.
+                let width = body.radius() * (2. / (1u32 << tile.level) as f64);
+                let step = width / N as f64;
+                let halo = std::f64::consts::SQRT_2 * (width * 0.5 + step);
+                !changed.affects_grid(body, tile.cube(0.5, 0.5).normalized(), halo, step)
+            });
+        }
+        self.terrain = terrain.clone();
+    }
+
+    pub fn draw(&mut self, terrain: &Terrain, body: Body, from_center: Vec3, view: &View) {
+        self.sync(terrain);
         let r = body.radius();
         let range = from_center.len();
         if range <= 0. || r * view.focal < range {
@@ -144,7 +167,7 @@ impl Landscape {
         let spin = |v: Vec3| v.rotated(Vec3::Z, body.angular_speed() * view.time);
         let eye = spin(from_center);
         let up = eye * range.recip();
-        let altitude = range - r - terrain::sample(body, up, 0.).height;
+        let altitude = range - r - terrain.sample(body, up, 0.).height;
         if altitude <= 0. {
             return;
         }
@@ -155,6 +178,7 @@ impl Landscape {
             (0.275 + 0.445 / (1. + altitude / (0.07 * r))) * (1200. / view.focal).clamp(0.8, 1.25);
         let inner = r - MAX_HEIGHT;
         let observer = Observer {
+            terrain,
             body,
             axes: view.axes.map(spin),
             eye,
@@ -182,7 +206,7 @@ impl Landscape {
     }
 }
 
-impl Observer {
+impl Observer<'_> {
     fn distance(&self, cube: Vec3) -> f64 {
         let d = cube - self.cube;
         (d.dot(d) + self.altitude * self.altitude).sqrt() * self.scale
@@ -226,7 +250,7 @@ impl Observer {
         }
         let patch = cache
             .entry(tile)
-            .or_insert_with(|| Patch::generate(self.body, tile, width));
+            .or_insert_with(|| Patch::generate(self.terrain, self.body, tile, width));
         patch.used = frame;
 
         if self.distance(center) < 2.65 * size && width > N as f64 * 1.5 {
@@ -295,7 +319,7 @@ mod tests {
         let body = Body::Lune;
         let near = Vec3::Y * (body.radius() + 1200.);
         mesh.begin();
-        mesh.draw(body, near, &view);
+        mesh.draw(&Terrain::default(), body, near, &view);
         let cached = mesh.cache[1].len();
         let count = mesh.vertices.len();
         assert!(count > COUNT && count.is_multiple_of(COUNT));
@@ -305,16 +329,72 @@ mod tests {
                 .all(|v| v.view[2] > 0. && v.moisture < 0.)
         );
         mesh.begin();
-        mesh.draw(body, near, &view);
+        mesh.draw(&Terrain::default(), body, near, &view);
         assert_eq!(mesh.cache[1].len(), cached);
         assert_eq!(mesh.vertices.len(), count);
         mesh.begin();
-        mesh.draw(body, Vec3::Y * 15_000_000., &view);
+        mesh.draw(&Terrain::default(), body, Vec3::Y * 15_000_000., &view);
         assert!(!mesh.vertices.is_empty() && mesh.vertices.len() < count);
         mesh.begin();
-        mesh.draw(body, Vec3::X * 15_000_000., &view);
-        mesh.draw(body, Vec3::Y * 1e12, &view);
+        mesh.draw(&Terrain::default(), body, Vec3::X * 15_000_000., &view);
+        mesh.draw(&Terrain::default(), body, Vec3::Y * 1e12, &view);
         assert!(mesh.vertices.is_empty());
+    }
+
+    #[test]
+    fn t07_cut_across_faces_matches_a_cold_view_and_reverts() {
+        let base = Terrain::default();
+        let body = Body::Lune;
+        let up = (Vec3::X + Vec3::Y).normalized();
+        let mut edited = base.clone();
+        edited.excavate(body, up, 16., 0.5).unwrap();
+        let restored = Terrain::decode(&edited.encode()).unwrap();
+        let right = up.cross(Vec3::Z).normalized();
+        let mut view = view();
+        view.axes = [right, right.cross(up), up * -1.];
+        let eye = up * (body.radius() + base.height(body, up, 0.) + 5.);
+        let mut mesh = Landscape::default();
+        mesh.begin();
+        mesh.draw(&base, body, eye, &view);
+        let before = mesh.vertices.clone();
+        let count = mesh.cache[1].len();
+        mesh.begin();
+        mesh.sync(&edited);
+        let retained = mesh.cache[1].len();
+        assert!(retained > 0 && retained < count);
+        mesh.draw(&edited, body, eye, &view);
+        let mut cold = Landscape::default();
+        cold.begin();
+        cold.draw(&restored, body, eye, &view);
+        assert!(mesh.vertices == cold.vertices && mesh.vertices != before);
+
+        let mut seam = HashMap::new();
+        let mut worst = 0_f64;
+        for v in &mesh.vertices {
+            let [x, y, z] = v.view.map(f64::from);
+            if z <= 0. || x * x + y * y > 16. {
+                continue;
+            }
+            let point = eye + view.axes[0] * x + view.axes[1] * y + view.axes[2] * z;
+            let reference = base.height(body, point.normalized(), 0.) - 0.5;
+            worst = worst.max((point.len() - body.radius() - reference).abs());
+            if x == 0. {
+                *seam
+                    .entry([v.view[1].to_bits(), v.view[2].to_bits()])
+                    .or_insert(0) += 1;
+            }
+        }
+        eprintln!(
+            "cut discarded {} of {count} tiles, {} shared vertices, peak height error {worst:.3e} m",
+            count - retained,
+            seam.len()
+        );
+        // Both adjacent faces emitted the exact same coordinates.
+        assert!(seam.len() > 4 && seam.values().all(|&copies| copies >= 2));
+        assert!(worst < 0.01);
+        mesh.begin();
+        mesh.draw(&base, body, eye, &view);
+        assert!(mesh.vertices == before);
     }
 
     #[test]
@@ -327,7 +407,7 @@ mod tests {
         view.axes = [right, right.cross(up), up * -1.];
         view.size = [2800., 1500.];
         mesh.begin();
-        mesh.draw(Body::Lune, up * 205000., &view);
+        mesh.draw(&Terrain::default(), Body::Lune, up * 205000., &view);
         let mut edges = HashMap::new();
         for tile in mesh.vertices.chunks_exact(COUNT) {
             let mut edge = |i: usize, j: usize| {
@@ -366,16 +446,17 @@ mod tests {
             for height in [20., 5000., 90000., 700000., 12000000.] {
                 let mut mesh = Landscape::default();
                 let mut view = view();
-                let eye = Vec3::Y * (body.radius() + terrain::height(body, Vec3::Y, 0.) + height);
+                let eye =
+                    Vec3::Y * (body.radius() + klone::terrain::height(body, Vec3::Y, 0.) + height);
                 let start = Instant::now();
                 mesh.begin();
-                mesh.draw(body, eye, &view);
+                mesh.draw(&Terrain::default(), body, eye, &view);
                 let cold = start.elapsed();
                 let start = Instant::now();
                 for i in 1..=120 {
                     mesh.begin();
                     view.time = i as f64 / 60.;
-                    mesh.draw(body, eye, &view);
+                    mesh.draw(&Terrain::default(), body, eye, &view);
                     std::hint::black_box(&mesh.vertices);
                 }
                 eprintln!(

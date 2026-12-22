@@ -578,7 +578,7 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
             .flight(&group.instances, !moon && pad.len() < 260., f);
     let s = &mut g.f.scene;
     s[8] = altitude as f32;
-    s[13] = (altitude - klone::terrain::height(f.body, up, f.time)) as f32;
+    s[13] = (altitude - f.terrain().height(f.body, up, f.time)) as f32;
     let inertial = |v: Vec3| east * v.x + up * v.y + south * v.z;
     let view = crate::landscape::View {
         axes: [cam.right, cam.up, cam.forward].map(inertial),
@@ -591,9 +591,13 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
         time: f.time,
     };
     let eye = f.pos + inertial(cam.eye);
-    g.f.terrain.draw(Body::Vale, eye, &view);
-    g.f.terrain
-        .draw(Body::Lune, eye - flight::lune_pos(f.time), &view);
+    g.f.terrain.draw(f.terrain(), Body::Vale, eye, &view);
+    g.f.terrain.draw(
+        f.terrain(),
+        Body::Lune,
+        eye - flight::lune_pos(f.time),
+        &view,
+    );
     s[9] = f.body.radius() as f32;
     // Above the limb the eye can be many radii from the craft's vertical.
     let radial = cam.eye + Vec3::Y * (f.body.radius() + altitude);

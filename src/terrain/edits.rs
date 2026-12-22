@@ -128,10 +128,17 @@ impl Changes<'_> {
     /// Test a sphere on the reference shell. Include the normal stencil
     /// or the render tile's ghost border in the caller's extent.
     pub fn affects(&self, body: Body, fixed_unit: Vec3, extent: f64) -> bool {
+        self.affects_grid(body, fixed_unit, extent, 0.)
+    }
+
+    /// A coarser grid never sampled a fully faded stamp.
+    pub fn affects_grid(&self, body: Body, fixed_unit: Vec3, extent: f64, spacing: f64) -> bool {
         let p = fixed_unit * body.radius();
         self.removed.iter().chain(self.added).any(|cut| {
             let d = p - cut.center;
-            cut.body == body && d.dot(d) <= (cut.radius + extent).powi(2)
+            cut.body == body
+                && spacing < 2. * cut.radius
+                && d.dot(d) <= (cut.radius + extent).powi(2)
         })
     }
 }

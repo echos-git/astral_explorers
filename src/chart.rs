@@ -48,6 +48,7 @@ pub struct Chart {
     spacing: f64,
     coast: Track,
     dirty: bool,
+    terrain: klone::terrain::Terrain,
     forecast_source: Option<(usize, klone::flight::Gear, Option<f64>)>,
 }
 
@@ -63,6 +64,7 @@ impl Default for Chart {
             spacing: 10.,
             coast: Track::default(),
             dirty: true,
+            terrain: Default::default(),
             forecast_source: None,
         }
     }
@@ -122,6 +124,10 @@ impl Chart {
         // A cut can move the surviving center of mass during a coast.
         // Deploying gear changes impact time even on an unchanged orbit.
         let source = (f.stages().len(), f.gear(), f.coast_epoch());
+        if !self.terrain.same_snapshot(f.terrain()) {
+            self.terrain = f.terrain().clone();
+            self.dirty = true;
+        }
         let refresh = self.forecast_source != Some(source)
             || self.dirty
             || passed
@@ -243,7 +249,7 @@ impl Chart {
                 Body::Vale => rendered.vale = center,
             }
         }
-        map.submit(g, rendered, f.time);
+        map.submit(g, rendered, f);
         if map.overview() {
             if map.draw_overview(g, frame.vale) {
                 self.focus = Focus::System;

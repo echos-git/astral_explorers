@@ -90,7 +90,7 @@ impl Look {
         let r = target.len();
         let up = target.normalized();
         let radius = f.body.radius();
-        let floor = radius + klone::terrain::height(f.body, up, f.time) + 0.55;
+        let floor = radius + f.terrain().height(f.body, up, f.time) + 0.55;
         let tangent = ((r - floor) * (r + floor)).max(0.).sqrt();
         let mut limit = if distance < tangent {
             -(tangent * tangent + distance * distance) / (2. * r * distance)
@@ -107,7 +107,7 @@ impl Look {
             let s = sine.max(limit);
             let at = target + (up * s + side * (1. - s * s).max(0.).sqrt()) * d;
             if at.len() < radius + klone::terrain::MAX_HEIGHT + 1. {
-                let floor = radius + klone::terrain::height(f.body, at.normalized(), f.time) + 0.55;
+                let floor = radius + f.terrain().height(f.body, at.normalized(), f.time) + 0.55;
                 limit = limit
                     .max(((floor - r) * (floor + r) - d * d) / (2. * r * d))
                     .min(1.);
