@@ -1,0 +1,91 @@
+# Headless mission replay
+
+Run [the five flights](../../examples/mission_replay.rs) from the
+repository root. The output directory receives new [KMR v1](FORMAT.md)
+recordings. The following commands also compare them with the checked-in
+inputs and compare all contact payloads from the reference run.
+
+```sh
+mkdir -p target/mission
+RUSTC_WRAPPER= cargo run --frozen --release --no-default-features \
+    --example mission_replay -- target/mission --cpu >target/mission/run.log
+for name in lune formation closing impact avoid; do
+    cmp benchmarks/mission/$name.kmr target/mission/$name.kmr || exit 1
+done
+grep 'ContactGroup' target/mission/run.log | cmp benchmarks/mission/contacts.txt -
+```
+
+Omit `--cpu` outside macOS. Add `--record-only` for timing the five
+flights without the multi-worker replay. No window or graphics device
+is needed. Use the same build for exact comparisons. A physics change
+can legitimately change the contact log.
+
+## Coverage
+
+| Recording | Tick count | What happens |
+|---|---:|---|
+| [Kestrel](lune.kmr) | 1,289,236 | Launch, release two stages, cross to Lune, brake and land at 1.503 m/s with 48.02% fuel. Peak 4.691 g |
+| [Formation](formation.kmr) | 145 | A co-orbiting unlit target stays clear for over 120 s |
+| [Closing](closing.kmr) | 92 | Contact at 26.608177295 s, closing at 1.006 m/s |
+| [Impact](impact.kmr) | 68 | Contact at 6.107438100 s, closing at 25.005 m/s |
+| [Avoidance](avoid.kmr) | 234 | Same closing course for 19 ticks. Start the right jets at the 20th boundary, release after 1.5 s, then coast past the target. Minimum sampled center distance 15.535 m |
+
+The program records inputs on the writer, reads the files back and checks
+byte-for-byte re-encoding. Each replay consumes 60 Hz ticks in batches
+scheduled at 24, 60, 120 and 144 Hz. It runs all 20 combinations with
+1, 2, 4 and 8 workers. Different flights can run concurrently. A single
+writer advances each world.
+
+Every tick checks the stage, primary, status, thrust, topology and contact
+cursor. Each change, 3,600th tick and end of run checks position, velocity,
+time, coast epoch, orientation, momentum, gear, mass, throttle, translation,
+warp, stop reason, wear, inventories, heat, debris motion, impact records,
+cut energy, pending work, touchdown and peak load. The 60 Hz replays also
+restore a private playback copy immediately before each change and advance
+it across the boundary. All 80 runs and 88 restores matched.
+
+[Contact groups](contacts.txt) start with the index of the first accepted
+pair. Equal accepted times share one record. There are seven pair starts
+at five distinct instants between pieces of released hardware during
+Kestrel's final descent. Two other groups cover the slow and fast hits.
+A finite contact begins with zero impulse. Later compression can update
+its impulse without a new onset. This log observes the solver and never
+re-applies its impulses.
+
+## Timing
+
+Apple M3 Max, 36 GiB, macOS 27.2.1 (26B131), Rust 1.95.0 release,
+headless simulation at `4c09503` with the linked runner. This is a
+single instrumented flight per case. Readings in ms include the clock
+probes and any subsequent command at that boundary. The timing interval
+ends before comparison, console output or file writes.
+
+| Flight | Elapsed p50 | p95 | p99 | Max | CPU at max | Slowest tick |
+|---|---:|---:|---:|---:|---:|---:|
+| Kestrel | 0.002834 | 0.004625 | 0.005834 | 6.554958 | 6.547500 | 1,287,537 |
+| Formation | 0.001875 | 0.003583 | 0.003834 | 0.025459 | 0.025000 | 1 |
+| Closing | 0.006208 | 0.190792 | 1.487250 | 1.487250 | 1.487000 | 33 |
+| Impact | 0.186333 | 0.230333 | 0.245834 | 0.245834 | 0.242041 | 28 |
+| Avoidance | 0.002459 | 0.006125 | 0.013042 | 0.019917 | 0.019791 | 21 |
+
+The [raw readings](ticks.bin.gz) are consecutive little-endian u32 pairs
+of elapsed and thread CPU nanoseconds in table order. Each flight starts
+at tick 1. For example, to check the worst Kestrel tick from the root
+directory, run
+
+```sh
+python3 - <<'PY'
+import gzip, struct
+with gzip.open('benchmarks/mission/ticks.bin.gz') as f:
+    pairs = struct.iter_unpack('<II', f.read(1289236 * 8))
+    print(max(enumerate(pairs, 1), key=lambda p: p[1][0]))
+PY
+```
+
+No recorded tick accrued simulation debt. Debt carries forward the
+positive remainder after subtracting 1/60 s per tick. An earlier
+elapsed-only run concurrent with a development build showed a 21.020 ms
+outlier at tick 515,488 and 4.354 ms of debt, retired on the next tick.
+There is no matching CPU sample for that outlier. These runs measure
+simulation only. Frame presentation, coordinate-invariance tests and a
+parallel solve within one encounter are separate checks.

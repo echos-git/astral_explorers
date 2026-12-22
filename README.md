@@ -257,6 +257,8 @@ Read `target/headless/manifest.txt` for the source revision, toolchain, input ch
 
 The [restart check](benchmarks/restart/README.md) also runs under `make headless`. It tests incompatible units and a worker capacity failure, then compares a fresh process with 20 uninterrupted steps of a rigid scene. See `target/headless/restart.txt` for the saved epoch, impact cursor and recovery time.
 
+The [mission replay](benchmarks/mission/README.md) checks a guided landing, formation flight, two impacts and an avoidance burn. Run `cargo run --frozen --release --no-default-features --example mission_replay -- target/mission` to record and replay all five cases across four display schedules and one to eight workers. Add `--cpu` on macOS to write per-tick elapsed and thread CPU times.
+
 ## Add a part
 
 Add a `[[parts]]` record in [content/parts.toml](content/parts.toml) and run `cargo build`. This short tank can mount on a wall, hold fuel and accept stack attachments.
