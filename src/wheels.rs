@@ -167,7 +167,18 @@ mod tests {
         let initial = energy(&w);
         let (mut loss, mut error, mut depth, mut slip) = (0f64, 0f64, 0f64, 0f64);
         for _ in 0..(duration / dt).round() as usize {
+            let before = *w.body(gear.frame);
             w.step(dt, Vec3::Y * -G).unwrap();
+            let after = w.body(gear.frame);
+            let mut dp =
+                after.momentum() - before.momentum() + Vec3::Y * (RunningGear::KG * G * dt);
+            let mut dl = after.angular_momentum() - before.angular_momentum();
+            for wheel in gear.wheels {
+                let r = w.reaction(wheel.drive);
+                dp = dp + r.support.push + r.impact.push;
+                dl = dl - r.support.angular[0] - r.impact.angular[0];
+            }
+            assert!(dp.len() < 1e-8 && dl.len() < 1e-8);
             for pair in pairs.into_iter().flatten() {
                 let state = w.contact(pair);
                 loss += state.loss;

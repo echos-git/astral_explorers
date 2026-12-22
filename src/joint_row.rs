@@ -105,6 +105,14 @@ impl Row {
         let [a, b] = self.pair;
         self.axis.speed(&motion[a], &motion[b])
     }
+    pub fn add_to(&self, r: &mut super::Transmitted) {
+        let j = self.impulse;
+        if j != 0. {
+            r.push = r.push + self.axis.linear * j;
+            r.angular[0] = r.angular[0] - self.axis.angular[0] * j;
+            r.angular[1] = r.angular[1] + self.axis.angular[1] * j;
+        }
+    }
     pub fn initial(&self) -> f64 {
         self.before
     }

@@ -28,6 +28,23 @@ pub struct BodyId(usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JointId(usize);
 
+/// Integrated load transmitted by a joint. The linear impulse is on
+/// the second body. Its negative acts on the first. Angular impulses
+/// are about each moving mass center, in the common nonrotating axes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Transmitted {
+    pub push: Vec3,
+    pub angular: [Vec3; 2],
+}
+
+/// Totals for the accepted portion of the last step, in N s and N m s.
+/// Keep instantaneous strikes distinct from ordinary support and drive.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Reaction {
+    pub support: Transmitted,
+    pub impact: Transmitted,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Mass {
     kg: f64,
@@ -308,6 +325,7 @@ struct Joint {
     rating: f64,
     drive: Drive,
     attached: bool,
+    span: [usize; 2],
     motor_row: Option<usize>,
     motor_work: f64,
     effort: f64,
@@ -540,12 +558,14 @@ impl Clone for Scratch {
 pub struct Mechanism {
     bodies: Vec<Rigid>,
     joints: Vec<Joint>,
+    reactions: Vec<Reaction>,
     pairs: Vec<Pair>,
     scratch: Scratch,
 }
 reuse_clone!(Mechanism {
     bodies,
     joints,
+    reactions,
     pairs,
     scratch
 });
@@ -584,9 +604,11 @@ impl Mechanism {
                 .normalized()
         };
         let id = JointId(self.joints.len());
+        let sockets = [a, b].map(|b| Socket::new(b, anchor, n, guide));
+        self.reactions.push(Reaction::default());
         self.joints.push(Joint {
             pair: pair.map(|id| id.0),
-            sockets: [a, b].map(|b| Socket::new(b, anchor, n, guide)),
+            sockets,
             kind,
             rating,
             drive: Drive::Off,
@@ -597,6 +619,7 @@ impl Mechanism {
             spring: None,
             damping_loss: 0.,
             release_loss: 0.,
+            span: [0; 2],
             motor_row: None,
             motor_work: 0.,
             effort: 0.,
@@ -649,6 +672,10 @@ impl Mechanism {
     pub fn reading(&self, id: JointId) -> Reading {
         self.joints[id.0].measure(&self.bodies)
     }
+    pub fn reaction(&self, id: JointId) -> &Reaction {
+        &self.reactions[id.0]
+    }
+
     pub fn energy(&self) -> f64 {
         self.bodies.iter().map(Rigid::energy).sum::<f64>()
             + self
@@ -663,6 +690,7 @@ impl Mechanism {
     pub fn step(&mut self, dt: f64, gravity: Vec3) -> Result<(), Unresolved> {
         assert!(dt >= 0. && dt.is_finite());
         Contacts::reset(&mut self.pairs);
+        self.reactions.fill(Reaction::default());
         if dt == 0. {
             return Ok(());
         }
@@ -725,7 +753,9 @@ impl Mechanism {
         motion.extend(self.bodies.iter().map(Rigid::motion));
         rows.clear();
         for joint in &mut self.joints {
+            let first = rows.len();
             joint.emit(&self.bodies, motion, rows, h);
+            joint.span = [first, rows.len()];
         }
         contacts.prepare(&self.pairs, motion, h);
         // The work integral starts at the original velocity, including
@@ -747,8 +777,25 @@ impl Mechanism {
         }
     }
 
+    // Projection changes a row many times. Record only the final
+    // impulse and its actual half-step lever, once on acceptance.
+    fn record(&mut self, impact: bool) {
+        for (j, result) in self.joints.iter().zip(&mut self.reactions) {
+            let [start, end] = j.span;
+            let target = if impact {
+                &mut result.impact
+            } else {
+                &mut result.support
+            };
+            for row in &self.scratch.rows[start..end] {
+                row.add_to(target);
+            }
+        }
+    }
+
     fn impact(&mut self) {
         self.solve(0., Vec3::ZERO);
+        self.record(true);
         let Scratch {
             motion,
             rows,
@@ -767,6 +814,7 @@ impl Mechanism {
     }
 
     fn commit(&mut self, h: f64) {
+        self.record(false);
         let Scratch {
             motion,
             rows,
@@ -849,6 +897,14 @@ mod tests {
             rig.command(id, Drive::Effort(18.));
             rig.step(0.3, Vec3::ZERO).unwrap();
             let forward = rig.reading(id);
+            let select = |r: Transmitted| match kind {
+                JointKind::Hinge => r.angular[1].x,
+                _ => r.push.x,
+            };
+            let reaction = rig.reaction(id);
+            let strike = select(reaction.impact);
+            assert!((strike + (2_f64 * 18. * 0.13).sqrt()).abs() < 1e-7);
+            assert!((select(reaction.support) + strike).abs() < 1e-8);
             eprintln!("{kind:?} forward {forward:?}");
             assert!((forward.travel - 0.13).abs() < 1e-9 && rig.energy() < 1e-14);
             assert!((forward.stop_loss - 18. * 0.13).abs() < 1e-8);
