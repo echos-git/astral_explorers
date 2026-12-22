@@ -36,51 +36,53 @@ fn fleet(n: usize, ring: bool, polar: bool) -> Flight {
     f
 }
 
+fn sample(name: &str, world: &Flight) {
+    let n = world.debris.len();
+    for rate in [1., 1000.] {
+        let mut costs = [0.; 7];
+        let mut last = EncounterStats::default();
+        let t = if rate == 1. { CONTROL_DT } else { 64. };
+        for us in &mut costs {
+            let mut trial = world.clone();
+            let start = Instant::now();
+            if rate == 1. {
+                trial.step(t);
+            } else {
+                trial.time_warp_to(t, rate);
+            }
+            *us = start.elapsed().as_secs_f64() * 1e6;
+            assert_eq!(trial.collision_count, 0);
+            assert_eq!(trial.time, t);
+            assert!(!trial.encounters.limited);
+            assert!(trial.debris.iter().all(|b| b.time == trial.time));
+            last = trial.encounters;
+        }
+        costs.sort_by(f64::total_cmp);
+        println!(
+            "{n} {name} {rate} {t:.4} {} {} {} {} {} {:.2} {:.2}",
+            last.batches,
+            last.swept_pairs,
+            last.candidates,
+            last.curved_intervals,
+            last.casts,
+            costs[3],
+            costs[6]
+        );
+    }
+}
+
 #[test]
 #[ignore]
 fn warp_population() {
     println!(
-        "distant ring polar rate seconds limited batches sweep candidates intervals casts median_us max_us"
+        "distant scene rate seconds batches sweep candidates intervals casts median_us max_us"
     );
     for n in [10, 63, 1000] {
-        for ring in [false, true] {
-            for polar in [false, true] {
-                let world = fleet(n, ring, polar);
-                for rate in [1., 1000.] {
-                    let mut costs = [0.; 7];
-                    let mut last = EncounterStats::default();
-                    let mut t = 0.;
-                    for us in &mut costs {
-                        let mut trial = world.clone();
-                        let start = Instant::now();
-                        if rate == 1. {
-                            trial.step(CONTROL_DT);
-                        } else {
-                            trial.time_warp_to(64., rate);
-                        }
-                        *us = start.elapsed().as_secs_f64() * 1e6;
-                        assert_eq!(trial.collision_count, 0);
-                        assert_eq!(trial.time, if rate == 1. { CONTROL_DT } else { 64. });
-                        assert!(!trial.encounters.limited);
-                        assert!(trial.debris.iter().all(|b| b.time == trial.time));
-                        t = trial.time;
-                        last = trial.encounters;
-                    }
-                    costs.sort_by(f64::total_cmp);
-                    println!(
-                        "{n} {ring} {polar} {rate} {t:.4} {} {} {} {} {} {} {:.2} {:.2}",
-                        last.limited,
-                        last.batches,
-                        last.swept_pairs,
-                        last.candidates,
-                        last.curved_intervals,
-                        last.casts,
-                        costs[3],
-                        costs[6]
-                    );
-                }
-            }
-        }
+        sample("shells_xy", &fleet(n, false, false));
+        sample("shells_yz", &fleet(n, false, true));
+        sample("ring_xy", &fleet(n, true, false));
+        sample("ring_yz", &fleet(n, true, true));
+        sample("formation", &formation(n, 10.));
     }
 }
 
@@ -188,6 +190,67 @@ fn t02_fleet_warp_schedules_share_the_same_first_hit() {
             if stride < 3840 {
                 assert!(cache_hits > 0);
             }
+        }
+    }
+}
+
+fn formation(n: usize, spacing: f64) -> Flight {
+    let mut f = fleet(n, true, true);
+    let speed = (VALE_MU / R).sqrt();
+    for (i, b) in f.debris.iter_mut().enumerate() {
+        let phase = (i + 1) as f64 * spacing / R;
+        let (s, c) = phase.sin_cos();
+        b.pos = (Vec3::Y * c + Vec3::Z * s) * R;
+        b.vel = (Vec3::Z * c - Vec3::Y * s) * speed;
+    }
+    f
+}
+
+#[test]
+fn t02_formation_with_a_shallow_inclined_crossing() {
+    // An exact 32 s mid-arc crossing. At both ends the radial Y
+    // separation exceeds the diameter, so a bare chord is wrong.
+    // The outer orbit is tilted just enough to approach along X and
+    // strike on the planar caps while the sides still overlap.
+    let (tilt, flat) = 0.035_f64.sin_cos();
+    let width = f64::from(Part::Tank.spec().width);
+    let caps = 0.5 * (f64::from(Part::Tank.spec().height) + f64::from(Part::Split.spec().height));
+    for excess in [-0.001, 0.001] {
+        let mut f = fleet(1, true, true);
+        let circle = |r: f64, side: Vec3, dt: f64| {
+            let speed = (VALE_MU / r).sqrt();
+            let (s, c) = (speed / r * dt).sin_cos();
+            (
+                (Vec3::Y * c + side * s) * r,
+                (side * c - Vec3::Y * s) * speed,
+            )
+        };
+        let r = R + width + excess;
+        let tangent = Vec3::Z * flat + Vec3::X * tilt;
+        (f.pos, f.vel) = circle(R, Vec3::Z, -32.);
+        let b = &mut f.debris[0];
+        (b.pos, b.vel) = circle(r, tangent, -32.);
+        assert!(b.pos.y - f.pos.y > width);
+        let entry = -(caps / (r * tilt)).asin() / (VALE_MU / r.powi(3)).sqrt();
+        let delta = circle(r, tangent, entry).0 - circle(R, Vec3::Z, entry).0;
+        assert_eq!(delta.y.hypot(delta.z) < width, excess < 0.);
+        f.time_warp_to(64., 1000.);
+        eprintln!(
+            "excess {excess} expected {:.10} time {:.10} {:?}",
+            32. + entry,
+            f.time,
+            f.encounters
+        );
+        assert!(!f.encounters.limited);
+        if excess < 0. {
+            let hit = f.last_collision.unwrap();
+            assert!((hit.time - 32. - entry).abs() < 1e-6);
+            assert!((hit.time - 32. - entry).abs() * hit.closing_speed < 0.001);
+        } else {
+            // Within the cap interval the Y separation is minimal at
+            // the midpoint, where it already exceeds the diameter.
+            assert_eq!(f.time, 64.);
+            assert_eq!(f.collision_count, 0);
         }
     }
 }

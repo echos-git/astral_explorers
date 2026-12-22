@@ -103,14 +103,15 @@ impl Key {
         }
     }
 
-    fn accel(self, start: State, time: f64, dt: f64) -> f64 {
+    /// World acceleration bound and the smallest possible orbital radius.
+    fn bounds(self, start: State, time: f64, dt: f64) -> (f64, Option<f64>) {
         // Includes centripetal acceleration of a moving primary.
         let primary = if self.body == Body::Lune {
             VALE_MU / LUNE_ORBIT.powi(2)
         } else {
             0.
         };
-        let local = match self.path {
+        let (local, floor) = match self.path {
             Path::Conic(_) => {
                 // Until the common patch horizon, gravity cannot exceed
                 // surface gravity. Bound inward travel using that coarse
@@ -121,14 +122,15 @@ impl Key {
                 let mu = self.body.mu();
                 let reach = dt * (s.v.len() + 0.5 * dt * mu / (r * r));
                 let floor = r.max(s.r.len() - reach - 0.001);
-                mu / (floor * floor)
+                (mu / (floor * floor), Some(floor))
             }
-            Path::Surface(_) => {
+            Path::Surface(_) => (
                 self.body.angular_speed().powi(2)
-                    * (self.body.radius() + crate::terrain::MAX_HEIGHT + 10_000.)
-            }
+                    * (self.body.radius() + crate::terrain::MAX_HEIGHT + 10_000.),
+                None,
+            ),
         };
-        primary + local + 1e-6
+        (primary + local + 1e-6, floor)
     }
 }
 
@@ -211,6 +213,50 @@ struct Extent {
     b: Vec3,
     inflate: f64,
     accel: f64,
+}
+
+/// For two Kepler paths outside radius r about one moving primary,
+/// |a1-a2| <= K |p1-p2| with K = 2 mu/r³. In the squared distance
+/// identity, the radial term obeys this by the slope of mu/x² and
+/// the angular term 2 x y (1-cos(theta)) scales by mu²/(x y)³.
+///
+/// If M bounds relative acceleration, the maximum separation is at
+/// most the larger endpoint distance D plus M h²/8. Substitution
+/// gives M <= K D / (1 - K h²/8) for the true maximum. The primary
+/// acceleration cancels. Never apply this across a patch change.
+#[derive(Clone, Copy)]
+struct Formation(f64);
+
+impl Formation {
+    fn bound(self, p: Vec3, q: Vec3) -> f64 {
+        self.0 * p.dot(p).max(q.dot(q)).sqrt() + 1e-9
+    }
+
+    fn new(primary: Body, floor: f64, sag: f64) -> Option<Self> {
+        let k = 2. * primary.mu() / floor.powi(3);
+        (k * sag < 0.5).then(|| Self(k / (1. - k * sag)))
+    }
+
+    /// Use a translating frame for the broad sweep only when each
+    /// individual bound improves. The reference stays on its original
+    /// orbit. Neither the coasts nor their epochs are modified.
+    fn center(self, tracks: &mut [Extent], keys: &[Key], sag: f64) {
+        let origin = (tracks[0].a, tracks[0].b);
+        for t in &*tracks {
+            let d = (t.accel - 1e-9) / self.0;
+            let a = t.a - origin.0;
+            let b = t.b - origin.1;
+            if a.dot(a).max(b.dot(b)) > d * d {
+                return;
+            }
+        }
+        for t in tracks {
+            t.a = t.a - origin.0;
+            t.b = t.b - origin.1;
+            t.accel = self.bound(t.a, t.b);
+            t.inflate = keys[t.id].radius + t.accel * sag + 1e-5;
+        }
+    }
 }
 
 /// Pick an axis with a large spread of track centres relative to
@@ -311,14 +357,21 @@ impl Index {
         }
         let end = start + dt;
         self.extents.clear();
+        let mut floor = Some(f64::INFINITY);
+        let sag = dt * dt * 0.125;
         for (id, &key) in self.keys.iter().enumerate() {
             let v = f.collider(id);
             let a = v.pos;
             let Some(b) = key.at(end) else {
                 return Screen::Local;
             };
-            let accel = key.accel(State { r: a, v: v.vel }, start, dt);
-            let inflate = key.radius + accel * dt * dt * 0.125 + 1e-5;
+            let (accel, lower) = key.bounds(State { r: a, v: v.vel }, start, dt);
+            floor = if key.body == f.body {
+                floor.zip(lower).map(|(x, y)| x.min(y))
+            } else {
+                None
+            };
+            let inflate = key.radius + accel * sag + 1e-5;
             self.extents.push(Extent {
                 id,
                 lo: 0.,
@@ -330,6 +383,10 @@ impl Index {
             });
         }
         stats.batches += 1;
+        let formation = floor.and_then(|r| Formation::new(f.body, r, sag));
+        if let Some(group) = formation {
+            group.center(&mut self.extents, &self.keys, sag);
+        }
         let axis = sweep_axis(self.extents.iter().map(|e| (e.a, e.b, e.inflate)));
         for track in &mut self.extents {
             let a = coordinate(track.a, axis);
@@ -358,6 +415,14 @@ impl Index {
                 {
                     continue;
                 }
+                let radius = a.radius + b.radius + 1e-5;
+                let mut accel = x.accel + y.accel;
+                if let Some(group) = formation {
+                    accel = accel.min(group.bound(p, q));
+                    if separated(p, q, radius + 1e-5 + accel * sag) {
+                        continue;
+                    }
+                }
                 stats.candidates += 1;
                 let before = *budget;
                 let result = first(
@@ -369,8 +434,8 @@ impl Index {
                         time: end,
                         delta: q,
                     },
-                    x.accel + y.accel,
-                    a.radius + b.radius + 1e-5,
+                    accel,
+                    radius,
                     &|t| Some(b.at(t)? - a.at(t)?),
                     budget,
                 );
