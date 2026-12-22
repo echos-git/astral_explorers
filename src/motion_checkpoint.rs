@@ -85,7 +85,7 @@ impl Reader<'_> {
 }
 
 impl Mechanism {
-    fn record_size(&self) -> Result<usize, MotionError> {
+    pub(crate) fn motion_record_size(&self) -> Result<usize, MotionError> {
         if !self.joints.is_empty() || !self.floats.is_empty() {
             return Err(UnsupportedScene);
         }
@@ -104,7 +104,7 @@ impl Mechanism {
     /// Capture a completed step, including prescribed supports and retained
     /// contact witnesses. Joints and floats require additional solver state.
     pub fn save_motion(&self, key: FrameKey, frame: OrbitalState) -> Result<Vec<u8>, MotionError> {
-        let size = self.record_size()?;
+        let size = self.motion_record_size()?;
         let mut out = Vec::new();
         out.try_reserve_exact(size).map_err(|_| Capacity)?;
         out.extend_from_slice(TAG);
@@ -158,7 +158,7 @@ impl Mechanism {
         key: FrameKey,
         bytes: &[u8],
     ) -> Result<OrbitalState, MotionError> {
-        let size = self.record_size()?;
+        let size = self.motion_record_size()?;
         let mut r = Reader(bytes.strip_prefix(TAG).ok_or(Format)?);
         for expected in [
             key.id,

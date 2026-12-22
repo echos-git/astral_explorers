@@ -2,6 +2,7 @@
 //! impacts. Restart from the last published record in a new process and
 //! compare every subsequent motion record with an uninterrupted run.
 use klone::{
+    checkpoint::MotionStore,
     encounter::Piece,
     epoch::Epoch,
     flight::{
@@ -10,8 +11,9 @@ use klone::{
     },
 };
 use std::{
-    env,
+    env, fs,
     io::{self, Read, Write},
+    path::Path,
     process::{Command, ExitCode, Stdio},
     time::{Duration, Instant},
 };
@@ -20,6 +22,7 @@ const KEY: FrameKey = FrameKey { id: 9, revision: 1 };
 const CONTINUATION: usize = 20;
 const CAPACITY: u8 = 75;
 const UNIT_MISMATCH: u8 = 65;
+const SUPERVISOR_EXIT: i32 = 76;
 
 fn scene() -> Mechanism {
     let mut rig = Mechanism::default();
@@ -105,25 +108,65 @@ fn run(mode: &str, checkpoint: &[u8], expected: &[Vec<u8>], exit: i32) -> io::Re
     result
 }
 
+fn initial_frame() -> OrbitalState {
+    OrbitalState {
+        primary: Body::Vale,
+        epoch: Epoch::new(1_000_000_000_000, 875_000_000).unwrap(),
+        position: Vec3::X * 150_000_000_000.,
+        velocity: Vec3::X * 7500.,
+    }
+}
+
+fn publish(dir: &Path) -> io::Result<ExitCode> {
+    fs::create_dir(dir)?;
+    let mut store = MotionStore::open(dir, KEY)?;
+    let mut rig = scene();
+    let mut frame = initial_frame();
+    store.publish(&rig, frame)?;
+    for _ in 0..10 {
+        step(&mut rig, &mut frame);
+    }
+    store.publish(&rig, frame)?;
+    // Exit with the store still locked and an unpublished step in memory.
+    step(&mut rig, &mut frame);
+    std::process::exit(SUPERVISOR_EXIT);
+}
+
+fn recover() -> io::Result<Vec<u8>> {
+    let dir = env::temp_dir().join(format!("klone-restart-{}", std::process::id()));
+    let status = Command::new(env::current_exe()?)
+        .arg("--publish")
+        .arg(&dir)
+        .status()?;
+    if status.code() != Some(SUPERVISOR_EXIT) {
+        return Err(io::Error::other(format!("supervisor exited with {status}")));
+    }
+    let mut rig = scene();
+    let (generation, frame) = MotionStore::open(&dir, KEY)?.restore(&mut rig)?;
+    assert_eq!(generation, 2);
+    fs::remove_dir_all(dir)?;
+    Ok(rig.save_motion(KEY, frame).unwrap())
+}
+
 fn main() -> io::Result<ExitCode> {
     match env::args().nth(1).as_deref() {
+        Some("--publish") => {
+            let dir = env::args_os().nth(2).ok_or(io::ErrorKind::InvalidInput)?;
+            return publish(Path::new(&dir));
+        }
         Some("--restore") => return worker(false),
         Some("--fail-reservation") => return worker(true),
         Some(_) => return Err(io::Error::other("run without arguments")),
         None => (),
     }
 
+    let saved = recover()?;
     let mut rig = scene();
-    let mut frame = OrbitalState {
-        primary: Body::Vale,
-        epoch: Epoch::new(1_000_000_000_000, 875_000_000).unwrap(),
-        position: Vec3::X * 150_000_000_000.,
-        velocity: Vec3::X * 7500.,
-    };
+    let mut frame = initial_frame();
     for _ in 0..10 {
         step(&mut rig, &mut frame);
     }
-    let saved = rig.save_motion(KEY, frame).unwrap();
+    assert_eq!(saved, rig.save_motion(KEY, frame).unwrap());
     let epoch = frame.epoch;
     assert_eq!(rig.impact_cursor(), 1);
     let mut expected = vec![saved.clone()];
@@ -146,7 +189,7 @@ fn main() -> io::Result<ExitCode> {
     let first = run("--restore", &saved, &expected, 0)?;
     let (s, ns) = epoch.parts();
     println!(
-        "checkpoint_bytes={} epoch_s={s}.{ns:09} cursor=1 final_cursor={} steps={CONTINUATION}",
+        "disk_generation=2 checkpoint_bytes={} epoch_s={s}.{ns:09} cursor=1 final_cursor={} steps={CONTINUATION}",
         saved.len(),
         rig.impact_cursor()
     );
