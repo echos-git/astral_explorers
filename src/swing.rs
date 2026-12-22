@@ -195,7 +195,8 @@ impl<'a> Pair<'a> {
         }
         let [a, b] = self.at(0.);
         let mut left = (h.normal, -a.overlap(b, h.normal));
-        if left.1 <= -margin {
+        const ROUNDING: f64 = encounter::TOL * 0.01;
+        if left.1 + margin <= ROUNDING {
             return false;
         }
         let [x, y] = self.at(dt);
@@ -208,7 +209,7 @@ impl<'a> Pair<'a> {
         // interpolated normal occurs halfway through the interval.
         let clear = |(n, p): (Vec3, f64), (m, q): (Vec3, f64), span: f64| {
             // Keep the same roundoff allowance as the convex cast.
-            let depth = margin * (0.5 * (1. + n.dot(m))).sqrt() - encounter::TOL * 0.01;
+            let depth = margin * (0.5 * (1. + n.dot(m))).sqrt() - ROUNDING;
             let curvature = accel + 2. * (m - n).len() * speed / span;
             p + depth > 0.
                 && q + depth > 0.
@@ -227,6 +228,14 @@ impl<'a> Pair<'a> {
                 return true;
             }
             span = span.min(dt - t) * 0.5;
+            if margin == 0. {
+                // Size the next probe for two equal gaps. Use the
+                // mean turn rate only to choose the sample. The
+                // measured normals must still certify the span.
+                let rate = (end.0 - left.0).len() / (dt - t);
+                let room = left.1 - ROUNDING;
+                span = span.min((8. * room / (accel + 2. * rate * speed)).sqrt());
+            }
             let [a, b] = self.at(t + span);
             let mid = a.support_plane(b, left.0);
             if mid.1 <= -margin || h.normal.dot(mid.0) < 0.995 {
@@ -454,46 +463,49 @@ mod tests {
         // common spin and the panel center's tangent motion make the
         // projection on the turning normal available in closed form.
         let dt = CONTROL_DT / 96.;
-        let spin = 4.5;
         let (s, c) = 0.01_f64.sin_cos();
         let dir = Vec3::new(0., 1., -0.036).normalized();
         let x = Vec3::X * c + dir * s;
         let y = dir * c - Vec3::X * s;
         let half = Vec3::new(0.23, 0.06, 0.28);
-        let d = Vec3::new(0.55, -2.27, 0.);
-        let edge = Vec3::new(1.325 + 13e-9, 0.89, 0.);
-        b.center = edge + x * half.x - y * half.y + x.cross(y) * 0.012 - d;
-        a.path.piece = encounter::Piece::tapered(Vec3::ZERO, Vec3::Y, 3.45, 1.325, 1.325);
-        b.path.piece = encounter::Piece::cuboid(b.center, x, y, half);
-        a.path.spin = Vec3::Y * spin;
-        b.path.spin = a.path.spin;
-        b.path.center = d;
-        w.sweeps[1].drift = Vec3::ZERO;
-        for speed in [1e-6, -0.001] {
-            b.path.velocity = b.path.spin.cross(d) + Vec3::X * speed;
-            let pair = Pair::new(
-                [a, b],
-                [&av, &bv],
-                &f,
-                [0, 1],
-                dt,
-                [&w.sweeps[0], &w.sweeps[1]],
-            );
-            let gap = |t: f64| {
-                let theta = spin * t;
-                13e-9 + d.x * (theta.cos() + theta * theta.sin() - 1.) + speed * t * theta.cos()
-            };
-            assert!(gap(0.) > 0. && gap(dt) > 0.);
-            let velocity = |h: Touch| b.path.velocity + b.path.spin.cross(h.arm_b - h.arm_a);
-            let cast = pair.first([dt, dt], || None, velocity, velocity);
-            if speed > 0. {
-                assert!(matches!(cast, Cast::Clear), "{cast:?}");
-            } else {
-                assert!(gap(0.5 * dt) < 0.);
-                assert!(
-                    matches!(cast, Cast::Hit(h) if h.time < 0.5 * dt),
-                    "{cast:?}"
+        for (spin, radius, clearance) in [(4.5, 0.55, 13e-9), (12.5, 0.1, 8e-9)] {
+            let d = Vec3::new(radius, -2.27, 0.);
+            let edge = Vec3::new(1.325 + clearance, 0.89, 0.);
+            b.center = edge + x * half.x - y * half.y + x.cross(y) * 0.012 - d;
+            a.path.piece = encounter::Piece::tapered(Vec3::ZERO, Vec3::Y, 3.45, 1.325, 1.325);
+            b.path.piece = encounter::Piece::cuboid(b.center, x, y, half);
+            a.path.spin = Vec3::Y * spin;
+            b.path.spin = a.path.spin;
+            b.path.center = d;
+            w.sweeps[1].drift = Vec3::ZERO;
+            for speed in [1e-6, -0.001] {
+                b.path.velocity = b.path.spin.cross(d) + Vec3::X * speed;
+                let pair = Pair::new(
+                    [a, b],
+                    [&av, &bv],
+                    &f,
+                    [0, 1],
+                    dt,
+                    [&w.sweeps[0], &w.sweeps[1]],
                 );
+                let gap = |t: f64| {
+                    let theta = spin * t;
+                    clearance
+                        + d.x * (theta.cos() + theta * theta.sin() - 1.)
+                        + speed * t * theta.cos()
+                };
+                assert!(gap(0.) > 0. && gap(dt) > 0.);
+                let velocity = |h: Touch| b.path.velocity + b.path.spin.cross(h.arm_b - h.arm_a);
+                let cast = pair.first([dt, dt], || None, velocity, velocity);
+                if speed > 0. {
+                    assert!(matches!(cast, Cast::Clear), "{cast:?}");
+                } else {
+                    assert!(gap(0.5 * dt) < 0.);
+                    assert!(
+                        matches!(cast, Cast::Hit(h) if h.time < 0.5 * dt),
+                        "{cast:?}"
+                    );
+                }
             }
         }
     }
