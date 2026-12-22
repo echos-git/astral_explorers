@@ -1,15 +1,15 @@
-//! Metalwork for the flight deck. Positions and interaction stay in instruments.
-use super::{AMBER, LAMP, METAL, NIGHT, SILVER, radial};
+//! Flight instrument faces and rims. Positions and interaction stay in instruments.
+use super::{AMBER, LAMP, NIGHT, SILVER, radial};
 use crate::draw::*;
 use std::f32::consts::{PI, TAU};
 
-const EDGE: Color = 0x070d13ff;
-const BRASS: Color = 0xe2b66eff;
+const EDGE: Color = 0x101517ff;
+const SHELL: Color = 0x252a2eff;
+const HIGHLIGHT: Color = 0x444c50ff;
 
 pub(super) use crate::draw::{key, lamp, panel, screw, well};
 
-/// A flush bezel. Adjacent strips share vertices so the curved silhouette
-/// stays closed even on the thick shoulders of the throttle quadrant.
+/// Adjacent strips share vertices so the curved silhouette stays closed.
 fn bezel<const N: usize>(
     g: &mut Canvas,
     center: (f32, f32),
@@ -38,58 +38,34 @@ fn bezel<const N: usize>(
 }
 
 pub(super) fn ball_rim(g: &mut Canvas, x: f32, y: f32) {
-    // The quadrant mounts start just outside the clear aperture of the ball.
+    // Side plates stop at the edge of the 92-point Metal attitude sphere.
     for side in [-1., 1.] {
         let cx = x + side * 125.;
-        bevel(g, rect(cx - 33., y - 98., 66., 196.), 7., EDGE, EDGE);
-        bevel(g, rect(cx - 31., y - 96., 62., 192.), 6., METAL, NIGHT);
-        for sign in [-1., 1.] {
-            screw(g, x + side * 139., y + sign * 65.);
-        }
+        g.gradient(rect(cx - 33., y - 88., 66., 176.), HIGHLIGHT, SHELL);
     }
-    // Only the rim is opaque. The Metal attitude sphere is underneath.
     bezel(
         g,
         (x, y),
         0.,
         TAU,
         [
-            (86., 0x040e1a00, 0x040e1a00),
-            (90., 0x040e1a55, 0x040e1aaf),
+            (88., alpha(EDGE, 0), alpha(EDGE, 0)),
             (91., EDGE, EDGE),
-            (93., BRASS, 0x573412ff),
-            (94., 0x78522dff, 0xffde91ff),
-            (95., EDGE, NIGHT),
-            (107., 0x293441ff, 0x3f515eff),
-            (108., EDGE, EDGE),
-            (109., 0xa47741ff, 0xffdda1ff),
-            (110., 0x48545aff, 0x8896a0ff),
-            (112., 0x384047ff, 0xe2eaefff),
-            (114., EDGE, 0x26323bff),
-            (115., EDGE, EDGE),
+            (92., SHELL, HIGHLIGHT),
+            (102., SHELL, HIGHLIGHT),
+            (103., 0x394146ff, 0x70797dff),
+            (104., EDGE, SHELL),
         ],
     );
-    for i in 0..72 {
-        let theta = TAU * i as f32 / 72.;
-        let major = i % 6 == 0;
-        let len = if major {
-            106.
-        } else if i % 3 == 0 {
-            103.
-        } else {
-            100.
-        };
+    for i in 0..24 {
+        let theta = TAU * i as f32 / 24.;
+        let major = i % 2 == 0;
         g.line(
-            radial(x, y, 96., theta),
-            radial(x, y, len, theta),
-            if major { 2.2 } else { 1. },
-            if major { WHITE } else { SILVER },
+            radial(x, y, 94., theta),
+            radial(x, y, if major { 100. } else { 97. }, theta),
+            if major { 1.6 } else { 1. },
+            if major { SILVER } else { alpha(SILVER, 146) },
         );
-    }
-    for i in [-1., 1.] {
-        for j in [-1., 1.] {
-            screw(g, x + i * 72., y + j * 72.);
-        }
     }
 }
 
@@ -100,13 +76,11 @@ pub(super) fn dial(g: &mut Canvas, x: f32, y: f32) {
         0.,
         TAU,
         [
-            (0., NIGHT, NIGHT),
-            (26., 0x212d34ff, 0x2d414aff),
-            (32., 0x0b1217ff, 0x101b20ff),
-            (33., SILVER, NIGHT),
-            (35., 0x956232ff, 0xffdd9bff),
-            (36., 0x3c291aff, BRASS),
-            (37., EDGE, EDGE),
+            (0., 0x1b2023ff, 0x1b2023ff),
+            (32., EDGE, NIGHT),
+            (33., SHELL, HIGHLIGHT),
+            (34., 0x394146ff, 0x70797dff),
+            (35., EDGE, SHELL),
         ],
     );
 }
@@ -120,50 +94,51 @@ pub(super) fn quadrant(g: &mut Canvas, x: f32, y: f32, side: f32, amount: f32) {
         mid - span,
         2. * span,
         [
-            (112., EDGE, EDGE),
-            (114., 0x364049ff, SILVER),
-            (118., 0x293239ff, METAL),
-            (120., EDGE, EDGE),
-            (132., NIGHT, NIGHT),
-            (134., 0x546069ff, 0x88959aff),
-            (139., 0x24343fff, METAL),
-            (141., 0x42515dff, 0xd8e0deff),
-            (143., EDGE, EDGE),
+            (104., SHELL, HIGHLIGHT),
+            (120., SHELL, HIGHLIGHT),
+            (121., NIGHT, NIGHT),
+            (131., NIGHT, NIGHT),
+            (132., SHELL, HIGHLIGHT),
+            (143., SHELL, HIGHLIGHT),
         ],
     );
+    // Keep the centre of the strip on the 126-point throttle drag radius.
     let angle = |t| mid + side * (1. - 2. * t) * span;
-    for i in 0..28 {
-        let t = i as f32 / 28.;
-        let a = angle(t);
-        let b = angle(t + 0.82 / 28.);
-        let c = if side < 0. {
-            AMBER
-        } else if t >= 0.78 {
-            RED
-        } else {
-            LAMP
-        };
-        let (inner, outer) = if t < amount {
-            (mix(c, WHITE, 0.46), c)
-        } else {
-            (mix(NIGHT, c, 0.20), mix(NIGHT, c, 0.08))
-        };
-        g.quad(
-            [
-                radial(x, y, 121., a),
-                radial(x, y, 121., b),
-                radial(x, y, 131., b),
-                radial(x, y, 131., a),
-            ],
-            [inner, inner, outer, outer],
-        );
-        if i % 2 == 0 {
-            let end = if i % 4 == 0 { 139. } else { 137. };
-            g.line(radial(x, y, 134., a), radial(x, y, end, a), 1., WHITE);
+    let mut fill = |lo: f32, hi: f32, color| {
+        if hi > lo {
+            let inner = mix(color, WHITE, 0.2);
+            bezel(
+                g,
+                (x, y),
+                angle(lo),
+                angle(hi) - angle(lo),
+                [(122., inner, inner), (130., color, color)],
+            );
         }
+    };
+    let throttle = side < 0.;
+    let limit = klone::flight::SAFE_G as f32 / 7.;
+    if throttle {
+        fill(0., amount, AMBER);
+    } else {
+        fill(0., amount.min(limit), LAMP);
+        fill(limit, amount, RED);
+    }
+    let divisions = if throttle { 10 } else { 14 };
+    for i in 0..=divisions {
+        let t = i as f32 / divisions as f32;
+        let a = angle(t);
+        let major = i % 2 == 0;
+        let color = if !throttle && t >= limit { RED } else { SILVER };
+        g.line(
+            radial(x, y, 133., a),
+            radial(x, y, if major { 139. } else { 136. }, a),
+            1.,
+            if major { color } else { alpha(color, 136) },
+        );
     }
     let a = angle(amount);
-    for (color, width) in [(EDGE, 5.), (WHITE, 2.5)] {
-        g.line(radial(x, y, 116., a), radial(x, y, 141., a), width, color);
+    for (color, width) in [(EDGE, 3.5), (WHITE, 2.)] {
+        g.line(radial(x, y, 118., a), radial(x, y, 134., a), width, color);
     }
 }

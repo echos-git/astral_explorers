@@ -438,20 +438,13 @@ impl Field {
         let t = (value - lo) as f32 / (hi - lo) as f32;
         let x = bar.x + bar.w * t;
         let y = bar.cy();
-        bevel(
-            g,
-            rect(bar.x - 3., y - 5., bar.w + 6., 10.),
-            3.,
-            BLACK,
-            0x778895ff,
-        );
-        g.fill(rect(bar.x, y - 3., bar.w, 6.), 0x0b171eff);
+        g.fill(rect(bar.x, y - 3., bar.w, 6.), BLACK);
         g.fill(rect(bar.x, y - 3., bar.w * t, 6.), color);
         let knob = rect(x - 6.5, y - 10., 13., 20.);
         bevel(g, knob, 3., BLACK, BLACK);
         bevel(
             g,
-            knob.inset(1.5),
+            knob.inset(1.),
             2.,
             if live || g.over(bar) { AMBER } else { WHITE },
             STEEL,

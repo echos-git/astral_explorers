@@ -213,8 +213,8 @@ impl Preview {
             }
             let color = row.color();
             if focus == Some(i) {
-                bevel(g, tile, 5., AMBER, AMBER);
-                well(g, tile.inset(2.));
+                bevel(g, tile, 4., AMBER, AMBER);
+                well(g, tile.inset(1.));
             } else {
                 well(g, tile);
             }
@@ -306,10 +306,7 @@ impl Editor {
         let selected = plan.rows.iter().filter(|r| r.selected).count();
         let changed = plan.rows.iter().any(|r| r.selected != r.site.installed);
 
-        g.gradient(rect(0., 0., g.w, TOP), 0x596774ff, 0x26313aff);
-        g.fill(rect(0., TOP - 3., g.w, 3.), BLACK);
-        screw(g, 11., 10.);
-        screw(g, 11., 51.);
+        rails(g);
         for dx in [26., 53.] {
             bevel(g, rect(dx, 13., 22., 36.), 3., 0x93a4afff, 0x384654ff);
             well(g, rect(dx + 3., 17., 16., 28.));
@@ -337,7 +334,6 @@ impl Editor {
             changed,
         );
         let y = g.h - FOOT;
-        g.gradient(rect(0., y, g.w, FOOT), 0x394754ff, 0x1d2833ff);
         for (i, (color, label)) in [
             (BLUE, "New weld"),
             (MINT, "Installed"),

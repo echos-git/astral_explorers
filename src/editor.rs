@@ -25,77 +25,24 @@ const AMBER: Color = 0xffb440ff;
 const MINT: Color = 0x9df4adff;
 const BLACK: Color = 0x0c1116ff;
 
-fn stripes(g: &mut Canvas, x: f32, y: f32, n: usize) {
-    for i in 0..n {
-        let x = x + i as f32 * 10.;
-        g.quad(
-            [(x + 4., y), (x + 10., y), (x + 6., y + 8.), (x, y + 8.)],
-            [AMBER; 4],
-        );
-    }
+// Keep the top and bottom rails consistent in assembly and weld preview.
+fn rails(g: &mut Canvas) {
+    g.gradient(rect(0., 0., g.w, TOP), 0x363c42ff, 0x252a30ff);
+    g.fill(rect(0., TOP - 1., g.w, 1.), BLACK);
+    let y = g.h - FOOT;
+    g.gradient(rect(0., y, g.w, FOOT), 0x272d33ff, 0x1d2227ff);
+    g.fill(rect(0., y, g.w, 1.), 0x525b61ff);
 }
-fn switch(g: &mut Canvas, r: Rect, enabled: bool) -> Color {
-    let hot = enabled && g.over(r);
-    bevel(g, r, 6., BLACK, 0x121a22ff);
-    bevel(
-        g,
-        r.inset(1.),
-        5.,
-        if hot { AMBER } else { STEEL },
-        if hot { 0xc9811eff } else { 0x252f38ff },
-    );
-    let (a, b) = if hot {
-        (0x677886ff, 0x455667ff)
-    } else {
-        (0x55636fff, 0x2c3844ff)
-    };
-    bevel(g, r.inset(2.), 4., a, b);
-    if hot {
+
+fn toolbar_color(g: &mut Canvas, r: Rect, enabled: bool) -> Color {
+    if !enabled {
+        return DIM;
+    }
+    if g.over(r) {
+        bevel(g, r, 3., 0x555e66ff, 0x424b52ff);
         AMBER
-    } else if enabled {
-        WHITE
     } else {
-        DIM
-    }
-}
-// A fixed-width, five-place, seven-segment LCD. Decimal points sit between
-// columns. The inactive electrodes remain visible under the glass.
-fn digits(g: &mut Canvas, end: f32, y: f32, value: f64, precision: u32, c: Color) {
-    const MASK: [u8; 10] = [63, 6, 91, 79, 102, 109, 125, 7, 127, 111];
-    const LINES: [(f32, f32, f32, f32); 7] = [
-        (1., 0., 8., 0.),
-        (9., 1., 9., 7.),
-        (9., 9., 9., 15.),
-        (1., 16., 8., 16.),
-        (0., 9., 0., 15.),
-        (0., 1., 0., 7.),
-        (1., 8., 8., 8.),
-    ];
-    let mut v = (value * 10f64.powi(precision as i32))
-        .round()
-        .clamp(0., 99999.) as u32;
-    for place in 0..5 {
-        let x = end
-            - 10.
-            - 14. * place as f32
-            - if precision > 0 && place >= precision {
-                3.
-            } else {
-                0.
-            };
-        let mask = if v > 0 || place <= precision {
-            MASK[(v % 10) as usize]
-        } else {
-            0
-        };
-        for (i, (x0, y0, x1, y1)) in LINES.iter().copied().enumerate() {
-            let color = if mask & (1 << i) != 0 { c } else { 0x243737ff };
-            g.line((x + x0, y + y0), (x + x1, y + y1), 2.1, color);
-        }
-        if precision > 0 && place == precision {
-            g.circle(x + 13., y + 15.5, 1.35, c);
-        }
-        v /= 10;
+        WHITE
     }
 }
 
@@ -423,9 +370,7 @@ impl Editor {
         let count = visible.len();
         r.h += TILE_PITCH * count.div_ceil(2) as f32;
         panel(g, r);
-        screw(g, r.x + 12., r.y + 19.);
-        screw(g, r.right() - 12., r.y + 19.);
-        g.txt(r.x + 26., r.y + 10., 15., WHITE, BOLD, "PARTS");
+        g.txt(r.x + 13., r.y + 10., 14., WHITE, BOLD, "PARTS");
         if pages > 1 {
             key(g, prev, "<", false);
             key(g, next, ">", false);
@@ -437,22 +382,26 @@ impl Editor {
                 MONO,
                 format_args!("{}/{pages}", self.catalogue_page + 1),
             );
-        } else {
-            stripes(g, r.right() - 78., r.y + 15., 5);
         }
         let mut tooltip = None;
         for (j, p) in visible {
             let tile = part_tile(r, j, count);
             let wide = tile.w > 100.;
-            let c = switch(g, tile, true);
-            let well = rect(tile.x + 4., tile.y + 4., 80., if wide { 64. } else { 44. });
-            bevel(g, well, 3., 0x15212bff, 0x354656ff);
-            model::icon(g, p, well.cx(), well.cy(), well.h - 6.);
+            let hot = g.over(tile);
+            let c = if hot { AMBER } else { WHITE };
+            if hot {
+                bevel(g, tile, 3., AMBER, AMBER);
+                bevel(g, tile.inset(1.), 2., 0x394148ff, 0x47515aff);
+            } else {
+                bevel(g, tile, 3., 0x14191eff, 0x242a30ff);
+            }
+            let icon = rect(tile.x + 4., tile.y + 4., 80., if wide { 64. } else { 44. });
+            model::icon(g, p, icon.cx(), icon.cy(), icon.h - 6.);
             g.txt(
                 tile.x + 8.,
                 tile.y + 7.,
                 11.,
-                if g.over(tile) { AMBER } else { STEEL },
+                if hot { AMBER } else { STEEL },
                 MONO,
                 SHORTCUTS[j] as char,
             );
@@ -485,7 +434,7 @@ impl Editor {
                 self.tools.tool = Tool::Place;
                 self.grip = Some(Grip::pressed(g, Source::New(p)));
             }
-            if g.over(tile) && self.grip.is_none() {
+            if hot && self.grip.is_none() {
                 tooltip = Some((p, tile.y));
             }
         }
@@ -493,7 +442,7 @@ impl Editor {
             r.cx(),
             r.bottom() - 24.,
             12.,
-            WHITE,
+            STEEL,
             NORMAL,
             "Click to fit or drag to place",
         );
@@ -503,12 +452,11 @@ impl Editor {
     fn telemetry(&self, g: &mut Canvas, preview: Option<&Candidate>) {
         let r = rect(12., g.h - FOOT - 187., LEFT - 16., 173.);
         panel(g, r);
-        screw(g, r.x + 12., r.y + 18.);
         let (report, count) = if let Some(edit) = preview {
-            g.txt(r.x + 25., r.y + 10., 14., MINT, BOLD, "PREVIEW");
+            g.txt(r.x + 13., r.y + 10., 14., MINT, BOLD, "PREVIEW");
             (&edit.report, edit.craft.count())
         } else {
-            g.txt(r.x + 25., r.y + 10., 14., WHITE, BOLD, "VEHICLE");
+            g.txt(r.x + 13., r.y + 10., 14., WHITE, BOLD, "VEHICLE");
             (&self.report, self.craft.count())
         };
         g.right(
@@ -530,11 +478,15 @@ impl Editor {
         .enumerate()
         {
             let y = glass.y + 14. + j as f32 * 40.;
-            if j > 0 {
-                g.fill(rect(glass.x + 9., y - 12., glass.w - 18., 1.), 0x2c3f45ff);
-            }
-            g.txt(glass.x + 10., y, 13., WHITE, BOLD, label);
-            digits(g, glass.right() - 40., y, value, prec, MINT);
+            g.txt(glass.x + 10., y, 13., WHITE, NORMAL, label);
+            g.right(
+                glass.right() - 40.,
+                y - 3.,
+                17.,
+                MINT,
+                MONO,
+                format_args!("{value:.prec$}"),
+            );
             g.txt(glass.right() - 33., y + 2., 12., STEEL, MONO, unit);
         }
     }
@@ -829,12 +781,6 @@ impl Editor {
         }
     }
     fn toolbar(&mut self, g: &mut Canvas) -> Option<Destination> {
-        g.gradient(rect(0., 0., g.w, TOP), 0x596774ff, 0x26313aff);
-        g.fill(rect(0., 1., g.w, 1.), 0xb4c0c6ff);
-        g.fill(rect(0., TOP - 3., g.w, 3.), BLACK);
-        g.fill(rect(0., TOP - 5., g.w, 1.), 0x697b88ff);
-        screw(g, 10., 11.);
-        screw(g, 10., 51.);
         g.triangle((24., 46.), (43., 13.), (40., 36.), AMBER);
         g.triangle((43., 13.), (59., 46.), (45., 37.), AMBER);
         g.line((28., 40.), (54., 23.), 2., AMBER);
@@ -845,7 +791,7 @@ impl Editor {
             .enumerate()
         {
             let r = rect(181. + j as f32 * 73., 11., 70., 40.);
-            let c = switch(g, r, true);
+            let c = toolbar_color(g, r, true);
             toolbar_icon(g, j, r.x + 15., r.cy(), c);
             g.txt(r.x + 28., r.cy() - 8., 13., c, BOLD, label);
             if g.clicked(r) {
@@ -866,9 +812,6 @@ impl Editor {
             "Kestrel"
         };
         g.center(plate.cx(), plate.y + 8., 19., WHITE, BOLD, name);
-        for x in [plate.x + 16., plate.right() - 48.] {
-            g.fill(rect(x, plate.cy(), 32., 1.), 0x617379ff);
-        }
         for j in 0..2 {
             let r = rect(plate.right() + 17. + j as f32 * 48., 11., 44., 40.);
             let enabled = if j == 0 {
@@ -876,7 +819,7 @@ impl Editor {
             } else {
                 !self.redo.is_empty()
             };
-            let c = switch(g, r, enabled);
+            let c = toolbar_color(g, r, enabled);
             let d = if j == 0 { 1. } else { -1. };
             let x = r.cx();
             let y = r.cy();
@@ -913,17 +856,15 @@ impl Editor {
             && self.handle.is_none()
             && self.stage_drag.is_none();
         let enabled = idle && !self.craft.is_empty();
-        let (a, b, edge) = if !enabled {
-            (0x445761ff, 0x25313aff, STEEL)
+        let (a, b, label) = if !enabled {
+            (0x3c454cff, 0x30373eff, STEEL)
         } else if g.over(launch) {
-            (0x8ffbb8ff, 0x38bd83ff, WHITE)
+            (0x6fe795ff, 0x49c878ff, BLACK)
         } else {
-            (0x60e69cff, 0x28ae73ff, 0x99fac3ff)
+            (0x499b60ff, 0x33764aff, WHITE)
         };
-        bevel(g, launch, 8., BLACK, BLACK);
-        bevel(g, launch.inset(2.), 6., edge, 0x145a3bff);
-        bevel(g, launch.inset(4.), 4., a, b);
-        let label = if enabled { 0x0d2c22ff } else { STEEL };
+        bevel(g, launch, 5., BLACK, BLACK);
+        bevel(g, launch.inset(1.), 4., a, b);
         let x = launch.x + 29.;
         let y = launch.cy();
         for dy in [-4., 3.] {
@@ -946,11 +887,9 @@ impl Editor {
 
     fn controls(&mut self, g: &mut Canvas) {
         let y = g.h - FOOT;
-        g.gradient(rect(0., y, g.w, FOOT), 0x394754ff, 0x1d2833ff);
-        g.fill(rect(0., y, g.w, 1.5), STEEL);
         let mut x = 16.;
         for (binding, action) in [
-            ("RMB", "Configure / drag to orbit"),
+            ("RMB", "Configure / orbit"),
             ("Scroll", "Zoom"),
             ("Shift+Scroll", "Pan"),
             ("X", "Symmetry"),
@@ -959,12 +898,10 @@ impl Editor {
             ("Del", "Remove"),
             ("Z / Y", "Undo / redo"),
         ] {
-            let w = crate::platform::measure(binding, 12., MONO) + 18.;
-            let r = rect(x, y + 9., w, 26.);
-            bevel(g, r, 4., 0x1a232cff, 0x11181eff);
-            g.center(r.cx(), r.y + 5., 12., WHITE, MONO, binding);
-            g.txt(r.right() + 8., r.y + 5., 13., WHITE, NORMAL, action);
-            x = r.right() + 23. + crate::platform::measure(action, 13., NORMAL);
+            g.txt(x, y + 14., 12., WHITE, MONO, binding);
+            x += crate::platform::measure(binding, 12., MONO) + 7.;
+            g.txt(x, y + 14., 12., STEEL, NORMAL, action);
+            x += crate::platform::measure(action, 12., NORMAL) + 22.;
         }
         let x = g.w - 208.;
         g.txt(x - 49., y + 15., 12., STEEL, MONO, "VIEW");
@@ -1040,6 +977,7 @@ impl Editor {
         } else if had_selection {
             self.selection(g);
         }
+        rails(g);
         self.controls(g);
         let destination = self.toolbar(g);
         if let Some((part, y)) = hover
@@ -1084,7 +1022,6 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
         config::title(p, klone::craft::Config::for_part(p)),
     );
     g.txt(x, y + 33., 12., AMBER, MONO, spec.kind);
-    screw(g, r.right() - 13., y + 16.);
     well(g, rect(r.x + 7., y + 56., r.w - 14., r.h - 63.));
     let mut line = |j: usize, name: &str, value: std::fmt::Arguments| {
         let yy = y + 68. + j as f32 * 27.;

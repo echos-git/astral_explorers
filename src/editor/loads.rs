@@ -85,8 +85,7 @@ impl Preview {
             }
         }
         panel(g, r);
-        screw(g, r.x + 13., r.y + 18.);
-        g.txt(r.x + 27., r.y + 10., 14., WHITE, BOLD, "IGNITION LOADS");
+        g.txt(r.x + 13., r.y + 10., 14., WHITE, BOLD, "IGNITION LOADS");
         g.right(
             r.right() - 13.,
             r.y + 11.,

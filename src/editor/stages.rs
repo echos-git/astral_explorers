@@ -59,8 +59,7 @@ impl Editor {
         }
         let visible = window(scroll);
         panel(g, rack);
-        screw(g, rack.x + 13., rack.y + 21.);
-        g.txt(rack.x + 26., rack.y + 12., 15., WHITE, BOLD, "STAGING");
+        g.txt(rack.x + 13., rack.y + 12., 14., WHITE, BOLD, "STAGING");
         let mut edit = None;
         let mut inspect = None;
         if key(
@@ -110,33 +109,28 @@ impl Editor {
             let receiving = drag.is_some_and(|d| d.row != row) && target == Some(row);
             let c = if row + 1 == groups.len() { AMBER } else { MINT };
             let active = selected.is_some_and(|i| group.actions.contains(&i));
-            let edge = if receiving {
-                MINT
-            } else if active {
-                AMBER
+            if receiving || active {
+                let edge = if receiving { MINT } else { AMBER };
+                bevel(g, r, 4., edge, edge);
+                let top = if receiving { 0x335343ff } else { 0x494031ff };
+                bevel(g, r.inset(1.), 3., top, 0x1c2226ff);
             } else {
-                BLACK
-            };
+                well(g, r);
+            }
+            let badge = rect(r.x + 6., y + 6., 32., 36.);
+            let tint = if g.over(badge) { 0.42 } else { 0.16 };
             bevel(
                 g,
-                r,
-                5.,
-                edge,
-                if active || receiving {
-                    edge
-                } else {
-                    0x788590ff
-                },
+                badge,
+                3.,
+                mix(BLACK, c, tint),
+                mix(BLACK, c, tint * 0.65),
             );
-            let top = if receiving { 0x35634fff } else { 0x243440ff };
-            bevel(g, r.inset(1.5), 4., top, 0x121d27ff);
-            let badge = rect(r.x + 6., y + 6., 32., 36.);
-            bevel(g, badge, 4., c, mix(c, BLACK, 0.28));
             g.center(
                 badge.cx(),
                 badge.y + 7.,
                 16.,
-                BLACK,
+                c,
                 MONO,
                 format_args!("{row:02}"),
             );
@@ -180,21 +174,12 @@ impl Editor {
                 let p = craft.part(i).unwrap();
                 let linked = craft.ring_number(i);
                 let focus = selected == Some(i) || drag.is_some_and(|d| d.action == Some(i));
-                let outline = if hot || focus {
-                    AMBER
-                } else if p.spec().thrust > 0. {
-                    0x7696adff
+                if hot || focus {
+                    bevel(g, tile, 3., AMBER, AMBER);
+                    bevel(g, tile.inset(1.), 2., 0x5b4b30ff, BLACK);
                 } else {
-                    0xb48743ff
-                };
-                bevel(g, tile, 4., outline, outline);
-                bevel(
-                    g,
-                    tile.inset(1.2),
-                    3.,
-                    if focus { 0x605035ff } else { 0x334452ff },
-                    BLACK,
-                );
+                    bevel(g, tile, 3., 0x31393fff, 0x232b30ff);
+                }
                 if linked.is_some() {
                     model::icon(g, p, tile.cx(), tile.y + 14., 24.);
                 } else {
@@ -276,8 +261,8 @@ impl Editor {
             rack.cx(),
             rack.bottom() - 23.,
             12.,
-            if hover.is_some() { AMBER } else { WHITE },
-            BOLD,
+            if hover.is_some() { AMBER } else { STEEL },
+            NORMAL,
             hint,
         );
         if hover.is_some() {
