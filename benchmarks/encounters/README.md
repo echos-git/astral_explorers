@@ -192,3 +192,11 @@ Run `cargo test --locked --lib t07_reloaded_cuts` and compare crash histories as
 The [point sampler](../../src/terrain.rs) keeps 32 unfiltered samples per thread and checks the full direction and body on every lookup. Terrain edits are applied after lookup. Even snapshots with the same revision and different excavation histories can share these samples. The mesh sampler bypasses the table. The test compares both bodies and three snapshots at closely spaced directions with interleaved mesh queries.
 
 On M3 Max, all 151,200 tick digests matched the baseline at `dac2d27`. In a separate timing pass thread CPU across the 168 scenarios fell from 21.50 to 20.51 s. Highest scenario p95 / p99 fell from 2.24 / 3.84 to 2.09 / 3.47 ms. The largest single step fell from 9.94 to 9.23 ms. Six scenes still had a tick above 5 ms. Individual extrema vary with machine load.
+
+## Reusing the closest feature
+
+Run `cargo test --locked --lib encounter` and compare the two crash histories. For the heavier subset, build the release probe in both revisions and pass each binary `--cpu --scale 60` followed by separate runs with `--cpu 110`, `--cpu 115` and `--cpu 145`. Alternate which binary runs first and take the median over four runs per build. This subset includes 36 scenarios per run.
+
+In the [convex distance search](../../src/encounter.rs) the retained vertex, edge or triangle already has a closest point and witness on each hull. When a new support point arrives, test for an enclosing tetrahedron, then check only features containing the new point. Ties keep the existing witness. A temporary comparison against the exhaustive implementation at `9fae6a2` agreed on 4,691,852 witness pairs, including coincident, collinear, nearly flat and fully three-dimensional inputs.
+
+On M3 Max all 151,200 replay digests matched. One full sweep used 21.05 s of thread time, up from 20.51 s in a separate run, with a worst tick of 8.76 ms. On the alternating 36-scenario subset the median total fell from 6.48 to 6.25 s. The median of the highest scene p95 / p99 fell from 2.21 / 3.74 to 2.08 / 3.37 ms and the median worst tick fell from 9.17 to 8.99 ms. These subset gains need not hold for every flight.

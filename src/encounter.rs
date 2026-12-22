@@ -683,71 +683,27 @@ impl Gap {
 /// Reduce the Minkowski simplex to the feature nearest the origin. The
 /// same barycentric weights recover the witness on the first piece. The
 /// opposite witness is A - w, so no second set of weights is required.
+#[derive(Default)]
 struct Simplex {
-    v: [Vertex; 4],
+    v: [Vertex; 3],
     len: usize,
+    nearest: Vertex,
 }
 
 impl Simplex {
     fn push(&mut self, p: Vertex) -> Vertex {
-        self.v[self.len] = p;
-        self.len += 1;
-        if self.len == 1 {
+        let n = self.len;
+        if n == 0 {
+            self.v[0] = p;
+            self.len = 1;
+            self.nearest = p;
             return p;
         }
-        let mut score = f64::INFINITY;
-        let mut closest = p;
-        let mut keep = 0;
-        let mut consider = |mask: u8, q: Vertex| {
-            let d = q.w.dot(q.w);
-            if d < score {
-                score = d;
-                closest = q;
-                keep = mask;
-            }
-        };
-        for i in 0..self.len {
-            let u = self.v[i];
-            consider(1 << i, u);
-            for j in i + 1..self.len {
-                let v = self.v[j];
-                let e = v.w - u.w;
-                let denom = e.dot(e);
-                let a = -u.w.dot(e);
-                if a > 0. && a < denom {
-                    let t = a / denom;
-                    consider(
-                        (1 << i) | (1 << j),
-                        Vertex {
-                            w: u.w + e * t,
-                            a: u.a + (v.a - u.a) * t,
-                        },
-                    );
-                }
-                for k in j + 1..self.len {
-                    let z = self.v[k];
-                    let f = z.w - u.w;
-                    let n = e.cross(f);
-                    let area = n.dot(n);
-                    let s = f.cross(u.w).dot(n);
-                    let t = u.w.cross(e).dot(n);
-                    if s > 0. && t > 0. && s + t < area {
-                        let s = s / area;
-                        let t = t / area;
-                        consider(
-                            (1 << i) | (1 << j) | (1 << k),
-                            Vertex {
-                                w: u.w + e * s + f * t,
-                                a: u.a + (v.a - u.a) * s + (z.a - u.a) * t,
-                            },
-                        );
-                    }
-                }
-            }
-        }
-        if self.len == 4 {
-            let [u, v, w, x] = self.v;
-            let (e, f, g) = (v.w - u.w, w.w - u.w, x.w - u.w);
+        // A tetrahedron containing the origin is a terminal witness.
+        // Otherwise the nearest feature still needs at most three points.
+        if n == 3 {
+            let [u, v, w] = self.v;
+            let (e, f, g) = (v.w - u.w, w.w - u.w, p.w - u.w);
             let det = e.dot(f.cross(g));
             if det != 0. {
                 let rhs = u.w * -1.;
@@ -757,19 +713,73 @@ impl Simplex {
                 if s >= 0. && t >= 0. && h >= 0. && s + t + h <= 1. {
                     return Vertex {
                         w: Vec3::ZERO,
-                        a: u.a + (v.a - u.a) * s + (w.a - u.a) * t + (x.a - u.a) * h,
+                        a: u.a + (v.a - u.a) * s + (w.a - u.a) * t + (p.a - u.a) * h,
                     };
                 }
             }
         }
-        let mut to = 0;
-        for i in 0..self.len {
-            if keep & (1 << i) != 0 {
-                self.v[to] = self.v[i];
-                to += 1;
+        // The retained face already minimizes distance over its whole
+        // convex hull. Only features containing p can improve it. Keep
+        // the old witness on ties and visit new features in vertex order.
+        let mut closest = self.nearest;
+        let mut score = closest.w.dot(closest.w);
+        let mut keep = None;
+        let mut consider = |mask: u8, q: Vertex| {
+            let d = q.w.dot(q.w);
+            if d < score {
+                score = d;
+                closest = q;
+                keep = Some(mask);
+            }
+        };
+        for i in 0..n {
+            let u = self.v[i];
+            let f = p.w - u.w;
+            for j in i + 1..n {
+                let v = self.v[j];
+                let e = v.w - u.w;
+                let normal = e.cross(f);
+                let area = normal.dot(normal);
+                let s = f.cross(u.w).dot(normal);
+                let t = u.w.cross(e).dot(normal);
+                if s > 0. && t > 0. && s + t < area {
+                    let s = s / area;
+                    let t = t / area;
+                    consider(
+                        (1 << i) | (1 << j),
+                        Vertex {
+                            w: u.w + e * s + f * t,
+                            a: u.a + (v.a - u.a) * s + (p.a - u.a) * t,
+                        },
+                    );
+                }
+            }
+            let denom = f.dot(f);
+            let a = -u.w.dot(f);
+            if a > 0. && a < denom {
+                let t = a / denom;
+                consider(
+                    1 << i,
+                    Vertex {
+                        w: u.w + f * t,
+                        a: u.a + (p.a - u.a) * t,
+                    },
+                );
             }
         }
-        self.len = to;
+        consider(0, p);
+        if let Some(mask) = keep {
+            let mut to = 0;
+            for i in 0..n {
+                if mask & (1 << i) != 0 {
+                    self.v[to] = self.v[i];
+                    to += 1;
+                }
+            }
+            self.v[to] = p;
+            self.len = to + 1;
+            self.nearest = closest;
+        }
         closest
     }
 }
@@ -921,10 +931,7 @@ impl Pair {
             }
         });
         let mut normal = axis;
-        let mut simplex = Simplex {
-            v: [Vertex::default(); 4],
-            len: 0,
-        };
+        let mut simplex = Simplex::default();
         let mut lower = f64::NEG_INFINITY;
         let mut upper = f64::INFINITY;
         let mut point = Vec3::ZERO;

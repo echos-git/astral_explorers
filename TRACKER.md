@@ -8,7 +8,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Active · 31** · Highlight parts through the vehicle while hovering over their staging icons.
 
-1. **11, 20, 23** · Optimize repeated checks in the heaviest crash and staging steps. Require unchanged accepted histories and preserve the behavior of the stock frame. Then check accelerating translations.
+1. **11, 20, 23** · Avoid repeated support geometry and attitude work during ground sweeps. Compare the release and scale traces, profile outliers and then check accelerating translations.
 2. **Active · 22, 23, 32, 33** · Measure reuse of fixed airframe geometry. Restore a paused flight and map, including disassembly and rendezvous.
 3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
@@ -704,3 +704,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **13, 14 · Part flex.** [Part definitions](README.md#add-a-part) accept a positive finite `flex` multiplier. All stock shells retain their original response. `t03_authored_flex` checks angle and stored energy under a pure couple on a mixed pair with a 1.5× test tank and an unchanged socket. The two [crash history sweeps](benchmarks/encounters/README.md#comparing-crash-histories) matched all 151,200 baseline tick digests.
 
 - **31 · Catalog pickup.** `cargo test --locked --bin klone editor::` passed 38 tests. Each tile creates a floating mesh on the first press. In an empty bay the ghost follows the pointer, snaps at the center and parks on a clear-space click. Cancel leaves history untouched. Metal captures checked the T-145 beside its tile and a booster over clear space. Parametric parts and mechanism checks remain open.
+
+- **11, 20, 23 · Convex distance.** [Reusing the closest feature](benchmarks/encounters/README.md#reusing-the-closest-feature) preserved all 151,200 tick digests. Four alternating runs of the heavy subset took 6.48 s before and 6.25 s after at the median on M3 Max. All 402 active tests and strict Clippy passed.
