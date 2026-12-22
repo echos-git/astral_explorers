@@ -561,7 +561,7 @@ impl Flight {
             .any(|p| p.part == crate::craft::Part::Gear);
         let structure = Structure::new(craft, &report);
         let mut flight = Self {
-            ground: Ground::new(&report),
+            ground: Ground::new(&report, &structure),
             time: 0.,
             pos: Vec3::Y * VALE_RADIUS,
             vel: Body::Vale.surface_velocity(Vec3::Y * VALE_RADIUS),
@@ -906,7 +906,7 @@ impl Flight {
             Status::Landed => "Touchdown",
             Status::Crashed if self.stress.damage >= 1. => "Structural failure",
             Status::Crashed if self.heat_damage() >= 1. => "Overheated",
-            Status::Crashed => "Hard landing",
+            Status::Crashed => "Vehicle lost",
             Status::Flying if !self.autopilot => "Manual flight",
             Status::Flying if self.stages.last().unwrap().fuel <= 0. => "Fuel exhausted",
             _ => self.guided_label(),

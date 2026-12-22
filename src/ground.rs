@@ -20,6 +20,9 @@ enum Support {
 #[derive(Debug)]
 pub(super) struct Ground {
     hulls: Vec<Hull>,
+    // Fractions remain unquantized, including through a stage cut.
+    loss: [f64; MAX_PARTS],
+    last_touch: f64,
     pad: Option<(Hull, Vec3)>,
     support: Support,
     settling: f64,
@@ -36,6 +39,7 @@ impl Ground {
 
     pub fn release(&mut self) {
         self.support = Support::Free;
+        self.last_touch = f64::NEG_INFINITY;
         self.transmitting = false;
         self.pending.fill(Default::default());
         self.settling = 0.;
@@ -84,7 +88,7 @@ impl Ground {
         force
     }
 
-    pub fn new(report: &Report) -> Self {
+    pub fn new(report: &Report, structure: &Structure) -> Self {
         let pad = report.pad.as_ref().map(|g| {
             let mut first = Vec3::ZERO;
             for p in &g.instances {
@@ -95,7 +99,20 @@ impl Ground {
             (Hull::new(g), first * report.mass.recip())
         });
         Self {
-            hulls: report.groups.iter().map(Hull::new).collect(),
+            hulls: report
+                .groups
+                .iter()
+                .enumerate()
+                .map(|(row, group)| {
+                    let mut hull = Hull::new(group);
+                    for (slot, _, id) in structure.attachments(row) {
+                        hull.set_id(slot, id);
+                    }
+                    hull
+                })
+                .collect(),
+            loss: [0.; MAX_PARTS],
+            last_touch: f64::NEG_INFINITY,
             pad,
             support: Support::Pad,
             settling: 0.,
@@ -201,6 +218,18 @@ impl Sweep<'_> {
 }
 
 impl Flight {
+    /// Impact damage in percent in active physical instance order.
+    pub fn impact_damage(&self) -> &[u8] {
+        if self.status == Status::Pad {
+            return &[];
+        }
+        &self.ground.hulls[self.stages.len() - 1].damage
+    }
+
+    pub fn worst_impact(&self) -> Option<(crate::craft::Part, u8)> {
+        self.ground.hulls[self.stages.len() - 1].worst_hit()
+    }
+
     /// A parked pose belongs to the primary, even when Lune itself moves.
     /// Evaluate from one fixed epoch so warp and small steps agree.
     pub(super) fn follow_support(&mut self, target: f64) {
@@ -302,7 +331,6 @@ impl Flight {
     pub(super) fn contact_step(&mut self, dt: f64) {
         let props = self.airframe.properties(&self.stages);
         let mut arc = self.arc();
-        let mass = self.mass();
         let hull = &mut self.ground.hulls[self.stages.len() - 1];
         if arc.gap(Boundary::Ground) > hull.radius(props.center) + 1.
             || (!self.ground.touching
@@ -323,7 +351,7 @@ impl Flight {
             &mut arc.local,
             &mut self.attitude,
             props,
-            mass,
+            &mut self.ground.loss,
             self.gear,
         );
         if !hit.touching {
@@ -334,12 +362,18 @@ impl Flight {
         // The first real impact ends automatic descent. A manual pilot
         // retains throttle and can lift off during a soft brush.
         if !self.ground.touching {
-            self.touchdown_speed = hit.speed;
+            // Preserve the hardest hit through a bounce or collapsed leg.
+            self.touchdown_speed = if self.time - self.ground.last_touch < 2. {
+                self.touchdown_speed.max(hit.speed)
+            } else {
+                hit.speed
+            };
             if self.autopilot {
                 self.autopilot = false;
                 self.throttle = 0.;
             }
         }
+        self.ground.last_touch = self.time;
         self.ground.touching = true;
         self.ground.transmitting = true;
         for (tail, impulse) in self.ground.pending.iter_mut().zip(&self.attitude.parts) {
@@ -350,9 +384,22 @@ impl Flight {
         self.pos = world.r;
         self.vel = world.v;
         self.coast = None;
-        if hit.fatal {
-            self.touchdown_speed = hit.speed;
-            self.status = Status::Crashed;
+        if hit.damaged {
+            // The impulse belongs to the pre-impact shape. Resolve any
+            // newly exposed support on the next tick, with no extra kick.
+            for (row, stage) in self.stages.iter_mut().enumerate() {
+                let hull = &mut self.ground.hulls[row];
+                if hull.apply_damage(&self.ground.loss) {
+                    self.airframe.apply_damage(row, stage, &hull.damage);
+                }
+            }
+            if !self.airframe.has_gear(&self.stages) {
+                self.gear = Gear::Missing;
+            }
+            if self.ground.hulls[self.stages.len() - 1].destroyed() {
+                self.status = Status::Crashed;
+            }
+            self.ground.settling = 0.;
             return;
         }
         let spin = self.attitude.basis.world(self.angular_velocity())
@@ -384,6 +431,70 @@ impl Flight {
 mod tests {
     use super::*;
     use crate::craft::Part;
+
+    fn drop_lander(speed: f64, legs: bool) -> Flight {
+        let mut craft = Craft::empty();
+        for part in [Part::Capsule, Part::Tank, Part::Gear, Part::Engine] {
+            if legs || part != Part::Gear {
+                craft.insert(part, craft.stack_len()).unwrap();
+            }
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        if legs {
+            f.toggle_gear();
+        }
+        f.launch();
+        f.set_throttle(0.);
+        f.pos = f.pos + Vec3::Y * 0.001;
+        f.vel = f.body.surface_velocity(f.pos) - Vec3::Y * speed;
+        f.step(0.005);
+        f
+    }
+
+    #[test]
+    fn landing_on_a_bell_can_spare_dent_or_crush_it() {
+        for speed in [1., 4., 9.] {
+            let mut f = drop_lander(speed, false);
+            assert_eq!(f.status, Status::Flying);
+            let damage = f.impact_damage()[2];
+            assert_eq!(f.impact_damage(), [0, 0, damage]);
+            if speed == 1. {
+                assert_eq!(damage, 0);
+            } else if speed == 4. {
+                // 1/2 * 3850 kg * (4² - 2²) m²/s² is about 20% of a bell.
+                assert!((19..=21).contains(&damage));
+                assert!(f.vertical_speed() > 0.);
+            } else {
+                assert_eq!(damage, 100);
+                assert!(f.altitude() > 0.54);
+            }
+            let output = f.stages[0].available_thrust();
+            assert!((output - 650. * f64::from(100 - damage)).abs() < 1e-6);
+            f.step(3.);
+            assert_eq!(f.status, Status::Landed, "{speed} m/s, {:?}", f.stress);
+            assert!(f.altitude() < 0.001 && (f.touchdown_speed - speed).abs() < 0.02);
+            assert_eq!(f.impact_damage()[2], damage);
+            f.set_throttle(1.);
+            f.step(0.5);
+            if damage == 100 {
+                assert_eq!(f.status, Status::Landed);
+            } else {
+                assert!(f.status == Status::Flying && f.altitude() > 0.1);
+            }
+        }
+    }
+
+    #[test]
+    fn failed_legs_drop_the_craft_onto_the_engine() {
+        let mut f = drop_lander(14., true);
+        assert_eq!(f.gear(), Gear::Missing);
+        assert_eq!(f.impact_damage(), [0, 0, 100, 0]);
+        assert!(f.altitude() > 0.6);
+        f.step(3.);
+        assert_eq!(f.status, Status::Landed, "{:?}", f.stress);
+        assert!(f.altitude() < 0.001 && f.impact_damage()[3] > 0);
+        assert!(f.touchdown_speed > 13.9);
+    }
 
     #[test]
     fn cutting_a_loaded_rail_retains_only_the_surviving_pulse() {

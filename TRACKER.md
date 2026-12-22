@@ -6,6 +6,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
+**Active · 30, 32** · Show damaged hardware and surviving thrust after a ground strike.
+
 **Active · 30, 32** · Improve flight camera follow and staging, map scale and orbit rendering, in-flight events and maneuver editing.
 
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
@@ -26,9 +28,9 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 13 | Partial | [Explicit stage actions](src/craft/staging.rs) and separate radial releases with shared fuel. Add independent weld and resource edges T03–04. |
 | 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts. Full frame, permanent deformation and transient oracle T03 remain. |
 | 15 | Partial | Rotating surface velocity and angular support on both bodies. Terrain, ridges and revision checks T07 remain. |
-| 20 | Partial | [Profile and foot contact](src/contact.rs), friction and [event timing](src/ground.rs). Bounded grazing refinement. Certified sweeps, convex pairs, persistent manifolds and mechanisms T05 remain. |
-| 21 | Partial | A finite contact pulse loads the touched members. Unspent loads follow retained hardware across cuts. Verify simultaneous loaded cuts and fragment accounting T04. |
-| 22 | Partial | Per-site drag, fuel flow, thrust limits, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
+| 20 | Partial | [Profile and foot contact](src/contact.rs), friction and [event timing](src/ground.rs). Grazing refinement, localized impact wear, collapsed legs and crushed nozzles. Certified sweeps, convex pairs, persistent manifolds and mechanisms T05 remain. |
+| 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware across cuts. Verify simultaneous loaded cuts and fragment accounting T04. |
+| 22 | Partial | Per-site drag, fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Active | [Local camera](src/spatial.rs), Metal geometry and perspective map. Working on camera follow, zoom, staging and orbit rendering. Terrain patches, timing and T08 remain. |
 | 31 | Partial | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
@@ -81,3 +83,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **30 · Flight camera.** `cargo test --bin klone flight_camera` passed three tests covering reference frames, surface clearance, unchanged coast, tip continuity and smooth stage refitting. Metal captures at `--capture target/camera-wide.png flight 540 --camera auto 0.000007`, `flight 42 --camera chase 1` and `flight 115 --camera locked 1` show the whole planet, level horizon and aft view. Zoom reaches 30 Mm. T08 timings and reference rays remain open.
 
 - **32 · Maneuver orbit controls.** `cargo test --bin klone node_menu` passed three tests. Right-click selects a hub and cancels warp without starting a camera drag. A round trip of one incoming period preserves all burn components. Tests cover deletion, blocked shifts, intervening burns and lunar encounter. Metal capture `--capture target/node-menu-both.png map 540 0 20 1 780 547 --right-click --node 2895 72 25 4` shows both choices. Orbit shifts require a reachable uninterrupted vacuum arc. T06 remains open.
+
+- **20, 21, 22 · Local impact damage.** `cargo test --lib flight::ground` passes. The same 3,850 kg lander on Vale landed on the bare engine at 1, 4 and 9 m/s with 0%, 20% and 100% damage. The first two relaunched. At 14 m/s the legs collapsed and the engine took a second hit. Both 20 km/s fixtures still detect destruction. Energy budgets are gameplay values. Fragment release and progressive joint separation remain open.

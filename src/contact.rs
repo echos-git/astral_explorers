@@ -14,7 +14,7 @@ const SKIN: f64 = 0.00018;
 #[derive(Debug, Default)]
 pub(super) struct Contact {
     pub touching: bool,
-    pub fatal: bool,
+    pub damaged: bool,
     pub supported: bool,
     pub speed: f64,
 }
@@ -24,6 +24,8 @@ struct Frame {
     center: Vec3,
     axis: Vec3,
     right: Vec3,
+    kind: Part,
+    id: usize,
 }
 
 #[derive(Debug)]
@@ -32,6 +34,7 @@ struct Feature {
     radius: f64,
     part: usize,
     gear: Option<Gear>,
+    bell: bool,
 }
 
 impl Feature {
@@ -58,10 +61,34 @@ impl Feature {
 #[derive(Debug)]
 pub(super) struct Hull {
     frames: Vec<Frame>,
+    pub damage: Vec<u8>,
     features: Vec<Feature>,
     midpoint: Vec3,
     extent: f64,
     points: Vec<Point>,
+}
+
+// Gameplay work budgets in joules above the elastic allowance. A larger
+// vehicle bearing down on the same hardware consumes more of that budget.
+fn capacity(kind: Part) -> f64 {
+    match kind {
+        Part::Engine => 115_000.,
+        Part::Main => 850_000.,
+        Part::Booster => 240_000.,
+        Part::Gear => 270_000.,
+        Part::Tank => 300_000.,
+        Part::Core => 1_200_000.,
+        Part::Capsule => 450_000.,
+        Part::Split | Part::Adapter | Part::Radial => 90_000.,
+    }
+}
+
+fn percent(loss: f64) -> u8 {
+    if loss > 0. {
+        (loss * 100.).max(1.) as u8
+    } else {
+        0
+    }
 }
 
 fn vec3([x, y, z]: [f32; 3]) -> Vec3 {
@@ -82,6 +109,8 @@ impl Hull {
             let r = spec.width * 0.5;
             let pose = *v;
             frames.push(Frame {
+                kind: v.part,
+                id: part,
                 center: vec3(pose.center()),
                 axis: vec3(pose.direction([0., 1., 0.])).normalized(),
                 right: vec3(pose.direction([1., 0., 0.])).normalized(),
@@ -101,6 +130,7 @@ impl Hull {
                     radius,
                     part,
                     gear,
+                    bell: local[1] == -h && (v.part == Booster || v.exposed && v.part.motor()),
                 });
             };
             // Envelope of the load-bearing profiles in vehicle.rs. Cosmetic
@@ -186,12 +216,70 @@ impl Hull {
             }
         }
         Self {
+            damage: vec![0; frames.len()],
             frames,
             features,
             midpoint: (low + high) * 0.5,
             extent: (high - low).len() * 0.5,
             points: Vec::with_capacity(capacity),
         }
+    }
+
+    pub fn set_id(&mut self, slot: usize, id: usize) {
+        self.frames[slot].id = id;
+    }
+
+    /// Damage follows the pad ordinal through later cuts. Change the
+    /// contact profile once when a bell or a set of legs gives way.
+    pub fn apply_damage(&mut self, loss: &[f64]) -> bool {
+        if !self
+            .frames
+            .iter()
+            .zip(&self.damage)
+            .any(|(frame, &old)| percent(loss[frame.id]) != old)
+        {
+            return false;
+        }
+        self.features.retain_mut(|site| {
+            let frame = &self.frames[site.part];
+            if self.damage[site.part] < 100 && loss[frame.id] >= 1. {
+                if site.gear.is_some() {
+                    return false;
+                }
+                if site.bell {
+                    site.at = site.at + frame.axis * f64::from(frame.kind.crush_depth());
+                }
+            }
+            true
+        });
+        for (frame, value) in self.frames.iter().zip(&mut self.damage) {
+            *value = percent(loss[frame.id]);
+        }
+        true
+    }
+
+    pub fn destroyed(&self) -> bool {
+        let mut pod_lost = false;
+        let mut surviving = false;
+        for (frame, &damage) in self.frames.iter().zip(&self.damage) {
+            if frame.kind == Part::Capsule {
+                if damage < 100 {
+                    return false;
+                }
+                pod_lost = true;
+            }
+            surviving |= damage < 100;
+        }
+        pod_lost || !surviving
+    }
+
+    pub fn worst_hit(&self) -> Option<(Part, u8)> {
+        self.frames
+            .iter()
+            .zip(&self.damage)
+            .filter(|&(_, &loss)| loss > 0)
+            .max_by_key(|&(_, &loss)| loss)
+            .map(|(frame, &loss)| (frame.kind, loss))
     }
 
     /// Conservative extent about a moving mass center, for both gear poses.
@@ -221,7 +309,7 @@ impl Hull {
         local: &mut State,
         attitude: &mut Attitude,
         props: Properties,
-        mass: f64,
+        loss: &mut [f64],
         gear: Gear,
     ) -> Contact {
         attitude.parts.fill(Loads::default());
@@ -239,7 +327,7 @@ impl Hull {
         let mut motion = Motion {
             velocity: basis.local(local.v - body.surface_velocity(local.r)),
             spin: attitude.omega(props.inertia) + basis.local(Vec3::Z * body.angular_speed()),
-            inv_mass: mass.recip(),
+            inv_mass: props.mass.recip(),
             inv_i: Vec3::new(
                 props.inertia.x.recip(),
                 props.inertia.y.recip(),
@@ -272,9 +360,20 @@ impl Hull {
                     .push(motion.point(pos - props.center, surface.normalized(), feature));
             }
         }
-        // A shock-absorbing foot or a light scrape has no elastic bounce.
         // Only the final accumulated impulses are applied to the vehicle.
-        for _ in 0..16 {
+        let before = motion;
+        // Start a flat impact with the translational impulse shared over
+        // its footprint. Starting one rim point at a time leaves spurious
+        // spin on tall rockets even after several friction iterations.
+        if self.points.len() > 1 {
+            let share = props.mass / self.points.len() as f64;
+            for point in &mut self.points {
+                let vn = before.at(point.arm).dot(point.normal);
+                point.push = (point.rebound - vn).max(0.) * share;
+                motion.apply(point.arm, point.normal * point.push);
+            }
+        }
+        for _ in 0..24 {
             for point in &mut self.points {
                 motion.project(point);
             }
@@ -287,10 +386,18 @@ impl Hull {
                 continue;
             }
             result.touching = true;
-            result.fatal |= point.fatal && point.push > 0.;
-            result.speed = result.speed.max(point.speed);
+            let frame = &self.frames[point.part];
+            result.speed = result.speed.max(before.at(point.arm).len());
+            let damage = &mut loss[frame.id];
+            if point.push > 0. && *damage < 1. {
+                let work = point.damaging_work(&before, &motion);
+                if work > 0. {
+                    *damage = (*damage + work / capacity(frame.kind)).min(1.);
+                    result.damaged |= percent(*damage) != self.damage[point.part];
+                }
+            }
             let part = &mut attitude.parts[point.part];
-            let offset = props.center + point.arm - self.frames[point.part].center;
+            let offset = props.center + point.arm - frame.center;
             part.force = part.force + impulse;
             part.torque = part.torque + offset.cross(impulse);
             total.force = total.force + impulse;
@@ -313,9 +420,37 @@ struct Point {
     grip: f64,
     push: f64,
     friction: Vec3,
-    speed: f64,
-    fatal: bool,
+    cushion: f64,
+    rebound: f64,
     separating: bool,
+}
+
+impl Point {
+    /// Work removed by the solved impulse equals minus its dot product
+    /// with midpoint velocity. Summing over a rim therefore shares one
+    /// energy loss between its points, independent of iteration count.
+    fn damaging_work(&self, before: &Motion, after: &Motion) -> f64 {
+        let incoming = before.at(self.arm);
+        let normal = incoming.dot(self.normal);
+        let slip = incoming - self.normal * normal;
+        let slip2 = slip.dot(slip);
+        if -normal <= self.cushion && slip2 <= LAND_HORIZONTAL.powi(2) {
+            return 0.;
+        }
+        let mid = (incoming + after.at(self.arm)) * 0.5;
+        let compression = -self.push * mid.dot(self.normal);
+        let scrape = -self.friction.dot(mid);
+        // Only energy above the soft-landing and slip allowances counts.
+        // Coupled contact can return work along one of the two axes.
+        let mut work = 0.;
+        if -normal > self.cushion {
+            work += compression.max(0.) * (1. - (self.cushion / normal).powi(2));
+        }
+        if slip2 > LAND_HORIZONTAL.powi(2) {
+            work += scrape.max(0.) * (1. - LAND_HORIZONTAL.powi(2) / slip2);
+        }
+        work.min((compression + scrape).max(0.))
+    }
 }
 
 // A support polygon contains the gravity line strictly inside it iff
@@ -338,6 +473,7 @@ fn supported(points: &[Point], up: Vec3) -> bool {
     nonzero
 }
 
+#[derive(Clone, Copy)]
 struct Motion {
     velocity: Vec3,
     spin: Vec3,
@@ -345,6 +481,9 @@ struct Motion {
     inv_i: Vec3,
 }
 impl Motion {
+    fn at(&self, arm: Vec3) -> Vec3 {
+        self.velocity + self.spin.cross(arm)
+    }
     fn rotate(&self, torque: Vec3) -> Vec3 {
         Vec3::new(
             torque.x * self.inv_i.x,
@@ -358,9 +497,7 @@ impl Motion {
     }
     fn point(&self, arm: Vec3, normal: Vec3, feature: &Feature) -> Point {
         let foot = feature.gear == Some(Gear::Deployed);
-        let velocity = self.velocity + self.spin.cross(arm);
-        let vn = velocity.dot(normal);
-        let slip = velocity - normal * vn;
+        let vn = self.at(arm).dot(normal);
         let axis = arm.cross(normal);
         let normal_mass = (self.inv_mass + axis.dot(self.rotate(axis))).recip();
         // Bound both eigenvalues of the tangent inverse mass by its trace
@@ -381,18 +518,20 @@ impl Motion {
             grip: if foot { 0.9 } else { 0.45 },
             push: 0.,
             friction: Vec3::ZERO,
-            speed: velocity.len(),
-            fatal: -vn > normal_limit || slip.dot(slip) > LAND_HORIZONTAL.powi(2),
+            cushion: normal_limit,
+            // No rebound from static support. Hard strikes return a small
+            // fraction of excess closing speed along the local normal.
+            rebound: ((-vn - normal_limit) * 0.1).clamp(0., 1.5),
             separating: vn > 1e-7,
         }
     }
     fn project(&mut self, p: &mut Point) {
-        let normal_speed = (self.velocity + self.spin.cross(p.arm)).dot(p.normal);
-        let push = (p.push - normal_speed * p.normal_mass).max(0.);
+        let normal_speed = self.at(p.arm).dot(p.normal);
+        let push = (p.push + (p.rebound - normal_speed) * p.normal_mass).max(0.);
         self.apply(p.arm, p.normal * (push - p.push));
         p.push = push;
 
-        let velocity = self.velocity + self.spin.cross(p.arm);
+        let velocity = self.at(p.arm);
         let slip = velocity - p.normal * velocity.dot(p.normal);
         let mut next = p.friction - slip * p.tangent_mass;
         let limit = p.grip * push;
@@ -410,7 +549,7 @@ mod tests {
     use super::*;
     use crate::{airframe::Airframe, craft::Craft};
 
-    fn lander() -> (Hull, Attitude, Properties, f64) {
+    fn lander() -> (Hull, Attitude, Properties, [f64; 3]) {
         let mut craft = Craft::empty();
         for part in [Part::Tank, Part::Gear, Part::Engine] {
             craft.insert(part, craft.stack_len()).unwrap();
@@ -419,12 +558,12 @@ mod tests {
         let props = Airframe::new(&report).properties(&report.stages().unwrap());
         let mut attitude = Attitude::new(craft.count());
         attitude.match_surface_spin(Body::Vale, props.inertia);
-        (Hull::new(&report.groups[0]), attitude, props, report.mass)
+        (Hull::new(&report.groups[0]), attitude, props, [0.; 3])
     }
 
     #[test]
     fn feet_absorb_impulse_and_grip_in_the_surface_frame() {
-        let (mut hull, mut attitude, props, mass) = lander();
+        let (mut hull, mut attitude, props, mut loss) = lander();
         let planet = Body::Vale;
         let r = Vec3::Y * (planet.radius() + 3.45 + 2.99 + props.center.y);
         let mut state = State {
@@ -437,14 +576,14 @@ mod tests {
             &mut state,
             &mut attitude,
             props,
-            mass,
+            &mut loss,
             Gear::Deployed,
         );
-        assert!(hit.touching && hit.supported && !hit.fatal);
+        assert!(hit.touching && hit.supported && !hit.damaged);
         assert!((state.v - planet.surface_velocity(r)).len() < 0.001);
         assert_eq!(attitude.parts[0].force, Vec3::ZERO);
         assert_eq!(attitude.parts[2].force, Vec3::ZERO);
-        assert!((attitude.parts[1].force - (state.v - before) * mass).len() < 1e-8);
+        assert!((attitude.parts[1].force - (state.v - before) * props.mass).len() < 1e-8);
         // A launch immediately after contact must not receive a second kick.
         state.v = state.v + Vec3::Y;
         let before = state.v;
@@ -455,7 +594,7 @@ mod tests {
                     &mut state,
                     &mut attitude,
                     props,
-                    mass,
+                    &mut loss,
                     Gear::Deployed
                 )
                 .touching
@@ -465,7 +604,7 @@ mod tests {
 
     #[test]
     fn tilt_selects_the_low_foot_and_spin_can_strike_without_descent() {
-        let (mut hull, mut attitude, props, mass) = lander();
+        let (mut hull, mut attitude, props, mut loss) = lander();
         let planet = Body::Vale;
         attitude.basis = attitude.basis.turn(Vec3::Z * 0.21);
         let basis = attitude.basis;
@@ -482,10 +621,10 @@ mod tests {
             &mut state,
             &mut attitude,
             props,
-            mass,
+            &mut loss,
             Gear::Deployed,
         );
-        assert!(hit.touching && !hit.supported && !hit.fatal);
+        assert!(hit.touching && !hit.supported && !hit.damaged);
         assert!(attitude.momentum.z < 0.);
         assert!(
             hull.clearance(planet, state.r, basis, props.center, Gear::Deployed)
@@ -499,9 +638,10 @@ mod tests {
             &mut state,
             &mut attitude,
             props,
-            mass,
+            &mut loss,
             Gear::Deployed,
         );
-        assert!(hit.fatal && hit.speed > LAND_VERTICAL);
+        assert!(hit.damaged && hit.speed > LAND_VERTICAL);
+        assert!(loss[1] > 0. && loss[0] == 0. && loss[2] == 0.);
     }
 }

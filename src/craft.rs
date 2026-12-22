@@ -165,6 +165,14 @@ impl Part {
     pub fn motor(self) -> bool {
         matches!(self, Main | Engine)
     }
+    /// Metres lost from an exposed nozzle when its bell collapses.
+    pub fn crush_depth(self) -> f32 {
+        match self {
+            Main | Engine => 0.55,
+            Booster => 0.4,
+            _ => 0.,
+        }
+    }
     pub fn tank(self) -> bool {
         matches!(self, Tank | Core)
     }

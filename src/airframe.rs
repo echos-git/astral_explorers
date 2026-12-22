@@ -17,6 +17,7 @@ pub(crate) struct Airframe {
 
 #[derive(Debug, Clone, Copy)]
 pub struct Properties {
+    pub mass: f64,
     /// Body-axis moments about the instantaneous center of mass, kg m².
     /// The attitude model neglects products of inertia.
     pub inertia: Vec3,
@@ -94,6 +95,7 @@ struct Site {
     aft: f64,
     side: f64,
     gear: bool,
+    engine: Option<Part>,
     thrust_share: f64,
 }
 
@@ -178,6 +180,7 @@ impl Airframe {
                     aft: 0.73 * disk,
                     side: side_cd * height * radius * 2.,
                     gear: part == Gear,
+                    engine: instance.firing.then_some(part),
                     thrust_share: if instance.firing {
                         spec.thrust / group.stage.thrust
                     } else {
@@ -220,10 +223,45 @@ impl Airframe {
         let center = m.first * m.mass.recip();
         let inertia = m.diagonal - shift(center) * m.mass;
         Properties {
+            mass: m.mass,
             inertia,
             center,
             stack,
         }
+    }
+
+    /// Re-bake only on damage changes. A disabled nozzle contributes
+    /// neither propellant flow nor a share of steering or thrust loads.
+    pub fn apply_damage(&mut self, row: usize, stage: &mut Stage, damage: &[u8]) {
+        let stack = &mut self.stacks[row];
+        debug_assert_eq!(stack.sites.len(), damage.len());
+        let mut thrust = 0.;
+        let mut flow = 0.;
+        let mut axis = Vec3::ZERO;
+        let mut moment = Vec3::ZERO;
+        stack.has_gear = false;
+        for (site, &loss) in stack.sites.iter_mut().zip(damage) {
+            site.gear &= loss < 100;
+            stack.has_gear |= site.gear;
+            if let Some(engine) = site.engine {
+                let spec = engine.spec();
+                let output = spec.thrust * (1. - f64::from(loss) * 0.01);
+                site.thrust_share = output;
+                thrust += output;
+                flow += output / spec.isp;
+                axis = axis + site.axis * output;
+                moment = moment + site.center.cross(site.axis) * output;
+            }
+        }
+        let scale = if thrust > 0. { thrust.recip() } else { 0. };
+        for site in &mut stack.sites {
+            site.thrust_share *= scale;
+        }
+        stage.thrust = thrust;
+        stage.isp = if flow > 0. { thrust / flow } else { 0. };
+        stage.axis = axis * scale;
+        stack.thrust_axis = stage.axis;
+        stack.thrust_moment = moment * scale;
     }
 
     /// Transport the combined engine moment from the model origin to the
