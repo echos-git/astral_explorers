@@ -1,10 +1,20 @@
 use std::{env, path::PathBuf, process::Command};
+
+#[path = "build/parts.rs"]
+mod parts;
+
 fn main() {
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    println!("cargo:rerun-if-changed=build/parts.rs");
+    println!("cargo:rerun-if-changed=content/parts.toml");
+    parts::compile("content/parts.toml", &out.join("parts.rs"))
+        .unwrap_or_else(|err| panic!("content/parts.toml: {err}"));
+
     println!("cargo:rerun-if-changed=native/host.m");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }
-    let obj = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("host.o");
+    let obj = out.join("host.o");
     let ok = Command::new("clang")
         .args([
             "-O3",

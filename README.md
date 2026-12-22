@@ -107,21 +107,29 @@ Run `cargo run --release -- --mission` to fly without a window. To render a sing
 
 ## Add a part
 
-Add a record inside `catalog!` in [content/parts.rs](content/parts.rs) and rebuild. For example, this short tank can mount on a wall, hold fuel and accept stack attachments.
+Add a `[[parts]]` record in [content/parts.toml](content/parts.toml) and run `cargo build`. This short tank can mount on a wall, hold fuel and accept stack attachments.
 
-```rust
-ShortTank(b'J') {
-    profile: Tank { banded: false }, height: 2., width: 2.65,
-    label: "T-11", title: "T-11 tank", kind: "Fuel / nodes + surface",
-    dry: 250., fuel: 1100., impact: 175_000., heat_limit: 850.,
-}
+```toml
+[[parts]]
+name = "ShortTank"
+code = "J"
+profile = { shape = "tank" }
+height = 2.0
+width = 2.65
+label = "T-11"
+title = "T-11 tank"
+kind = "Fuel / nodes + surface"
+dry = 250
+fuel = 1100
+impact = 175_000
+heat_limit = 850
 ```
 
-Use a unique Rust name and a permanent byte code. Never reuse a retired code. Codes `0xFE` and `0xFF` belong to test fixtures. Order controls the assembly tiles. With more than ten parts, the header arrows change pages and the number keys follow the visible tiles. Reordering preserves saved designs.
+Use a unique name starting with an uppercase ASCII letter and a permanent code. A quoted ASCII character uses its byte value, so `"1"` is code 49. You can also use an integer from 0 to 255. Never reuse a retired code. Codes `0xFE` and `0xFF` belong to the `[[test_parts]]` fixtures. Order controls the assembly tiles. With more than ten parts, the header arrows change pages and the number keys follow the visible tiles. Reordering preserves saved designs.
 
-The [catalogue](src/craft/catalog.rs) checks dimensions, propellant, engine ratings, heat limits, impact energy and duplicate codes at compile time. Profiles supply the attachment rules, mesh and collision shape. Pods, landing legs and side boosters currently have fixed dimensions. New shapes and new kinds of behavior need Rust support.
+The [build script](build/parts.rs) parses TOML, rejects unknown fields and duplicate names or codes, and generates the static [catalogue](src/craft/catalog.rs). The Rust compiler checks dimensions, propellant, engine ratings, heat limits and impact energy. Profiles supply the attachment rules, mesh and collision shape. Pods, landing legs and side boosters currently have fixed dimensions. New shapes and new kinds of behavior need Rust support.
 
-Each craft stores a one-byte handle per part type. The editor and flight setup index shared immutable definitions directly. Fill levels, throttle limits, poses and damage stay with the hardware. Run `cargo test` for the stock and test-only parts, and `cargo run --release --example parts_perf` to measure lookup, assembly and flight setup.
+Each craft stores a one-byte handle per part type. The editor and flight setup index shared immutable definitions directly. TOML parsing runs only during the build. Fill levels, throttle limits, poses and damage stay with the hardware. Run `cargo test` for the stock and test-only parts, and `cargo run --release --example parts_perf` to measure lookup, assembly and flight setup.
 
 ## Engineering conventions
 

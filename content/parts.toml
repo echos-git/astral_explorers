@@ -1,0 +1,177 @@
+# Catalogue order determines the tiles in the assembly bay. Codes are permanent
+# save identifiers. Mass in kg, dimensions in m, thrust in N, Isp in s,
+# temperature in K, impact work in J and wall placement in cm.
+
+[[parts]]
+name = "Capsule"
+code = "A"
+profile = { shape = "pod" }
+height = 3.25
+width = 2.65
+dry = 690.0
+label = "Aster"
+title = "Aster pod"
+kind = "Command / bottom node"
+impact = 450_000.0
+heat_limit = 1800.0
+face_cd = 0.145
+
+[[parts]]
+name = "Tank"
+code = "B"
+profile = { shape = "tank" }
+height = 3.45
+width = 2.65
+label = "T-22"
+title = "T-22 tank"
+kind = "Fuel / nodes + surface"
+dry = 440.0
+fuel = 2200.0
+impact = 300_000.0
+heat_limit = 850.0
+
+[[parts]]
+name = "Gear"
+code = "C"
+profile = { shape = "legs" }
+height = 0.65
+width = 2.65
+dry = 150.0
+impact = 270_000.0
+label = "Gear"
+title = "Landing gear"
+kind = "Deployable / stack"
+
+[[parts]]
+name = "Engine"
+code = "D"
+profile = { shape = "engine" }
+height = 1.65
+width = 2.65
+label = "Pico"
+title = "Pico engine"
+kind = "Vacuum / top node"
+dry = 520.0
+thrust = 65_000.0
+isp = 330.0
+crush_depth = 0.55
+impact = 115_000.0
+heat_limit = 1450.0
+
+[[parts]]
+name = "Split"
+code = "E"
+profile = { shape = "separator" }
+height = 0.40
+width = 2.65
+dry = 65.0
+impact = 90_000.0
+label = "Stack dec."
+title = "Stack decoupler"
+kind = "Stage break / straight"
+
+[[parts]]
+name = "Core"
+code = "F"
+profile = { shape = "tank", banded = true }
+height = 5.8
+width = 3.4
+wall_offset_cm = 152
+label = "T-145"
+title = "T-145 tank"
+kind = "Fuel / nodes + surface"
+dry = 740.0
+fuel = 14_500.0
+impact = 1_200_000.0
+heat_limit = 850.0
+
+[[parts]]
+name = "Booster"
+code = "G"
+profile = { shape = "booster" }
+solid = true
+height = 6.86
+width = 1.42
+label = "Solid booster"
+title = "Side booster"
+kind = "Motor / surface or rail"
+booster_titles = ["Liquid booster", "Solid booster (SRB)"]
+dry = 400.0
+fuel = 4500.0
+thrust = 130_000.0
+isp = 335.0
+crush_depth = 0.4
+impact = 240_000.0
+heat_limit = 1450.0
+face_cd = 0.12
+side_cd = 0.48
+
+[[parts]]
+name = "Main"
+code = "H"
+profile = { shape = "engine", cluster = true }
+fins = true
+height = 2.05
+width = 3.4
+label = "Atlas"
+title = "Atlas engine"
+kind = "Lift / top node"
+dry = 800.0
+thrust = 360_000.0
+isp = 335.0
+crush_depth = 0.55
+impact = 850_000.0
+heat_limit = 1450.0
+
+[[parts]]
+name = "Adapter"
+code = "I"
+profile = { shape = "adapter", top_width = 2.65 }
+height = 0.8
+width = 3.4
+label = "Adaptor"
+title = "Stack adaptor"
+kind = "2.65 to 3.40 m / fixed"
+dry = 95.0
+impact = 90_000.0
+face_cd = 0.12
+
+[[parts]]
+name = "Radial"
+code = "1"
+profile = { shape = "rail" }
+height = 1.6
+width = 0.58
+dry = 45.0
+impact = 90_000.0
+label = "Radial dec."
+title = "Radial decoupler"
+kind = "Drop rail / tank surface"
+
+# Test-only fixtures exercise additional shapes and non-ASCII save codes.
+
+[[test_parts]]
+name = "TestTank"
+code = 0xFE
+profile = { shape = "tank" }
+height = 2.0
+width = 2.0
+label = "Test"
+title = "Test tank"
+kind = "Fuel"
+dry = 250.0
+fuel = 1100.0
+impact = 175_000.0
+heat_limit = 925.0
+
+[[test_parts]]
+name = "TestRail"
+code = 0xFF
+profile = { shape = "rail" }
+height = 1.25
+width = 0.5
+label = "Test rail"
+title = "Test rail"
+kind = "Drop rail"
+dry = 25.0
+impact = 80_000.0

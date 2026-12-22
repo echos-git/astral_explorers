@@ -148,7 +148,7 @@ macro_rules! catalog {
         }
     };
 }
-include!("../../content/parts.rs");
+include!(concat!(env!("OUT_DIR"), "/parts.rs"));
 
 pub static PARTS: [Part; SPECS.len()] = {
     assert!(SPECS.len() <= u8::MAX as usize);
