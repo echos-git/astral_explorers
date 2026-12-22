@@ -901,6 +901,7 @@ impl Workspace {
                     Screen::Limit(t) => {
                         if t > start {
                             self.forward(world, t, warp);
+                            world.commit_piece_cuts();
                         }
                         self.stats.limited = true;
                         break;
@@ -985,6 +986,7 @@ impl Workspace {
                 }
                 self.trial = Some(trial);
             }
+            world.commit_piece_cuts();
             limit = 2.;
             repeated = 0;
             if count != world.debris.len() {
@@ -1090,6 +1092,11 @@ mod tests {
         assert_eq!(g.pos, solo.pos);
         assert_eq!(g.vel, solo.vel);
         assert_eq!(g.debris.len(), 4);
+        eprintln!(
+            "post-cut {:?}, cut energy {:.3} J",
+            g.encounters, g.cut_energy
+        );
+        assert!(!g.encounters.limited && g.encounters.refinements < 8);
         assert_eq!(g.debris.iter().map(Debris::mass).sum::<f64>(), mass);
         assert!(conserved(&g, origin).2 < energy);
         assert!(g.cut_energy > 0.);
@@ -1105,6 +1112,42 @@ mod tests {
                 assert_eq!(piece.propellants(0).unwrap(), supply);
             }
         }
+    }
+
+    #[test]
+    fn an_earlier_remote_fracture_rewinds_the_unpublished_pilot() {
+        let mut f = crossing(2000.);
+        let mut solo = f.clone();
+        solo.debris.clear();
+        solo.step(CONTROL_DT);
+        // A local impulse on a detached tank. Its fitting can fail
+        // during a step with no possible encounter with the pilot.
+        let d = &mut f.debris[0];
+        let kg = d.mass();
+        let pre = d.vel;
+        let impulse = Vec3::Z * 5_000_000.;
+        d.strike(Strike {
+            slot: 1,
+            arm: Vec3::ZERO,
+            impulse,
+            shift: Vec3::ZERO,
+            work: 0.,
+        });
+        f.step(CONTROL_DT);
+        eprintln!(
+            "remote fracture {:?}, cut energy {:.3} J",
+            f.encounters, f.cut_energy
+        );
+        assert_eq!(f.debris.len(), 2);
+        assert!(f.encounters.refinements > 0 && !f.encounters.limited);
+        assert_eq!((f.pos, f.vel, f.time), (solo.pos, solo.vel, solo.time));
+        let mut total = Vec3::ZERO;
+        for piece in &f.debris {
+            assert_eq!(piece.time, f.time);
+            total = total + (piece.vel - pre) * piece.mass();
+        }
+        // The common z component has almost no orbital acceleration.
+        assert!((total.z - impulse.z).abs() < kg * 1e-4, "{total:?}");
     }
 
     #[test]

@@ -613,29 +613,27 @@ impl Flight {
     }
 
     // No survivor may run past another body's first break. Return the
-    // earlier endpoint for a retry on the unpublished world, or commit
-    // all splits in stable body order once every clock agrees.
+    // earlier endpoint for a retry on the unpublished world.
     pub(super) fn advance_pieces(&mut self) -> Option<f64> {
         let mut earliest = self.time;
-        let mut failed = false;
         for piece in &mut self.debris {
             piece.step_to(earliest);
             earliest = earliest.min(piece.time);
-            failed |= piece.failed();
         }
-        if earliest < self.time {
-            return Some(earliest);
-        }
-        if failed {
-            let mut more = Vec::new();
-            for piece in &mut self.debris {
-                if piece.failed() {
-                    self.cut_energy += piece.fracture(&mut more);
-                }
+        (earliest < self.time).then_some(earliest)
+    }
+
+    // Until the last instant these parts belonged to their original
+    // bodies. Keep the pre-cut topology for sweeping and any coincident
+    // hit. Factor the new graphs only on the winning trial.
+    pub(super) fn commit_piece_cuts(&mut self) {
+        let mut more = Vec::new();
+        for piece in &mut self.debris {
+            if piece.failed() {
+                self.cut_energy += piece.fracture(&mut more);
             }
-            self.debris.append(&mut more);
         }
-        None
+        self.debris.append(&mut more);
     }
 
     pub(super) fn release_debris(&mut self, cuts: &Release, before: Properties) -> Momentum {
