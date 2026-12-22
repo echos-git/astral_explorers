@@ -28,6 +28,11 @@ seven contact groups matched that run. [Splitting a rebound at ground
 impact](../encounters/README.md#ground-contact-before-a-rebound) changed the
 debris events. The command recordings and landing tick remain unchanged.
 
+The KMR v2 migration at `bde94ef` introduced KSP7 craft entries. Recording
+the same five flights changed only the version byte, the embedded craft
+version tags and the trailing checksums. The command bytes, contact log
+and landing tick matched the KMR v1 run.
+
 ## Tank release timing
 
 The reference includes the tank damage and release timing changes through

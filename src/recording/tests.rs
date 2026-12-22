@@ -279,10 +279,10 @@ fn t09_reject_stale_units_corrupt_order_oversized_and_parked_ticks() {
     }
     let start = raw.len() - 4 - tape.edges.len();
     for (at, v, error) in [
-        (3, 2, Error::Format),
+        (3, raw[3] ^ 1, Error::Format),
         (4, b'c', Error::Model),
         (16, 30, Error::Model),
-        (20, 2, Error::Model),
+        (20, raw[20] ^ 1, Error::Model),
         (24, raw[24] ^ 1, Error::Model),
         (31, 128, Error::Limit),
         (start + 5, 0, Error::Order),
