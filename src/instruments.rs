@@ -147,7 +147,10 @@ impl Mission {
         }
         if g.over(r) {
             let hint = match camera.mode {
-                Follow::Auto => "Auto switches with periapsis",
+                Follow::Auto | Follow::Pair if active == Follow::Pair => {
+                    "Frame both nearby vehicles"
+                }
+                Follow::Auto | Follow::Pair => "Auto switches with periapsis",
                 Follow::Free => "Level with the local horizon",
                 Follow::Orbital => "Fixed in space, north up",
                 Follow::Chase => "Follow surface heading",

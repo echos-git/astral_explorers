@@ -6,6 +6,7 @@ mod gizmo;
 mod loads;
 use gizmo::Tool;
 mod placement;
+mod rendezvous;
 mod stages;
 mod weld;
 mod wind;
@@ -104,6 +105,7 @@ pub enum Departure {
     Pad,
     Splash,
     Orbit,
+    Rendezvous,
 }
 
 pub struct Editor {
@@ -112,6 +114,7 @@ pub struct Editor {
     revision: u64,
     welding: Option<weld::Preview>,
     wind: Option<Box<wind::Preview>>,
+    rendezvous: rendezvous::Setup,
     selected: Option<usize>,
     grip: Option<Grip>,
     part_window: Option<config::Window>,
@@ -139,6 +142,7 @@ impl Default for Editor {
             revision: 0,
             welding: None,
             wind: None,
+            rendezvous: rendezvous::Setup::default(),
             selected: None,
             grip: None,
             part_window: None,
@@ -871,7 +875,7 @@ impl Editor {
                 }
             }
         }
-        let plate = rect(g.w * 0.5 - 118., 10., 236., 42.);
+        let plate = rect(g.w * 0.5 - 118., 10., 115., 42.);
         well(g, plate);
         let name = if self.report.instances().iter().any(|v| v.part.jet()) {
             "Vernier"
@@ -879,8 +883,10 @@ impl Editor {
             "Kestrel"
         };
         g.center(plate.cx(), plate.y + 8., 19., WHITE, BOLD, name);
+        key(g, rendezvous::button(g.w), "K   Rendezvous", false);
+        let tools = g.w * 0.5 + 118.;
         for j in 0..2 {
-            let r = rect(plate.right() + 17. + j as f32 * 48., 11., 44., 40.);
+            let r = rect(tools + 17. + j as f32 * 48., 11., 44., 40.);
             let enabled = if j == 0 {
                 !self.undo.is_empty()
             } else {
@@ -913,7 +919,7 @@ impl Editor {
         let splash = test(g, 1., "O   Sea");
         let orbit = test(g, 2., "I   Orbit");
         if let Some((text, t)) = self.notice {
-            let xx = (plate.right() + 126. + launch.x) * 0.5;
+            let xx = (tools + 126. + launch.x) * 0.5;
             let size = if text.len() > 29 { 12. } else { 14. };
             g.center(xx, 31. - size * 0.65, size, AMBER, BOLD, text);
             self.notice = (t > g.i.dt).then_some((text, t - g.i.dt));
@@ -1012,6 +1018,18 @@ impl Editor {
         if self.wind.is_some() {
             self.draw_wind(g, time, true);
             return None;
+        }
+        if self.rendezvous.open() {
+            return self.draw_rendezvous(g, time, true);
+        }
+        if ready
+            && self.part_window.is_none()
+            && (g.hit(b'K') || g.clicked(rendezvous::button(g.w)))
+        {
+            match self.open_rendezvous() {
+                Ok(()) => return self.draw_rendezvous(g, time, false),
+                Err(error) => self.notify(error),
+            }
         }
         if ready
             && self.part_window.is_none()

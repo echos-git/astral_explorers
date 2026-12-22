@@ -7,6 +7,7 @@ use crate::draw::{self, rect};
 pub(crate) enum Follow {
     #[default]
     Auto,
+    Pair,
     Free,
     Orbital,
     Chase,
@@ -15,7 +16,7 @@ pub(crate) enum Follow {
 impl Follow {
     fn next(self) -> Self {
         match self {
-            Self::Auto => Self::Free,
+            Self::Auto | Self::Pair => Self::Free,
             Self::Free => Self::Orbital,
             Self::Orbital => Self::Chase,
             Self::Chase => Self::Locked,
@@ -25,6 +26,15 @@ impl Follow {
     fn resolve(self, f: &Flight) -> Self {
         if self != Self::Auto {
             return self;
+        }
+        if let Some(t) = f.target()
+            && f.body == t.body
+            && f.center_altitude() > 5000.
+        {
+            let delta = t.pos - f.pos;
+            if delta.dot(delta) < 2000. * 2000. {
+                return Self::Pair;
+            }
         }
         let floor = if f.body == Body::Vale {
             flight::ATMOSPHERE
@@ -40,6 +50,7 @@ impl Follow {
     pub fn label(self) -> &'static str {
         match self {
             Self::Auto => "AUTO",
+            Self::Pair => "PAIR",
             Self::Free => "FREE",
             Self::Orbital => "ORBITAL",
             Self::Chase => "CHASE",
@@ -215,6 +226,10 @@ impl FlightCamera {
         let frame = match mode {
             Follow::Auto => unreachable!(),
             Follow::Free => surface,
+            Follow::Pair => Look {
+                back: Vec3::Z,
+                right: Vec3::X,
+            },
             // +X east and -Z north at the launch site. These axes stay
             // fixed in space even as the local vertical rotates underneath.
             Follow::Orbital => Look {
@@ -242,7 +257,10 @@ impl FlightCamera {
         };
         if self.active != Some(mode) {
             self.transition = self.look.map(|prev| (prev, 0.));
-            if matches!(mode, Follow::Chase | Follow::Locked) {
+            if mode == Follow::Pair && self.look.is_none() {
+                self.orbit.yaw = -0.32;
+                self.orbit.elevation = 0.42;
+            } else if matches!(mode, Follow::Chase | Follow::Locked) {
                 self.orbit.yaw = 0.;
                 self.orbit.elevation = 0.18;
             } else if self.look.is_some() || mode == Follow::Orbital {
@@ -293,7 +311,24 @@ impl FlightCamera {
 
     fn view(&mut self, area: Rect, size: StackSize, f: &Flight, dt: f64) -> Camera {
         let fit = self.framing(f, size, dt);
-        let near = fit.span * 1.38;
+        let tip = f.model_tip_offset();
+        let mut target = tip + f.direction() * fit.from_tip;
+        let mut near = fit.span * 1.38;
+        if self.mode.resolve(f) == Follow::Pair
+            && let Some(other) = f.target()
+        {
+            let delta = other.pos - f.pos;
+            let distance = delta.len();
+            // Aim between the outer ends, accounting for different
+            // vehicle sizes. Keep the player's zoom and orbit controls.
+            let a = f64::from(size.height()) * 0.56;
+            let b = other.radius();
+            let shift = (0.5 * (distance + b - a)).clamp(0., distance);
+            target = delta.normalized() * shift;
+            let span = (a + shift).max(b + distance - shift) * 2.;
+            let aspect = f64::from(area.h / area.w);
+            near = near.max(b * 3.1).max(span * (2.24 * aspect).max(0.96));
+        }
         // Interpolate in log distance. At full pullback even a small lander
         // has the same range as a tall booster, independent of stage changes.
         let zoom = f64::from(self.orbit.zoom);
@@ -302,8 +337,6 @@ impl FlightCamera {
         } else {
             near * (30_000_000. / near).powf(zoom.log10() / -6.)
         };
-        let tip = f.model_tip_offset();
-        let target = tip + f.direction() * fit.from_tip;
         let primary = f.up() * (f.body.radius() + f.center_altitude());
         let look = self
             .follow(f, dt)
@@ -335,7 +368,7 @@ impl FlightCamera {
         let pixels = f64::from(size.height()) * cam.focal / self.distance;
         if pixels < 16. {
             let opacity = ((16. - pixels) / 9.).min(1.);
-            let (x, y) = cam.center;
+            let (x, y) = cam.screen(cam.view_vector(cam.eye * -1.));
             for (c, w) in [(draw::INK, 4.), (draw::WHITE, 1.8)] {
                 let color = draw::alpha(c, (255. * opacity) as u8);
                 g.ring(x, y, 7., w, color);

@@ -55,6 +55,13 @@ impl Game {
                     Departure::Pad => {}
                     Departure::Splash => f.run.sim.drop_offshore(),
                     Departure::Orbit => f.run.sim.orbit_test(),
+                    Departure::Rendezvous => {
+                        if let Err(why) = self.editor.place_target(&mut f.run.sim) {
+                            self.editor.notify(why);
+                            self.screen = Screen::Bay;
+                            return;
+                        }
+                    }
                 }
                 if self.realtime {
                     f.start_live();
@@ -122,6 +129,10 @@ impl Game {
                 Some(Destination::Flight(from)) => self.start_flight(from),
                 Some(Destination::Track) => self.screen = Screen::Track(Box::default()),
                 None => {}
+            }
+            if c.f.scene[2] == 1. {
+                // Rendezvous setup shares the flight scene and sky.
+                c.f.scene[18] = self.clouds as u8 as f32;
             }
         }
         if self.ui_scale != c.ui_scale {
@@ -222,11 +233,12 @@ fn main() -> Result<(), &'static str> {
                     | "entry"
                     | "splash"
                     | "jets"
+                    | "rendezvous"
                     | "slide"
                     | "program"
             ) {
                 return Err(
-                    "Unknown view. Use bay, pad, flight, entry, splash, jets, slide, program, track or map",
+                    "Unknown view. Use bay, pad, flight, entry, splash, jets, rendezvous, slide, program, track or map",
                 );
             }
             if mode == "bay"
@@ -234,6 +246,10 @@ fn main() -> Result<(), &'static str> {
             {
                 match option.as_str() {
                     "--jets" => game.editor.load_jets(),
+                    "--rendezvous" => {
+                        game.editor.load_jets();
+                        game.editor.open_rendezvous()?;
+                    }
                     "--wind" => game.editor.open_wind()?,
                     "--welds" | "--loads" => {
                         let mut craft = klone::craft::Craft::decode(include_str!(
@@ -255,7 +271,7 @@ fn main() -> Result<(), &'static str> {
                             game.editor.open_welds();
                         }
                     }
-                    _ => return Err("Expected --welds, --loads, --wind or --jets"),
+                    _ => return Err("Expected --welds, --loads, --wind, --jets or --rendezvous"),
                 }
             }
             if matches!(mode.as_str(), "entry" | "splash") {
@@ -266,6 +282,20 @@ fn main() -> Result<(), &'static str> {
             if !mode.is_empty() && mode != "bay" {
                 let departure = match mode.as_str() {
                     "splash" => Departure::Splash,
+                    "rendezvous" => {
+                        game.editor.load_jets();
+                        if let Some(flag @ ("--impact" | "--formation")) =
+                            args.as_slice().first().map(String::as_str)
+                        {
+                            game.editor.set_approach(if flag == "--impact" {
+                                klone::flight::Approach::Impact
+                            } else {
+                                klone::flight::Approach::Formation
+                            });
+                            args.next();
+                        }
+                        Departure::Rendezvous
+                    }
                     "jets" | "slide" | "program" => {
                         game.editor.load_jets();
                         Departure::Orbit
@@ -302,7 +332,7 @@ fn main() -> Result<(), &'static str> {
                         match mode.as_str() {
                             "entry" => 52.,
                             "splash" => 5.,
-                            "jets" => 1.,
+                            "jets" | "rendezvous" => 1.,
                             "slide" | "program" => 6.,
                             _ => 115.,
                         },
@@ -324,7 +354,15 @@ fn main() -> Result<(), &'static str> {
             let mut args = args.peekable();
             if matches!(
                 mode.as_str(),
-                "flight" | "entry" | "map" | "pad" | "splash" | "jets" | "slide" | "program"
+                "flight"
+                    | "entry"
+                    | "map"
+                    | "pad"
+                    | "splash"
+                    | "jets"
+                    | "rendezvous"
+                    | "slide"
+                    | "program"
             ) {
                 let number = |s: String| {
                     s.parse::<f64>()

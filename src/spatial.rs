@@ -469,6 +469,15 @@ impl Camera {
     pub fn view_point(&self, p: Vec3) -> Vec3 {
         self.view_vector(self.tip + p - self.eye)
     }
+    /// Flight instruments get the model-space camera returned by
+    /// pilot(). Convert an inertial offset from the pilot's mass centre
+    /// into the same tip-relative axes used by the rendered mesh.
+    pub fn flight_point(&self, f: &Flight, offset: Vec3) -> Vec3 {
+        let p = offset - f.model_tip_offset();
+        let x = f.right();
+        let y = f.direction();
+        self.view_point(Vec3::new(p.dot(x), p.dot(y), p.dot(x.cross(y))))
+    }
     /// Local positions use the builder's positive nose-to-tail depth.
     pub fn project(&self, x: f32, depth: f32, z: f32) -> (f32, f32) {
         self.screen(self.view_point(Vec3::new(x.into(), -f64::from(depth), z.into())))

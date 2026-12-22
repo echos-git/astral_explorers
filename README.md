@@ -50,6 +50,22 @@ Click **Jets** in the bay to load an editable maneuvering vehicle. **Z** restore
 
 On the Vernier, hold **L** to translate right, watch **FIRING** and check the tank flow. Release it to resume coasting. Press **M** for the trajectory. For a reproducible view, run `cargo run -- --capture target/vernier-flight.png jets 1 --camera free 1.48`.
 
+## Fly a rendezvous
+
+Choose **Jets**, then **K · Rendezvous**. The preview shows both designs facing each other 100 km above Vale. Drag to orbit the camera or scroll to zoom. Choose a starting condition and press **Enter**.
+
+| Key | Flight | Try it |
+|---|---|---|
+| **1** | Formation | Both start on the same circular orbit. Use **I** and **K** on the Vernier to approach and brake. |
+| **2** | Slow | Close at 1 m/s. Hold **U** for one second near the start to slide clear or coast into gentle contact after about 27 seconds. |
+| **3** | Fast | Close at 25 m/s from farther away. With Jets and the standard target, watch both capsules take damage after about six seconds. |
+
+The pilot uses the ordinary Orbit test ignition sequence. Solid boosters can change the approach immediately. The target starts unlit with all its fuel and hardware. The two vehicles coast, collide and take damage independently. Auto camera frames the nearby pair. **V** switches back to a pilot view and **C** resets to Auto.
+
+Use **Copy pilot here** to store a custom design as the target, then choose **Load Jets** or return to assembly with **Esc** and build a different pilot. **Swap designs** exchanges them so you can edit the target. The target slot lasts for this session. **Reset target** restores the three-part vehicle. The ordinary save command stores only the design in the bay.
+
+For offscreen captures use `cargo run -- --capture target/pair.png bay --rendezvous`, `cargo run -- --capture target/approach.png rendezvous 25.5` or `cargo run -- --capture target/contact.png rendezvous --impact 6.8`.
+
 ## Run the flight computer
 
 Choose **Jets → Orbit**, then press **1**. The [slide program](examples/vernier.pilot) waits five seconds, accelerates right for two seconds and brakes for two seconds. The flight computer shows time to wake, then work and reads per control tick. Try warp while it waits. The writer stops at the wake time and returns to 1× for continuous control.
