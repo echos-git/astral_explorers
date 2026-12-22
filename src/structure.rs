@@ -188,6 +188,10 @@ struct Joint {
 }
 
 impl Joint {
+    fn ruptured(&self, travel: Deflection) -> bool {
+        self.limits.reached(travel, self.limits.fracture)
+    }
+
     fn rest(&self, history: &Set) -> Deflection {
         let rest = history.rest();
         if self.reversed { rest * -1. } else { rest }
@@ -512,7 +516,7 @@ impl Stack {
         fuel: &[f64; MAX_PARTS],
         reactions: (&[Loads], &[f64]),
         (pose, reference): (&mut [Deflection], Deflection),
-        history: &mut [Set],
+        (history, damage): (&mut [Set], &mut [f64]),
         stress: &mut Stress,
     ) {
         let mut translation = Vec3::ZERO;
@@ -525,6 +529,16 @@ impl Stack {
             state.elastic = 0.5 * elastic.work(load);
             stress.elastic_energy += state.elastic;
             let relative = elastic + j.rest(state);
+            // Static loads prescribe forces. Recover total travel after
+            // plastic flow and redistribution around redundant links.
+            // A pre-bent member can reach its stop below yield.
+            if j.ruptured(relative) {
+                damage[j.id] = 1.;
+                if stress.damage < 1. {
+                    stress.damage = 1.;
+                    stress.part = Some(j.part);
+                }
+            }
             if state.dissipated > 0. {
                 stress.plastic_energy += state.dissipated;
                 stress.permanent = stress.permanent.max(j.limits.travel(state.rest()));
@@ -718,7 +732,7 @@ impl Structure {
                 fuel,
                 (&loads, q),
                 (&mut self.pose, self.reference),
-                &mut self.history,
+                (&mut self.history, &mut self.damage),
                 &mut stress,
             );
         } else {
@@ -900,7 +914,9 @@ impl Structure {
             jammed: &mut self.jammed,
             increments,
         };
-        let peak = state.advance(stack, &mut stress, dt, |i, _| stack.wrench(i, loads, q));
+        let peak = state.advance(stack, &mut stress, dt, |i, _| {
+            (stack.wrench(i, loads, q), None)
+        });
         if !extra.is_empty() && peak > 1. && dt > 0. {
             // Plastic flow changed compatibility under this very load.
             stack.closure.apply(tree, loads, q, 1.);
@@ -911,7 +927,7 @@ impl Structure {
             &stages[row].loads,
             (loads, q),
             (&mut self.pose, self.reference),
-            &mut self.history,
+            (&mut self.history, &mut self.damage),
             &mut stress,
         );
         stress
@@ -933,13 +949,13 @@ impl Material<'_> {
         stack: &Stack,
         stress: &mut Stress,
         dt: f64,
-        wrench: impl Fn(usize, &[Set]) -> Loads,
+        sample: impl Fn(usize, &[Set]) -> (Loads, Option<Deflection>),
     ) -> f64 {
         let previous = stress.utilization * stress.utilization;
         let mut peak = 0.;
         let mut fraction = 1_f64;
         for (i, j) in stack.joints.iter().enumerate() {
-            let load = wrench(i, self.history);
+            let (load, travel) = sample(i, self.history);
             self.increments[j.id] = 0.;
             let ratio2 = j
                 .ratio_squared(load)
@@ -961,13 +977,18 @@ impl Material<'_> {
                     fraction = fraction.min(margin / delta);
                 }
             }
+            // A transient prescribes actual pose. Moving the rest
+            // length changes the elastic share, never that pose.
+            if travel.is_some_and(|d| j.ruptured(d)) {
+                self.damage[j.id] = 1.;
+            }
         }
         for (i, j) in stack.joints.iter().enumerate() {
             let damage = &mut self.damage[j.id];
             let delta = self.increments[j.id] * fraction;
             *damage += delta;
             if delta > 0. {
-                let mut load = wrench(i, self.history);
+                let mut load = sample(i, self.history).0;
                 if j.reversed {
                     load.force = load.force * -1.;
                     load.torque = load.torque * -1.;
@@ -988,9 +1009,6 @@ impl Material<'_> {
                     let flag = 1_u64 << j.id;
                     *self.jammed |= flag;
                     stress.seized |= flag;
-                }
-                if j.limits.reached(rest + elastic, j.limits.fracture) {
-                    *damage = 1.;
                 }
             }
             if *damage >= 1. - 1e-12 {

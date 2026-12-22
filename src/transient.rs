@@ -479,7 +479,9 @@ impl Structure {
             cabin(g, h);
             state.advance(stack, &mut stress, h, |i, history| {
                 let link = &stack.springs[i];
-                link.k.load(link.elastic(&x, history))
+                let travel = link.ends.relative(&x);
+                let elastic = travel - history[link.id].rest() * link.orientation;
+                (link.k.load(elastic), Some(travel))
             });
             elapsed += h;
             if dt - elapsed <= dt * 1e-12 {

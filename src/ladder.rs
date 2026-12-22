@@ -174,6 +174,78 @@ fn all_six_reactions_balance_on_every_cube_after_redundant_cuts() {
 use super::transient::{Ends, Mass, Normal, Step};
 
 #[test]
+fn t03_interior_load_and_rupture_at_actual_travel() {
+    // Two ends of a rigid support, one movable junction between them.
+    // In the support frame both ports stay fixed for every junction load.
+    let mut rig = ladder();
+    rig.members.truncate(2);
+    for m in &mut rig.members {
+        m.center = Vec3::ZERO;
+    }
+    let base = *rig.joints.iter().find(|j| j.id == 1).unwrap();
+    let seams = [1, 2].map(|id| {
+        let n = if id == 1 { Vec3::Y } else { Vec3::Y * -1. };
+        Joint {
+            id,
+            normal: n,
+            socket: n * -0.5,
+            flexibility: Compliance::springs(1_000., 2_000.),
+            inv_force: 0.1,
+            limits: Limits {
+                fracture: 0.020,
+                ..base.limits
+            },
+            ..base
+        }
+    });
+    let mut frame = Structure::from_stacks(vec![Stack::bake(rig.members, seams.to_vec())], 2, 3);
+    let stages = [Stage::new(false, false)];
+    let loads = |force: f64| {
+        [-force, force].map(|q| Loads {
+            force: Vec3::Y * q,
+            ..Default::default()
+        })
+    };
+    for q in [16., -16., 0.] {
+        let s = frame.update(&stages, Vec3::ZERO, &mut loads(q), 0.01);
+        let travel = frame.pose[1].translation - frame.pose[0].translation;
+        assert!((travel - Vec3::Y * (q / 2000.)).len() < 1e-12);
+        assert!((s.elastic_energy - q * q / 4000.).abs() < 1e-12);
+        for (row, sign) in frame.reactions(0).zip([1., -1.]) {
+            assert!((row.force.dot(row.normal) - sign * q / 2.).abs() < 1e-10);
+        }
+    }
+    // Lose the redundant attachment. The survivor now carries q in full.
+    frame.damage[2] = 1.;
+    let single = frame.component(0, 3);
+    let mut bent = single.clone();
+    bent.history[1].seam.translation = Vec3::Y * 0.011;
+    bent.history[1].dissipated = 0.11;
+    // With 11 mm already set, travel crosses 20 mm below the 10 N yield.
+    for q in [8.99, 9.01] {
+        let s = bent.update(&stages, Vec3::ZERO, &mut loads(q), 0.01);
+        assert!(s.utilization < 1.);
+        assert_eq!(s.damage == 1., q > 9., "static {q} N {s:?}");
+    }
+    // In a dynamic solve the strain comes from the current poses. Flow
+    // changes the rest length, not the total displacement of the socket.
+    for length in [0.01995, 0.02005] {
+        let mut pulse = single.clone();
+        pulse.pose[1].translation = Vec3::Y * length;
+        let (s, _) = pulse.respond(
+            &stages,
+            Vec3::ZERO,
+            &loads(1000. * length),
+            &mut [Impact::default(); 2],
+            1. / 960.,
+            |_, _| {},
+        );
+        assert!(s.permanent > 0.0001);
+        assert_eq!(s.damage == 1., length > 0.020, "pulse {length} m {s:?}");
+    }
+}
+
+#[test]
 fn t03_equal_impulse_distinguishes_short_pulse_from_full_period() {
     // Two free 2 kg sliders, reduced mass 1 kg. The force pair excites
     // just one axial coordinate and no rigid modes.
