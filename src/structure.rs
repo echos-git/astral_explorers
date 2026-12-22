@@ -420,7 +420,7 @@ impl Stack {
         relief: Relief,
         fuel: &[f64; MAX_PARTS],
         reactions: (&[Loads], &[f64]),
-        pose: &mut [Deflection],
+        (pose, reference): (&mut [Deflection], Deflection),
         history: &mut [Set],
         stress: &mut Stress,
     ) {
@@ -462,7 +462,7 @@ impl Stack {
         let mut peak = 0_f64;
         for p in &self.members {
             let value = pose[p.id] - bulk.shifted(p.center - relief.center);
-            pose[p.id] = value;
+            pose[p.id] = value + reference.shifted(p.center);
             peak = peak.max(value.translation.dot(value.translation));
         }
         stress.flex = peak.sqrt();
@@ -475,6 +475,9 @@ pub(crate) struct Structure {
     damage: Vec<f64>,
     scratch: Vec<f64>,
     pose: Vec<Deflection>,
+    // Constant, stress-free twist at the design origin. A released
+    // subassembly may already have a bulk tilt relative to the parent.
+    reference: Deflection,
     rates: Vec<Deflection>,
     quiet: f64,
     history: Vec<Set>,
@@ -486,6 +489,7 @@ reuse_clone!(Structure {
     damage,
     scratch,
     pose,
+    reference,
     rates,
     quiet,
     history,
@@ -512,14 +516,20 @@ impl Structure {
 
     /// Instantaneous cuts leave surviving material points in place.
     /// Elastic relaxation belongs to the next accepted interval.
-    pub fn retained(&self, stages: &[Stage]) -> Stress {
+    pub fn retained(&mut self, stages: &[Stage]) -> Stress {
+        self.rebase(stages);
         let stack = &self.stacks[stages.len() - 1];
         let mut s = Stress {
             damage: self.damage(stages),
             ..Stress::default()
         };
-        for p in &stack.members {
-            s.flex = s.flex.max(self.pose[p.id].translation.len());
+        for (i, p) in stack.members.iter().enumerate() {
+            let delta = self.pose[p.id].translation - self.reference.at(p.center);
+            s.flex = s.flex.max(delta.len());
+            if self.vibrating() {
+                let m = transient::Mass::new(p, stages.last().unwrap().loads[i]);
+                s.vibration_energy += m.energy(self.rates[p.id]);
+            }
         }
         for j in &stack.joints {
             let h = &self.history[j.id];
@@ -551,12 +561,14 @@ impl Structure {
                 relief,
                 fuel,
                 (&loads, q),
-                &mut self.pose,
+                (&mut self.pose, self.reference),
                 &mut self.history,
                 &mut stress,
             );
         } else {
-            self.pose.fill(Deflection::default());
+            for p in &stack.members {
+                self.pose[p.id] = self.reference.shifted(p.center);
+            }
             for h in &mut self.history {
                 h.elastic = 0.;
             }
@@ -609,6 +621,7 @@ impl Structure {
             damage: vec![0.; links],
             scratch: vec![0.; links + 6 * (links - members)],
             pose: vec![Deflection::default(); members],
+            reference: Deflection::default(),
             rates: Vec::new(),
             quiet: 0.,
             history: vec![Set::default(); links],
@@ -665,7 +678,7 @@ impl Structure {
             relief,
             &stages[row].loads,
             (loads, q),
-            &mut self.pose,
+            (&mut self.pose, self.reference),
             &mut self.history,
             &mut stress,
         );
@@ -1122,6 +1135,40 @@ mod tests {
         let stage = frame.stage_release(2);
         assert_eq!(stage.components(), [0xf0, 0x300]);
         assert_eq!(stage.lost, 0xcf0);
+    }
+
+    #[test]
+    fn a_tilted_stage_keeps_its_attitude_while_unloaded() {
+        let craft = Craft::decode("KSP5 0 BaDaEaFaHa").unwrap();
+        let report = craft.check();
+        let mut stages = report.stages().unwrap();
+        let mut frame = Structure::new(&craft, &report);
+        stages.pop();
+        let tilt = Deflection {
+            translation: Vec3::Z * 0.012,
+            rotation: Vec3::X * 0.004,
+        };
+        for p in &frame.stacks[0].members {
+            frame.pose[p.id] = tilt.shifted(p.center);
+        }
+        frame.rates.clone_from(&frame.pose);
+        let before = frame.pose.clone();
+        let stress = frame.retained(&stages);
+        assert!(stress.vibration_energy < 1e-23 && stress.flex < 1e-14);
+        let mut loads = [Loads::default(); 2];
+        let (response, _) = frame.respond(&stages, Vec3::ZERO, &loads, &loads, 0.015, |_, _| {});
+        assert!(response.elastic_energy + response.vibration_energy < 1e-20);
+        let unchanged = |frame: &Structure| {
+            for (a, b) in frame.pose.iter().zip(&before) {
+                assert!((a.translation - b.translation).len() < 1e-13);
+                assert!((a.rotation - b.rotation).len() < 1e-13);
+            }
+        };
+        unchanged(&frame);
+        frame.update(&stages, Vec3::ZERO, &mut loads, 0.02);
+        unchanged(&frame);
+        frame.unloaded(&stages);
+        unchanged(&frame);
     }
 
     #[test]

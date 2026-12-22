@@ -276,7 +276,7 @@ use super::{Material, PULSE_TIME, Relief, Stack, Stage, Stress, Structure};
 
 /// Remove the six free modes in the current mass metric. Local solver
 /// roundoff, staging and consumption must never impart bulk momentum.
-fn project(stack: &Stack, masses: &[Mass], relief: &Relief, poses: &mut [Deflection]) {
+fn bulk(stack: &Stack, masses: &[Mass], relief: &Relief, poses: &[Deflection]) -> Deflection {
     let mut linear = Vec3::ZERO;
     let mut angular = Vec3::ZERO;
     for (i, p) in stack.members.iter().enumerate() {
@@ -284,16 +284,52 @@ fn project(stack: &Stack, masses: &[Mass], relief: &Relief, poses: &mut [Deflect
         linear = linear + w.force;
         angular = angular + w.torque + (p.center - relief.center).cross(w.force);
     }
-    let drift = Deflection {
+    Deflection {
         translation: linear * relief.mass.recip(),
         rotation: relief.inverse.apply(angular),
-    };
+    }
+}
+
+fn project(
+    stack: &Stack,
+    masses: &[Mass],
+    relief: &Relief,
+    poses: &mut [Deflection],
+    origin: Deflection,
+) {
+    let drift = bulk(stack, masses, relief, poses) - origin.shifted(relief.center);
     for (i, p) in stack.members.iter().enumerate() {
         poses[i] = poses[i] - drift.shifted(p.center - relief.center);
     }
 }
 
 impl Structure {
+    /// Capture mean displacement in this component's *new* mass metric.
+    /// Positions must stay continuous. Mean velocity, on the other hand,
+    /// is now carried by the parent rigid body and must be subtracted.
+    pub(super) fn rebase(&mut self, stages: &[Stage]) {
+        let row = stages.len() - 1;
+        let stack = &self.stacks[row];
+        let fuel = &stages[row].loads;
+        let relief = stack.balance(fuel, Vec3::ZERO, &mut []);
+        let mut masses = [Mass::default(); MAX_PARTS];
+        let mut x = [Deflection::default(); MAX_PARTS];
+        for (i, p) in stack.members.iter().enumerate() {
+            masses[i] = Mass::new(p, fuel[i]);
+            x[i] = self.pose[p.id];
+        }
+        self.reference = bulk(stack, &masses, &relief, &x).shifted(relief.center * -1.);
+        if !self.rates.is_empty() {
+            for (i, p) in stack.members.iter().enumerate() {
+                x[i] = self.rates[p.id];
+            }
+            project(stack, &masses, &relief, &mut x, Deflection::default());
+            for (i, p) in stack.members.iter().enumerate() {
+                self.rates[p.id] = x[i];
+            }
+        }
+    }
+
     pub fn vibrating(&self) -> bool {
         !self.rates.is_empty()
     }
@@ -350,8 +386,8 @@ impl Structure {
             }
             let relief = stack.balance(fuel, omega, &mut force[..n]);
             if elapsed == 0. {
-                project(stack, &masses, &relief, &mut x);
-                project(stack, &masses, &relief, &mut v);
+                project(stack, &masses, &relief, &mut x, self.reference);
+                project(stack, &masses, &relief, &mut v, Deflection::default());
             }
             let step = Step {
                 masses: &masses[..n],
@@ -387,15 +423,17 @@ impl Structure {
                 elapsed = dt;
             }
             if stress.damage >= 1. || stress.seized != 0 || elapsed == dt {
-                project(stack, &masses, &relief, &mut x);
-                project(stack, &masses, &relief, &mut v);
+                project(stack, &masses, &relief, &mut x, self.reference);
+                project(stack, &masses, &relief, &mut v, Deflection::default());
                 break;
             }
         }
         for (slot, p) in stack.members.iter().enumerate() {
             self.pose[p.id] = x[slot];
             self.rates[p.id] = v[slot];
-            stress.flex = stress.flex.max(x[slot].translation.len());
+            stress.flex = stress
+                .flex
+                .max((x[slot].translation - self.reference.at(p.center)).len());
             stress.vibration_energy += masses[slot].energy(v[slot]);
         }
         for (link, j) in stack.springs.iter().zip(&stack.joints) {
