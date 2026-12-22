@@ -174,8 +174,10 @@ impl Editor {
                 let hot = enabled && g.over(tile);
                 let p = craft.part(i).unwrap();
                 let linked = craft.ring_number(i);
-                let focus = selected == Some(i) || drag.is_some_and(|d| d.action == Some(i));
-                if hot || focus {
+                if hot || drag.is_some_and(|d| d.action == Some(i)) {
+                    bevel(g, tile, 3., BLUE, BLUE);
+                    bevel(g, tile.inset(1.), 2., 0x154673ff, BLACK);
+                } else if selected == Some(i) {
                     bevel(g, tile, 3., AMBER, AMBER);
                     bevel(g, tile.inset(1.), 2., 0x5b4b30ff, BLACK);
                 } else {
@@ -262,12 +264,12 @@ impl Editor {
             rack.cx(),
             rack.bottom() - 23.,
             12.,
-            if hover.is_some() { AMBER } else { STEEL },
+            if hover.is_some() { BLUE } else { STEEL },
             NORMAL,
             hint,
         );
-        if hover.is_some() {
-            spatial::highlight(g, selection, hover);
+        if let Some(index) = hover {
+            spatial::stage_hover(g, index);
         }
         self.selected = selection;
         if let Some(i) = inspect {
@@ -284,6 +286,35 @@ impl Editor {
         if enabled {
             self.stage_scroll = scroll;
         }
+    }
+}
+
+#[test]
+fn stage_hover_tracks_the_icon_and_clears_without_editing_the_vehicle() {
+    use crate::platform::{Frame, test_input};
+    let mut e = Editor {
+        selected: Some(8),
+        ..Editor::default()
+    };
+    assert_eq!(e.craft.copies(8), 2);
+    let mut frame = Frame::default();
+    let mut input = test_input();
+    e.draw(&mut Canvas::new(&mut frame, &input), 0.);
+    let revision = frame.model.revision;
+    // Linked boosters, then the stack separator, then away from the rack.
+    for (mx, my, index) in [
+        (1196., 713., Some(8)),
+        (1196., 639., Some(4)),
+        (300., 350., None),
+    ] {
+        input.mx = mx;
+        input.my = my;
+        e.draw(&mut Canvas::new(&mut frame, &input), 0.);
+        assert_eq!(frame.scene[74], index.map_or(0., |i| (i + 1) as f32));
+        assert_eq!(frame.scene[69], if index == Some(8) { -1. } else { 8. });
+        assert_eq!(frame.model.revision, revision);
+        assert_eq!(e.selected, Some(8));
+        assert!(e.undo.is_empty());
     }
 }
 
@@ -305,6 +336,7 @@ fn wrapped_stage_shows_one_total_and_keeps_draggable_icons() {
     let labels = &frame.texts;
     assert_eq!(labels.iter().filter(|t| t.text == "00").count(), 1);
     assert_eq!(labels.iter().filter(|t| t.text == dv).count(), 1);
+    assert_eq!(frame.scene[74], (expected + 1) as f32);
     assert!(matches!(e.stage_drag, Some(Drag {row:0, action:Some(id)}) if id==expected));
     click.down = false;
     click.pressed = false;

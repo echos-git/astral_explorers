@@ -531,6 +531,15 @@ pub fn highlight(g: &mut Canvas, selected: Option<usize>, hovered: Option<usize>
     g.f.scene[69] = selected.map_or(-1., |n| n as f32);
     g.f.scene[70] = hovered.map_or(-1., |n| n as f32);
 }
+/// The stage rack identifies a logical part, even when all copies are
+/// behind the hull. Slot 74 is shared with the flight-only navball.
+pub fn stage_hover(g: &mut Canvas, index: usize) {
+    let scene = &mut g.f.scene;
+    if scene[69] == index as f32 {
+        scene[69] = -1.;
+    }
+    scene[74] = (index + 1) as f32;
+}
 /// Keep the target joint under the pointer as the tentative stack grows.
 /// A new nose lifts the tip relative to the camera. A deeper base lifts
 /// both the eye and the vehicle, keeping the deck beneath the new tail.

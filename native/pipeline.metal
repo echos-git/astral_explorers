@@ -83,10 +83,13 @@ struct MemberPose { float4 rotation, shift; };
 float3 memberRotate(float3 v,float4 q) {
     return v+2.f*cross(q.xyz,cross(q.xyz,v)+q.w*v);
 }
-vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex *vertices [[buffer(0)]],
+vertex HullRaster vehicleVertex(uint vid [[vertex_id]], uint layer [[instance_id]],
+                                device const HullVertex *vertices [[buffer(0)]],
                                 constant float *s [[buffer(2)]],
                                 constant MemberPose *members [[buffer(3)]]) {
     HullVertex v=vertices[vid];
+    if(layer && (v.part&255u)+1u!=uint(s[74]))
+        return {float4(0,0,-1,1),float3(0),float3(0),float4(0),float4(0)};
     float3 p=v.pos, n=v.normal;
     bool flame=(v.part & 0x80000000u)!=0u;
     bool track=v.part==0x40000001u;
@@ -149,6 +152,21 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     float2 size=float2(s[0],s[1]);
     float2 center=float2(s[32],s[33])/size*float2(2,-2)+float2(-1,1);
     float4 clip=float4(center*depth+xy*(2*s[34])/size,.1f,depth);
+    if(layer){
+        // Stage hover uses the hull's exact projection. Draw the blue fill
+        // first, then twelve silhouettes offset by two UI points. Constant
+        // reversed depth blends each sample once, including hidden faces.
+        bool fill=layer==1u;
+        if(!fill){
+            float a=float(layer-2u)/6.f;
+            clip.xy+=float2(cospi(a),sinpi(a))*4.f*depth/size;
+        }
+        // Normalize w explicitly. A rounded z/w can let some back faces
+        // pass the strict depth test again, darkening patches of the fill.
+        if(depth>.1f)clip=float4(clip.xy/depth,fill ? 1.f : .5f,1.f);
+        float4 color=fill ? float4(.015f,.38f,1.f,.52f) : float4(.32f,.88f,1.f,1.f);
+        return {clip,normal,-delta,color,float4(1,0,0,0)};
+    }
     uint part=v.part & 255u;
     float selectAmount=s[2]!=0.f ? 0.f : (float(part)==s[11]) ? .56f :
                        (float(part)==s[69]) ? .42f : (float(part)==s[70] ? .18f : 0.f);

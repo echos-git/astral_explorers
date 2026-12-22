@@ -311,6 +311,8 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
     size_t _courseFirst, _courseEnd;
+    unsigned _stageHover;
+    NSRange _stageSpan;
     id<MTLTexture> _atlas;
     id<MTLBuffer> _buffers[3];
     dispatch_semaphore_t _slots[3];
@@ -465,6 +467,7 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
         id<MTLBuffer> indices=[_device newBufferWithBytes:p.indices length:sizeof(uint32_t)*p.indexCount options:MTLResourceStorageModeShared];
         if(!model||!indices)return NO;
         _model=model;_indices=indices;
+        _stageHover=0;
         // The static pavement is last in the first draw on the track.
         // Keep it opaque so early depth testing can reject covered samples.
         _courseEnd=_courseFirst=p.activeCount;
@@ -550,6 +553,29 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
         if(hull){
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:hull indexType:MTLIndexTypeUInt32
                            indexBuffer:_indices indexBufferOffset:0];
+        }
+        // Slot 74 is the VAB staging icon's one-based logical part ID.
+        // Limit the extra draw to the span of its symmetry copies. The
+        // shader skips other members between them in a linked side stack.
+        if(p.scene[2]==0.f && p.scene[74]>0.f){
+            unsigned hover=(unsigned)p.scene[74];
+            if(hover!=_stageHover){
+                _stageHover=hover;
+                size_t first=hull,end=0;
+                for(size_t i=0;i+2<hull;i+=3){
+                    uint32_t part=p.model[p.indices[i]].part;
+                    if((part&0xf00000ffu)!=hover-1)continue;
+                    if(first==hull)first=i;
+                    end=i+3;
+                }
+                _stageSpan=end ? NSMakeRange(first,end-first) : NSMakeRange(0,0);
+            }
+            if(_stageSpan.length){
+                [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:_stageSpan.length
+                                 indexType:MTLIndexTypeUInt32 indexBuffer:_indices
+                         indexBufferOffset:_stageSpan.location*sizeof(uint32_t)
+                             instanceCount:13 baseVertex:0 baseInstance:1];
+            }
         }
         if(hull<p.activeCount){
             [enc setRenderPipelineState:_shaders->_pipelines[8]];
