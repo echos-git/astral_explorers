@@ -42,6 +42,12 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 | Cloud quality | Choose **Menu → Clouds** in flight or on the map. **Balanced** is the default. **Fast** simplifies lighting, **High** resolves fine edges and shadows, and **Off** keeps the atmosphere clear. The choice lasts until you quit. |
 | Frame stats | Open the flight menu and click **Debug frame stats** or press **F** there. The setting starts off and lasts until you quit. |
 
+## Try a design in orbit
+
+Click **Jets** in the bay to load an editable maneuvering vehicle. **Z** restores your previous design. Choose **Orbit** or press **I** on any assembled craft to start prograde in a circular orbit 100 km above Vale. The first staging row fires, including solid boosters and separators. Liquid throttle starts closed, SAS damps rotation and fitted reaction jets are armed.
+
+On the Vernier, hold **L** to translate right, watch **FIRING** and check the tank flow. Release it to resume coasting. Press **M** for the trajectory. For a reproducible view, run `cargo run -- --capture target/vernier-flight.png jets 1 --camera free 1.48`.
+
 ## Fly with reaction control
 
 Use the arrows at the top of the parts list to open page 2. Drag a **Vernier** onto a tank. Each 4 kN jet points its exhaust outward and defaults to RCS. Aim with **Rotate**. A local X rotation of +90° gives forward thrust and −90° reverse. Fit pairs fore and aft of the mass center to translate without turning. A radial decoupler must have crossfeed enabled for a jet on the rail to use the tank. The [Vernier example](examples/vernier.craft) has 16 jets around a T-22.

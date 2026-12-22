@@ -95,6 +95,11 @@ impl Mission {
         assert!(self.worker.is_none());
         self.worker = Some(Worker::<Run>::start(&self.run, (*self.run).clone()));
     }
+    /// Hold L across the fixed steps before a jet demonstration capture.
+    pub(crate) fn preview_translation(&mut self) {
+        self.sticks.translation = [1, 0, 0];
+        self.command(Command::Sticks(self.sticks));
+    }
 
     pub fn profile_ticks(&mut self) -> (u64, std::time::Duration) {
         self.refresh(None);
@@ -387,6 +392,50 @@ fn warp_fixture() -> Mission {
     mission.run.sim.step(540.);
     mission.run.sim.set_throttle(0.);
     mission
+}
+
+#[test]
+fn orbit_test_from_the_bay_keeps_the_edited_vehicle_and_pilot_controls() {
+    use klone::flight::VALE_RADIUS;
+    let mut game = crate::Game::default();
+    let original = game.editor.craft.encode();
+    let mut frame = platform::Frame::default();
+    let mut input = platform::test_input();
+    input.pressed = true;
+    input.mx = 361.;
+    input.my = 30.;
+    game.render(&input, &mut frame);
+    assert_eq!(game.editor.craft.count(), 19);
+    for key in [b'Z', b'Y'] {
+        input = platform::test_input();
+        input.hits[key as usize] = 1;
+        game.render(&input, &mut frame);
+        assert_eq!(game.editor.craft.encode() == original, key == b'Z');
+    }
+    input = platform::test_input();
+    input.pressed = true;
+    input.mx = 1116.;
+    input.my = 30.;
+    game.render(&input, &mut frame);
+    let m = game.mission();
+    m.advance(0.125);
+    let sim = &m.run.sim;
+    assert!(sim.rcs() && !sim.under_thrust());
+    assert_eq!(sim.coast_epoch(), Some(0.));
+    assert!((sim.pos.len() - VALE_RADIUS - 100_000.).abs() < 1e-6);
+    assert!(sim.vel.x > 2240.);
+    input = platform::test_input();
+    input.keys[b'L' as usize] = 1;
+    game.render(&input, &mut frame);
+    let sim = &game.mission().run.sim;
+    assert!((sim.rcs_allocation().unwrap().flow - 1.61).abs() < 0.01);
+    assert_eq!(sim.engine_output(2), 0.);
+    assert_eq!(frame.scene[68], 1.);
+    assert!(
+        frame.texts[..frame.active_labels]
+            .iter()
+            .any(|t| t.text == "FIRING")
+    );
 }
 
 #[test]

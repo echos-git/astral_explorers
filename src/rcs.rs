@@ -332,12 +332,8 @@ mod tests {
         assert_eq!(craft.encode(), text.trim());
         assert_eq!(craft.count(), 19);
         let mut f = Flight::try_new(&craft).unwrap();
-        f.launch();
-        f.set_throttle(0.);
-        f.ground.release();
-        f.pos = Vec3::Y * (VALE_RADIUS + 100_000.);
-        f.vel = Vec3::X * (Body::Vale.mu() / f.pos.len()).sqrt();
-        f.set_rcs(true);
+        f.orbit_test();
+        f.set_sas(false);
         let mut worst = 0.0_f64;
         for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
             for s in [-1., 1.] {

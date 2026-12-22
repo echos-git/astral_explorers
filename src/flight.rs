@@ -1095,6 +1095,26 @@ impl Flight {
         self.ignite();
     }
 
+    /// Start the assembled vehicle prograde in a 100 km circular test
+    /// orbit. The normal first row fires, including cuts and solid charges.
+    /// No subsequent position, attitude or orbital corrections are imposed.
+    pub fn orbit_test(&mut self) {
+        if self.status != Status::Pad {
+            return;
+        }
+        self.set_sas(true);
+        self.set_throttle(0.);
+        let radius = VALE_RADIUS + 100_000.;
+        self.pos = Vec3::Y * radius;
+        self.vel = Vec3::X * (VALE_MU / radius).sqrt();
+        self.attitude.basis.nose = Vec3::X;
+        self.attitude.basis.right = Vec3::Y * -1.;
+        self.attitude.momentum = Vec3::ZERO;
+        self.ground.release();
+        self.ignite();
+        self.set_rcs(self.has_rcs());
+    }
+
     fn ignite(&mut self) {
         // The first row can release hardware on ignition.
         let mut origin = None;
@@ -1110,8 +1130,19 @@ impl Flight {
         self.status = Status::Flying;
         if let Some(origin) = origin {
             let after = self.airframe.properties(&self.stages);
+            let start = self.pos;
             self.pos = origin + self.attitude.basis.world(after.center);
-            self.retain_support(after);
+            if self.ground.on_pad() {
+                self.retain_support(after);
+            } else {
+                // Sea and orbit tests start free. Preserve the velocity
+                // field as the retained center shifts on first ignition.
+                let spin = self
+                    .attitude
+                    .basis
+                    .world(self.attitude.omega(after.inertia));
+                self.vel = self.vel + spin.cross(self.pos - start);
+            }
         } else if self.ground.on_pad() {
             self.seat_on_pad();
         }
@@ -1341,7 +1372,8 @@ impl Flight {
     /// weight. An inert stack stays fixed in the rotating surface frame.
     pub fn grounded(&self) -> bool {
         match self.status {
-            Status::Pad | Status::Landed => true,
+            Status::Pad => self.ground.on_pad(),
+            Status::Landed => true,
             Status::Flying => {
                 self.ground.on_pad()
                     && self.body == Body::Vale
@@ -1814,6 +1846,23 @@ mod tests {
         assert!((translation - rotation_lost).abs() < 1e-7);
     }
 
+    #[test]
+    fn orbit_test_places_first_row_cuts_in_free_flight() {
+        let craft = Craft::decode("KSP6 1 AaEaBaDa;1,0,0,0,0,0,0,0;3,0,0,0,0,0,0,0").unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        let mass = f.mass();
+        f.orbit_test();
+        assert!(!f.grounded() && f.status == Status::Flying);
+        let piece = &f.debris()[0];
+        let speed = (VALE_MU / (VALE_RADIUS + 100_000.)).sqrt();
+        assert_eq!(f.vel, Vec3::X * speed);
+        assert_eq!(piece.vel, f.vel);
+        assert_eq!(piece.angular_momentum(), Vec3::ZERO);
+        assert!(!piece.parked());
+        assert!((f.mass() + piece.mass() - mass).abs() < 1e-9);
+        assert!((piece.pos - f.pos).len() < 12.);
+        assert!((f.center_altitude() - 100_000.).abs() < 0.001);
+    }
     #[test]
     fn ignition_with_an_inert_stage_and_a_heavy_upper_stack() {
         use crate::craft::stock::{Engine, Gear, Split, Tank};

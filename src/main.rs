@@ -12,7 +12,7 @@ mod spatial;
 mod vehicle;
 
 use draw::Canvas;
-use editor::{Destination, Editor};
+use editor::{Departure, Destination, Editor};
 use klone::flight::Status;
 use mission::{Action, Mission, View, drive};
 use platform::{Frame, Input};
@@ -42,13 +42,15 @@ impl Game {
         mission
     }
     fn launch(&mut self) {
-        self.start_flight(false);
+        self.start_flight(Departure::Pad);
     }
-    fn start_flight(&mut self, offshore: bool) {
+    fn start_flight(&mut self, departure: Departure) {
         match Mission::new(&self.editor) {
             Ok(mut f) => {
-                if offshore {
-                    f.run.sim.drop_offshore();
+                match departure {
+                    Departure::Pad => {}
+                    Departure::Splash => f.run.sim.drop_offshore(),
+                    Departure::Orbit => f.run.sim.orbit_test(),
                 }
                 if self.realtime {
                     f.start_live();
@@ -107,9 +109,8 @@ impl Game {
             c.f.scene[18] = self.clouds as u8 as f32;
         } else {
             match self.editor.draw(&mut c, self.elapsed) {
-                Some(Destination::Flight) => self.launch(),
+                Some(Destination::Flight(from)) => self.start_flight(from),
                 Some(Destination::Track) => self.screen = Screen::Track(Box::default()),
-                Some(Destination::Splash) => self.start_flight(true),
                 None => {}
             }
         }
@@ -191,14 +192,17 @@ fn main() -> Result<(), &'static str> {
             }
             if !matches!(
                 mode.as_str(),
-                "" | "bay" | "pad" | "flight" | "map" | "entry" | "splash"
+                "" | "bay" | "pad" | "flight" | "map" | "entry" | "splash" | "jets"
             ) {
-                return Err("Unknown view. Use bay, pad, flight, entry, splash, track or map");
+                return Err(
+                    "Unknown view. Use bay, pad, flight, entry, splash, jets, track or map",
+                );
             }
             if mode == "bay"
                 && let Some(option) = args.next()
             {
                 match option.as_str() {
+                    "--jets" => game.editor.load_jets(),
                     "--welds" | "--loads" => {
                         let mut craft = klone::craft::Craft::decode(include_str!(
                             "../examples/weld-yard.craft"
@@ -219,7 +223,7 @@ fn main() -> Result<(), &'static str> {
                             game.editor.open_welds();
                         }
                     }
-                    _ => return Err("Expected --welds or --loads"),
+                    _ => return Err("Expected --welds, --loads or --jets"),
                 }
             }
             if matches!(mode.as_str(), "entry" | "splash") {
@@ -228,13 +232,23 @@ fn main() -> Result<(), &'static str> {
                 game.editor.craft = craft;
             }
             if !mode.is_empty() && mode != "bay" {
-                game.start_flight(mode == "splash");
+                let departure = match mode.as_str() {
+                    "splash" => Departure::Splash,
+                    "jets" => {
+                        game.editor.load_jets();
+                        Departure::Orbit
+                    }
+                    _ => Departure::Pad,
+                };
+                game.start_flight(departure);
                 let m = game.mission();
                 if mode == "map" {
                     m.view = View::Map
                 }
                 if mode != "pad" {
-                    if mode != "splash" {
+                    if mode == "jets" {
+                        m.preview_translation();
+                    } else if mode != "splash" {
                         m.run.sim.launch();
                     }
                     let returning = mode == "entry";
@@ -251,6 +265,7 @@ fn main() -> Result<(), &'static str> {
                         match mode.as_str() {
                             "entry" => 52.,
                             "splash" => 5.,
+                            "jets" => 1.,
                             _ => 115.,
                         },
                     )?;
@@ -263,7 +278,10 @@ fn main() -> Result<(), &'static str> {
             let mut cursor = None;
             let mut right_click = false;
             let mut args = args.peekable();
-            if matches!(mode.as_str(), "flight" | "entry" | "map" | "pad" | "splash") {
+            if matches!(
+                mode.as_str(),
+                "flight" | "entry" | "map" | "pad" | "splash" | "jets"
+            ) {
                 let number = |s: String| {
                     s.parse::<f64>()
                         .ok()
@@ -334,6 +352,9 @@ fn main() -> Result<(), &'static str> {
                     flight.start_live();
                 }
                 let mut input = i.clone();
+                if mode == "jets" {
+                    input.keys[b'L' as usize] = 1;
+                }
                 if let Some((x, y)) = cursor {
                     input.mx = x;
                     input.my = y;
@@ -357,7 +378,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads]|pad|flight|entry|splash|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--jets]|pad|flight|entry|splash|jets|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

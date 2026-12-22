@@ -4,7 +4,7 @@
 use klone::{
     control::{Priority, Wrench},
     craft::Craft,
-    flight::{Flight, Status, VALE_G, VALE_RADIUS, Vec3},
+    flight::{Flight, Status, Vec3},
 };
 use std::time::Instant;
 
@@ -17,12 +17,9 @@ fn abs_sum(v: Vec3) -> f64 {
 fn main() {
     let craft = Craft::decode(include_str!("vernier.craft")).unwrap();
     let mut start = Flight::try_new(&craft).unwrap();
-    start.launch();
-    start.set_throttle(0.);
-    start.pos = Vec3::Y * (VALE_RADIUS + 100_000.);
-    start.vel = Vec3::X * (VALE_G * VALE_RADIUS.powi(2) / start.pos.len()).sqrt();
+    start.orbit_test();
+    start.set_sas(false);
     start.step(0.25);
-    start.set_rcs(true);
 
     let mut seed = 123u32;
     let mut uniform = || {

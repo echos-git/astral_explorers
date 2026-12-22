@@ -136,9 +136,14 @@ impl Grip {
 }
 
 pub enum Destination {
-    Flight,
+    Flight(Departure),
     Track,
+}
+
+pub enum Departure {
+    Pad,
     Splash,
+    Orbit,
 }
 
 pub struct Editor {
@@ -262,8 +267,15 @@ impl Editor {
     }
     fn replace(&mut self, c: Craft) {
         self.orbit = spatial::Orbit::default();
+        self.catalogue_page = 0;
         let report = c.check();
         self.commit(c, report, None);
+    }
+
+    pub(crate) fn load_jets(&mut self) {
+        let c = Craft::decode(include_str!("../examples/vernier.craft")).expect("Vernier demo");
+        self.replace(c);
+        self.catalogue_page = PARTS.iter().position(|p| p.jet()).unwrap() / PAGE_SIZE;
     }
     fn history(&mut self, back: bool) {
         let old = if back {
@@ -791,23 +803,32 @@ impl Editor {
         g.line((28., 40.), (54., 23.), 2., AMBER);
         g.txt(68., 10., 18., WHITE, BOLD, "ASSEMBLY");
         g.txt(69., 33., 12., STEEL, MONO, "BAY  01");
-        for (j, label) in ["New", "Demo", "Save", "Load"].into_iter().enumerate() {
-            let r = rect(186. + j as f32 * 82., 11., 78., 40.);
+        for (j, label) in ["New", "Demo", "Jets", "Save", "Load"]
+            .into_iter()
+            .enumerate()
+        {
+            let r = rect(181. + j as f32 * 73., 11., 70., 40.);
             let c = switch(g, r, true);
-            toolbar_icon(g, j, r.x + 18., r.cy(), c);
-            g.txt(r.x + 33., r.cy() - 8., 13., c, BOLD, label);
+            toolbar_icon(g, j, r.x + 15., r.cy(), c);
+            g.txt(r.x + 28., r.cy() - 8., 13., c, BOLD, label);
             if g.clicked(r) {
                 match j {
                     0 => self.replace(Craft::empty()),
                     1 => self.replace(Craft::default()),
-                    2 => self.persist(),
+                    2 => self.load_jets(),
+                    3 => self.persist(),
                     _ => self.restore(),
                 }
             }
         }
         let plate = rect(g.w * 0.5 - 118., 10., 236., 42.);
         well(g, plate);
-        g.center(plate.cx(), plate.y + 8., 19., WHITE, BOLD, "Kestrel");
+        let name = if self.report.instances().iter().any(|v| v.part.jet()) {
+            "Vernier"
+        } else {
+            "Kestrel"
+        };
+        g.center(plate.cx(), plate.y + 8., 19., WHITE, BOLD, name);
         for x in [plate.x + 16., plate.right() - 48.] {
             g.fill(rect(x, plate.cy(), 32., 1.), 0x617379ff);
         }
@@ -837,10 +858,13 @@ impl Editor {
             }
         }
         let launch = rect(g.w - 173., 8., 159., 46.);
-        let track = rect(launch.x - 242., 11., 112., 40.);
-        let sea = rect(launch.x - 121., 11., 111., 40.);
-        let clicked = self.notice.is_none() && key(g, track, "P   Test track", false);
-        let splash = self.notice.is_none() && key(g, sea, "O   Sea drop", false);
+        let start = launch.x - 254.;
+        let test = |g: &mut Canvas, i: f32, label: &str| {
+            self.notice.is_none() && key(g, rect(start + 82. * i, 11., 78., 40.), label, false)
+        };
+        let clicked = test(g, 0., "P   Track");
+        let splash = test(g, 1., "O   Sea");
+        let orbit = test(g, 2., "I   Orbit");
         if let Some((text, t)) = self.notice {
             let xx = (plate.right() + 126. + launch.x) * 0.5;
             let size = if text.len() > 29 { 12. } else { 14. };
@@ -873,9 +897,11 @@ impl Editor {
         if idle && (clicked || g.hit(b'P')) {
             Some(Destination::Track)
         } else if enabled && (splash || g.hit(b'O')) {
-            Some(Destination::Splash)
+            Some(Destination::Flight(Departure::Splash))
+        } else if enabled && (orbit || g.hit(b'I')) {
+            Some(Destination::Flight(Departure::Orbit))
         } else if enabled && (g.clicked(launch) || g.hit(13)) {
-            Some(Destination::Flight)
+            Some(Destination::Flight(Departure::Pad))
         } else {
             None
         }
@@ -1081,6 +1107,14 @@ fn toolbar_icon(g: &mut Canvas, i: usize, x: f32, y: f32, c: Color) {
             g.circle(x, y, 1.6, c);
         }
         2 => {
+            for sign in [-1., 1.] {
+                line(sign * 4., -2., sign * 9., -5.);
+                line(sign * 9., -5., sign * 9., 5.);
+                line(sign * 9., 5., sign * 4., 2.);
+            }
+            g.ring(x, y, 3., 1.7, c);
+        }
+        3 => {
             line(-8., -8., 5., -8.);
             line(5., -8., 8., -5.);
             line(8., -5., 8., 8.);
