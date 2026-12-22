@@ -608,6 +608,7 @@ impl Mission {
         panel(g, rect(bx, y - 76., 88., 152.));
         let deployed = f.gear() == Gear::Deployed;
         let gear = match f.gear() {
+            _ if f.gear_jammed() => "JAM",
             Gear::Missing => "NONE",
             Gear::Deployed => "DOWN",
             Gear::Stowed => "UP",
@@ -782,7 +783,11 @@ impl Mission {
     fn impact_panel(&self, g: &mut Canvas) {
         let f = &self.run.sim;
         let damage = f.impact_damage();
-        let count = damage.iter().filter(|&&d| d > 0).count();
+        let count = damage
+            .iter()
+            .enumerate()
+            .filter(|&(i, &d)| d > 0 || f.jammed(i))
+            .count();
         let lost = f.parts_lost;
         if count == 0 && lost == 0 {
             return;
@@ -824,7 +829,7 @@ impl Mission {
                 .iter()
                 .enumerate()
                 .filter(|(i, _)| shown & (1 << i) == 0)
-                .max_by_key(|&(_, &loss)| loss)
+                .max_by_key(|&(i, &loss)| (f.jammed(i), loss))
                 .unwrap();
             shown |= 1 << slot;
             let part = parts[slot].part;
@@ -841,6 +846,8 @@ impl Mission {
                     "CRUSHED"
                 };
                 g.right(x + 224., top + 4., 12., RED, MONO, result);
+            } else if f.jammed(slot) {
+                g.right(x + 224., top + 4., 12., AMBER, MONO, "JAMMED");
             } else if spec.thrust > 0. {
                 g.right(
                     x + 224.,

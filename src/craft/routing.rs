@@ -260,6 +260,18 @@ impl Routing {
         }
     }
 
+    /// A buckled liquid-engine feed jams shut. A lit solid has no
+    /// corresponding valve and keeps its remaining charge and thrust.
+    pub(crate) fn seize(&mut self, mut ids: u64) {
+        while ids != 0 {
+            let site = &mut self.sites[ids.trailing_zeros() as usize];
+            if !site.solid {
+                site.thrust = 0.;
+            }
+            ids &= ids - 1;
+        }
+    }
+
     pub(crate) fn apply_damage(&mut self, row: usize, damage: &[u8]) {
         for (site, &loss) in self.sites.iter_mut().filter(|p| p.cut <= row).zip(damage) {
             site.loss = loss;

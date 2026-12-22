@@ -796,7 +796,37 @@ impl Flight {
     pub fn gear(&self) -> Gear {
         self.gear
     }
+    fn apply_seizures(&mut self) {
+        if self.stress.seized != 0 {
+            self.layout
+                .routing
+                .seize(std::mem::take(&mut self.stress.seized));
+            for (i, stage) in self.stages.iter_mut().enumerate() {
+                self.layout.routing.update(i, stage);
+                self.airframe.set_outputs(i, &stage.outputs);
+            }
+        }
+    }
+
+    pub fn jammed(&self, slot: usize) -> bool {
+        self.structure.jammed(self.stages.len() - 1, slot)
+            && self.stages.last().unwrap().solid_mask & (1 << slot) == 0
+    }
+
+    pub fn gear_jammed(&self) -> bool {
+        self.gear != Gear::Missing
+            && self
+                .group(self.stages.len() - 1)
+                .instances
+                .iter()
+                .enumerate()
+                .any(|(i, v)| v.part.gear() && self.jammed(i))
+    }
+
     pub fn toggle_gear(&mut self) {
+        if self.gear_jammed() {
+            return;
+        }
         if self.gear != Gear::Missing {
             self.wake();
         }
@@ -1047,11 +1077,7 @@ impl Flight {
         true
     }
     fn after_cut(&mut self, before: crate::airframe::Properties, seated: bool) {
-        self.structure.relax();
-        self.stress = Stress {
-            damage: self.structure.damage(&self.stages),
-            ..Stress::default()
-        };
+        self.stress = self.structure.unloaded(&self.stages);
         if !self.airframe.has_gear(&self.stages) {
             self.gear = Gear::Missing;
         }
@@ -1355,17 +1381,12 @@ impl Flight {
                     &mut self.attitude.parts,
                     elapsed,
                 );
-            } else {
-                if self.stress.elastic_energy > 0. {
-                    self.structure.relax()
-                }
-                self.stress = Stress {
-                    damage: self.stress.damage,
-                    ..Stress::default()
-                };
+            } else if self.stress.elastic_energy > 0. || self.stress.cabin_g > 0. {
+                self.stress = self.structure.unloaded(&self.stages);
             }
             let (direction, flow) = (burn.direction, burn.flow);
             self.consume(&pulse, elapsed);
+            self.apply_seizures();
             let empty = self.stages.last().unwrap().fuel <= 0.;
             // Depleted tanks stop delivering thrust immediately. Keep the
             // pilot's setting for a continuing core or a custom sequence.
@@ -1614,6 +1635,42 @@ mod tests {
         f.step(90.);
         assert!(f.altitude() > 0. && !f.grounded());
     }
+    #[test]
+    fn overloaded_engine_jams_before_fracture_and_survives_the_next_stage() {
+        let mut craft = Craft::empty();
+        for part in [
+            Part::Tank,
+            Part::Engine,
+            Part::Split,
+            Part::Core,
+            Part::Main,
+        ] {
+            craft.insert(part, craft.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        let mut loads = [crate::airframe::Loads::default(); 5];
+        loads[0].force = Vec3::Y * 1_050_000.;
+        loads[1].force = loads[0].force * -1.;
+        f.stress = f.structure.update(&f.stages, Vec3::ZERO, &mut loads, 2.7);
+        let peak = f.stress;
+        assert!(
+            peak.permanent > 0.005 && peak.damage < 1. && peak.plastic_energy > 0.,
+            "{peak:?}"
+        );
+        f.apply_seizures();
+        assert!(f.jammed(1) && !f.jammed(4));
+        let fuel = f.propellants(0);
+        assert!(f.stage());
+        assert!(f.jammed(1) && !f.jammed(2));
+        assert_eq!(f.stress.permanent, peak.permanent);
+        assert_eq!(f.stress.elastic_energy, 0.);
+        assert!(f.stress.flex > 0. && f.stress.flex < peak.flex);
+        assert_eq!(f.stages[0].available_thrust(), 0.);
+        assert_eq!(f.propellants(0), fuel);
+        assert_eq!(f.impact_damage(), [0, 0]);
+    }
+
     #[test]
     fn manual_cut_restart_and_stage() {
         let mut f = throttleable();

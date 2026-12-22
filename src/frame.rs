@@ -142,6 +142,62 @@ impl Add for Compliance {
     }
 }
 
+/// Irreversible travel at a fitting and in its adjacent shell sections.
+/// Returned work is positive even when a reversed load straightens a part.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct Set {
+    pub seam: Deflection,
+    pub wall: Deflection,
+    pub dissipated: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Limits {
+    pub lever: f64,
+    pub jam: f64,
+    pub fracture: f64,
+}
+
+impl Limits {
+    pub fn travel(self, d: Deflection) -> f64 {
+        let r = d.rotation * self.lever;
+        (d.translation.dot(d.translation) + r.dot(r)).sqrt()
+    }
+    pub fn reached(self, d: Deflection, threshold: f64) -> bool {
+        let r = d.rotation * self.lever;
+        d.translation.dot(d.translation) + r.dot(r) >= threshold * threshold
+    }
+}
+
+impl Set {
+    /// Project a trial elastic strain back onto the combined yield
+    /// ellipsoid along its loading ray. One full return gives ideal
+    /// plasticity for prescribed displacement. Force-controlled flight
+    /// uses the excess as a flow rate with a physical relaxation time.
+    fn flow(rest: &mut Deflection, trial: Deflection, load: Loads, ratio: f64, amount: f64) -> f64 {
+        if ratio <= 1. {
+            return 0.;
+        }
+        let increment = trial * ((1. - ratio.recip()) * amount);
+        *rest = *rest + increment;
+        increment.work(load) / ratio
+    }
+    pub fn advance(
+        &mut self,
+        load: Loads,
+        seam: Deflection,
+        wall: Deflection,
+        ratios: [f64; 2],
+        dt: f64,
+    ) {
+        self.dissipated += Self::flow(&mut self.seam, seam, load, ratios[0], dt / 0.045)
+            + Self::flow(&mut self.wall, wall, load, ratios[1], dt / 0.075);
+    }
+    pub fn rest(&self) -> Deflection {
+        self.seam + self.wall
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -171,5 +227,49 @@ mod tests {
         assert!((0.5 * tip.work(a) - 0.15).abs() < 1e-12);
         assert!((tip.work(b) - beam.displacement(b).work(a)).abs() < 1e-12);
         assert_eq!(beam.displacement(Loads::default()), Deflection::default());
+    }
+
+    #[test]
+    fn plastic_return_keeps_work_and_a_latched_actuator_after_unload() {
+        let law = Limits {
+            lever: 1.,
+            jam: 0.004,
+            fracture: 0.020,
+        };
+        for steps in [1, 4, 40] {
+            let mut state = Set::default();
+            let mut jammed = false;
+            let mut energy = 0.;
+            for i in 1..=steps {
+                let total = Deflection {
+                    translation: Vec3::X * (0.016 * i as f64 / steps as f64),
+                    ..Deflection::default()
+                };
+                let trial = total - state.rest();
+                let load = Loads {
+                    force: trial.translation * 1000.,
+                    torque: Vec3::ZERO,
+                };
+                state.dissipated +=
+                    Set::flow(&mut state.seam, trial, load, load.force.len() / 10., 1.);
+                jammed |= law.reached(state.rest(), law.jam);
+                assert!(!law.reached(total, law.fracture));
+                energy = 500. * law.travel(total - state.rest()).powi(2);
+            }
+            assert!((energy + state.dissipated - 0.11).abs() < 1e-12);
+            state.advance(
+                Loads::default(),
+                Deflection::default(),
+                Deflection::default(),
+                [0., 0.],
+                1.,
+            );
+            assert!(jammed && (law.travel(state.rest()) - 0.006).abs() < 1e-12);
+            let reapplied = Deflection {
+                translation: Vec3::X * 0.020,
+                ..Deflection::default()
+            };
+            assert!(law.reached(reapplied, law.fracture));
+        }
     }
 }

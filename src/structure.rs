@@ -10,7 +10,7 @@ use crate::{
     inertia::Tensor,
 };
 pub use frame::Deflection;
-use frame::{Compliance, Section};
+use frame::{Compliance, Limits, Section, Set};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stress {
@@ -20,6 +20,12 @@ pub struct Stress {
     pub flex: f64,
     /// Recoverable strain energy in the loaded component, in joules.
     pub elastic_energy: f64,
+    /// Largest permanent socket displacement, including rim travel.
+    pub permanent: f64,
+    /// Cumulative work irreversibly spent on the retained connections.
+    pub plastic_energy: f64,
+    /// Newly seized actuators addressed by persistent pad ordinal.
+    pub(crate) seized: u64,
     /// Worst irreversible damage on a retained attachment, 1 at failure.
     pub damage: f64,
     /// Outboard part at the most loaded attachment. Failure takes priority.
@@ -90,9 +96,22 @@ struct Joint {
     inv_force: f64,
     inv_moment: f64,
     flexibility: Compliance,
+    shell: Compliance,
+    limits: Limits,
+    wall_scale: f64,
 }
 
 impl Joint {
+    /// Shell reserve includes the lever arm from each end fitting to
+    /// the adjacent member center. A long unsupported tank can yield
+    /// between fittings even if the seam itself is still elastic.
+    fn wall_ratio_squared(&self, load: Loads, members: &[Member]) -> f64 {
+        let a = load.torque + (self.socket - members[self.parent].center).cross(load.force);
+        let b = load.torque + (self.socket - members[self.child].center).cross(load.force);
+        let m = a.dot(a).max(b.dot(b)) / self.limits.lever.powi(2);
+        (load.force.dot(load.force) + 2. * m) * self.wall_scale
+    }
+
     // Thin circular section approximation. Axial strength scales with
     // circumference, bending strength with the second power of radius.
     // These are gameplay strengths, not material test data.
@@ -128,8 +147,14 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
         };
         // The opposite wrench on the child is subtracted at the same
         // socket. Its compliance therefore adds to the parent half.
-        let flexibility =
-            half(parts[parent]) + half(parts[child]) + Compliance::socket(normal, radius);
+        let shell = half(parts[parent]) + half(parts[child]);
+        let flexibility = shell + Compliance::socket(normal, radius);
+        let scale = radius.max(1.);
+        let limits = Limits {
+            lever: radius,
+            jam: 0.004 * scale,
+            fracture: 0.020 * scale,
+        };
         order.push(Joint {
             id: child,
             child,
@@ -143,6 +168,9 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
             socket,
             normal,
             flexibility,
+            shell,
+            limits,
+            wall_scale: (1.45e6 * radius).powi(-2),
             inv_force,
             inv_moment: inv_force / radius,
         });
@@ -293,6 +321,7 @@ impl Stack {
         fuel: &[f64; MAX_PARTS],
         loads: &[Loads],
         pose: &mut [Deflection],
+        history: &[Set],
         stress: &mut Stress,
     ) {
         let mut translation = Vec3::ZERO;
@@ -302,8 +331,14 @@ impl Stack {
             let parent = &self.members[j.parent];
             let child = &self.members[j.child];
             let load = loads[j.child];
-            let relative = j.flexibility.displacement(load);
-            stress.elastic_energy += 0.5 * relative.work(load);
+            let elastic = j.flexibility.displacement(load);
+            stress.elastic_energy += 0.5 * elastic.work(load);
+            let state = history[j.id];
+            let relative = elastic + state.rest();
+            if state.dissipated > 0. {
+                stress.plastic_energy += state.dissipated;
+                stress.permanent = stress.permanent.max(j.limits.travel(state.rest()));
+            }
             let moved = pose[parent.id].shifted(child.center - parent.center)
                 + relative.shifted(child.center - j.socket);
             pose[child.id] = moved;
@@ -335,12 +370,16 @@ pub(crate) struct Structure {
     stacks: std::sync::Arc<Vec<Stack>>,
     damage: [f64; MAX_PARTS],
     pose: Vec<Deflection>,
+    history: Vec<Set>,
+    jammed: u64,
 }
 
 reuse_clone!(Structure {
     stacks,
     damage,
-    pose
+    pose,
+    history,
+    jammed,
 });
 
 impl Structure {
@@ -349,8 +388,41 @@ impl Structure {
         Some(self.pose[id])
     }
 
-    pub fn relax(&mut self) {
-        self.pose.fill(Deflection::default());
+    pub fn jammed(&self, row: usize, slot: usize) -> bool {
+        self.jammed != 0
+            && self.stacks[row]
+                .members
+                .get(slot)
+                .is_some_and(|m| self.jammed & (1 << m.id) != 0)
+    }
+
+    pub fn unloaded(&mut self, stages: &[Stage]) -> Stress {
+        let mut stress = Stress {
+            damage: self.damage(stages),
+            ..Stress::default()
+        };
+        let row = stages.len() - 1;
+        let stack = &self.stacks[row];
+        if stack
+            .joints
+            .iter()
+            .any(|j| self.history[j.id].dissipated > 0.)
+        {
+            let mut loads = [Loads::default(); MAX_PARTS];
+            let fuel = &stages[row].loads;
+            let relief = stack.balance(fuel, Vec3::ZERO, &mut loads);
+            stack.flex(
+                relief,
+                fuel,
+                &loads,
+                &mut self.pose,
+                &self.history,
+                &mut stress,
+            );
+        } else {
+            self.pose.fill(Deflection::default());
+        }
+        stress
     }
 
     pub fn new(craft: &Craft, report: &Report) -> Self {
@@ -392,6 +464,8 @@ impl Structure {
             stacks: std::sync::Arc::new(stacks),
             damage: [0.; MAX_PARTS],
             pose: vec![Deflection::default(); pad.len()],
+            history: vec![Set::default(); pad.len()],
+            jammed: 0,
         }
     }
 
@@ -436,7 +510,10 @@ impl Structure {
                 + load.torque
                 + (p - stack.members[j.parent].center).cross(load.force);
             loads[j.child].torque = load.torque + (p - j.socket).cross(load.force);
-            let ratio2 = j.ratio_squared(loads[j.child]);
+            let load = loads[j.child];
+            let ratio2 = j
+                .ratio_squared(load)
+                .max(j.wall_ratio_squared(load, &stack.members));
             if ratio2 > peak {
                 peak = ratio2;
                 stress.part = Some(j.part);
@@ -455,7 +532,31 @@ impl Structure {
         }
         for j in &stack.joints {
             let damage = &mut self.damage[j.id];
-            *damage += increments[j.id] * fraction;
+            let delta = increments[j.id] * fraction;
+            *damage += delta;
+            if delta > 0. {
+                let load = loads[j.child];
+                let wall = j.shell.displacement(load);
+                let elastic = j.flexibility.displacement(load);
+                let ratios = [
+                    j.ratio_squared(load).sqrt(),
+                    j.wall_ratio_squared(load, &stack.members).sqrt(),
+                ];
+                let history = &mut self.history[j.id];
+                history.advance(load, elastic - wall, wall, ratios, dt * fraction);
+                let rest = history.rest();
+                let flag = 1_u64 << j.id;
+                if self.jammed & flag == 0
+                    && (j.part.gear() || j.part.spec().thrust > 0.)
+                    && j.limits.reached(rest, j.limits.jam)
+                {
+                    self.jammed |= flag;
+                    stress.seized |= flag;
+                }
+                if j.limits.reached(rest + elastic, j.limits.fracture) {
+                    *damage = 1.;
+                }
+            }
             if *damage >= 1. - 1e-12 {
                 *damage = 1.;
             }
@@ -471,6 +572,7 @@ impl Structure {
             &stages[row].loads,
             loads,
             &mut self.pose,
+            &self.history,
             &mut stress,
         );
         stress.utilization = peak.sqrt();
