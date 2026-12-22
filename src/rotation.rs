@@ -118,6 +118,9 @@ impl Air<'_> {
     pub fn force(self, s: State) -> Vec3 {
         self.basis.world(self.loads(s, None).force)
     }
+    pub fn torque(self, s: State) -> Vec3 {
+        self.basis.world(self.loads(s, None).torque)
+    }
 }
 
 impl Attitude {
@@ -251,6 +254,17 @@ impl Attitude {
     pub fn match_surface_spin(&mut self, body: Body, inertia: Vec3) {
         let spin = self.basis.local(Vec3::Z * -body.angular_speed());
         self.momentum = self.basis.world(diag(inertia, spin));
+    }
+
+    /// Small rolling losses for passive hardware, applied only while in
+    /// contact. Damp spin relative to the ground, including on a moving moon.
+    pub fn damp_rolling(&mut self, body: Body, inertia: Vec3, dt: f64) -> f64 {
+        let surface = self.basis.local(Vec3::Z * -body.angular_speed());
+        let spin = self.omega(inertia) - surface;
+        self.momentum = self
+            .basis
+            .world(diag(inertia, surface + spin * (1. + dt).recip()));
+        spin.len()
     }
 }
 

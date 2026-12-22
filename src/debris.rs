@@ -1,0 +1,271 @@
+//! Motion after a real cut. A connected branch stays one passive body.
+//! With no body-to-body contacts its trajectory depends only on its own
+//! release state, so the active ship never needs to substep for a fragment.
+use super::{contact::Hull, ground::Parked, *};
+use crate::{
+    airframe::Properties,
+    craft::{Instance, structure::Release},
+};
+
+#[derive(Debug)]
+enum Motion {
+    Free(Option<Coast>),
+    Rest(Parked),
+}
+
+#[derive(Debug)]
+pub struct Debris {
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub time: f64,
+    pub body: Body,
+    motion: Motion,
+    attitude: Attitude,
+    instances: Vec<Instance>,
+    props: Properties,
+    airframe: Airframe,
+    hull: Hull,
+    gear: Gear,
+    loss: Vec<f64>,
+    quiet: f64,
+}
+
+impl Debris {
+    // Mask bits refer to the physical slots *before* the cut. A logical
+    // part index alone would merge copies on different radial columns.
+    fn split(f: &Flight, before: Properties, mut mask: u64) -> Self {
+        let row = f.stages.len() - 1;
+        let (parent, center) = f.geometry(before);
+        let (group, stage) = if f.status == Status::Pad {
+            let pad = f.layout.pad.as_ref().expect("release on first ignition");
+            (pad, &pad.stage)
+        } else {
+            (f.group(row), &f.stages[row])
+        };
+        let count = mask.count_ones() as usize;
+        let mut instances = Vec::with_capacity(count);
+        let mut loss = Vec::with_capacity(count);
+        let mut fuel = [0.; MAX_PARTS];
+        while mask != 0 {
+            let i = mask.trailing_zeros() as usize;
+            mask &= mask - 1;
+            fuel[instances.len()] = stage.propellant_mass(i);
+            loss.push(f.ground.loss[parent.id(i)]);
+            instances.push(group.instances[i]);
+        }
+        let mut columns = 0_u64;
+        for v in instances.iter_mut().rev() {
+            v.firing = false;
+            v.exposed = columns & (1 << v.column) == 0;
+            columns |= 1 << v.column;
+        }
+        let (mut airframe, props) = Airframe::fragment(&instances, &fuel[..count]);
+        let mut hull = Hull::new(&instances);
+        hull.apply_damage(&loss);
+        let gear = if airframe.damage_gear(0, &hull.damage) {
+            f.gear()
+        } else {
+            Gear::Missing
+        };
+
+        // The old model origin stays fixed. Match the velocity field at
+        // every material point, including the tangential speed of a rail.
+        let mut attitude = Attitude::new(count);
+        attitude.basis = f.attitude.basis;
+        let offset = props.center - center;
+        let pos = f.pos + attitude.basis.world(offset);
+        let vel = if f.grounded() {
+            attitude.match_surface_spin(f.body, props.inertia);
+            f.body.surface_velocity(pos)
+        } else {
+            attitude.momentum = f.attitude.momentum;
+            attitude.retain_rate(before.inertia, props.inertia);
+            let spin = f.attitude.omega(before.inertia);
+            f.vel + attitude.basis.world(spin.cross(offset))
+        };
+        Self {
+            pos,
+            vel,
+            time: f.time,
+            body: f.body,
+            motion: Motion::Free(None),
+            attitude,
+            instances,
+            props,
+            airframe,
+            hull,
+            gear,
+            loss,
+            quiet: 0.,
+        }
+    }
+
+    pub fn instances(&self) -> &[Instance] {
+        &self.instances
+    }
+    pub fn impact_damage(&self) -> &[u8] {
+        &self.hull.damage
+    }
+    pub fn gear(&self) -> Gear {
+        self.gear
+    }
+    pub fn center_of_mass(&self) -> Vec3 {
+        self.props.center
+    }
+    pub fn mass(&self) -> f64 {
+        self.props.mass
+    }
+    pub fn radius(&self) -> f64 {
+        self.hull.radius(self.props.center)
+    }
+    pub fn basis(&self) -> [Vec3; 3] {
+        let b = self.attitude.basis;
+        [b.right, b.nose, b.right.cross(b.nose)]
+    }
+    pub fn angular_velocity(&self) -> Vec3 {
+        self.attitude.omega(self.props.inertia)
+    }
+    pub fn parked(&self) -> bool {
+        matches!(self.motion, Motion::Rest(_))
+    }
+
+    pub(super) fn step_to(&mut self, target: f64) {
+        if target <= self.time {
+            return;
+        }
+        let Motion::Free(coast) = self.motion else {
+            self.follow_support(target);
+            return;
+        };
+        let mut arc = Arc::new(self.body, self.time, self.pos, self.vel, coast);
+        while arc.time < target {
+            let start = arc.time;
+            let air = self.attitude.air(&self.airframe, self.props, self.gear);
+            let torque = if arc.in_air() {
+                air.torque(arc.local)
+            } else {
+                Vec3::ZERO
+            };
+            let burn = Burn {
+                air,
+                direction: Vec3::ZERO,
+                force: 0.,
+                mass: self.props.mass,
+                flow: 0.,
+            };
+            let sweep = Sweep::new(
+                &self.hull,
+                self.props.center,
+                &self.attitude,
+                self.gear,
+                self.props.inertia,
+                Some(torque),
+            );
+            arc.advance_to(target.min(start + 2.), burn, CONTROL_DT, &sweep)
+                .expect("valid detached trajectory");
+            let dt = arc.time - start;
+            debug_assert!(dt > 0.);
+            self.attitude.integrate(torque, self.props.inertia, dt);
+            if self.contact(&mut arc, dt) {
+                self.body = arc.body;
+                self.motion = Motion::Rest(Parked::new(arc, self.attitude.basis));
+                self.follow_support(target);
+                return;
+            }
+        }
+        let world = arc.world();
+        self.body = arc.body;
+        self.time = arc.time;
+        self.pos = world.r;
+        self.vel = world.v;
+        self.motion = Motion::Free(arc.coast);
+    }
+
+    /// Apply the same contact geometry and impulses as the active ship.
+    /// Even a fully crushed part retains its mass and remaining profile.
+    fn contact(&mut self, arc: &mut Arc, dt: f64) -> bool {
+        if arc.gap(Boundary::Ground) > self.radius() + 1. {
+            self.quiet = 0.;
+            return false;
+        }
+        let hit = self.hull.solve(
+            arc.body,
+            &mut arc.local,
+            &mut self.attitude,
+            self.props,
+            &mut self.loss,
+            self.gear,
+        );
+        if !hit.touching {
+            self.quiet = 0.;
+            return false;
+        }
+        arc.coast = None;
+        if hit.damaged {
+            self.hull.apply_damage(&self.loss);
+            if !self.airframe.damage_gear(0, &self.hull.damage) {
+                self.gear = Gear::Missing;
+            }
+            self.quiet = 0.;
+            return false;
+        }
+        let speed = (arc.local.v - arc.body.surface_velocity(arc.local.r)).len();
+        let spin = self.attitude.damp_rolling(arc.body, self.props.inertia, dt);
+        if speed >= 0.025 || spin >= 0.01 {
+            self.quiet = 0.;
+            return false;
+        }
+        // A spent cylinder lying on two rims has a line of support.
+        // Allow it to sleep after a longer interval of uninterrupted rest.
+        self.quiet += dt;
+        self.quiet >= if hit.supported { 0.15 } else { 0.5 }
+    }
+
+    fn follow_support(&mut self, target: f64) {
+        let Motion::Rest(parked) = self.motion else {
+            unreachable!()
+        };
+        let (world, basis) = parked.at(self.body, target);
+        self.time = target;
+        self.pos = world.r;
+        self.vel = world.v;
+        self.attitude.basis = basis;
+        self.attitude
+            .match_surface_spin(self.body, self.props.inertia);
+    }
+}
+
+impl Flight {
+    pub fn debris(&self) -> &[Debris] {
+        &self.debris
+    }
+
+    pub(super) fn release_debris(&mut self, cuts: &Release, before: Properties) {
+        self.debris.reserve(cuts.components().len());
+        for &mask in cuts.components() {
+            let piece = Debris::split(self, before, mask);
+            self.debris.push(piece);
+        }
+    }
+
+    // Keep following the wreck as well if the pilot is lost while other
+    // bodies are moving. The wreck is still drawn as the camera subject.
+    pub(super) fn advance_wreck(&mut self, target: f64) {
+        if self.wreck.is_none() {
+            let count = self.group(self.stages.len() - 1).instances.len();
+            let mask = u64::MAX >> (64 - count);
+            let props = self.airframe.properties(&self.stages);
+            self.wreck = Some(Box::new(Debris::split(self, props, mask)));
+        }
+        let wreck = self.wreck.as_mut().unwrap();
+        wreck.step_to(target);
+        self.time = target;
+        self.pos = wreck.pos;
+        self.vel = wreck.vel;
+        self.body = wreck.body;
+        self.attitude.basis = wreck.attitude.basis;
+        self.attitude.momentum = wreck.attitude.momentum;
+        self.gear = wreck.gear;
+        self.coast = None;
+    }
+}

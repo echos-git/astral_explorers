@@ -2,6 +2,9 @@
 //! +Y goes through the launch site at t=0, +X is east there, -Z is north.
 #[path = "contact.rs"]
 mod contact;
+#[path = "debris.rs"]
+mod debris;
+pub use debris::Debris;
 #[path = "ground.rs"]
 mod ground;
 use ground::{Ground, Sweep};
@@ -605,6 +608,8 @@ pub struct Flight {
     /// Most recently broken mount and total parts shed by failures.
     pub last_break: Option<Part>,
     pub parts_lost: usize,
+    debris: Vec<Debris>,
+    wreck: Option<Box<Debris>>,
     pad_mass: f64,
     gear: Gear,
     coast: Option<Coast>,
@@ -641,6 +646,8 @@ impl Flight {
             layout: report,
             last_break: None,
             parts_lost: 0,
+            debris: Vec::new(),
+            wreck: None,
             airframe,
             autopilot: false,
             reference: Reference::Auto,
@@ -859,6 +866,10 @@ impl Flight {
             self.throttle = 1.;
         }
         // The first row can release hardware on ignition.
+        if self.layout.pad.is_some() {
+            let cuts = self.structure.stage_release(self.stages.len());
+            self.release_debris(&cuts, self.airframe.properties(&self.stages));
+        }
         if !self.airframe.has_gear(&self.stages) {
             self.gear = Gear::Missing;
         }
@@ -900,6 +911,8 @@ impl Flight {
         }
         let seated = self.grounded();
         let before = self.airframe.properties(&self.stages);
+        let cuts = self.structure.stage_release(self.stages.len() - 1);
+        self.release_debris(&cuts, before);
         let released = self.stages.pop().unwrap();
         self.ground.cut(&self.structure, self.stages.len());
         self.after_cut(before, seated);
@@ -1046,6 +1059,18 @@ impl Flight {
         if !target.is_finite() || target <= self.time {
             return;
         }
+        if self.status == Status::Crashed && !self.debris.is_empty() {
+            self.advance_wreck(target);
+        } else {
+            self.advance_vehicle(target);
+        }
+        // No mutual impulses yet. Advance each piece once to the accepted
+        // epoch, even if the pilot cut a stage midway through this call.
+        for piece in &mut self.debris {
+            piece.step_to(self.time);
+        }
+    }
+    fn advance_vehicle(&mut self, target: f64) {
         if self.status == Status::Landed {
             self.crew.advance(self.load_g, target - self.time);
             self.follow_support(target);
@@ -1305,7 +1330,20 @@ mod tests {
         let remaining = 14500. - 288000. / (335. * G0);
         assert_eq!(f.thrust(), 548000.);
         assert!((f.stages()[1].fuel - remaining).abs() < 1e-8);
+        f.attitude.momentum = f.direction() * 5000.;
+        let spin = f.angular_velocity();
+        let (pos, vel, mass) = (f.pos, f.vel, f.mass());
         assert!(f.stage());
+        assert_eq!(f.debris().len(), 2);
+        let mut released = 0.;
+        for d in f.debris() {
+            assert_eq!(d.instances().len(), 2);
+            assert!((d.angular_velocity() - spin).len() < 1e-10);
+            let tangential = f.attitude.basis.world(spin).cross(d.pos - pos);
+            assert!((d.vel - vel - tangential).len() < 1e-9);
+            released += d.mass();
+        }
+        assert!((f.mass() + released - mass).abs() < 1e-8);
         assert_eq!(f.throttle, 0.8);
         assert!((f.mass() - (5700. + remaining)).abs() < 1e-8);
         assert!((f.stages()[1].fuel - remaining).abs() < 1e-8);

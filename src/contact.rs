@@ -4,7 +4,7 @@
 use super::{Attitude, Body, Gear, LAND_HORIZONTAL, LAND_VERTICAL, State, Vec3, rotation::Basis};
 use crate::{
     airframe::{Loads, Properties},
-    craft::{Group, Part, RAIL_DEPTH},
+    craft::{Instance, Part, RAIL_DEPTH},
 };
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
@@ -81,14 +81,16 @@ fn vec3([x, y, z]: [f32; 3]) -> Vec3 {
 }
 
 impl Hull {
-    pub fn new(group: &Group) -> Self {
+    pub fn new(instances: &[Instance]) -> Self {
         use crate::craft::Profile;
-        let mut frames = Vec::with_capacity(group.instances.len());
-        let mut features = Vec::with_capacity(group.instances.len() * 4);
-        let mut low = Vec3::ZERO;
-        let mut high = Vec3::ZERO;
+        let mut frames = Vec::with_capacity(instances.len());
+        let mut features = Vec::with_capacity(instances.len() * 4);
+        // A detached bell can be many metres away from the old tip.
+        // Include only the component in its sweep bound.
+        let mut low = vec3(instances[0].center());
+        let mut high = low;
         let mut capacity = 0;
-        for (part, v) in group.instances.iter().enumerate() {
+        for (part, v) in instances.iter().enumerate() {
             let spec = v.part.spec();
             let h = spec.height;
             let r = spec.width * 0.5;
@@ -211,6 +213,10 @@ impl Hull {
 
     pub fn set_id(&mut self, slot: usize, id: usize) {
         self.frames[slot].id = id;
+    }
+
+    pub fn id(&self, slot: usize) -> usize {
+        self.frames[slot].id
     }
 
     /// Damage follows the pad ordinal through later cuts. Change the
@@ -542,7 +548,12 @@ mod tests {
         let props = Airframe::new(&report).properties(&report.stages().unwrap());
         let mut attitude = Attitude::new(craft.count());
         attitude.match_surface_spin(Body::Vale, props.inertia);
-        (Hull::new(&report.groups[0]), attitude, props, [0.; 3])
+        (
+            Hull::new(&report.groups[0].instances),
+            attitude,
+            props,
+            [0.; 3],
+        )
     }
 
     #[test]

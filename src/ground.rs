@@ -10,18 +10,46 @@ use crate::{
 enum Support {
     Pad,
     Free,
-    Parked {
-        epoch: f64,
-        position: Vec3,
-        basis: rotation::Basis,
-    },
+    Parked(Parked),
+}
+
+/// Rest in the rotating frame. Always evaluate from the same epoch,
+/// so a long warp and many short steps agree.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Parked {
+    epoch: f64,
+    position: Vec3,
+    basis: rotation::Basis,
+}
+
+impl Parked {
+    pub fn new(arc: Arc, basis: rotation::Basis) -> Self {
+        Self {
+            epoch: arc.time,
+            position: arc.local.r,
+            basis,
+        }
+    }
+
+    pub fn at(self, body: Body, time: f64) -> (State, rotation::Basis) {
+        let angle = -body.angular_speed() * (time - self.epoch);
+        let r = self.position.rotated(Vec3::Z, angle);
+        let primary = body.center(time);
+        (
+            State {
+                r: primary.r + r,
+                v: primary.v + body.surface_velocity(r),
+            },
+            self.basis.turn(Vec3::Z * angle),
+        )
+    }
 }
 
 #[derive(Debug)]
 pub(super) struct Ground {
     hulls: Vec<Hull>,
     // Fractions remain unquantized, including through a stage cut.
-    loss: [f64; MAX_PARTS],
+    pub(super) loss: [f64; MAX_PARTS],
     last_touch: f64,
     pad: Option<(Hull, Vec3)>,
     support: Support,
@@ -97,7 +125,7 @@ impl Ground {
                 first =
                     first + Vec3::new(x.into(), y.into(), z.into()) * (spec.dry + g.stage.loads[i]);
             }
-            (Hull::new(g), first * report.mass.recip())
+            (Hull::new(&g.instances), first * report.mass.recip())
         });
         Self {
             hulls: report
@@ -105,7 +133,7 @@ impl Ground {
                 .iter()
                 .enumerate()
                 .map(|(row, group)| {
-                    let mut hull = Hull::new(group);
+                    let mut hull = Hull::new(&group.instances);
                     for (slot, _, id) in structure.attachments(row) {
                         hull.set_id(slot, id);
                     }
@@ -134,7 +162,26 @@ pub(super) struct Sweep<'a> {
     pub radius: f64,
 }
 
-impl Sweep<'_> {
+impl<'a> Sweep<'a> {
+    pub fn new(
+        hull: &'a Hull,
+        center: Vec3,
+        attitude: &'a Attitude,
+        gear: Gear,
+        inertia: Vec3,
+        torque: Option<Vec3>,
+    ) -> Self {
+        Self {
+            hull,
+            center,
+            attitude,
+            gear,
+            inertia,
+            torque,
+            radius: hull.radius(center),
+        }
+    }
+
     /// A near-tangent pass can enter and leave the surface between two
     /// separated samples. Estimate how far the height of any one site can
     /// bow below the chord, then refine just those ambiguous intervals.
@@ -221,6 +268,9 @@ impl Sweep<'_> {
 impl Flight {
     /// Impact damage in percent in active physical instance order.
     pub fn impact_damage(&self) -> &[u8] {
+        if let Some(wreck) = &self.wreck {
+            return wreck.impact_damage();
+        }
         if self.status == Status::Pad {
             return &[];
         }
@@ -234,20 +284,13 @@ impl Flight {
     /// A parked pose belongs to the primary, even when Lune itself moves.
     /// Evaluate from one fixed epoch so warp and small steps agree.
     pub(super) fn follow_support(&mut self, target: f64) {
-        let Support::Parked {
-            epoch,
-            position,
-            basis,
-        } = self.ground.support
-        else {
+        let Support::Parked(parked) = self.ground.support else {
             unreachable!("landed flight requires stationary support")
         };
-        let angle = -self.body.angular_speed() * (target - epoch);
-        let r = position.rotated(Vec3::Z, angle);
-        let primary = self.body.center(target);
-        self.pos = primary.r + r;
-        self.vel = primary.v + self.body.surface_velocity(r);
-        self.attitude.basis = basis.turn(Vec3::Z * angle);
+        let (world, basis) = parked.at(self.body, target);
+        self.pos = world.r;
+        self.vel = world.v;
+        self.attitude.basis = basis;
         self.attitude
             .match_surface_spin(self.body, self.airframe.properties(&self.stages).inertia);
         let density = if self.body == Body::Vale {
@@ -274,7 +317,7 @@ impl Flight {
         }
     }
 
-    fn geometry(&self, props: Properties) -> (&Hull, Vec3) {
+    pub(super) fn geometry(&self, props: Properties) -> (&Hull, Vec3) {
         if self.status == Status::Pad
             && let Some((ref hull, center)) = self.ground.pad
         {
@@ -285,15 +328,14 @@ impl Flight {
 
     pub(super) fn sweep(&self, props: Properties, torque: Option<Vec3>) -> Sweep<'_> {
         let (hull, center) = self.geometry(props);
-        Sweep {
+        Sweep::new(
             hull,
             center,
-            attitude: &self.attitude,
-            gear: self.gear,
-            inertia: props.inertia,
+            &self.attitude,
+            self.gear,
+            props.inertia,
             torque,
-            radius: hull.radius(center),
-        }
+        )
     }
 
     /// World displacement from the propagated mass center to the model origin.
@@ -338,7 +380,9 @@ impl Flight {
             pending[id] = self.ground.pending[slot];
         }
         self.last_break = self.stress.part;
-        self.parts_lost += self.structure.detach_failed(&mut self.layout, row);
+        let cuts = self.structure.failed_release(row);
+        self.release_debris(&cuts, before);
+        self.parts_lost += self.structure.detach_failed(&mut self.layout, row, &cuts);
 
         // Rebuild only on an actual fracture. Preserve the surviving
         // thermal history, impact wear, fuel inventory and unspent pulse.
@@ -458,11 +502,7 @@ impl Flight {
             self.ground.settling += dt;
             if self.ground.settling >= 0.15 {
                 self.status = Status::Landed;
-                self.ground.support = Support::Parked {
-                    epoch: self.time,
-                    position: arc.local.r,
-                    basis: self.attitude.basis,
-                };
+                self.ground.support = Support::Parked(Parked::new(arc, self.attitude.basis));
                 self.vel = self.body.center(self.time).v + self.body.surface_velocity(arc.local.r);
                 self.attitude.match_surface_spin(self.body, props.inertia);
                 self.load_g = self.body.mu() / (arc.local.r.dot(arc.local.r) * G0);
@@ -573,11 +613,26 @@ mod tests {
         assert_eq!(f.group(1).instances.len(), 7);
         assert!(f.impact_damage()[6] > 0 && !f.has_fins());
         assert_eq!(f.stages()[1].available_thrust(), 0.);
+        let [bell] = f.debris() else {
+            panic!("expected the broken engine")
+        };
+        assert_eq!(bell.instances()[0].part, Part::Main);
+        assert!(bell.impact_damage()[0] > 0);
+        assert!((bell.mass() + f.mass() - mass).abs() < 1e-6);
+        f.step(1.);
+        assert!(f.debris()[0].parked());
+        let position = f.debris()[0].pos;
+        f.step(1024.);
+        let expected = position.rotated(Vec3::Z, -Body::Vale.angular_speed() * 1024.);
+        assert!((f.debris()[0].pos - expected).len() < 1e-6);
         assert!(f.stage());
+        assert_eq!(f.debris().len(), 2);
+        assert_eq!(f.debris()[1].instances().len(), 3);
         assert_eq!(f.impact_damage(), [0; 4]);
         f.set_throttle(1.);
         f.step(0.5);
         assert!(f.status == Status::Flying && f.vertical_speed() > 0.);
+        assert!(f.debris().iter().all(|d| d.time == f.time && d.parked()));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Baked part geometry with live per-instance mass and thrust.
 //! Positions are in body axes (+Y toward the nose), measured from the tip.
 use crate::{
-    craft::{MAX_PARTS, Report},
+    craft::{Instance, MAX_PARTS, Report},
     flight::{Gear, Stage, Vec3},
 };
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
@@ -97,17 +97,33 @@ impl Airframe {
     /// Bake the visible columns after each cut. Only two faces on the
     /// same column shield one another, including across a stack decoupler.
     pub fn new(report: &Report) -> Self {
-        let mut frame = Self {
-            stacks: Vec::with_capacity(report.groups.len()),
-        };
+        let mut frame = Self::bake(report.groups.iter().map(|g| g.instances.as_slice()));
         for (row, group) in report.groups.iter().enumerate() {
-            let mut sites = Vec::<Site>::with_capacity(group.instances.len());
+            frame.set_outputs(row, &group.stage.outputs);
+        }
+        frame
+    }
+
+    /// An unpowered fragment has fixed mass. Bake just its surviving
+    /// columns, including faces that used to be covered by the parent.
+    pub fn fragment(parts: &[Instance], fuel: &[f64]) -> (Self, Properties) {
+        let frame = Self::bake(std::iter::once(parts));
+        let props = frame.moments(0, fuel);
+        (frame, props)
+    }
+
+    fn bake<'a>(groups: impl ExactSizeIterator<Item = &'a [Instance]>) -> Self {
+        let mut frame = Self {
+            stacks: Vec::with_capacity(groups.len()),
+        };
+        for group in groups {
+            let mut sites = Vec::<Site>::with_capacity(group.len());
             // Column numbers are assigned once for the full vehicle. A cut
             // may leave gaps, but no column can lack a part before launch.
             let mut previous: [Option<(usize, f64, Vec3)>; MAX_PARTS] = [None; MAX_PARTS];
             let mut fins = None;
             let mut has_gear = false;
-            for (i, instance) in group.instances.iter().enumerate() {
+            for (i, instance) in group.iter().enumerate() {
                 let part = instance.part;
                 let spec = part.spec();
                 let radius = f64::from(spec.width) * 0.5;
@@ -165,17 +181,20 @@ impl Airframe {
                 fins,
                 has_gear,
             });
-            frame.set_outputs(row, &group.stage.outputs);
         }
         frame
     }
 
     pub fn properties(&self, stages: &[Stage]) -> Properties {
         let stack = stages.len() - 1;
+        self.moments(stack, &stages[stack].loads)
+    }
+
+    fn moments(&self, stack: usize, fuel: &[f64]) -> Properties {
         let mut mass = 0.;
         let mut first = Vec3::ZERO;
         let mut diagonal = Vec3::ZERO;
-        for (site, &load) in self.stacks[stack].sites.iter().zip(&stages[stack].loads) {
+        for (site, &load) in self.stacks[stack].sites.iter().zip(fuel) {
             let kg = site.dry + load;
             mass += kg;
             first = first + site.center * kg;
@@ -193,6 +212,11 @@ impl Airframe {
 
     /// Engine damage is already reflected in the routed outputs.
     pub fn apply_damage(&mut self, row: usize, stage: &mut Stage, damage: &[u8]) {
+        self.damage_gear(row, damage);
+        self.set_outputs(row, &stage.outputs);
+    }
+
+    pub fn damage_gear(&mut self, row: usize, damage: &[u8]) -> bool {
         let stack = &mut self.stacks[row];
         debug_assert_eq!(stack.sites.len(), damage.len());
         stack.has_gear = false;
@@ -200,7 +224,7 @@ impl Airframe {
             site.gear &= loss < 100;
             stack.has_gear |= site.gear;
         }
-        self.set_outputs(row, &stage.outputs);
+        stack.has_gear
     }
 
     /// Actual nozzle forces, in the same physical order as the stage's loads.

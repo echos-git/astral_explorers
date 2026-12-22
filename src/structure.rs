@@ -83,6 +83,9 @@ struct Joint {
     child: usize,
     parent: usize,
     part: Part,
+    // Activation of this exact separator, even if an upstream separator
+    // would normally drop the whole branch on an earlier keypress.
+    release: Option<u8>,
     socket: Vec3,
     normal: Vec3,
     inv_force: f64,
@@ -104,15 +107,28 @@ impl Joint {
 
 /// Bake a leaves-first walk. Side stacks can extend in both directions
 /// from the mounted part. Every symmetry copy has its own host-side cut.
-fn joints(craft: &Craft, parts: &[Instance]) -> Vec<Joint> {
+fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
+    let parts = report.instances();
+    let mut activation = [None; MAX_PARTS];
+    for (row, group) in report.groups.iter().enumerate() {
+        for &index in &group.actions {
+            activation[index] = Some(row as u8);
+        }
+    }
     let mut order = Vec::with_capacity(parts.len().saturating_sub(1));
     let mut attach = |child: usize, parent: usize, normal: Vec3, socket: Vec3, radius: f64| {
         let inv_force = (600_000. * radius).recip();
+        let part = parts[child].part;
         order.push(Joint {
             id: child,
             child,
             parent,
-            part: parts[child].part,
+            part,
+            release: if part.rail() || part.separator() {
+                activation[parts[child].index]
+            } else {
+                None
+            },
             socket,
             normal: normal.normalized(),
             inv_force,
@@ -260,10 +276,13 @@ pub(crate) struct Structure {
 impl Structure {
     pub fn new(craft: &Craft, report: &Report) -> Self {
         let pad = report.instances();
-        let order = joints(craft, pad);
+        let order = joints(craft, report);
         let stacks = report
             .groups
             .iter()
+            // A custom first activation may release parts before the
+            // first flight row. Only such designs need a pre-launch tree.
+            .chain(report.pad.iter())
             .map(|group| {
                 let mut slots = [None; MAX_PARTS];
                 let mut members = Vec::with_capacity(group.instances.len());
@@ -371,21 +390,71 @@ impl Structure {
     }
 }
 
-impl Structure {
-    /// Resolve cuts against the intact tree, then compact each reachable
-    /// stage in physical order. Original pad IDs never change. The root
-    /// has no attachment, so even the last cut leaves a valid vehicle.
-    pub fn detach_failed(&mut self, report: &mut Report, row: usize) -> usize {
-        let mut slots = 0_u64;
-        let mut lost = 0_u64;
-        // Joints are baked leaves first. Reverse order visits the host
-        // before either end of a side column, including an upper branch.
-        for j in self.stacks[row].joints.iter().rev() {
-            if self.damage[j.id] >= 1. || slots & (1 << j.parent) != 0 {
-                slots |= 1 << j.child;
-                lost |= 1 << j.id;
-            }
+/// One mask per released rigid component in pre-cut physical slot order.
+/// Keep the union in permanent pad IDs for pruning future stage layouts.
+pub(crate) struct Release {
+    masks: [u64; MAX_PARTS],
+    count: u8,
+    lost: u64,
+}
+
+impl Release {
+    pub fn components(&self) -> &[u64] {
+        &self.masks[..usize::from(self.count)]
+    }
+
+    fn partition(joints: &[Joint], opens: impl Fn(&Joint) -> bool) -> Self {
+        let mut release = Self {
+            masks: [0; MAX_PARTS],
+            count: 0,
+            lost: 0,
+        };
+        // Reverse the leaves-first walk so every parent has an owner
+        // before either end of a side column. Each open joint starts a
+        // new body, including a second break within an outgoing branch.
+        let mut owner = [None; MAX_PARTS];
+        for j in joints.iter().rev() {
+            let body = if opens(j) {
+                let next = release.count;
+                release.count += 1;
+                next
+            } else if let Some(body) = owner[j.parent] {
+                body
+            } else {
+                continue;
+            };
+            owner[j.child] = Some(body);
+            release.masks[usize::from(body)] |= 1 << j.child;
+            release.lost |= 1 << j.id;
         }
+        release
+    }
+}
+
+impl Structure {
+    /// Before a stage pop, row is the currently active row. For first
+    /// ignition it is one past the last row, with an optional pad tree.
+    pub fn stage_release(&self, row: usize) -> Release {
+        assert!(row > 0 && row <= self.stacks.len());
+        let joints = self.stacks.get(row).map_or(&[][..], |s| &s.joints);
+        let cuts = Release::partition(joints, |j| j.release == Some((row - 1) as u8));
+        if let Some(from) = self.stacks.get(row) {
+            debug_assert_eq!(
+                cuts.lost.count_ones() as usize,
+                from.members.len() - self.stacks[row - 1].members.len()
+            );
+        }
+        cuts
+    }
+
+    pub fn failed_release(&self, row: usize) -> Release {
+        Release::partition(&self.stacks[row].joints, |j| self.damage[j.id] >= 1.)
+    }
+
+    /// Compact each reachable stage after the outgoing bodies have been
+    /// reconstructed. The root has no attachment and always survives.
+    pub fn detach_failed(&mut self, report: &mut Report, row: usize, cuts: &Release) -> usize {
+        let lost = cuts.lost;
         assert_ne!(lost, 0);
         report.routing.detach(lost);
         report.pad = None;
@@ -524,6 +593,34 @@ mod tests {
         loads[1].force = Vec3::new(102., 2000., 13.);
         frame.update(&stages, Vec3::new(0.2, 0.3, 0.4), &mut loads, 0.1);
         assert!(loads[0].torque.len() < 1e-8 && loads[0].force.len() < 1e-8);
+    }
+
+    #[test]
+    fn nested_cuts_split_physical_copies_before_and_after_compaction() {
+        let (craft, _) = Craft::default()
+            .placed(Source::New(Part::Radial), Placement::UnderRing(8), true)
+            .unwrap();
+        // Both rails and the stack separator fire together. Move this
+        // same event to first ignition to exercise the optional pad tree.
+        let craft = craft.assign_stage(4, 1).unwrap();
+        let pad = craft.remove_stage(2).unwrap();
+        let launch = Structure::new(&pad, &pad.check()).stage_release(2);
+        let mut masks = launch.components().to_vec();
+        masks.sort_unstable();
+        assert_eq!(masks, [0xf0, 0x300, 0xc00]);
+
+        let mut report = craft.check();
+        let mut frame = Structure::new(&craft, &report);
+        // The first rail and its booster both break before separation.
+        frame.damage[8] = 1.;
+        frame.damage[9] = 1.;
+        let cuts = frame.failed_release(2);
+        assert_eq!(cuts.components(), [1 << 8, 1 << 9]);
+        assert_eq!(frame.detach_failed(&mut report, 2, &cuts), 2);
+        // The second pair now occupies slots 8 and 9, keeping IDs 10 and 11.
+        let stage = frame.stage_release(2);
+        assert_eq!(stage.components(), [0xf0, 0x300]);
+        assert_eq!(stage.lost, 0xcf0);
     }
 
     #[test]

@@ -128,7 +128,10 @@ impl Mission {
         }
     }
     pub fn advance(&mut self, dt: f64) {
-        if self.paused() || matches!(self.sim.status, Status::Pad | Status::Crashed) {
+        if self.paused()
+            || self.sim.status == Status::Pad
+            || (self.sim.status == Status::Crashed && self.sim.debris().is_empty())
+        {
             return;
         }
         let f = &mut self.sim;
@@ -139,7 +142,7 @@ impl Mission {
         // a control interval. A guided coast can evaluate many ticks at once.
         self.pending_ticks += dt * 60.;
         while self.pending_ticks >= 1. {
-            let parked = f.status == Status::Landed;
+            let was_flying = f.status == Status::Flying;
             let seconds = WARP[self.warp.index()].min(f.max_warp()) / 60.;
             let target = f.time + seconds;
             f.step_to(match self.warp {
@@ -147,10 +150,10 @@ impl Mission {
                 _ => target,
             });
             self.pending_ticks -= 1.;
-            if !parked {
+            if was_flying {
                 self.chart.record(f);
             }
-            if f.status == Status::Crashed || (!parked && f.status == Status::Landed) {
+            if was_flying && f.status != Status::Flying {
                 self.warp = Warp::Manual(0);
                 self.pending_ticks = 0.;
                 break;
