@@ -486,7 +486,10 @@ mod tests {
 
     #[test]
     fn tilted_lunar_apsides_share_one_projected_focus() {
-        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        // This fixture needs a coast even if the demo has solid motors.
+        let mut craft = Craft::empty();
+        craft.insert(klone::craft::Part::Capsule, 0).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
         f.launch();
         f.set_throttle(0.);
         f.body = Body::Lune;

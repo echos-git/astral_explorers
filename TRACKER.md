@@ -22,7 +22,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 02 | Partial | Craft save/load and undo. Add flight checkpoint, transaction and replay checks T09. |
 | 03 | Open | Checkpoint supervisor and exact restart T09. |
 | 04 | Partial | AppKit and Metal host with shared frame data. Validate compute, replay and presentation T08. |
-| 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Independent accuracy and cutoff fixtures T01 remain. |
+| 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Lunar projection uses an inert coast fixture. Independent accuracy and cutoff fixtures T01 remain. |
 | 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
 | 13 | Active | [Explicit stage actions](src/craft/staging.rs) and separate radial releases with shared fuel. Add independent weld and resource edges T03–04. |
@@ -47,6 +47,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **10, 30 · Lunar apsis projection.** `cargo test tilted_lunar_apsides` passes. A capsule without motors keeps the test on a single conic even when the demonstration vehicle carries solid boosters. The test still checks opposite apsides and alignment in both map frames at all four tilts.
 
 - **32 · Touchdown controls.** `cargo test` passed 78 checks and `cargo run -- --mission` landed at 1.50 m/s. Metal captures of the Vale drop fixture at 4, 9 and 14 m/s showed the thrust penalty, failed engine and collapsed legs respectively. The landing readout keeps usable controls available. It lists up to three damaged parts in pilot view. Full actuator diagnostics remain open.
 
