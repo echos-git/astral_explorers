@@ -125,21 +125,22 @@ impl Debris {
     // Mask bits refer to the physical slots *before* the cut. A logical
     // part index alone would merge copies on different radial columns.
     fn split(f: &Flight, mut before: Properties, mask: u64) -> Self {
-        let row = f.stages.len() - 1;
+        let row = f.physical_row();
         let (parent, center) = f.geometry(before);
-        let (group, source) = if f.status == Status::Pad {
-            let pad = f.layout.pad.as_ref().expect("release on first ignition");
-            (pad, f.stages.len())
+        let (instances, source) = if f.status == Status::Pad {
+            // Before ignition all physical parts are present, including
+            // any cuts in the first row. No motor has fired yet.
+            (f.layout.instances(), f.stages.len())
         } else {
-            (f.group(row), row)
+            (f.group(row).instances.as_slice(), row)
         };
         let feed = f.layout.routing.release(source, mask, f.valves());
         before.center = center;
         let parent = Parent {
-            instances: &group.instances,
+            instances,
             hull: parent,
             structure: &f.structure,
-            row: source,
+            row,
             pending: &f.ground.pending,
             transmitting: f.ground.transmitting,
             loss: &f.ground.loss,
@@ -154,6 +155,17 @@ impl Debris {
             vel: f.vel,
         };
         Self::assemble(&parent, mask, feed)
+    }
+
+    /// Build one intact, unfired assembly in a free inertial pose.
+    pub(super) fn unfired(f: &Flight, basis: rotation::Basis) -> Self {
+        debug_assert_eq!(f.status, Status::Pad);
+        let mask = u64::MAX >> (MAX_PARTS - f.layout.instances().len());
+        let mut piece = Self::split(f, f.airframe.properties(&f.stages), mask);
+        piece.attitude.basis = basis;
+        piece.attitude.momentum = Vec3::ZERO;
+        debug_assert_eq!(piece.feed.thrust, 0.);
+        piece
     }
 
     fn assemble(p: &Parent<'_>, mask: u64, feed: ReleasedFeed) -> Self {

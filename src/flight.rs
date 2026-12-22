@@ -1,4 +1,4 @@
-//! Single craft in a right-handed Vale inertial frame (SI units).
+//! Flight in a right-handed Vale inertial frame (SI units).
 //! +Y goes through the launch site at t=0, +X is east there, -Z is north.
 #[path = "atmosphere.rs"]
 mod atmosphere;
@@ -15,6 +15,9 @@ mod debris;
 #[path = "wind.rs"]
 pub mod wind;
 pub use debris::Debris;
+#[path = "rendezvous.rs"]
+mod rendezvous;
+pub use rendezvous::Approach;
 #[path = "ground.rs"]
 mod ground;
 use ground::{Ground, Sweep};
@@ -87,6 +90,7 @@ pub const G0: f64 = 9.80665;
 const VALE_MU: f64 = 3.5316e12;
 const LUNE_MU: f64 = 6.5138398e10;
 const CONTROL_DT: f64 = 1. / 60.;
+const ORBIT_TEST_RADIUS: f64 = VALE_RADIUS + 100_000.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Vec3 {
@@ -877,6 +881,8 @@ pub struct Flight {
     /// Joules dissipated at opened seams throughout the flight.
     pub cut_energy: f64,
     debris: Vec<Debris>,
+    // Released bodies keep their slot through later staging and cuts.
+    target: Option<usize>,
     contacts: intercraft::Workspace,
     manifold: intercraft::History,
     supports: Vec<intercraft::SupportLink>,
@@ -920,6 +926,7 @@ reuse_clone!(Flight {
     supported_break,
     cut_energy,
     debris,
+    target,
     contacts,
     manifold,
     supports,
@@ -968,6 +975,7 @@ impl Flight {
             supported_break: false,
             cut_energy: 0.,
             debris: Vec::new(),
+            target: None,
             contacts: intercraft::Workspace::default(),
             manifold: intercraft::History::default(),
             supports: Vec::new(),
@@ -1325,7 +1333,7 @@ impl Flight {
         }
         self.set_sas(true);
         self.set_throttle(0.);
-        let radius = VALE_RADIUS + 100_000.;
+        let radius = ORBIT_TEST_RADIUS;
         self.pos = Vec3::Y * radius;
         self.vel = Vec3::X * (VALE_MU / radius).sqrt();
         self.attitude.basis.nose = Vec3::X;
