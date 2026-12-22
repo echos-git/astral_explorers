@@ -3,6 +3,7 @@ use super::*;
 use crate::drive::Target;
 use klone::flight::road::{COURSE, Finish, Pose, Telemetry};
 
+#[derive(Clone, Copy)]
 pub(crate) struct TrackCamera {
     orbit: Orbit,
 }
@@ -20,6 +21,26 @@ impl Default for TrackCamera {
 }
 
 impl TrackCamera {
+    const ZOOM: (f32, f32) = (0.2, 2.3);
+
+    pub fn angles(&self) -> (f64, f64, f32) {
+        (self.orbit.yaw, self.orbit.elevation, self.orbit.zoom)
+    }
+
+    pub fn restore(yaw: f64, elevation: f64, zoom: f32) -> Option<Self> {
+        (yaw.is_finite()
+            && (-1.48..=1.48).contains(&elevation)
+            && (Self::ZOOM.0..=Self::ZOOM.1).contains(&zoom))
+        .then(|| Self {
+            orbit: Orbit {
+                yaw,
+                elevation,
+                zoom,
+                ..Orbit::default()
+            },
+        })
+    }
+
     pub fn release(&mut self) {
         self.orbit.drag = None;
     }
@@ -35,7 +56,7 @@ impl TrackCamera {
         let area = crate::draw::rect(0., 0., g.w, g.h);
         g.scene(1, area, data.time as f32);
         if interactive {
-            self.orbit.navigate(g, area, false, (0.2, 2.3), 0.05);
+            self.orbit.navigate(g, area, false, Self::ZOOM, 0.05);
         } else {
             self.release();
         }

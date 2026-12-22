@@ -67,3 +67,25 @@ values from zlib for all possible tail lengths. Over 10,000 checks of one
 15,226-byte paired track record, the portable path took 104.71 µs median
 and 122.83 µs p95. The hardware path took 1.58 µs median and 1.63 µs p95.
 These times exclude serialization, slot I/O and synchronization.
+
+## Track rendering
+
+Build the desktop game and compare one neutral frame on the two sides
+of a process exit. Use the same physical content and graphics settings.
+Neither command needs an interactive window or an existing save.
+
+```sh
+set -e
+RUSTC_WRAPPER= cargo build --frozen --release --bin klone
+dir="$(mktemp -d "${TMPDIR:-/tmp}/klone-test-track.XXXXXXXX")"
+target/release/klone --capture "$dir/first.png" track 8.6 pair --save "$dir/run"
+target/release/klone --capture "$dir/resumed.png" track resume "$dir/run"
+cmp "$dir/first.png" "$dir/resumed.png"
+```
+
+On the M3 Max both commands reported generation 1, tick 516, time 8.6 s,
+impact cursor 527, topology revisions [1, 1] and both links disconnected.
+The 15,910-byte KMS slot includes the view and driver state. Both 1440 × 900
+Metal PNGs matched byte for byte. `cargo test --frozen --bin klone drive::`
+also checks different camera angles and zoom, four lanes, stale authority,
+a same-size unit change and 13 more control samples.

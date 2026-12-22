@@ -6,6 +6,8 @@ use klone::control::authority::{Order, Port, Session};
 use klone::flight::road::{Input, InputLog, InputLogError, Pedal, Road, TICK, Telemetry};
 #[path = "road_panel.rs"]
 mod panel;
+#[path = "track_save.rs"]
+mod save;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Lane {
@@ -79,18 +81,45 @@ struct Trial {
 }
 impl Trial {
     fn new(lane: Lane, world: u64) -> Self {
+        Self::at_boundary(
+            lane.run(),
+            world,
+            Target::Both,
+            [true, lane == Lane::Paired],
+            false,
+        )
+    }
+
+    fn at_boundary(
+        road: Road,
+        world: u64,
+        target: Target,
+        links: [bool; 2],
+        suspended: bool,
+    ) -> Self {
         let session = Session { world, timeline: 0 };
+        let tick = road.control_tick();
+        let revisions = road.revisions();
+        let units = if road.partner().is_some() { 2 } else { 1 };
         let mut trial = Self {
-            world: lane.run(),
-            ports: std::array::from_fn(|i| Port::new(session, i as u32, 0, 0)),
-            units: if lane == Lane::Paired { 2 } else { 1 },
+            world: road,
+            ports: std::array::from_fn(|i| {
+                let mut p = Port::new(session, i as u32, revisions[i], tick);
+                if links[i] {
+                    p.grant(PILOT);
+                }
+                p
+            }),
+            units,
             sequence: 0,
-            target: Target::Both,
+            target,
             control: Input::default(),
-            suspended: false,
+            suspended,
             blocked: false,
         };
-        trial.route(Input::default(), Some(Target::Both), [0; 2]);
+        // A linked rover starts with neutral steering. An unlinked
+        // one has no steering effort, even when it remains selected.
+        trial.route(Input::default(), None, revisions);
         trial
     }
 
@@ -332,25 +361,10 @@ impl Track {
     }
 }
 
-/// Headless captures follow the same driving and presentation code.
-pub fn capture(
-    path: &str,
-    time: f64,
-    lane: Option<&str>,
-    clouds: crate::clouds::CloudQuality,
-    terrain_quality: crate::terrain_quality::TerrainQuality,
-    ui_scale: crate::ui_scale::UiScale,
-) -> Result<(), &'static str> {
+fn captured_trial(time: f64, lane: Lane) -> Result<Trial, &'static str> {
     if time > 120. {
         return Err("Expected up to two minutes of driving");
     }
-    let lane = match lane {
-        None | Some("steps") => Lane::Steps,
-        Some("slick") => Lane::Slick,
-        Some("ramp") => Lane::Ramp,
-        Some("pair") => Lane::Paired,
-        _ => return Err("Expected steps, ramp, slick or pair"),
-    };
     let mut trial = Trial::new(lane, 1);
     trial.route(
         Input {
@@ -365,8 +379,63 @@ pub fn capture(
             return Err("Unresolved rover contact");
         }
     }
+    Ok(trial)
+}
+
+/// Capture the first neutral frame on either side of a process restart
+/// with the same poses, panel, camera and track renderer used in play.
+pub fn capture(
+    path: &str,
+    mut args: impl Iterator<Item = String>,
+    clouds: crate::clouds::CloudQuality,
+    terrain_quality: crate::terrain_quality::TerrainQuality,
+    ui_scale: crate::ui_scale::UiScale,
+) -> Result<(), &'static str> {
+    let first = args.next();
+    let failure = |e| {
+        eprintln!("Track checkpoint failed ({e})");
+        "Could not use the track checkpoint"
+    };
+    let (lane, trial, mut camera, generation) = if first.as_deref() == Some("resume") {
+        let dir = args.next().ok_or("Expected a track checkpoint directory")?;
+        if args.next().is_some() {
+            return Err("Expected track resume DIRECTORY");
+        }
+        let (n, restored) = save::load(dir.as_ref(), 2).map_err(failure)?;
+        (restored.lane, restored.trial, restored.camera, Some(n))
+    } else {
+        let time = crate::seconds(first, 0.)?;
+        let lane = match args.next().as_deref() {
+            None | Some("steps") => Lane::Steps,
+            Some("slick") => Lane::Slick,
+            Some("ramp") => Lane::Ramp,
+            Some("pair") => Lane::Paired,
+            _ => return Err("Expected steps, ramp, slick or pair"),
+        };
+        let mut trial = captured_trial(time, lane)?;
+        let camera = TrackCamera::default();
+        let generation = match (args.next().as_deref(), args.next(), args.next()) {
+            (None, None, None) => None,
+            (Some("--save"), Some(dir), None) => {
+                trial.command(Command::Suspend(true));
+                let record = save::encode(&trial, camera).map_err(failure)?;
+                Some(save::publish(dir.as_ref(), &record).map_err(failure)?)
+            }
+            _ => return Err("Expected track SECONDS LANE [--save DIRECTORY]"),
+        };
+        (lane, trial, camera, generation)
+    };
     let view = trial.display();
-    let mut camera = TrackCamera::default();
+    if let Some(generation) = generation {
+        eprintln!(
+            "track generation={generation} tick={} time={:.9} impacts={} revisions={:?} links={:?}",
+            trial.world.control_tick(),
+            view.data.time,
+            trial.world.impact_cursor(),
+            view.revisions,
+            view.links
+        );
+    }
     platform::screenshot(path, 1440, 900, move |i, f| {
         f.terrain_quality = terrain_quality;
         let mut c = Canvas::scaled(f, i, ui_scale);

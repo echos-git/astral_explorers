@@ -217,8 +217,7 @@ fn main() -> Result<(), &'static str> {
             if mode == "track" {
                 return drive::capture(
                     &path,
-                    seconds(args.next(), 0.)?,
-                    args.next().as_deref(),
+                    args,
                     game.clouds,
                     game.terrain_quality,
                     game.ui_scale,
