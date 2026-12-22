@@ -1,6 +1,8 @@
 //! Perspective chart. Samples and markers use the same camera and reference frame.
 #[path = "apsis_ui.rs"]
 mod apsis_ui;
+#[path = "body_menu.rs"]
+mod body_menu;
 #[path = "map_camera.rs"]
 mod map_camera;
 #[path = "map_track.rs"]
@@ -39,8 +41,9 @@ fn orbit_color(color: Color, hidden: bool) -> Color {
 #[derive(Default, Clone, Copy, PartialEq)]
 enum Focus {
     #[default]
+    Craft,
     Path,
-    Body,
+    Body(Body),
     System,
     Node,
 }
@@ -51,6 +54,7 @@ pub struct Chart {
     pins: Vec<apsis_ui::Pair>,
     tags: Tags,
     focus: Focus,
+    body_menu: Option<body_menu::BodyMenu>,
     // A common epoch between recorded states allows exact interpolation
     // even after the history has been thinned or the clock was warped.
     flown: Vec<(Sample, Option<f64>)>,
@@ -68,7 +72,8 @@ impl Default for Chart {
             planner: Planner::default(),
             pins: Vec::new(),
             tags: Tags::default(),
-            focus: Focus::Path,
+            focus: Focus::Craft,
+            body_menu: None,
             flown: Vec::with_capacity(1024),
             spacing: 10.,
             coast: Track::default(),
@@ -116,9 +121,19 @@ impl Chart {
     pub(crate) fn add_node(&mut self, node: Maneuver) {
         self.planner.insert(node);
     }
-    pub(crate) fn focus_node(&mut self) {
-        self.focus = Focus::Node;
+    fn select_focus(&mut self, focus: Focus) {
+        self.focus = focus;
+        self.body_menu = None;
         self.camera.release_focus();
+    }
+    pub(crate) fn follow_craft(&mut self) {
+        if self.focus != Focus::Craft {
+            self.select_focus(Focus::Craft);
+        }
+        self.body_menu = None;
+    }
+    pub(crate) fn focus_node(&mut self) {
+        self.select_focus(Focus::Node);
     }
     pub(crate) fn refresh(&mut self, f: &Flight) {
         // Coasting does not invalidate an epoch. Extend the forecast when
@@ -156,7 +171,7 @@ impl Chart {
         let area = rect(210., 105., g.w - 415., g.h - 350.);
         if g.hit(b'C') {
             self.camera = MapCamera::default();
-            self.focus = Focus::Path;
+            self.follow_craft();
         }
         self.refresh(f);
         let first_burn = self.planner.preview_start();
@@ -171,8 +186,7 @@ impl Chart {
             .find_map(|e| (e.body == Body::Lune).then_some(e.center));
         frame.node = self.planner.focus();
         if self.focus == Focus::Node && frame.node.is_none() {
-            self.focus = Focus::Path;
-            self.camera.release_focus();
+            self.select_focus(Focus::Craft);
         }
         let closed = self.coast.closed(f);
         let fit = if first_burn.is_some() {
@@ -189,6 +203,8 @@ impl Chart {
             &fit.points[start..],
             closed && first_burn.is_none(),
         );
+        let cursor = (g.mx, g.my);
+        let focus_body = self.body_input(g, area, &map, frame);
         let apsis_hover = self.plot(g, f, area, frame, &map, closed);
         let flow = planner::Interaction {
             area,
@@ -219,7 +235,7 @@ impl Chart {
                 g,
                 planner::FOCUS_BUTTON,
                 if active {
-                    "RETURN TO PATH   N"
+                    "RETURN TO SELF   N"
                 } else {
                     "FOCUS NODE   N"
                 },
@@ -227,14 +243,20 @@ impl Chart {
             ) || g.hit(b'N')
             {
                 if active {
-                    self.focus = Focus::Path;
-                    self.camera.release_focus();
+                    self.select_focus(Focus::Craft);
                 } else {
                     self.focus_node();
                 }
             }
         }
+        (g.mx, g.my) = cursor;
+        if let Some(body) = focus_body {
+            self.select_focus(Focus::Body(body));
+        }
         self.panel(g, f, map.scale);
+        if let Some(menu) = self.body_menu {
+            menu.draw(g);
+        }
         action
     }
 
@@ -247,22 +269,11 @@ impl Chart {
         map: &map_camera::Projection,
         closed: bool,
     ) -> Option<(Sample, Color)> {
-        // In node focus, draw the moon at the predicted encounter so a
-        // close-up can be inspected against its surface.
-        let mut rendered = frame;
-        if let Some((_, center, body)) = frame.node
-            && self.focus == Focus::Node
-        {
-            match body {
-                Body::Lune => rendered.lune = center,
-                Body::Vale => rendered.vale = center,
-            }
-        }
+        let rendered = frame.rendered(self.focus);
         map.submit(g, rendered, f);
         if map.overview() {
             if map.draw_overview(g, frame.vale) {
-                self.focus = Focus::System;
-                self.camera.release_focus();
+                self.select_focus(Focus::System);
             }
             return None;
         }
@@ -356,6 +367,9 @@ impl Chart {
         }
         let tags = &mut self.tags;
         tags.used.clear();
+        if let Some(menu) = self.body_menu {
+            tags.reserve(menu.bounds.inset(-4.));
+        }
         let over_node = if self.planner.active() {
             tags.reserve(rect(10., 100., 233., 390.));
             self.planner.reserve(tags, map, area, g)
@@ -466,7 +480,11 @@ struct Reference {
 }
 impl Reference {
     fn new(f: &Flight, focus: Focus) -> Self {
-        let lunar = f.body == Body::Lune && focus != Focus::System;
+        let lunar = match focus {
+            Focus::Body(body) => body == Body::Lune,
+            Focus::System => false,
+            _ => f.body == Body::Lune,
+        };
         let now = lune_pos(f.time);
         Self {
             vale: if lunar { Vec3::ZERO - now } else { Vec3::ZERO },
@@ -475,6 +493,20 @@ impl Reference {
             node: None,
             entry: None,
         }
+    }
+    fn rendered(self, focus: Focus) -> Self {
+        // In node focus, draw the moon at the predicted encounter so a
+        // close-up can be inspected against its surface.
+        let mut rendered = self;
+        if let Some((_, center, body)) = self.node
+            && focus == Focus::Node
+        {
+            match body {
+                Body::Lune => rendered.lune = center,
+                Body::Vale => rendered.vale = center,
+            }
+        }
+        rendered
     }
     fn center(self, body: Body) -> Vec3 {
         match body {
@@ -583,23 +615,12 @@ impl Chart {
         g.rounded(r, 5., 0x171d22e8);
         g.txt(x + 5., y + 10., 12., WHITE, BOLD, "ORBITAL MAP");
         g.right(x + 164., y + 10., 12., MUTED, MONO, local);
-        for (i, (focus, label)) in [
-            (Focus::Path, "PATH"),
-            (Focus::Body, local),
-            (Focus::System, "SYSTEM"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let k = rect(
-                x + i as f32 * 54.,
-                y + 35.,
-                if i == 2 { 61. } else { 51. },
-                31.,
-            );
-            if key(g, k, label, self.focus == focus) {
-                self.focus = focus;
-                self.camera.release_focus();
+        for (focus, label, button) in [
+            (Focus::Craft, "SELF", rect(x, y + 35., 58., 31.)),
+            (Focus::Path, "TRAJECTORY", rect(x + 62., y + 35., 107., 31.)),
+        ] {
+            if key(g, button, label, self.focus == focus) {
+                self.select_focus(focus);
             }
         }
         let elements = f.orbit();
@@ -695,7 +716,7 @@ impl Chart {
             self.camera.magnify(1.8);
         }
         if key(g, rect(x + 37., y + 285., 95., 30.), "RESET   C", false) {
-            self.focus = Focus::Path;
+            self.follow_craft();
             self.camera = MapCamera::default();
         }
         // The perspective ruler measures distance in the plane of the pivot.

@@ -199,9 +199,9 @@ mod tests {
         let f = parking_orbit();
         let initial = (f.time, f.pos, f.vel, f.mass());
         let area = rect(210., 105., 925., 500.);
-        let frame = Reference::new(&f, Focus::Body);
+        let frame = Reference::new(&f, Focus::Body(Body::Vale));
         let mut camera = MapCamera::default();
-        let map = camera.view(area, Focus::Body, frame, &f, &[], true);
+        let map = camera.view(area, Focus::Body(Body::Vale), frame, &f, &[], true);
         let mut p = Planner::default();
         let burn = Maneuver {
             normal: 15.,

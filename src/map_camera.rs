@@ -45,7 +45,19 @@ impl Framing {
                 radius: LUNE_ORBIT + LUNE_RADIUS,
             };
         }
-        if focus == Focus::Body || path.is_empty() {
+        if focus == Focus::Craft {
+            return Self {
+                center: ship,
+                radius: 1.65 * flight.body.radius(),
+            };
+        }
+        if let Focus::Body(body) = focus {
+            return Self {
+                center: frame.center(body),
+                radius: body.radius() * 1.25,
+            };
+        }
+        if path.is_empty() {
             return Self {
                 center: primary,
                 radius: flight.body.radius().max((ship - primary).len()),
@@ -174,21 +186,26 @@ impl MapCamera {
     ) -> Projection {
         if self.body != f.body {
             self.body = f.body;
-            if focus != Focus::System && self.last.is_some() {
+            if !matches!(focus, Focus::System | Focus::Body(_)) && self.last.is_some() {
                 self.release_focus();
             }
         }
-        let framing = self
-            .fixed
-            .or(if self.editing { self.last } else { None })
-            .unwrap_or_else(|| Framing::measure(focus, frame, f, path, closed));
+        // Lock a fitted path while the pilot inspects or edits it. A tracked
+        // object always supplies a fresh pivot, including during a burn.
+        let tracking = matches!(focus, Focus::Craft | Focus::Body(_));
+        let framing = if tracking {
+            Framing::measure(focus, frame, f, path, closed)
+        } else {
+            self.fixed
+                .or(if self.editing { self.last } else { None })
+                .unwrap_or_else(|| Framing::measure(focus, frame, f, path, closed))
+        };
         self.last = Some(framing);
         let focal = 1.13 * f64::from(area.h);
         let half = 0.5 * f64::from((area.w - 92.).min(area.h - 70.));
         let distance = framing.radius * (focal / half).hypot(1.);
-        // A wheel gesture or a drag locks framing until reset.
         self.zoom = self.zoom.max((distance / MAX_DISTANCE).min(1.));
-        if focus != Focus::Node && (self.drag.is_some() || self.zoom != 1.) {
+        if !tracking && focus != Focus::Node && (self.drag.is_some() || self.zoom != 1.) {
             self.fixed = Some(framing);
         }
         let (a, b) = self.angle.sin_cos();
@@ -340,6 +357,36 @@ impl Projection {
         s[28] = (Body::Vale.angular_speed() * time).rem_euclid(TAU) as f32;
         s[29] = (Body::Lune.angular_speed() * time).rem_euclid(TAU) as f32;
     }
+    pub(super) fn pick_body(&self, cursor: Point, frame: Reference) -> Option<Body> {
+        let ray = Vec3::new(
+            f64::from(cursor.0 - self.center.0) / self.focal,
+            f64::from(self.center.1 - cursor.1) / self.focal,
+            1.,
+        )
+        .normalized();
+        let mut nearest = None;
+        let mut distance = f64::INFINITY;
+        for body in [Body::Vale, Body::Lune] {
+            let center = self.view_point(frame.center(body));
+            let along = center.dot(ray);
+            if along < self.near {
+                continue;
+            }
+            // Keep a small target for distant bodies drawn as pinpoints.
+            let radius = body.radius().max(10. * center.z / self.focal);
+            let offset = center - ray * along;
+            let chord = radius * radius - offset.dot(offset);
+            if chord >= 0. {
+                let surface = along - chord.sqrt();
+                if surface < distance {
+                    distance = surface;
+                    nearest = Some(body);
+                }
+            }
+        }
+        nearest
+    }
+
     pub(super) fn screen(&self, v: Vec3) -> Point {
         let k = self.focal / v.z;
         (
@@ -499,7 +546,13 @@ mod tests {
     fn solar_scale_from_local_and_system_framing() {
         let f = Flight::try_new(&Craft::default()).unwrap();
         let area = rect(210., 105., 925., 500.);
-        for focus in [Focus::Path, Focus::Body, Focus::System] {
+        for focus in [
+            Focus::Craft,
+            Focus::Path,
+            Focus::Body(Body::Vale),
+            Focus::Body(Body::Lune),
+            Focus::System,
+        ] {
             let frame = Reference::new(&f, focus);
             let arc = [frame.position(f.sample()) + Vec3::X * 20.];
             let mut camera = MapCamera::default();
@@ -538,12 +591,12 @@ mod tests {
     #[test]
     fn only_the_far_side_of_the_planet_is_occluded() {
         let f = Flight::try_new(&Craft::default()).unwrap();
-        let frame = Reference::new(&f, Focus::Body);
+        let frame = Reference::new(&f, Focus::Body(Body::Vale));
         let mut camera = MapCamera::default();
         let area = rect(210., 105., 925., 500.);
         for (tilt, far, near) in [(0., -1., 1.), (145., 1., -1.)] {
             camera.set_view(0., tilt, 1.);
-            let m = camera.view(area, Focus::Body, frame, &f, &[], false);
+            let m = camera.view(area, Focus::Body(Body::Vale), frame, &f, &[], false);
             let disks = [
                 (m.view_point(frame.vale), VALE_RADIUS),
                 (m.view_point(frame.lune), LUNE_RADIUS),

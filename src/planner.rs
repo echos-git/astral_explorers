@@ -27,6 +27,7 @@ pub(super) struct Planner {
 
 impl Chart {
     pub(crate) fn dismiss_node_controls(&mut self) {
+        self.body_menu = None;
         self.planner.reset_interaction();
     }
 }
@@ -158,7 +159,7 @@ impl Planner {
         marker.hub.contains((g.mx, g.my), 3.)
     }
 
-    fn pressed_node(&self, g: &Canvas, area: Rect, map: &Projection) -> Option<usize> {
+    pub(super) fn pressed_node(&self, g: &Canvas, area: Rect, map: &Projection) -> Option<usize> {
         if !(g.i.pressed || g.i.right_pressed)
             || g.over(node_controls::PANEL)
             || g.over(FOCUS_BUTTON)

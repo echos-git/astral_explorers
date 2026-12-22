@@ -345,13 +345,13 @@ mod tests {
     #[test]
     fn only_the_hidden_section_of_each_orbit_stroke_is_faint() {
         let f = Flight::try_new(&Craft::default()).unwrap();
-        let frame = Reference::new(&f, Focus::Body);
+        let frame = Reference::new(&f, Focus::Body(Body::Vale));
         let area = rect(210., 105., 925., 500.);
         let input = test_input();
         let mut output = Frame::default();
         let mut g = Canvas::new(&mut output, &input);
         let mut camera = MapCamera::default();
-        let map = camera.view(area, Focus::Body, frame, &f, &[], false);
+        let map = camera.view(area, Focus::Body(Body::Vale), frame, &f, &[], false);
         for body in [0, 1] {
             let radius = [VALE_RADIUS, LUNE_RADIUS][body];
             let mut disks = [(Vec3::X * 1e8, 1.); 2];

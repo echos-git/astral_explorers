@@ -188,6 +188,7 @@ impl Mission {
             }
             View::Pilot => {
                 self.camera.cancel_drag();
+                self.chart.follow_craft();
                 View::Map
             }
         };
@@ -243,6 +244,9 @@ impl Mission {
     }
 
     fn keys(&mut self, g: &Canvas) {
+        if g.hit(27) && !self.menu && self.view == View::Map && self.chart.dismiss_body_menu() {
+            return;
+        }
         if g.hit(27) || g.hit(b'B') || !self.translation_keys && g.hit(b'R') {
             if self.tools.open {
                 self.tools.close();
