@@ -21,7 +21,8 @@ inline float repeat1(float x,float l){return l*(fract(x/l+.5f)-.5f);}
 inline float glow(float2 p,float2 h){float2 d=p/h;return 1.f/(1.f+dot(d,d));}
 inline float span1(float x,float a,float b,float aa){return saturate(.5f+(x-a)/aa)*saturate(.5f+(b-x)/aa);}
 inline float3 lamp(float2 p,float r){
-    return float3(1.f,.54f,.16f)*(.37f*glow(p,float2(26,19)*r)+.86f*glow(p,float2(11,3)*r))+float3(1.f,.94f,.66f)*glow(p,float2(7,1.6f)*r);
+    return float3(1.f,.63f,.28f)*.22f*glow(p,float2(14,7)*r)
+         + float3(.90f,.82f,.63f)*glow(p,float2(7,1.6f)*r);
 }
 inline float3 truss(float3 c,float2 p,float w,float period,float aa){
     float u=abs(p.x),k=abs(repeat1(p.y,period)),br=(k*4.f/period-1.f)*w;
@@ -70,7 +71,7 @@ float3 bayFloor(float2 p,float aa,float angle){
     c+=.128f*band(abs(x-8.1f)-.33f,.052f,aa);
     c=mix(c,gold*.75f,band(x-7.1f,.105f,aa));
     c=mix(c,gold*.74f,band(x-9.8f,.5f,aa)*band(repeat1(z+x,1.27f),.27f,aa));
-    c+=float3(.304f,.185f,.068f)*glow(float2(x-12.f,repeat1(z,21.f)),float2(.42f,6.f));
+    c+=float3(.109f,.069f,.027f)*glow(float2(x-12.f,repeat1(z,21.f)),float2(.42f,6.f));
     c+=float3(.129f,.164f,.18f)*glow(float2(x-4.3f,z+26.f),float2(2.62f,18.f))*(1.f-angle);
     c=mix(c,gold*.72f,band(d-5.83f,.065f,aa));
     float2 footing=abs(p)-float2(12.47f,15.5f);
@@ -107,12 +108,11 @@ float3 bayWall(float2 p,float aa,bool shutter){
             c=truss(c,float2(column,v),1.13f,6.2f,aa);
             c=mix(c,iron*.57f,band(cat,.37f,aa));
             c=mix(c,gold*.69f,max(band(cat-1.49f,.067f,aa),band(repeat1(u,1.71f),.059f,aa)*span1(cat,.3f,1.51f,aa)));
-            c+=lamp(float2(column-2.4f,cat+.36f),.057f);
         }
     }
     c=mix(c,iron*.83f,band(v-23.28f,.72f,aa));
     c+=steel*.45f*band(v-23.94f,.094f,aa);
-    c+=lamp(float2(repeat1(p.x,8.4f),v-23.16f),.076f);
+    c+=lamp(float2(repeat1(p.x-8.4f,16.8f),v-23.16f),.076f);
     float beam=p.x+.52f*v+9.f;
     float shafts=.17f*band(beam,4.5f,5.f)+.097f*band(beam-8.8f,2.f,4.f)+.065f*band(beam+10.f,3.1f,4.f);
     c+=sky*shafts*smoothstep(1.f,26.f,v)*(1.f-smoothstep(31.f,46.f,v))*(.73f+.27f*noise2(float2(beam*.37f,2.f)));
@@ -124,7 +124,8 @@ float3 serviceGantry(float3 c,float2 p,float aa,float beamHeight){
     const float3 gold=float3(.95f,.62f,.13f);
     float x=abs(p.x),y=p.y;
     if(x>8.51f){
-        float tier=repeat1(y-2.7f-(p.x<0.f?2.21f:0.f),6.5f);
+        float rise=y-2.7f-(p.x<0.f?2.21f:0.f);
+        float tier=repeat1(rise,6.5f);
         c=mix(c,iron*.39f,band(repeat1(x-9.7f,.4f),.037f,aa)*span1(x,9.54f,11.f,aa));
         c=mix(c,steel*.81f,band(x-10.49f,.13f,aa));
         c+=.18f*band(x-10.39f,.026f,aa);
@@ -139,13 +140,12 @@ float3 serviceGantry(float3 c,float2 p,float aa,float beamHeight){
         c=mix(c,iron*.55f,band(tier,.36f,aa)*span1(x,8.69f,15.5f,aa));
         c=mix(c,steel,band(tier-.29f,.047f,aa)*span1(x,8.68f,15.5f,aa));
         c=mix(c,gold,band(tier,.2f,aa)*band(x-9.7f,1.01f,aa)*band(repeat1(x-tier,.49f),.121f,aa));
-        c+=lamp(float2(x-11.34f,tier+.377f),.053f);
-        c+=lamp(float2(x-14.f,tier+.371f),.034f);
+        // A single task light under alternate landings.
+        c+=lamp(float2(x-11.34f,repeat1(rise+.377f,13.f)),.053f);
         c=mix(c,iron*.64f,span1(y,0.f,.84f,aa)*band(x-12.47f,2.18f,aa));
         c=mix(c,gold*.81f,band(y-.59f,.168f,aa)*band(x-12.47f,2.01f,aa)*band(repeat1(x+y,.76f),.19f,aa));
     }
     c=truss(c,float2(y-beamHeight,p.x),.91f,4.75f,aa);
-    c+=lamp(float2(repeat1(p.x-3.36f,6.72f),y-beamHeight+1.08f),.042f);
     return c;
 }
 
