@@ -1,10 +1,12 @@
 use crate::{
     draw::*,
     editor::Editor,
+    frame_stats::FrameStats,
     platform,
     spatial::{self, FlightCamera},
 };
 use klone::flight::{Flight, Status};
+use std::time::Instant;
 #[path = "instruments.rs"]
 mod instruments;
 use crate::chart::Chart;
@@ -186,6 +188,9 @@ impl Mission {
         }
     }
     pub fn advance(&mut self, dt: f64) {
+        self.advance_with_stats(dt, None);
+    }
+    fn advance_with_stats(&mut self, dt: f64, mut stats: Option<&mut FrameStats>) {
         if self.paused()
             || self.sim.status == Status::Pad
             || (self.sim.status == Status::Crashed && self.sim.debris().is_empty())
@@ -208,10 +213,14 @@ impl Mission {
                 Warp::ToNode(time) => target.min(time),
                 _ => target,
             };
+            let start = stats.as_ref().map(|_| Instant::now());
             if mode == WarpMode::Time && rate > 1. {
                 f.time_warp_to(stop);
             } else {
                 f.step_to(stop);
+            }
+            if let (Some(stats), Some(start)) = (stats.as_deref_mut(), start) {
+                stats.record_step(start.elapsed());
             }
             self.pending_ticks -= 1.;
             if was_flying {
@@ -335,12 +344,18 @@ impl Mission {
             self.warp = Warp::REALTIME;
         }
     }
-    pub fn draw(&mut self, g: &mut Canvas, editor: &Editor, time: f32) -> Action {
+    pub fn draw(
+        &mut self,
+        g: &mut Canvas,
+        editor: &Editor,
+        time: f32,
+        frame_stats: &mut Option<FrameStats>,
+    ) -> Action {
         self.keys(g);
         // A click can cancel or edit the target. Let the controls handle it
         // before a high-warp frame could advance past the requested stop.
         if !((g.i.pressed || g.i.right_pressed) && matches!(self.warp, Warp::ToNode(_))) {
-            self.advance(g.i.dt.clamp(0., 0.1) as f64);
+            self.advance_with_stats(g.i.dt.clamp(0., 0.1) as f64, frame_stats.as_mut());
         }
         let viewport = rect(0., 0., g.w, g.h);
         let active = self
@@ -363,7 +378,7 @@ impl Mission {
         if self.menu {
             g.scene(1, viewport, time);
             spatial::pilot(g, viewport, &mut self.camera, group, &self.sim);
-            return self.flight_menu(g);
+            return self.flight_menu(g, frame_stats);
         }
         match self.view {
             View::Pilot => {

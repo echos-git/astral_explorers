@@ -2,6 +2,7 @@
 mod chart;
 mod draw;
 mod editor;
+mod frame_stats;
 mod landscape;
 mod mission;
 mod model;
@@ -19,12 +20,19 @@ use platform::{Frame, Input};
 struct Game {
     editor: Editor,
     flight: Option<Mission>,
+    frame_stats: Option<frame_stats::FrameStats>,
     elapsed: f32,
 }
 impl Game {
     fn launch(&mut self) {
         match Mission::new(&self.editor) {
-            Ok(f) => self.flight = Some(f),
+            Ok(f) => {
+                self.flight = Some(f);
+                // Keep the preference, but don't count time spent in assembly.
+                if self.frame_stats.is_some() {
+                    self.frame_stats = Some(frame_stats::FrameStats::new());
+                }
+            }
             Err(why) => {
                 self.editor.notify(why);
                 self.flight = None
@@ -35,7 +43,14 @@ impl Game {
         self.elapsed += input.dt.clamp(0., 0.1);
         let mut c = Canvas::new(frame, input);
         if let Some(mission) = &mut self.flight {
-            match mission.draw(&mut c, &self.editor, self.elapsed) {
+            if let Some(stats) = &mut self.frame_stats {
+                stats.sample(std::time::Instant::now());
+            }
+            let action = mission.draw(&mut c, &self.editor, self.elapsed, &mut self.frame_stats);
+            if let Some(stats) = &self.frame_stats {
+                stats.draw(&mut c);
+            }
+            match action {
                 Action::Stay => {}
                 Action::Revert => self.flight = None,
                 Action::Retry => self.launch(),

@@ -29,9 +29,9 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware through staging and fracture. [Detached assemblies](src/debris.rs) have independent trajectories, local fuel circuits, continuing thrust and ground contact. Full [inertia tensors](src/inertia.rs) preserve momentum across asymmetric cuts. Verify transient strain and energy transfer in the T04 fixture. |
 | 22 | Partial | Part-specific drag, impact and heat limits, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
-| 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Shared [terrain LOD](src/landscape.rs) and depth with vehicles. Timing and T08 remain. |
+| 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Shared [terrain LOD](src/landscape.rs) and depth with vehicles. [Frame and physics timings](src/frame_stats.rs) appear in flight and on the map. Full-panel pacing and T08 remain. |
 | 31 | Partial | Paged catalogue, 3D assembly, symmetry, draggable staging, [perspective transform handles](src/editor/handles.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
-| 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, crew strain and recovery, manual reset menu, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs), and [physics and time warp](src/mission.rs). Translation, engine roles and T06 remain. |
+| 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, crew strain and recovery, flight menu with recovery and debug controls, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs), and [physics and time warp](src/mission.rs). Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
 | 41 | Partial | Rotating support, parked warp, wake on thrust, gear change and staging. Buoyancy, drag, support edits and shoreline T07 remain. |
@@ -44,6 +44,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **30, 32 · Debug frame stats.** `RUSTC_WRAPPER= cargo test --locked --bin klone frame_stats` passed three tests. A 100-frame trace with 150 and 300 ms stalls gave p99 of 150 ms and 68.0 FPS. Two steps of 100 and 400 microseconds averaged 0.250 ms. In `cargo run --release`, launch, press Escape, click **Debug frame stats** or press F, close the menu and ignite. Metal showed 60.0 FPS and 0.079 ms per step during ascent. M then P kept the panel visible and cleared the step value. These are callback intervals and simulation timings. GPU and display pacing checks remain open for T08.
 
 - **04 · Mouse presses.** In a release window, open the flight menu and click a button with the cursor moved away before the next draw. The old host could miss the button. Using the AppKit event position registered the same automated click on the intended row. Hover and subsequent drag frames still poll the cursor. Full T08 remains open.
 

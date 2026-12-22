@@ -1,5 +1,5 @@
 //! Compact flight deck. The ball and all steering cues share one attitude basis.
-use super::{Action, Mission, View, Warp, WarpMode};
+use super::{Action, FrameStats, Mission, View, Warp, WarpMode};
 use crate::draw::*;
 #[cfg(test)]
 use crate::editor::Editor;
@@ -348,19 +348,44 @@ impl Mission {
         }
     }
 
-    pub(super) fn flight_menu(&mut self, g: &mut Canvas) -> Action {
-        let r = rect(g.w * 0.5 - 145., g.h * 0.5 - 109., 290., 218.);
+    pub(super) fn flight_menu(
+        &mut self,
+        g: &mut Canvas,
+        frame_stats: &mut Option<FrameStats>,
+    ) -> Action {
+        let r = rect(g.w * 0.5 - 145., g.h * 0.5 - 136., 290., 272.);
         g.fill(rect(0., 0., g.w, g.h), 0x040c1588);
         panel(g, r);
         screw(g, r.x + 15., r.y + 16.);
         screw(g, r.right() - 15., r.y + 16.);
         g.center(r.cx(), r.y + 14., 15., WHITE, BOLD, "FLIGHT MENU");
         let row = |y| rect(r.x + 19., r.y + y, r.w - 38., 44.);
+        let debug = row(101.);
+        if g.clicked(debug) || g.hit(b'F') {
+            *frame_stats = frame_stats.is_none().then(FrameStats::new);
+        }
+        let on = frame_stats.is_some();
+        well(g, debug);
+        lamp(g, debug.x + 18., debug.cy(), if on { LAMP } else { METAL });
+        g.txt(
+            debug.x + 33.,
+            debug.y + 14.,
+            12.,
+            WHITE,
+            BOLD,
+            "DEBUG FRAME STATS   F",
+        );
+        key(
+            g,
+            rect(debug.right() - 73., debug.y + 5., 68., 34.),
+            if on { "ON" } else { "OFF" },
+            on,
+        );
         if key(g, row(47.), "CLOSE MENU    ESC", true) {
             self.menu = false;
-        } else if key(g, row(101.), "RESET TO LAUNCH PAD", false) {
+        } else if key(g, row(155.), "RESET TO LAUNCH PAD", false) {
             return Action::Retry;
-        } else if key(g, row(155.), "RETURN TO ASSEMBLY", false) {
+        } else if key(g, row(209.), "RETURN TO ASSEMBLY", false) {
             return Action::Revert;
         }
         Action::Stay

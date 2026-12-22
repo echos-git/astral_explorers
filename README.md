@@ -24,6 +24,7 @@ Physics warp is the default in atmosphere, with **1×, 2×, 4×, 8× and 16×**.
 | Flight camera | Press V or click the camera mode below the top-right toolbar. Drag with either mouse button to orbit, scroll from close-up to planetary distance and press C to reset to Auto. |
 | Navigate | M toggles the orbital map. Drag to orbit the map pivot, scroll to zoom and use C to restore automatic framing. Comma and period decrease and increase warp. Option-period selects or increases physics warp. |
 | Help and recovery | Click ? or press / for controls. P pauses. Escape or **Menu** opens the flight menu. Choose **Reset to launch pad** or **Return to assembly** there. R and B also open the menu. |
+| Frame stats | Open the flight menu and click **Debug frame stats** or press **F** there. The setting starts off and lasts until you quit. |
 
 ## Build in the VAB
 
@@ -55,6 +56,8 @@ Physics warp is the default in atmosphere, with **1×, 2×, 4×, 8× and 16×**.
 Drag to change the angle in any mode. The camera stays above the surface and eases toward the remaining vehicle after separation. A small ring marks the craft when you zoom far enough out to see the whole planet. The flight and map cameras keep separate settings.
 
 ## Read the instruments
+
+The **Debug frame stats** panel appears beside the warp clock in flight and on the map. FPS and the average, p95, p99 and maximum frame times use the last 120 intervals between render callbacks. **PHYS STEP** shows the average real time spent advancing physics per simulation tick since the last update, including any substeps. The display refreshes about four times a second. Dashes mean no samples were available.
 
 The fixed amber sight on the **navball** shows the nose. The green velocity symbol is a circle with a dot for prograde or a cross for retrograde. Blue is sky, brown is ground and the red meridian points north. Click the speed display to cycle through automatic, orbital and surface references. A green light marks automatic selection. **PRO**, **RET** and **UP** hold prograde, retrograde and local vertical. These buttons take control from the mission pilot and leave the current throttle in your hands.
 
