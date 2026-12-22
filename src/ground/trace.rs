@@ -3,6 +3,8 @@
 
 /// Maximum unobserved depth at a numerical tangent, in metres.
 pub(super) const RESOLUTION: f64 = 1e-9;
+/// Maximum remaining bracket in seconds for an observed crossing.
+const TIME_EPS: f64 = 1e-13;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Reach {
@@ -34,15 +36,57 @@ impl Envelope {
         mut gap: impl FnMut(f64, f64, &mut Self) -> Result<f64, E>,
     ) -> Result<Reach, E> {
         debug_assert!(start.1 > 0. && end.0 > start.0);
-        let a = Point {
+        let mut a = Point {
             t: start.0,
             gap: start.1,
         };
-        let b = Point {
+        let mut b = Point {
             t: end.0,
             gap: end.1,
         };
-        self.visit(a, b, start.0, &mut 192, &mut gap)
+        let mut budget = 192;
+        if b.gap < 0. && self.rate == 0. {
+            // The last two samples give a secant step even when both
+            // lie on the same side. A change of lowest site can spoil
+            // that estimate, so keep a separate, proven bracket.
+            let (mut previous, mut last) = (b, a);
+            for _ in 0..8 {
+                let dt = b.t - a.t;
+                let fall = a.gap - b.gap;
+                let e = 0.5 * dt * dt * self.curvature;
+                if e >= fall {
+                    break;
+                }
+                // The lower chord is at least b + (1-u)(fall-e).
+                // Even the earliest possible strike is within the
+                // same time tolerance as the subdivision below.
+                if -dt * b.gap <= TIME_EPS * (fall - e) {
+                    return Ok(Reach::Touch(b.t));
+                }
+                let t = last.t + (previous.t - last.t) * (last.gap / (last.gap - previous.gap));
+                // Also catches a flat secant and rounding to an endpoint.
+                if !(a.t < t && t < b.t) {
+                    break;
+                }
+                budget -= 1;
+                let mut local = self;
+                let m = Point {
+                    t,
+                    gap: gap(t, (t - a.t).max(b.t - t), &mut local)?,
+                };
+                (previous, last) = (last, m);
+                if m.gap <= 0. {
+                    b = m;
+                } else if 0.5 * (t - a.t).powi(2) * self.curvature <= a.gap {
+                    // Prefix bound at fraction u is at least
+                    // (1-u)(a.gap - u*e_prefix) + u*m.gap.
+                    a = m;
+                } else {
+                    break;
+                }
+            }
+        }
+        self.visit(a, b, start.0, &mut budget, &mut gap)
     }
 
     fn visit<E>(
@@ -72,7 +116,7 @@ impl Envelope {
             if e <= 4. * RESOLUTION {
                 return Ok(Reach::Touch(if a.gap < b.gap { a.t } else { b.t }));
             }
-        } else if (b.gap == 0. && e <= a.gap) || dt <= 1e-13 {
+        } else if (b.gap == 0. && e <= a.gap) || dt <= TIME_EPS {
             return Ok(Reach::Touch(b.t));
         }
         let mid = a.t + 0.5 * dt;
@@ -106,6 +150,33 @@ impl Envelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t07_steep_approach_keeps_the_first_site() {
+        let bounds = Envelope {
+            rate: 0.,
+            curvature: 260.,
+        };
+        // Gaps in metres. The first site reaches the pad at 0.82 ms.
+        // A second site can finish lower or touch even earlier.
+        for (crossing, expected) in [(0.01_f64, 0.00082_f64), (0.001, 0.00082), (0.0006, 0.0006)] {
+            let gap = |t: f64| ((0.00082 - t) * (21. - 90. * t)).min((crossing - t) * 36.);
+            let mut probes = 0;
+            let hit = bounds
+                .search((0., gap(0.)), (0.004, gap(0.004)), |t, _, _| {
+                    probes += 1;
+                    Ok::<_, ()>(gap(t))
+                })
+                .unwrap();
+            assert!(
+                matches!(hit, Reach::Touch(t) if (t - expected).abs() < 1e-12),
+                "{hit:?}"
+            );
+            if crossing == 0.01 {
+                assert!(probes <= 8, "{probes} probes");
+            }
+        }
+    }
 
     #[test]
     fn t07_ridge_crossings_tangent_and_budget() {
