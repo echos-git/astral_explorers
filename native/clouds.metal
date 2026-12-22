@@ -73,9 +73,12 @@ inline float cloudDensity(float3 p,float h,float lod,texture3d<float> noise,floa
 struct CloudLight {
     float direct, ambient, distance, transmission;
 };
+// Keep these values aligned with CloudQuality in src/clouds.rs.
+enum CloudQuality { CloudsOff, CloudsFast, CloudsBalanced, CloudsHigh };
 inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
-                              float origin,texture3d<float> noise){
+                              float origin,texture3d<float> noise,int quality){
     CloudLight cloud={0.f,0.f,0.f,1.f};
+    if(quality==CloudsOff)return cloud;
     float side2=dot(path.closest,path.closest);
     float outer=sqrt(max(0.f,cloudTop*cloudTop-side2));
     float inner=sqrt(max(0.f,cloudBase*cloudBase-side2));
@@ -84,6 +87,10 @@ inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
     // the gap would change which side is sampled as the camera climbs.
     float through=1.f;
     float t=start;
+    bool high=quality==CloudsHigh, fast=quality==CloudsFast;
+    float spacing=high?.125f:(fast?.48f:.19f);
+    float limit=high?.35f:(fast?.85f:.44f);
+    float filterWidth=high?.035f:(fast?.72f:.105f);
     // The longest chord in the layer is 114.27 km. At 125 m minimum
     // spacing even the two clipped end steps fit within this bound.
     for(int i=0;i<920;++i){
@@ -92,25 +99,31 @@ inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
         // Grow with the projected width of one sky texel, not the length
         // already marched. Resolve thin edges even on long grazing rays.
         float radius=max(0.f,pixel*(t-origin));
-        float step=min(.35f,.125f+.65f*radius);
+        float step=min(limit,spacing+.65f*radius);
         float ds=min(step,(t<-inner?-inner:end)-t);
         float mid=t+.5f*ds;
         t+=ds;
         // Filter from the ray cone. A short final step must not switch
         // back to a sharper mip as the shell moves past a sample.
-        float lod=log2(max(.035f,radius*.6f)*float(noise.get_width())/37.f);
+        float lod=log2(max(filterWidth,radius*.6f)*float(noise.get_width())/37.f);
         float3 p=path.closest+mid*ray;
         float h=cloudHeight(p);
         float coverage=cloudCoverage(p,lod,noise);
-        float density=cloudDensity(p,h,lod,noise,coverage,true);
+        float density=cloudDensity(p,h,lod,noise,coverage,!fast);
         if(density<=0.f)continue;
-        // The weather field varies on a ~90 km scale. Reuse its value
-        // for all three sun probes within 1.8 km, retaining local detail.
-        float shadow=0.f;
-        for(int j=0;j<3;++j){
-            float width=.36f*float(1<<j);
-            float3 q=p+sun*(1.5f*width-.36f);
-            shadow+=width*cloudDensity(q,cloudHeight(q),max(lod,float(j)),noise,coverage,false);
+        // Reuse broad weather coverage across the sun probes. Fast
+        // estimates overlying mass locally. Balanced samples the core.
+        float shadow=density*(1.f-h);
+        if(high){
+            shadow=0.f;
+            for(int j=0;j<3;++j){
+                float width=.36f*float(1<<j);
+                float3 q=p+sun*(1.5f*width-.36f);
+                shadow+=width*cloudDensity(q,cloudHeight(q),max(lod,float(j)),noise,coverage,false);
+            }
+        }else if(!fast){
+            float3 q=p+.72f*sun;
+            shadow=.3f*shadow+1.55f*cloudDensity(q,cloudHeight(q),max(lod,1.f),noise,coverage,false);
         }
         float weight=through*(1.f-exp(-3.4f*density*ds));
         through-=weight;

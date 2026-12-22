@@ -1,5 +1,6 @@
 //! Klone • first playable lunar expedition
 mod chart;
+mod clouds;
 mod draw;
 mod editor;
 mod frame_stats;
@@ -21,6 +22,7 @@ struct Game {
     editor: Editor,
     flight: Option<Mission>,
     frame_stats: Option<frame_stats::FrameStats>,
+    clouds: clouds::CloudQuality,
     elapsed: f32,
 }
 impl Game {
@@ -46,7 +48,17 @@ impl Game {
             if let Some(stats) = &mut self.frame_stats {
                 stats.sample(std::time::Instant::now());
             }
-            let action = mission.draw(&mut c, &self.editor, self.elapsed, &mut self.frame_stats);
+            let action = mission.draw(
+                &mut c,
+                &self.editor,
+                self.elapsed,
+                &mut self.frame_stats,
+                &mut self.clouds,
+            );
+            // The menu always draws the pilot view, even when opened from the map.
+            // A view change in the toolbar takes effect on the following frame.
+            let slot = if c.f.scene[2] == 2. { 30 } else { 18 };
+            c.f.scene[slot] = self.clouds as u8 as f32;
             if let Some(stats) = &self.frame_stats {
                 stats.draw(&mut c);
             }
@@ -75,7 +87,11 @@ fn seconds(arg: Option<String>, default: f64) -> Result<f64, &'static str> {
 fn main() -> Result<(), &'static str> {
     let mut args = std::env::args().skip(1);
     let mut game = Game::default();
-    match args.next().as_deref() {
+    let mode = args.next();
+    if matches!(mode.as_deref(), None | Some("--capture")) {
+        game.clouds = clouds::CloudQuality::startup()?;
+    }
+    match mode.as_deref() {
         None => platform::run("Klone Space Program", 1440, 900, move |i, f| {
             game.render(i, f)
         }),

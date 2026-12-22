@@ -1,4 +1,5 @@
 use crate::{
+    clouds::CloudQuality,
     draw::*,
     editor::Editor,
     frame_stats::FrameStats,
@@ -350,6 +351,7 @@ impl Mission {
         editor: &Editor,
         time: f32,
         frame_stats: &mut Option<FrameStats>,
+        clouds: &mut CloudQuality,
     ) -> Action {
         self.keys(g);
         // A click can cancel or edit the target. Let the controls handle it
@@ -378,7 +380,7 @@ impl Mission {
         if self.menu {
             g.scene(1, viewport, time);
             spatial::pilot(g, viewport, &mut self.camera, group, &self.sim);
-            return self.flight_menu(g, frame_stats);
+            return self.flight_menu(g, frame_stats, clouds);
         }
         match self.view {
             View::Pilot => {

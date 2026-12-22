@@ -61,9 +61,10 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
     float3 fixedRay=bodyAxes(basis*ray,spin);
     float3 fixedSun=bodyAxes(basis*sun,spin);
     float origin=dot(eye,ray);
-    CloudLight cloud=marchClouds(fixedPath,fixedRay,fixedSun,pixel,origin,noise);
+    int quality=int(s[s[2]<1.5f?18:30]);
+    CloudLight cloud=marchClouds(fixedPath,fixedRay,fixedSun,pixel,origin,noise,quality);
     float groundLight=cloud.transmission;
-    if(path.end<0.f&&groundLight>.01f){
+    if(quality>=CloudsBalanced&&path.end<0.f&&groundLight>.01f){
         float footprint=pixel*max(0.f,path.end-origin);
         groundLight*=cloudShadow(fixedPath.closest+path.end*fixedRay,fixedSun,footprint,noise);
     }

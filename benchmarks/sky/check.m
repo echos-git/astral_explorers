@@ -90,7 +90,7 @@ int main(void){ @autoreleasepool {
          "kernel void probe(device const Ray* rays [[buffer(0)]],device float4* out [[buffer(1)]],"
          "texture2d<float> table [[texture(0)]],texture3d<float> noise [[texture(1)]],uint i [[thread_position_in_grid]]){"
          "Ray r=rays[i]; AirPath p=airPath(r.eye,r.ray,r.pixel);"
-         "CloudLight c=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise);"
+         "CloudLight c=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,CloudsHigh);"
          "out[2*i+1]=float4(c.direct,c.ambient,c.distance,c.transmission);"
          "if(noise.get_width()==1){out[2*i]=clearAir(p,r.ray,r.sun,table);return;}"
          // Uniform 50 m midpoints from the eye through both layers. Share
@@ -101,7 +101,10 @@ int main(void){ @autoreleasepool {
          "    if(h<=0.f||h>=1.f) continue;"
          "    float lod=log2(max(.035f,.6f*d*r.pixel)*float(noise.get_width())/37.f);"
          "    mass+=cloudDensity(q,h,lod,noise,cloudCoverage(q,lod,noise),true);"
-         "} out[2*i]=float4(exp(-3.4f*.05f*mass));}"];
+         "} float4 modes=float4(exp(-3.4f*.05f*mass));"
+         "for(int level=CloudsOff;level<CloudsHigh;level++)"
+         "    modes[level]=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,level).transmission;"
+         "out[2*i]=modes;}"];
     id<MTLLibrary> lib=[gpu newLibraryWithSource:source options:nil error:&err];
     if(!lib){NSLog(@"%@",err);return 1;}
     id<MTLBuffer> input=[gpu newBufferWithBytes:rays length:sizeof(rays) options:MTLResourceStorageModeShared];
@@ -155,22 +158,32 @@ int main(void){ @autoreleasepool {
     float below=result[2*count+1].w, limb=result[2*count+3].w, above=result[2*count+5].w;
     printf("Cloud transmission below / at / above the horizon %.3f / %.3f / %.3f\n",below,limb,above);
     assert(below==1.f&&fabsf(limb-.5f)<.03f&&above<.02f);
-    double spatial=0.,temporal=0.,previous=0.;
-    int partial=0;
-    for(int j=0;j<ascent;j++){
-        int i=2*(total+j);
-        double expected=result[i].w, actual=result[i+1].w, error=actual-expected;
-        assert(expected>=0.&&expected<=1.&&actual>=0.&&actual<=1.);
-        if(expected>.01&&expected<.99)partial++;
-        spatial+=error*error;
-        if(j%frames)temporal+=(error-previous)*(error-previous);
-        previous=error;
+    // Each quality has a different spatial filter. Check both the absolute
+    // deviation and the change between adjacent heights against High's field.
+    const char *labels[]={"Off","Fast","Balanced","High"};
+    for(int level=1;level<=3;level++){
+        double spatial=0.,temporal=0.,previous=0.;
+        int partial=0;
+        for(int j=0;j<ascent;j++){
+            int i=2*(total+j);
+            assert(result[i].x==1.f);
+            double expected=result[i].w;
+            double actual=level==3?result[i+1].w:result[i][level];
+            double error=actual-expected;
+            assert(expected>=0.&&expected<=1.&&actual>=0.&&actual<=1.);
+            if(actual>.01&&actual<.99)partial++;
+            spatial+=error*error;
+            if(j%frames)temporal+=(error-previous)*(error-previous);
+            previous=error;
+        }
+        spatial=sqrt(spatial/ascent);
+        temporal=sqrt(temporal/(ascent-tracks));
+        printf("%s, %d ascent rays (%d partial), RMS transmission error %.5f, RMS change error %.5f\n",
+               labels[level],ascent,partial,spatial,temporal);
+        assert(partial>ascent/20);
+        assert(spatial<(level==1?.16:.02));
+        assert(temporal<(level==3?.01:.015));
     }
-    spatial=sqrt(spatial/ascent);
-    temporal=sqrt(temporal/(ascent-tracks));
-    printf("%d ascent rays (%d partial), RMS transmission error %.5f, RMS change error %.5f\n",
-           ascent,partial,spatial,temporal);
-    assert(partial>ascent/20&&spatial<.02&&temporal<.01);
     double errors[count],refinement[count],worstT=0.;
     for(int i=0;i<count;i++){
         simd_double4 pixel=__builtin_convertvector(result[2*i],simd_double4);

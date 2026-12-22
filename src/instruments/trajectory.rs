@@ -264,7 +264,13 @@ mod tests {
         let mut frame = Frame::default();
         let mut input = test_input();
         input.dt = 0.;
-        m.draw(&mut Canvas::new(&mut frame, &input), editor, 0., &mut None);
+        m.draw(
+            &mut Canvas::new(&mut frame, &input),
+            editor,
+            0.,
+            &mut None,
+            &mut Default::default(),
+        );
         frame.texts.into_iter().map(|t| t.text).collect()
     }
 

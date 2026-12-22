@@ -14,7 +14,7 @@ A white 3D texture forces a solid cloud layer for the same rays. Check that rays
 
 Three additional rays at 1 km check horizon filtering. Below the horizon the ground hides the far cloud layer. The tangent ray should transmit about half the light, and the ray above the horizon should transmit under 2%.
 
-The ascent regression uses the baked 96³ volume. It follows 288 grazing directions through eight 10 m climbs starting at 12.6 km. A second integrator samples the same density with 50 m steps from the eye. RMS errors must be below 0.02 for transmission and 0.01 for its change between adjacent frames. The comparison separates real changes in cloud coverage from sampling artifacts.
+The ascent regression uses the baked 96³ volume. It follows 288 grazing directions at eight heights spaced 10 m apart starting at 12.6 km. A second integrator samples the same density with 50 m steps from the eye. High must stay below 0.02 RMS error for transmission and 0.01 for its change between adjacent frames. Balanced allows 0.015 for the change. Fast uses a coarser field and allows 0.16 and 0.015 respectively. Off must transmit exactly 1. The comparison separates real changes in cloud coverage from sampling artifacts.
 
 ## Visual checks
 
@@ -28,11 +28,37 @@ target/release/klone --capture target/dusk.png flight 370
 target/release/klone --capture target/globe.png map 540
 ```
 
-Follow cloud bases through the ascent, check the blue limb against the stars and inspect the terminator. The 3.1–5.8 km cloud shell rotates with Vale. A 96³ periodic two-channel texture stores broad features and cellular detail with mipmaps. The march clips each step to its own shell interval, uses deterministic midpoints and filters the noise by distance from the eye. Spacing grows from 125 to 350 m with the width of a sky texel. The march stops below 1% transmission. Three sunward probes estimate self-shadow. Foreground haze is evaluated at the opacity-weighted mean cloud distance. Ground shadows use the reference sphere. Thin clouds at grazing angles are the hardest case for the bounded step count.
+Follow cloud bases through the ascent, check the blue limb against the stars and inspect the terminator. The 3.1–5.8 km cloud shell rotates with Vale. A 96³ periodic two-channel texture stores broad features and cellular detail with mipmaps. The march clips each step to its own shell interval, uses deterministic midpoints and filters the noise by distance from the eye. On High, spacing grows from 125 to 350 m with the width of a sky texel. The march stops below 1% transmission. High uses three sunward probes for self-shadow. Foreground haze is evaluated at the opacity-weighted mean cloud distance. Ground shadows use the reference sphere. Thin clouds at grazing angles are the hardest case for the bounded step count.
 
 The sky pass reruns without history or camera-cut dependencies. At 3456 × 2234 its two outputs are 1152 × 745, about 7.4 MiB together. The static 256 × 128 optical table and noise volume with mipmaps take about 2 MiB total. The main scene stays at drawable resolution.
 
-## Reading
+## Quality and cost
+
+Select **Menu → Clouds** or set `KLONE_CLOUDS` before launch. These settings control only the cloud layer. All use the same Rayleigh integration, sky texture dimensions, native scene resolution and MSAA.
+
+| Setting | Spacing | Lighting | Median GPU | p95 GPU |
+|---|---|---|---:|---:|
+| Off | Skip layer | No cloud shadows | 0.92 ms | 0.93 ms |
+| Fast | 480–850 m | Local density estimate, broad shapes, no ground shadow | 1.29 ms | 1.81 ms |
+| Balanced (default) | 190–440 m | One sun probe, fine erosion, ground shadows | 1.88 ms | 2.46 ms |
+| High | 125–350 m | Three sun probes, fine erosion, ground shadows | 2.40 ms | 3.05 ms |
+
+These are full command buffer times for one short serial run per mode on the M3 Max at 3456 × 2234 with 4× MSAA. Compare with Off to estimate incremental cost. For example, enabling Balanced added about 0.96 ms at the median in this climb. This estimate varies with GPU clocks and scene. [Measure presentation separately](../frame/README.md).
+
+```sh
+for mode in off fast balanced high; do
+    KLONE_CLOUDS=$mode KLONE_PROFILE=150 target/release/klone --capture target/$mode.png flight 27 >target/$mode.csv
+done
+```
+
+## Real-time cloud rendering review
+
+- [Schneider and Vos, SIGGRAPH 2015](https://advances.realtimerendering.com/s2015/The%20Real-time%20Volumetric%20Cloudscapes%20of%20Horizon%20-%20Zero%20Dawn%20-%20ARTR.pdf#page=83) separate coarse density tests, fine detail and lighting. Here erosion can only subtract density, so zero coarse density safely skips erosion and all lighting. This also avoids a jump at the coarse threshold.
+- [Nubis, SIGGRAPH 2017](https://d3d3g8mu99pzk9.cloudfront.net/AndrewSchneider/Nubis-Authoring-Realtime-Volumetric-Cloudscapes-with-the-Decima-Engine-Final.pdf#page=98) measures gains from excluding occluded areas. We clip analytically to the ground and both shell intervals. Terrain depth is unavailable when this compute pass runs.
+- [Epic’s volumetric cloud guide](https://dev.epicgames.com/documentation/en-us/unreal-engine/volumetric-cloud-component-in-unreal-engine) describes conservative density evaluation and separate shadow sampling budgets. The presets keep more samples along the view ray than along the light path. Nearby light probes share the large-scale weather lookup.
+- [Toft, Bowles and Zimmermann](https://arxiv.org/abs/1609.05344) explore jitter with fewer samples and analytical integration. We retain exponential attenuation and use deterministic midpoint samples with distance-dependent filtering. This keeps independent frames stable through fast climbs, warp and camera cuts without a history buffer.
+
+## Background
 
 The [project atmosphere notes](../../research/reports/P6.md#p6b--atmosphere-view-scale-and-temporal-quality) compare table layouts. Sebastian Lague’s [Atmosphere](https://www.youtube.com/watch?v=DxfEbulyFcY) and [Clouds](https://www.youtube.com/watch?v=4QOcCGI6xOU) point to [O’Neil on optical depth and single scattering](https://developer.nvidia.com/gpugems/gpugems2/part-ii-shading-lighting-and-shadows/chapter-16-accurate-atmospheric-scattering) and [Schneider and Vos on spherical cloud layers, density and lighting](https://www.guerrilla-games.com/read/the-real-time-volumetric-cloudscapes-of-horizon-zero-dawn).
 
