@@ -592,6 +592,12 @@ mod tests {
             let report = c.check();
             let boosters = &report.instances()[1..];
             assert_eq!(boosters.len(), copies as usize);
+            if copies.is_multiple_of(2) {
+                let (first, opposite) = boosters.split_at(boosters.len() / 2);
+                for (a, b) in first.iter().zip(opposite) {
+                    assert_eq!((a.x, a.z), (-b.x, -b.z));
+                }
+            }
             for (i, v) in boosters.iter().enumerate() {
                 let a = 23f32.to_radians() + std::f32::consts::TAU * i as f32 / f32::from(copies);
                 assert_eq!(v.index, handle);

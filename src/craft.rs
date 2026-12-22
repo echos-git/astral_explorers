@@ -252,11 +252,23 @@ impl Craft {
             let spec = host.part.spec();
             let center = host.depth + spec.height * 0.5 + f32::from(ring.offset) * 0.01;
             let skin = spec.width * 0.5;
+            let start = (15. * f64::from(self.stack[ring.host].turn) + f64::from(ring.degrees))
+                .to_radians();
+            let step = std::f64::consts::TAU / f64::from(ring.copies);
             for copy in 0..ring.copies {
-                let angle = host.angle
-                    + f32::from(ring.degrees).to_radians()
-                    + TAU * f32::from(copy) / f32::from(ring.copies);
-                let (s, c) = angle.sin_cos();
+                let angle = (start + step * f64::from(copy)) as f32;
+                // Opposite attachment radii are exact negatives before
+                // placement edits. Rounding two independent angles to
+                // f32 first adds a small net moment to a balanced ring.
+                let half = ring.copies / 2;
+                let opposite = ring.copies.is_multiple_of(2) && copy >= half;
+                let phase = if opposite { copy - half } else { copy };
+                let (s, c) = (start + step * f64::from(phase)).sin_cos();
+                let (s, c) = if opposite {
+                    (-s as f32, -c as f32)
+                } else {
+                    (s as f32, c as f32)
+                };
                 let mut parent = host;
                 if let Some(part) = ring.rail {
                     column += 1;
