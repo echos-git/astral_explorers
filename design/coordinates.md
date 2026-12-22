@@ -23,6 +23,8 @@ Time keeps its separate integer seconds and nanoseconds. Each origin or bulk vel
 3. Start with components below 128 m for clearance-sensitive work. Recenter around a contact pair or use several local origins within one coupled solve when necessary. Choose origins deterministically from simulation state. Transform both position and velocity together. Preserve constraints, momentum, physical identity and coast generation.
 4. Use a local inertial frame for each short solve. If the working origin accelerates, subtract that acceleration from local dynamics so the bulk and local updates account for it exactly once. Keep the physical terrain query in its rotating frame.
 
+[OrbitalState::relative_site](../src/orbital_state.rs) converts a site into a nearby working frame at the same epoch. Supply the displacement and velocity in nonrotating axes, including spin at the site. Keep the returned local state for refinement. Its `packed` method checks the position and velocity rounding errors separately against the caller’s limits in metres and m/s. Those limits cover conversion only. Account for uncertainty in the source or trajectory separately.
+
 For example, two craft moving along the same axis at 7,500 and 7,500.01 m/s close at 1 cm/s. Converting both speeds to `f32` first gives 0.9765625 cm/s. Subtracting in `f64` first preserves the closing speed to the precision of a small local float.
 
 ## Where rounding matters

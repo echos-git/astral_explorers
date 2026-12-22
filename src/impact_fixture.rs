@@ -1,4 +1,4 @@
-//! T05. Analytic impact oracles without gravity, engines or damping.
+//! T01a and T05. Analytic impact oracles without gravity, engines or damping.
 use super::*;
 use crate::encounter::Piece;
 
@@ -24,6 +24,79 @@ fn fixed(piece: Piece, center: Vec3) -> Path {
         center,
         velocity: Vec3::ZERO,
         spin: Vec3::ZERO,
+    }
+}
+
+#[test]
+fn t01a_fast_impacts_in_translated_frames() {
+    let sphere = Piece::sphere(Vec3::ZERO, 0.5);
+    let pin = Piece::sphere(Vec3::ZERO, 0.01);
+    let slab = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.001, 1., 1.));
+    let contact = |a: Path, b: Path| {
+        let relative = |_| b.velocity - a.velocity;
+        first_contact(&a, &b, 0.002, 0.002, false, relative, relative)
+    };
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        for shift in [0., 6e5, -6e5, 7e6, -7e6, 1.5e11, -1.5e11] {
+            let frame = OrbitalState {
+                primary: Body::Vale,
+                epoch: crate::epoch::Epoch::ZERO,
+                position: axis * shift,
+                velocity: Vec3::ZERO,
+            };
+            let source = OrbitalState {
+                velocity: Vec3::X * 7500.,
+                ..frame
+            };
+            let path = |piece, offset, speed| {
+                let site = source
+                    .relative_site(frame, offset, Vec3::X * speed)
+                    .unwrap();
+                Path {
+                    velocity: site.velocity,
+                    ..fixed(piece, site.offset)
+                }
+            };
+            let left = path(sphere, Vec3::X * -10., 10000.);
+            let right = |y| path(sphere, Vec3::new(10., y, 0.), -10000.);
+            let shot = path(pin, Vec3::X * -10., 20000.);
+            let target = path(slab, Vec3::ZERO, 0.);
+            for (a, b, time, momentum) in [
+                (left, right(0.), 0.00095, 0.),
+                (shot, target, 0.00049945, 20000.),
+            ] {
+                let Cast::Hit(hit) = contact(a, b) else {
+                    panic!("missed impact at {time}")
+                };
+                assert!((hit.time - time).abs() <= 50e-9);
+                let delta = b.at(hit.time).center - a.at(hit.time).center;
+                assert!((delta + hit.arm_b - hit.arm_a).len() <= 0.001);
+                // Elastic equal masses exchange velocities. Compare the
+                // outgoing momentum in the original comoving frame.
+                let mut bodies = [mover(1., a.velocity.x), mover(1., b.velocity.x)];
+                let mut rows = [Constraint::new([0, 1], [0; 2], hit)];
+                rows[0].prepare(delta, &bodies, ELASTIC);
+                solve(&mut rows, &mut bodies, 16, &mut Vec::new());
+                let [va, vb] = bodies.map(|m| m.vel - source.velocity);
+                assert!((vb - va - Vec3::X * 20000.).len() < 1e-6);
+                assert!((va + vb - Vec3::X * momentum).len() < 1e-6);
+                let [mut a, mut b] = [a, b].map(|path| path.at(hit.time));
+                a.velocity = bodies[0].vel;
+                b.velocity = bodies[1].vel;
+                assert!(matches!(contact(a, b), Cast::Clear));
+            }
+            // A geometric tangent has no closing speed or impulse. A 10 µm
+            // miss would round onto the tangent if flattened at 150 Gm.
+            let Cast::Hit(tangent) = encounter::sweep(left, right(1.), 0.002) else {
+                panic!("lost tangent")
+            };
+            assert!((tangent.time - 0.001).abs() <= 50e-9);
+            assert!(matches!(contact(left, right(1.)), Cast::Clear));
+            assert!(matches!(
+                encounter::sweep(left, right(1.00001), 0.002),
+                Cast::Clear
+            ));
+        }
     }
 }
 

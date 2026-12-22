@@ -37,7 +37,7 @@ pub use intercraft::Collision;
 mod orbit_fixture;
 #[path = "orbital_state.rs"]
 mod orbital_state;
-pub use orbital_state::OrbitalState;
+pub use orbital_state::{LocalState, OrbitalState, PackedState};
 #[path = "phase.rs"]
 mod phase;
 #[path = "prediction.rs"]

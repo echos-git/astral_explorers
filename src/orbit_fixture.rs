@@ -216,3 +216,128 @@ fn t01_coast_and_moving_primary_resolve_a_microsecond_after_a_trillion_seconds()
     }
     assert_eq!(flight.coast, original);
 }
+
+#[test]
+fn t01a_relative_views_cancel_the_parent_before_narrowing() {
+    use crate::epoch::Epoch;
+    let spacing = f64::from(0.002_f32.next_up() - 0.002_f32);
+    let epoch = Epoch::new(1_000_000_000_000, 1000).unwrap();
+    let origin = OrbitalState {
+        primary: Body::Vale,
+        epoch,
+        position: Vec3::ZERO,
+        velocity: Vec3::ZERO,
+    };
+    for (i, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+        for distance in [0., 600_000., 7_000_000., 150_000_000_000.] {
+            for sign in [-1., 1.] {
+                let parent = OrbitalState {
+                    position: axis * (distance * sign),
+                    velocity: axis * 7500.,
+                    ..origin
+                };
+                let other = OrbitalState {
+                    velocity: axis * 7500.01,
+                    ..parent
+                };
+                let a = parent
+                    .relative_site(parent, Vec3::ZERO, Vec3::ZERO)
+                    .unwrap()
+                    .packed(0., 0.)
+                    .unwrap();
+                let b = other
+                    .relative_site(parent, axis * 0.002, Vec3::ZERO)
+                    .unwrap();
+                let view = b.packed(spacing, 1e-6).unwrap();
+                let gap = f64::from(view.offset[i] - a.offset[i]);
+                let speed = f64::from(view.velocity[i] - a.velocity[i]);
+                // Exact rational controls, independent of the translation.
+                assert!((500. * gap - 1.).abs() <= 500. * spacing);
+                assert!((100. * speed - 1.).abs() <= 100. * 1e-6);
+                assert!(b.packed(0., 1e-6).is_none());
+                assert!(b.packed(spacing, 0.).is_none());
+            }
+        }
+    }
+    let flat = (150_000_000_000_f64 + 0.002) - 150_000_000_000.;
+    let slow = f64::from(7500.01_f32 - 7500_f32);
+    assert_eq!(flat, 0.00201416015625);
+    assert_eq!(slow, 0.009765625);
+    assert!((flat - 0.002).abs() > spacing && (slow - 0.01).abs() > 1e-6);
+
+    let next = OrbitalState {
+        epoch: epoch.checked_add_nanos(1).unwrap(),
+        ..origin
+    };
+    assert!(next.relative_site(origin, Vec3::ZERO, Vec3::ZERO).is_none());
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let v = Vec3::new(0., bad, 0.);
+        let invalid = OrbitalState {
+            position: v,
+            ..origin
+        };
+        assert!(
+            invalid
+                .relative_site(origin, Vec3::ZERO, Vec3::ZERO)
+                .is_none()
+        );
+        assert!(origin.relative_site(origin, Vec3::ZERO, v).is_none());
+        assert!(
+            LocalState {
+                offset: v,
+                velocity: Vec3::ZERO
+            }
+            .packed(1., 1.)
+            .is_none()
+        );
+    }
+    let huge = LocalState {
+        offset: Vec3::ZERO,
+        velocity: Vec3::X * f64::MAX,
+    };
+    assert!(huge.packed(0., f64::MAX).is_none());
+}
+
+#[test]
+fn t01a_recentered_views_preserve_live_coast_and_events() {
+    use crate::epoch::Epoch;
+    let mut craft = Craft::empty();
+    craft.insert(Part::Tank, 0).unwrap();
+    let mut f = Flight::try_new(&craft).unwrap();
+    f.orbit_test();
+    f.step_to(1.);
+    let mut direct = f.clone();
+    let epoch = Epoch::new(1, 0).unwrap();
+    let sample = f.coast_at_epoch(epoch).unwrap();
+    let moon = sample.in_frame(Body::Lune).unwrap();
+    for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+        for sign in [-1., 1.] {
+            let shift = axis * sign;
+            let origin = OrbitalState {
+                position: moon.position + shift * 32.,
+                velocity: moon.velocity - shift * 24.,
+                ..moon
+            };
+            let site = sample
+                .relative_site(origin, shift * 0.002, Vec3::ZERO)
+                .unwrap();
+            assert!((site.offset - shift * (-31.998)).len() < 1e-8);
+            assert!((site.velocity - shift * 24.).len() < 1e-10);
+            assert!(site.packed(1e-6, 1e-6).is_some());
+        }
+    }
+    f.step_to(3.);
+    direct.step_to(3.);
+    assert_eq!(f.coast_epoch(), Some(0.));
+    assert_eq!(f.coast, direct.coast);
+    assert_eq!(
+        (f.pos, f.vel, f.body, f.time, f.collision_count),
+        (
+            direct.pos,
+            direct.vel,
+            direct.body,
+            direct.time,
+            direct.collision_count
+        )
+    );
+}

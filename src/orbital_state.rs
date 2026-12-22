@@ -13,9 +13,13 @@ pub struct OrbitalState {
 }
 
 impl State {
-    fn sample(self, primary: Body, epoch: Epoch) -> Option<OrbitalState> {
+    fn finite(self) -> bool {
         let finite = |p: Vec3| p.x.is_finite() && p.y.is_finite() && p.z.is_finite();
-        (finite(self.r) && finite(self.v)).then_some(OrbitalState {
+        finite(self.r) && finite(self.v)
+    }
+
+    fn sample(self, primary: Body, epoch: Epoch) -> Option<OrbitalState> {
+        self.finite().then_some(OrbitalState {
             primary,
             epoch,
             position: self.r,
@@ -84,5 +88,67 @@ impl Flight {
             .initial
             .propagated(coast.mu, span)?
             .sample(self.body, target)
+    }
+}
+
+/// A site relative to a nearby translating origin, with common axes and
+/// a common epoch. Keep this wider source for refinement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalState {
+    pub offset: Vec3,
+    pub velocity: Vec3,
+}
+
+/// Derived coordinates in metres and m/s for a local batch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PackedState {
+    pub offset: [f32; 3],
+    pub velocity: [f32; 3],
+}
+
+impl OrbitalState {
+    /// Transform a site from this frame to a working frame. Supply its
+    /// local displacement and velocity in inertial axes, including any
+    /// rotation of the site about the parent. Cancel common motion before
+    /// introducing the small terms.
+    pub fn relative_site(
+        self,
+        working_origin: Self,
+        offset: Vec3,
+        velocity: Vec3,
+    ) -> Option<LocalState> {
+        if self.epoch != working_origin.epoch {
+            return None;
+        }
+        let parent = self.in_frame(working_origin.primary)?;
+        let delta = parent.state().relative_to(working_origin.state());
+        let site = delta.translated_by(State {
+            r: offset,
+            v: velocity,
+        });
+        site.finite().then_some(LocalState {
+            offset: site.r,
+            velocity: site.v,
+        })
+    }
+}
+
+impl LocalState {
+    /// Limit Euclidean rounding errors independently (m and m/s). A
+    /// failed conversion requires a nearer origin or a wider calculation.
+    pub fn packed(self, position_error: f64, velocity_error: f64) -> Option<PackedState> {
+        fn narrow(p: Vec3, limit: f64) -> Option<[f32; 3]> {
+            if !limit.is_finite() || limit < 0. {
+                return None;
+            }
+            let packed = [p.x as f32, p.y as f32, p.z as f32];
+            let [x, y, z] = packed.map(f64::from);
+            let error = p - Vec3::new(x, y, z);
+            (error.x.hypot(error.y).hypot(error.z) <= limit).then_some(packed)
+        }
+        Some(PackedState {
+            offset: narrow(self.offset, position_error)?,
+            velocity: narrow(self.velocity, velocity_error)?,
+        })
     }
 }
