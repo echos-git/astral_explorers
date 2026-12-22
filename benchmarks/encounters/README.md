@@ -171,3 +171,16 @@ Run `cargo test --locked --lib t07_rotating_apron` and the 144 release-time and 
 At `85e488b` one trial-heavy tick advanced 16 fragments 100 times, including repeats at shorter accepted times. Temporary timers attributed 77% of that tick to advancing debris. The first-contact search took 11%. On the rotating Vale apron, the height function already evaluates to zero and the surface is dry. The sampler now checks that bound before evaluating the noise field. It retains a margin for the normal stencil and uses the full field when a cut reaches the apron. The test compares both levels and normals to the full field at two rotation times and checks a cut centered outside the apron.
 
 On M3 Max, thread CPU for the 168 cases fell from 26.87 to 21.50 s. The highest scenario p95 and p99 fell from 3.02 / 6.12 to 2.24 / 3.84 ms. The worst tick fell from 16.78 to 9.94 ms. Ten cases still contained a tick above 5 ms, down from 20. Simulated duration, hit count, debris count and peak trial count matched per case. These counters are a guard against skipping work. They do not establish equality of every body state.
+
+## Comparing crash histories
+
+Run each build with the same Rust toolchain and target. Keep timings separate from the extra history sampling.
+
+```sh
+cargo run --locked --release --example wreck_perf -- --trace --all > target/release-times.csv
+cargo run --locked --release --example wreck_perf -- --trace --scale 60 > target/release-scale.csv
+```
+
+Compare each CSV with its counterpart from the other build. The first four columns select the scene. Tick zero is the first completed step. Use the first differing line to isolate a regression. The [per-tick digest](../../examples/common/crash_trace.rs) covers positions, velocities, attitudes, angular momenta, fuel, impact and heat damage, selected structural readings and new contact events. It omits working buffers and search statistics so the search can change independently. It is a 64-bit diagnostic fingerprint of selected fields. Matching hashes cannot prove complete state equality. The standard library can change the hash between Rust versions.
+
+At `22c5e10` with this probe, 144 release-time runs and 24 scale runs produced 151,200 rows. The four common runs with two boosters released at tick 60 matched on all 3,600 ticks. A second scale pass matched all 21,600 rows. In that pass the six layouts first split by steering on tick 30, then by throttle on tick 60 as commanded.

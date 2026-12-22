@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-1. **11, 20, 23** · Reduce repeated work for uninvolved fragments on discarded contact trials. Check all 168 replays and preserve the timing of debris fractures.
+1. **11, 20, 23** · Profile repeated surface sweeps on disassembly ticks. Compare accepted states across 151,200 replay ticks, preserve debris fracture times and time the heaviest cases.
 2. **Active · 04, 22, 23, 32, 33** · Measure reuse of fixed airframe geometry. Compile replacement shaders and textures off the frame thread. Record commands at their effective ticks and restore a paused flight and map.
 3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
@@ -688,3 +688,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **11, 20 · Rotation inside a tick.** The [T02 reversal](benchmarks/encounters/README.md#a-turn-that-reverses-within-one-tick) now strikes at 4.795572 ms even with identical endpoint orientations. Recoil agrees within 1 µm/s at 60, 120, 480 and 1,920 Hz. Opposing hinged feet catch a 0.01 mm overlap within 0.14 µs. A trial using the new path for every contact caused 43,191 retries in one tick at release 110. Retaining the regular support path for small loaded motions brought that case down to 28. All 168 releases finished, with a peak of 105 trials and 3.02 ms highest scenario p95. 388 tests, strict Clippy and the release mission passed.
 
 - **15, 20, 23 · Launch apron.** [Thread CPU over 168 release and scale replays](benchmarks/encounters/README.md#contact-on-the-launch-apron) fell from 26.87 to 21.50 s on M3 Max. The worst step fell from 16.78 to 9.94 ms. The T07 check compares rotating levels and normals with the full field and exercises a cut centered just outside the apron. All 392 active tests, strict Clippy and the Lune mission passed.
+
+- **23 · Compare individual crash ticks.** The optional [trace mode](benchmarks/encounters/README.md#comparing-crash-histories) wrote 151,200 rows for the release and scale replays. The repeated scale pass and overlap between sweeps matched. Steering and throttle diverged on their commanded ticks. The timing modes and strict example Clippy still pass.

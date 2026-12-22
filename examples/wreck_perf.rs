@@ -5,6 +5,9 @@
 //! cargo run --release --example wreck_perf -- --scale 60
 //! On macOS put --cpu first to add per-thread times to each record.
 //! cargo run --release --example wreck_perf -- --cpu --all
+//! For tick-by-tick comparisons use --trace in place of --cpu.
+#[path = "common/crash_trace.rs"]
+mod crash_trace;
 #[path = "common/thread_clock.rs"]
 mod thread_clock;
 use klone::{
@@ -20,7 +23,15 @@ const RELEASES: &[usize] = &[
     115, 120, 125, 135, 145, 150, 160, 170, 180, 210, 240, 270, 300,
 ];
 
-fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8, cpu: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum Output {
+    Wall,
+    Cpu,
+    Trace,
+}
+
+fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8, output: Output) {
+    let cpu = output == Output::Cpu;
     let mut flight = Flight::try_new(craft).unwrap();
     flight.launch();
     let mut times = [0.; TICKS];
@@ -68,6 +79,13 @@ fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8, 
                 && flight.debris().iter().all(|d| d.time == flight.time),
             "release {release} powered {powered} tilt {tilt} tick {i} at {before} s {work:?}"
         );
+        if output == Output::Trace {
+            println!(
+                "{release},{powered},{tilt},{copies},{i},{:016x}",
+                crash_trace::digest(&flight)
+            );
+            continue;
+        }
         max_trials = max_trials.max(work.trials);
         if *sample > peak {
             peak = *sample;
@@ -75,6 +93,9 @@ fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8, 
             trials = work.trials;
             casts = work.casts;
         }
+    }
+    if output == Output::Trace {
+        return;
     }
     let wall_at_cpu_peak = times[thread_worst];
     times.sort_unstable_by(f64::total_cmp);
@@ -107,12 +128,17 @@ fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8, 
 
 fn main() -> Result<(), &'static str> {
     let mut args = env::args().skip(1).peekable();
-    let usage =
-        "Use [--cpu] followed by --all, [TICK] or --scale [TICK], with TICK from 1 through 894";
-    let cpu = args.next_if(|s| s == "--cpu").is_some();
-    if cpu && !cfg!(target_os = "macos") {
-        return Err("--cpu needs macOS");
-    }
+    let usage = "Use [--cpu | --trace] followed by --all, [TICK] or --scale [TICK], with TICK from 1 through 894";
+    let output = if args.next_if(|s| s == "--cpu").is_some() {
+        if !cfg!(target_os = "macos") {
+            return Err("--cpu needs macOS");
+        }
+        Output::Cpu
+    } else if args.next_if(|s| s == "--trace").is_some() {
+        Output::Trace
+    } else {
+        Output::Wall
+    };
     let scale = args.next_if(|s| s == "--scale").is_some();
     let selected;
     let releases = match args.next().as_deref() {
@@ -130,10 +156,14 @@ fn main() -> Result<(), &'static str> {
     if args.next().is_some() {
         return Err(usage);
     }
-    print!(
-        "stage_tick,powered,steer,elapsed_s,debris,hits,median_ms,p95_ms,p99_ms,max_ms,worst_tick,trials_at_worst,casts_at_worst,max_trials,boosters,initial_parts"
-    );
-    if cpu {
+    if output == Output::Trace {
+        print!("stage_tick,powered,steer,boosters,tick,digest");
+    } else {
+        print!(
+            "stage_tick,powered,steer,elapsed_s,debris,hits,median_ms,p95_ms,p99_ms,max_ms,worst_tick,trials_at_worst,casts_at_worst,max_trials,boosters,initial_parts"
+        );
+    }
+    if output == Output::Cpu {
         print!(
             ",cpu_median_ms,cpu_p95_ms,cpu_p99_ms,cpu_max_ms,cpu_worst_tick,cpu_trials_at_worst,cpu_casts_at_worst,cpu_at_wall_peak_ms,wall_at_cpu_peak_ms,cpu_total_ms,wall_total_ms"
         );
@@ -157,7 +187,7 @@ fn main() -> Result<(), &'static str> {
         for &release in releases {
             for powered in [false, true] {
                 for steer in [false, true] {
-                    replay(&craft, release, powered, steer, copies, cpu);
+                    replay(&craft, release, powered, steer, copies, output);
                 }
             }
         }
