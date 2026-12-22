@@ -17,7 +17,7 @@ fn main() -> io::Result<()> {
     let encoded = start.elapsed();
     let h = &f.header;
     println!(
-        "KFR1 pixels={}x{} viewport={}x{} mode={} time={} revision={}",
+        "KFR1 pixels={}x{} viewport={}x{} mode={} shader_time={} revision={}",
         h.pixels[0], h.pixels[1], h.viewport[0], h.viewport[1], h.scene[2], h.scene[7], h.revision
     );
     println!(

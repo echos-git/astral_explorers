@@ -17,7 +17,9 @@ const LIMIT: usize = 64 * 1024;
 
 fn capture(game: &Path, out: &Path) -> Command {
     let mut cmd = Command::new(game);
-    cmd.env_remove("KLONE_PROFILE")
+    cmd.env_remove("KLONE_PANEL")
+        .env_remove("KLONE_RECORD_FRAME")
+        .env_remove("KLONE_PROFILE")
         .env_remove("KLONE_PRESENT")
         .env_remove("KLONE_CLOUDS")
         .env_remove("KLONE_TERRAIN")

@@ -1,6 +1,6 @@
 //! All platform pointers stay inside this module. AppKit drives the event loop on
 //! the main thread. Metal copies our slices synchronously before returning.
-use klone::render::Glyph;
+use klone::render::{Glyph, Header, RecordedFrame};
 pub use klone::render::{Scene, Shape as Vertex};
 use std::{
     ffi::{CString, c_char, c_void},
@@ -108,6 +108,8 @@ struct Packet {
 }
 // Keep the packet, vertex strides and event layout checked at build time.
 const _: () = {
+    assert!(size_of::<Surface>() == 16);
+    assert!(std::mem::offset_of!(Surface, viewport) == 8);
     assert!(size_of::<Input>() == 1568);
     assert!(std::mem::offset_of!(Input, pilot_path) == 544);
     assert!(size_of::<Packet>() == 528);
@@ -148,16 +150,51 @@ pub fn measure(text: &str, size: f32, font: u32) -> f32 {
     let a = ADVANCE.get().expect("initialized font atlas");
     text.bytes().map(|b| a[glyph(b, font)]).sum::<f32>() * size / 48.
 }
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Surface {
+    pixels: [u32; 2],
+    viewport: [f32; 2],
+}
+impl Surface {
+    fn new(w: u32, h: u32) -> Self {
+        Self {
+            pixels: [w, h],
+            viewport: [w as f32, h as f32],
+        }
+    }
+}
+
+#[repr(u32)]
+#[derive(Clone, Copy, PartialEq)]
+enum Output {
+    Window = 0,
+    Capture = 1,
+    Replay = 2,
+}
+
 struct Host<F> {
-    draw: F,
+    draw: Option<F>,
     frame: Frame,
     glyphs: Vec<Glyph>,
     panic: Option<Box<dyn std::any::Any + Send>>,
 }
 impl<F: FnMut(&Input, &mut Frame)> Host<F> {
+    fn new(draw: Option<F>) -> Self {
+        Self {
+            frame: Frame::default(),
+            draw,
+            glyphs: Vec::new(),
+            panic: None,
+        }
+    }
+
     fn draw(&mut self, input: &Input) -> Packet {
+        let Some(draw) = &mut self.draw else {
+            return self.packet();
+        };
         self.frame.vertices.clear();
-        (self.draw)(input, &mut self.frame);
+        draw(input, &mut self.frame);
         self.glyphs.clear();
         let adv = ADVANCE.get().unwrap();
         for t in &self.frame.texts[..self.frame.active_labels] {
@@ -180,6 +217,18 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
                 x += adv[i] * scale;
             }
         }
+        self.packet()
+    }
+
+    fn active_count(&self) -> usize {
+        if self.frame.scene[68] > 0. {
+            self.frame.model.active_count
+        } else {
+            self.frame.model.opaque_count
+        }
+    }
+
+    fn packet(&self) -> Packet {
         Packet {
             vertices: self.frame.vertices.as_ptr(),
             count: self.frame.vertices.len(),
@@ -190,11 +239,7 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             indices: self.frame.model.mesh.indices.as_ptr(),
             model_count: self.frame.model.mesh.vertices.len(),
             index_count: self.frame.model.mesh.indices.len(),
-            active_count: if self.frame.scene[68] > 0. {
-                self.frame.model.active_count
-            } else {
-                self.frame.model.opaque_count
-            },
+            active_count: self.active_count(),
             revision: self.frame.model.revision,
             debris: self.frame.model.draws.as_ptr(),
             debris_count: self.frame.model.draws.len(),
@@ -208,6 +253,58 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             sprite_count: self.frame.terrain.trees.sprites.len(),
         }
     }
+
+    // Consume the last completed capture once, outside the measured
+    // callbacks. Transfer ownership of the resident arrays without copying.
+    fn into_record(self, surface: Surface) -> RecordedFrame {
+        let count = self.active_count();
+        let model = self.frame.model;
+        let land = self.frame.terrain;
+        RecordedFrame {
+            header: Header {
+                pixels: surface.pixels,
+                viewport: surface.viewport,
+                revision: model.revision,
+                active_count: count.try_into().expect("index count"),
+                active_flex: model.active_flex.try_into().expect("member count"),
+                scene: self.frame.scene,
+            },
+            shapes: self.frame.vertices,
+            glyphs: self.glyphs,
+            vertices: model.mesh.vertices,
+            indices: model.mesh.indices,
+            poses: model.flex,
+            draws: model.draws,
+            terrain: land.vertices,
+            trees: land.trees.models,
+            sprites: land.trees.sprites,
+        }
+    }
+}
+
+impl Host<fn(&Input, &mut Frame)> {
+    fn from_record(record: RecordedFrame) -> Self {
+        let mut host = Self::new(None);
+        let h = record.header;
+        host.frame.vertices = record.shapes;
+        host.glyphs = record.glyphs;
+        host.frame.scene = h.scene;
+        let model = &mut host.frame.model;
+        model.mesh.vertices = record.vertices;
+        model.mesh.indices = record.indices;
+        model.revision = h.revision;
+        // The capture already resolved the active plume prefix.
+        model.active_count = h.active_count as usize;
+        model.opaque_count = model.active_count;
+        model.active_flex = h.active_flex as usize;
+        model.flex = record.poses;
+        model.draws = record.draws;
+        let land = &mut host.frame.terrain;
+        land.vertices = record.terrain;
+        land.trees.models = record.trees;
+        land.trees.sprites = record.sprites;
+        host
+    }
 }
 type Callback = extern "C" fn(*mut c_void, *const Input, *mut Packet, *const [f32; 384]) -> bool;
 // SAFETY: native/host.m mirrors these repr(C) records and uses the macOS C ABI.
@@ -219,9 +316,8 @@ unsafe extern "C" {
         host: *mut c_void,
         cb: Callback,
         name: *const c_char,
-        w: u32,
-        h: u32,
-        capture: bool,
+        surface: *mut Surface,
+        mode: Output,
         shader: *const c_char,
     ) -> bool;
 }
@@ -286,50 +382,99 @@ const SHADER: &str = concat!(
     include_str!("../native/trees.metal")
 );
 
+fn same_file(a: impl AsRef<std::path::Path>, b: impl AsRef<std::path::Path>) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (a.as_ref(), b.as_ref());
+    a == b
+        || matches!((a.metadata(), b.metadata()), (Ok(l),Ok(r)) if l.dev() == r.dev() && l.ino() == r.ino())
+}
+
 fn invoke<F: FnMut(&Input, &mut Frame)>(
     name: &str,
-    w: u32,
-    h: u32,
-    capture: bool,
-    draw: F,
+    mut surface: Surface,
+    mode: Output,
+    mut host: Host<F>,
 ) -> bool {
-    let Ok(name) = CString::new(name) else {
+    let record = (mode == Output::Capture)
+        .then(|| std::env::var_os("KLONE_RECORD_FRAME"))
+        .flatten();
+    if record.as_deref().is_some_and(|path| same_file(path, name)) {
+        eprintln!("Choose separate paths for the PNG and frame record");
+        return false;
+    }
+    let Ok(title) = CString::new(name) else {
         return false;
     };
     let code = CString::new(SHADER).unwrap();
-    let mut host = Host {
-        frame: Frame::default(),
-        draw,
-        glyphs: Vec::new(),
-        panic: None,
-    };
-    // SAFETY: host and both C strings live until kl_run detaches its delegate
+    // SAFETY: host, surface and both strings live until kl_run detaches its delegate
     // and returns. The GPU receives independent buffer copies, never Rust refs.
     // callback<F> agrees with the concrete type hidden behind the context.
     let ok = unsafe {
         kl_run(
             (&raw mut host).cast(),
             callback::<F>,
-            name.as_ptr(),
-            w,
-            h,
-            capture,
+            title.as_ptr(),
+            &mut surface,
+            mode,
             code.as_ptr(),
         )
     };
-    if let Some(panic) = host.panic {
+    if let Some(panic) = host.panic.take() {
         std::panic::resume_unwind(panic)
+    }
+    if ok && let Some(path) = record {
+        // The PNG may not have existed before capture. Catch aliases
+        // through symlinks or relative paths before opening the record.
+        if same_file(&path, name) {
+            eprintln!("Frame record would overwrite the PNG");
+            return false;
+        }
+        if let Err(err) = host
+            .into_record(surface)
+            .encode()
+            .and_then(|bytes| std::fs::write(path, bytes))
+        {
+            eprintln!("Could not save frame ({err})");
+            return false;
+        }
     }
     ok
 }
 pub fn run<F: FnMut(&Input, &mut Frame)>(title: &str, w: u32, h: u32, draw: F) {
     assert!(
-        invoke(title, w, h, false, draw),
+        invoke(
+            title,
+            Surface::new(w, h),
+            Output::Window,
+            Host::new(Some(draw))
+        ),
         "Metal window initialization failed"
     )
 }
 pub fn screenshot<F: FnMut(&Input, &mut Frame)>(path: &str, w: u32, h: u32, draw: F) -> bool {
-    invoke(path, w, h, true, draw)
+    invoke(
+        path,
+        Surface::new(w, h),
+        Output::Capture,
+        Host::new(Some(draw)),
+    )
+}
+
+pub fn replay(source: &str, out: &str) -> Result<(), &'static str> {
+    if same_file(source, out) {
+        return Err("Choose separate paths for the frame record and PNG");
+    }
+    let frame = RecordedFrame::load(source).map_err(|e| {
+        eprintln!("Could not read frame ({e})");
+        "Frame replay failed"
+    })?;
+    let surface = Surface {
+        pixels: frame.header.pixels,
+        viewport: frame.header.viewport,
+    };
+    invoke(out, surface, Output::Replay, Host::from_record(frame))
+        .then_some(())
+        .ok_or("Failed to render recorded frame")
 }
 
 /// Input fixture for exercising the UI without a window or CoreText.
@@ -355,4 +500,41 @@ pub(crate) fn test_input() -> Input {
         pilot_changed: false,
         pilot_path: [0; 1024],
     }
+}
+
+#[test]
+fn t08_replay_reuses_the_final_arrays_without_game_or_font_callbacks() {
+    let surface = Surface {
+        pixels: [3456, 2234],
+        viewport: [1728., 1117.],
+    };
+    let mut game = crate::Game::default();
+    let mut host = Host::new(Some(|i: &Input, f: &mut Frame| game.render(i, f)));
+    let mut i = test_input();
+    [i.width, i.height] = surface.viewport;
+    host.draw(&i);
+    // Retain prior storage but capture only this screen's glyphs and draws.
+    i.hits[b'P' as usize] = 1;
+    host.draw(&i);
+    i.hits.fill(0);
+    let original = host.draw(&i);
+    assert_eq!(original.debris_count, 9);
+    assert!(original.patch_count > 0 && original.letter_count > 0);
+    let record = host.into_record(surface);
+    let bytes = record.encode().unwrap();
+    let mut replay = Host::from_record(RecordedFrame::decode(&bytes).unwrap());
+    let first = replay.draw(&test_input());
+    assert_eq!(first.active_count, original.active_count);
+    assert_eq!(first.revision, original.revision);
+    assert_eq!(first.letter_count, original.letter_count);
+    for _ in 0..3 {
+        let next = replay.draw(&i);
+        assert_eq!(next.model, first.model);
+        assert_eq!(next.terrain, first.terrain);
+        assert_eq!(next.letters, first.letters);
+        assert_eq!(next.debris, first.debris);
+    }
+    let after = replay.into_record(surface);
+    assert!(after == record);
+    assert!(after.encode().unwrap() == bytes);
 }

@@ -229,6 +229,8 @@ A vehicle carries bulk momentum as a rigid body while individual parts flex and 
 
 For a 3D snapshot of the suspension course, run `cargo run -- --capture target/range.png track 2.78 ramp`. Choose `steps`, `slick`, `ramp` or `pair` after the elapsed seconds. The rover starts at rest and drives straight ahead under full throttle. For a [restart check](benchmarks/restart/README.md#track-rendering), append `--save target/track-run` to capture a neutral input boundary. Run `cargo run -- --capture target/resumed.png track resume target/track-run` to render that checkpoint in a fresh process. Append `--menu` to either capture to see the pause menu.
 
+For a [portable single-frame replay](benchmarks/frame/FORMAT.md), set `KLONE_RECORD_FRAME=target/scene.kfr` on a capture. Add `KLONE_PANEL=1` for 3456 × 2234. Recreate the image with `target/release/klone --replay-frame target/scene.kfr target/replay.png`. The record includes final terrain, poses and UI. Use the same build for image comparisons.
+
 Run `cargo run --release -- --mission` to fly without a window. To render a single Metal frame, use `target/release/klone --capture target/transfer.png map 1500` after a release build. For a fast atmospheric return use `target/release/klone --capture target/entry.png entry 52`. This starts a single Aster at 65 km over Vale with 3,600 m/s eastward and 1,250 m/s downward airspeed. The [architecture](ARCHITECTURE.md), [coordinates](design/coordinates.md), [simulation rules](design/simulation.md), [validation plan](design/validation.md) and [work plan](WORK_PLAN.md) describe longer-term targets.
 
 ## Run the offline simulation check

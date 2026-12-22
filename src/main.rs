@@ -159,8 +159,14 @@ fn seconds(arg: Option<String>, default: f64) -> Result<f64, &'static str> {
 
 fn main() -> Result<(), &'static str> {
     let mut args = std::env::args().skip(1);
-    let mut game = Game::default();
     let mode = args.next();
+    if mode.as_deref() == Some("--replay-frame") {
+        let (Some(source), Some(out), None) = (args.next(), args.next(), args.next()) else {
+            return Err("Expected --replay-frame FRAME.kfr OUTPUT.png");
+        };
+        return platform::replay(&source, &out);
+    }
+    let mut game = Game::default();
     if matches!(mode.as_deref(), None | Some("--capture")) {
         game.ui_scale = ui_scale::UiScale::startup(mode.is_none())?;
         game.clouds = clouds::CloudQuality::startup()?;
@@ -481,7 +487,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--wind|--jets]|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|pad|flight|entry|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

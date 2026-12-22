@@ -92,3 +92,24 @@ On the Apple M3 Max with Metal API validation enabled, both dispatches
 preserved every guard. All correct records passed and all 65,536 swapped
 records were detected. The 2,342 background, 602 near-only, 526 far-only
 and 626 overlapping pixels had exact depth and zero channel error.
+
+## Isolating render cost
+
+Use the [KFR recipe](FORMAT.md#desktop-capture-and-replay) to hold scene
+data fixed across frames. Replace `track 8.6 pair` with the other scene
+arguments in the table. The M3 Max used 4× MSAA, default settings, 30
+warmup frames and 360 measured offscreen frames for each full-panel
+recording. The last PNG in each replay matched the source image exactly.
+
+| Input | KFR bytes | Terrain patches | GPU p95 | End-to-end p95 | End-to-end p99 |
+|---|---:|---:|---:|---:|---:|
+| `flight 45` | 3,620,312 | 945 | 3.72 ms | 4.26 ms | 4.48 ms |
+| `map 540` | 842,532 | 222 | 2.36 ms | 2.83 ms | 3.02 ms |
+| `track 8.6 pair` | 3,610,444 | 1,129 | 5.29 ms | 5.77 ms | 5.86 ms |
+| `rendezvous 30` | 3,799,108 | 836 | 3.63 ms | 4.06 ms | 4.23 ms |
+
+The same 360-frame track run with normal view generation produced an
+identical frame record. Its callback p95 was 1.684 ms, versus 0.002 ms
+for replay. End-to-end p95 was 7.10 ms. Both include command encoding,
+uploads and the GPU wait. These are fixed views without presentation or
+a live physics worker. Compare frame generation and GPU costs separately.

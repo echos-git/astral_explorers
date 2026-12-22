@@ -16,6 +16,11 @@ uint64_t kl_resident_bytes(void){
     return status==KERN_SUCCESS ? info.resident_size : 0;
 }
 
+// Target dimensions are physical pixels. UI vertices use points.
+typedef struct { uint32_t width,height; float pointsWide,pointsHigh; } Surface;
+_Static_assert(sizeof(Surface)==16 && offsetof(Surface,pointsWide)==8,"Surface layout mismatch");
+enum { WindowOutput=0, CaptureOutput=1, ReplayOutput=2 };
+
 typedef struct {
     float w,h,dt,x,y,scroll;
     bool down,pressed,released,rightDown,rightPressed,pressControl;
@@ -310,7 +315,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
 }
 @property(nonatomic,assign) BOOL failed;
 -(BOOL)setup:(id<MTLDevice>)device shader:(NSString*)code cb:(Callback)cb host:(void*)host samples:(NSUInteger)samples;
--(BOOL)capture:(NSString*)path width:(NSUInteger)w height:(NSUInteger)h;
+-(BOOL)capture:(NSString*)path surface:(Surface)surface;
 @end
 @implementation Renderer
 -(BOOL)setup:(id<MTLDevice>)device shader:(NSString*)code cb:(Callback)cb host:(void*)host samples:(NSUInteger)samples{
@@ -686,8 +691,9 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
 }
 -(void)windowWillClose:(NSNotification*)n{[NSApp stop:nil];}
 -(NSApplicationTerminateReply)applicationShouldTerminate:(NSApplication*)sender{[sender stop:nil];return NSTerminateCancel;}
--(BOOL)capture:(NSString*)path width:(NSUInteger)w height:(NSUInteger)h{
-    input.w=w;input.h=h;input.x=-1;input.y=-1;
+-(BOOL)capture:(NSString*)path surface:(Surface)surface{
+    NSUInteger w=surface.width,h=surface.height;
+    input.w=surface.pointsWide;input.h=surface.pointsHigh;input.x=-1;input.y=-1;
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatBGRA8Unorm width:w height:h mipmapped:NO];
     d.storageMode=MTLStorageModeShared;
     d.usage=MTLTextureUsageRenderTarget;
@@ -741,7 +747,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
 }
 @end
 
-bool kl_run(void *ctx,Callback callback,const char *title,uint32_t width,uint32_t height,bool capture,const char *shader){
+bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint32_t mode,const char *shader){
     @autoreleasepool {
         if(![NSThread isMainThread])return false;
         id<MTLDevice> device=MTLCreateSystemDefaultDevice();
@@ -751,12 +757,23 @@ bool kl_run(void *ctx,Callback callback,const char *title,uint32_t width,uint32_
         if(![renderer setup:device shader:[NSString stringWithUTF8String:shader] cb:callback host:ctx samples:samples])return false;
         NSString *name=[NSString stringWithUTF8String:title];
         FrameProfile *profile=nil;
-        if(capture && getenv("KLONE_PROFILE")){
-            profile=[FrameProfile new];
-            if(!profile)return false;
-            renderer->_profile=profile;
-            if(!profile->present)return [renderer capture:name width:PanelWidth height:PanelHeight];
-        }else if(capture)return [renderer capture:name width:width height:height];
+        if(mode!=WindowOutput){
+            const char *panel=getenv("KLONE_PANEL");
+            if(getenv("KLONE_PROFILE")){
+                profile=[FrameProfile new];
+                if(!profile)return false;
+                renderer->_profile=profile;
+            }
+            if(profile || (mode==CaptureOutput && panel && !strcmp(panel,"1"))){
+                if(mode==ReplayOutput && (surface->width!=PanelWidth || surface->height!=PanelHeight ||
+                     surface->pointsWide!=PanelWidth/2.f || surface->pointsHigh!=PanelHeight/2.f)){
+                    NSLog(@"Full-panel profiling requires a full-panel recording");
+                    return false;
+                }
+                *surface=(Surface){PanelWidth,PanelHeight,PanelWidth/2.f,PanelHeight/2.f};
+            }
+            if(!profile || !profile->present)return [renderer capture:name surface:*surface];
+        }
         NSApplication *app=[NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         app.delegate=renderer;
@@ -766,7 +783,7 @@ bool kl_run(void *ctx,Callback callback,const char *title,uint32_t width,uint32_
         [submenu addItemWithTitle:@"Quit Klone" action:@selector(terminate:) keyEquivalent:@"q"];
         appItem.submenu=submenu;app.mainMenu=menu;
         NSRect bounds=NSScreen.mainScreen.visibleFrame;
-        NSRect rect=NSMakeRect(0,0,MIN(width,bounds.size.width-24),MIN(height,bounds.size.height-48));
+        NSRect rect=NSMakeRect(0,0,MIN(surface->width,bounds.size.width-24),MIN(surface->height,bounds.size.height-48));
         NSWindowStyleMask style=NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable|NSWindowStyleMaskResizable;
         if(profile){
             NSScreen *screen=NSScreen.mainScreen;

@@ -56,3 +56,32 @@ The reader limits files to 128 MiB and checks sizes before reserving each
 batch. It verifies indices, draw and pose spans, extra shader reads for fins
 and gear, and expanded instance work before submission. The same checks run
 on encoding. An incompatible version or a nonempty trailing payload fails.
+
+## Desktop capture and replay
+
+```sh
+set -e
+export RUSTC_WRAPPER=
+cargo build --frozen --release --bin klone
+bin=target/release/klone
+KLONE_PANEL=1 KLONE_RECORD_FRAME=target/scene.kfr "$bin" --capture target/scene.png track 8.6 pair
+"$bin" --replay-frame target/scene.kfr target/replay.png
+cmp target/scene.png target/replay.png
+KLONE_PROFILE=360 "$bin" --replay-frame target/scene.kfr target/profile.png >target/replay.csv
+```
+
+Without `KLONE_PANEL=1`, a normal capture is 1440 × 900 in pixels and
+points. The panel setting uses 3456 × 2234 pixels and 1728 × 1117 points.
+Replay takes both sizes from the file. Profiling always needs a panel-size
+record. For a profiled capture, only the last complete frame is recorded.
+The host transfers ownership of its arrays after the GPU run and writes
+once. No recording or file checks run in the live draw loop. A KFR holds
+the scene's shader clock and draw inputs. It cannot resume simulation.
+
+All 22 original and replayed PNG pairs matched byte for byte on the M3 Max.
+We used both output sizes for `bay`, `flight 45`, `flight 117`, `map 540`,
+`track 8.6 pair` and `rendezvous 30`. Ten additional panel captures covered
+`bay --welds`, `bay --jets`, `bay --wind`, `entry 52`, `splash 12`, `jets 1`,
+`flight 1096`, `flight 16572`, `map --rendezvous 90` and
+`track 2.78 ramp --menu`. For occasional hardware rounding variation,
+see [first-frame controls](../restart/README.md#first-correct-metal-frame).
