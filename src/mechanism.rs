@@ -12,6 +12,10 @@ use std::f64::consts::{PI, TAU};
 mod guide;
 pub use guide::{ContactId, ContactReading, Unresolved};
 use guide::{Contacts, Pair};
+#[path = "float_joint.rs"]
+mod float_joint;
+use float_joint::Wetted;
+pub use float_joint::{FloatId, WaterReading};
 #[path = "joint_row.rs"]
 mod joint_row;
 use joint_row::{Axis, Row};
@@ -591,6 +595,7 @@ pub struct Mechanism {
     joints: Vec<Joint>,
     reactions: Vec<Reaction>,
     pairs: Vec<Pair>,
+    floats: Vec<Wetted>,
     scratch: Scratch,
 }
 reuse_clone!(Mechanism {
@@ -598,6 +603,7 @@ reuse_clone!(Mechanism {
     joints,
     reactions,
     pairs,
+    floats,
     scratch
 });
 
@@ -750,6 +756,9 @@ impl Mechanism {
         assert!(dt >= 0. && dt.is_finite());
         Contacts::reset(&mut self.pairs);
         self.reactions.fill(Reaction::default());
+        for f in &mut self.floats {
+            f.reset();
+        }
         if dt == 0. {
             return Ok(());
         }
@@ -768,6 +777,9 @@ impl Mechanism {
         let mut remaining = dt;
         while remaining > 0. {
             let mut h = remaining;
+            for f in &mut self.floats {
+                h = h.min(f.sample(&self.bodies, gravity));
+            }
             loop {
                 self.solve(h, gravity);
                 let Scratch {
@@ -823,6 +835,11 @@ impl Mechanism {
                 m.spin = m.spin + body.precession(m, h);
             }
         }
+        if h > 0. {
+            for f in &self.floats {
+                f.push(motion, h);
+            }
+        }
         for _ in 0..40 {
             let mut peak: f64 = 0.;
             for row in rows.iter_mut() {
@@ -872,6 +889,9 @@ impl Mechanism {
 
     fn commit(&mut self, h: f64) {
         self.record(false);
+        for f in &mut self.floats {
+            f.commit(h, &self.bodies, &self.scratch.motion);
+        }
         let Scratch {
             motion,
             rows,

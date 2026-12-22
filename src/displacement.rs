@@ -3,6 +3,9 @@
 //! No vertex buffers or allocation on the partial-immersion path.
 use super::{Form, Piece, Vec3};
 use std::f64::consts::PI;
+#[path = "fluid.rs"]
+mod fluid;
+pub use fluid::{Flow, Load, Water};
 
 /// The side n·p <= h is inside. The supplied normal must be unit length.
 #[derive(Clone, Copy, Debug)]
