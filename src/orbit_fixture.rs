@@ -103,3 +103,48 @@ fn t01_phase_keeps_a_fractional_cutoff_epoch() {
     assert_eq!(late - delay, late);
     assert!((first.r - second.r - first.v * delay).len() < 1e-6);
 }
+
+#[test]
+fn t01_brief_lunar_patch_between_clear_endpoints() {
+    let mut craft = Craft::empty();
+    craft.insert(Part::Tank, 0).unwrap();
+    for offset in [-0.001, 0., 0.001] {
+        // At t=1 the craft passes over the moving moon's pole at 2 km/s.
+        // The unpatched endpoints at 0 and 2 s are both outside the sphere.
+        let flyby = Coast {
+            epoch: 1.,
+            initial: State {
+                r: lune_pos(1.) + Vec3::Z * (LUNE_SOI + offset),
+                v: lune_vel(1.) + Vec3::X * 2000.,
+            },
+            mu: VALE_MU,
+        };
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.orbit_test();
+        let start = flyby.at(0.).unwrap();
+        f.pos = start.r;
+        f.vel = start.v;
+        assert!(f.arc().gap(Shell::Sphere) > 0.5);
+        assert!((flyby.at(2.).unwrap().r - lune_pos(2.)).len() > LUNE_SOI + 0.5);
+        let mut map = Forecast::default();
+        f.forecast_into(&mut map, &[]);
+        let visit: Vec<_> = map
+            .samples
+            .iter()
+            .filter(|s| s.time <= 2. && s.body == Body::Lune)
+            .collect();
+        f.step_to(2.);
+        assert_eq!(f.body, Body::Vale);
+        let epoch = f.coast_epoch().unwrap();
+        eprintln!("lunar offset {offset:+.3} m, final Vale epoch {epoch:.9} s");
+        if offset < 0. {
+            assert!((1.03..1.04).contains(&epoch));
+            assert!((0.96..0.97).contains(&visit.first().unwrap().time));
+            assert!((visit.last().unwrap().time - epoch).abs() < 1e-6);
+        } else {
+            assert!(visit.is_empty());
+            assert_eq!(epoch, 0.);
+            assert_eq!(f.coast.unwrap().initial, start);
+        }
+    }
+}

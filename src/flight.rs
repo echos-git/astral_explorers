@@ -656,6 +656,21 @@ impl<F: Fn(f64) -> State + Copy> Gravity<F> {
         }
     }
 
+    // Derivative of half the squared radius, signed like the shell gap.
+    // The child sphere moves in the parent frame. In the child frame an
+    // outward crossing ends the patch, so the sign reverses.
+    fn radial_rate(self, arc: Arc, shell: Shell) -> f64 {
+        let State { r, v } = arc.local;
+        match (shell, arc.body) {
+            (Shell::Sphere, Body::Vale) => {
+                let center = (self.satellite)(arc.time);
+                (r - center.r).dot(v - center.v)
+            }
+            (Shell::Sphere, Body::Lune) => -r.dot(v),
+            _ => r.dot(v),
+        }
+    }
+
     fn in_air(self, state: State) -> bool {
         let Some(top) = self.air_radius else {
             return false;
@@ -718,32 +733,34 @@ impl<F: Fn(f64) -> State + Copy> Gravity<F> {
         for kind in boundaries.into_iter().flatten() {
             let sign = if kind == Shell::Air && air { -1. } else { 1. };
             let gap = |arc| sign * self.gap(arc, kind);
-            let same_side = if kind == Shell::Air {
-                air == self.in_air(end.local)
-            } else {
-                gap(end) >= 0.
+            let rate = |arc| sign * self.radial_rate(arc, kind);
+            let margin = match kind {
+                Shell::Sphere => 32. * f64::EPSILON * self.sphere,
+                Shell::Air => AIR_EDGE,
+                Shell::WarpAltitude(_) => 0.,
+            };
+            let same_side = match kind {
+                Shell::Air => air == self.in_air(end.local),
+                Shell::Sphere => {
+                    let distance = gap(end);
+                    distance > 0. || (distance >= -margin && rate(end) >= -RADIAL_DOT_EPS)
+                }
+                _ => gap(end) >= 0.,
             };
             if same_side {
-                let inside = match kind {
-                    Shell::Air | Shell::WarpAltitude(_)
-                        if sign * start.local.r.dot(start.local.v) < -RADIAL_DOT_EPS
-                            && sign * end.local.r.dot(end.local.v) > RADIAL_DOT_EPS
-                            && (!air || can_exit(end.time - start.time)) =>
-                    {
-                        // Both endpoints can be clear on a brief dip, or
-                        // both in air on a brief exit. The same test applies
-                        // to debris and predictions without a warp limit.
-                        let turning_point = start
-                            .crossing(end, sample, |arc| -sign * arc.local.r.dot(arc.local.v))?;
-                        let margin = if kind == Shell::Air { AIR_EDGE } else { 0. };
-                        (gap(turning_point) < -margin).then_some(turning_point)
-                    }
-                    _ => None,
-                };
-                let Some(inside) = inside else {
+                // A brief visit can begin and end between samples. Bracket
+                // the minimum signed gap, then search only its inbound leg.
+                if rate(end) <= RADIAL_DOT_EPS
+                    || rate(start) >= -RADIAL_DOT_EPS
+                    || (kind == Shell::Air && air && !can_exit(end.time - start.time))
+                {
                     continue;
-                };
-                end = inside;
+                }
+                let turn = start.crossing(end, sample, |arc| -rate(arc))?;
+                if gap(turn) >= -margin {
+                    continue;
+                }
+                end = turn;
             }
             end = start.crossing(end, sample, gap)?;
             boundary = Some(kind);

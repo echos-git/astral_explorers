@@ -162,6 +162,11 @@ fn t01_manufactured_cutoff_moving_patch_and_entry() {
     assert_eq!(patch.body, Body::Lune);
     assert!(patch.coast.is_none());
     assert!((patch.time - 1.4).abs() <= 1e-6);
+    // With a later deadline the unpatched trial has already left the
+    // sphere again. It must still stop at the same first entry.
+    let (wide, event) = trial(coast, 1.75, false);
+    assert_eq!(event, Some(Shell::Sphere));
+    assert!((wide.time - patch.time).abs() < 1e-9);
     let (r, tangent) = axes(0.4);
     check_state(
         patch.time,

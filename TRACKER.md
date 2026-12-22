@@ -7,7 +7,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 ## Current queue
 
 1. **14, 20, 21** · Resolve repeated contact between several surfaces of one assembly and check plastic energy during impacts.
-2. **Active · 10** · Check brief visits to a moving sphere of influence between samples.
+2. **Active · 10** · Check near-parabolic accuracy at intermediate times.
 3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
 **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -21,7 +21,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 02 | Partial | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. Add serialized flight checkpoints, transaction and replay checks T09. |
 | 03 | Open | Checkpoint supervisor and exact restart T09. |
 | 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. A [dedicated flight thread](src/physics_worker.rs) publishes coherent snapshots by atomic exchange. Reset retires a busy writer without blocking the UI. Validate compute, replay and presentation T08. |
-| 10 | Active | Epoch coasts and moving primaries in [flight](src/flight.rs). Quiet principal-axis coasts reuse the boundary horizon for steps up to 64 s. [Independent T01 vectors](benchmarks/orbit/README.md) pass in both time directions through 10,000 revolutions. [P3b](src/cutoff_fixture.rs) passes. Powered and unpowered frame schedules agree. Checking short sphere crossings. Integer time and T01a frame checks remain. |
+| 10 | Active | Epoch coasts and moving primaries in [flight](src/flight.rs). Quiet principal-axis coasts reuse the boundary horizon for steps up to 64 s. [Independent T01 vectors](benchmarks/orbit/README.md) pass in both time directions through 10,000 revolutions. [P3b](src/cutoff_fixture.rs) passes. Powered and unpowered frame schedules agree. The map and flight catch brief lunar entries. Checking near-parabolic accuracy at intermediate times. Integer time and T01a frame checks remain. |
 | 11 | Partial | [Simultaneous moving convex casts](src/encounter.rs) for spheres, boxes and tapered cylinders, with inertial spin, fixed and rotating separating planes and explicit unresolved results. [Live contact](src/intercraft.rs) during flight and warp. Full curved tracks and articulations T02 remain. |
 | 12 | Partial | [Curved orbital sweeps](src/intercept.rs), clear interval reuse, change detection, nearby shape refinement and warp budgets. Extend T02 to mixed controlled fleets and indexed encounters at scale. |
 | 13 | Partial | [Build-time TOML part definitions](content/parts.toml), [explicit stage actions](src/craft/staging.rs) and [per-part propellant routing](src/craft/routing.rs) with separate radial releases. [Vernier wall jets](examples/vernier.craft) use the same routes, wear, contact and structural model. [Mechanical tank welds](src/craft/weld.rs) survive edits and KSP6 saves. The [VAB weld tool](src/editor/weld.rs) supports per-copy preview, batch selection, undo and stale revision checks. Opposing ring positions cancel exactly before individual offsets. Broader panels, generated geometry and mechanism clearance remain. |
@@ -46,6 +46,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **10 · Brief lunar entry.** `cargo test --locked --lib t01_brief_lunar -- --nocapture` passes the moving pole at 2 km/s. A 1 mm dip previously skipped Lune entirely over a 2 s step. Flight now returns to Vale at 1.035174767 s and the map agrees within 1 µs. A tangent and a 1 mm miss retain the original state and epoch. `cargo test --locked --lib t01_manufactured` gives the same first entry within 1 ns for deadlines of 1.45 s and 1.75 s. The search brackets a single interior turn per shell in each bounded trial. General multi-turn encounters remain outside this check.
 
 - **10, 22 · Powered replay.** `cargo test --locked --bin klone t01_display -- --nocapture` reproduced a 144 Hz headless cutoff at 0.983333333333 s instead of 1 s. Rounding within eight machine epsilons of a full tick now gives identical cutoff, time, mass and state vectors at 30, 60, 120 and 144 Hz with map forecasts. A request 1 ns short still waits. `cargo test --locked` passed 191 library and 111 game tests with one ignored. This includes T01 actual and interrupted cutoff, T06 shade and cut-link conduction, T07 exposure refresh and frozen stage loads, and force and moment reconstruction before and after staging. Task 22 passes its exit check. Task 10 still needs the T01a translations and long-epoch clock.
 
