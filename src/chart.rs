@@ -256,7 +256,8 @@ impl Chart {
         );
         let cursor = (g.mx, g.my);
         let focus_body = self.body_input(g, area, &map, frame);
-        let apsis_hover = self.plot(g, f, area, frame, &map);
+        let projected = self.projected_orbit();
+        let apsis_hover = self.plot(g, f, area, frame, &map, projected);
         let flow = planner::Interaction {
             area,
             map: &map,
@@ -304,7 +305,7 @@ impl Chart {
         if let Some(body) = focus_body {
             self.focus_body(body);
         }
-        self.panel(g, f, map.scale);
+        self.panel(g, f, map.scale, projected);
         if f.target().is_some() {
             if !map.overview() {
                 self.passes.markers(
@@ -331,6 +332,7 @@ impl Chart {
         area: Rect,
         frame: Reference,
         map: &map_camera::Projection,
+        projected: Option<body_menu::ProjectedOrbit>,
     ) -> Option<(Sample, Color)> {
         map.submit(g, frame, f);
         if map.overview() {
@@ -386,6 +388,7 @@ impl Chart {
             map,
             disks,
             ship: f.sample(),
+            readout: projected.map_or((ORBIT, 0), |p| (p.color, p.patch)),
         };
         let mut last = map.sample(view.ship);
         let mut epoch = f.coast_epoch();
@@ -733,13 +736,36 @@ fn apsis_row(width: f32, i: usize) -> Rect {
 }
 
 impl Chart {
-    fn panel(&mut self, g: &mut Canvas, f: &Flight, scale: f64) {
+    fn panel(
+        &mut self,
+        g: &mut Canvas,
+        f: &Flight,
+        scale: f64,
+        projected: Option<body_menu::ProjectedOrbit>,
+    ) {
         let r = map_panel(g.w);
         let (x, y) = (r.x + 11., r.y);
-        let local = if f.body == Body::Vale { "VALE" } else { "LUNE" };
+        let (title, label, ink) = if let Some(p) = projected {
+            let title = if p.sample.body == Body::Vale {
+                "VALE PASS"
+            } else {
+                "LUNE PASS"
+            };
+            (
+                title,
+                if p.color == PLAN { "PLAN" } else { "COAST" },
+                p.color,
+            )
+        } else {
+            (
+                "ORBITAL MAP",
+                if f.body == Body::Vale { "VALE" } else { "LUNE" },
+                MUTED,
+            )
+        };
         g.rounded(r, 5., 0x171d22e8);
-        g.txt(x + 5., y + 10., 12., WHITE, BOLD, "ORBITAL MAP");
-        g.right(x + 164., y + 10., 12., MUTED, MONO, local);
+        g.txt(x + 5., y + 10., 12., WHITE, BOLD, title);
+        g.right(x + 164., y + 10., 12., ink, MONO, label);
         for (focus, label, button) in [
             (Focus::Craft, "SELF", rect(x, y + 35., 58., 31.)),
             (Focus::Path, "TRAJECTORY", rect(x + 62., y + 35., 107., 31.)),
@@ -748,7 +774,7 @@ impl Chart {
                 self.select_focus(focus);
             }
         }
-        let elements = f.orbit();
+        let elements = projected.map_or_else(|| f.orbit(), |p| p.sample.orbit());
         well(g, rect(x, y + 74., 169., 126.));
         for (i, (label, altitude)) in [("Ap", elements.apoapsis), ("Pe", Some(elements.periapsis))]
             .into_iter()
@@ -761,7 +787,7 @@ impl Chart {
             let color = if altitude.is_some_and(|h| h < 0.) {
                 RED
             } else {
-                ORBIT
+                projected.map_or(ORBIT, |p| p.color)
             };
             let top = row.y + 6.;
             g.txt(x + 10., top, 13., color, BOLD, label);
@@ -789,7 +815,13 @@ impl Chart {
             MONO,
             format_args!("{:.2} deg", elements.inclination),
         );
-        let (caption, seconds, color) = if let Some(s) = self.coast.data.impact
+        let (caption, seconds, color) = if let Some(p) = projected {
+            if let Some(t) = p.impact {
+                ("IMPACT", Some((t - f.time).ceil()), RED)
+            } else {
+                ("ENTRY", Some((p.entry - f.time).ceil()), p.color)
+            }
+        } else if let Some(s) = self.coast.data.impact
             && !f.grounded()
         {
             ("IMPACT", Some((s.time - f.time).ceil()), RED)

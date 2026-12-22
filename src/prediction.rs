@@ -12,6 +12,12 @@ pub struct Sample {
 }
 
 impl Sample {
+    /// Osculating orbit in the primary's frame at this forecast epoch.
+    pub fn orbit(self) -> Elements {
+        let local = Arc::new(self.body, self.time, self.pos, self.vel, None).local;
+        Elements::from_local(self.body, local)
+    }
+
     fn from_arc(arc: Arc, body: Body) -> Self {
         // The last sample before an SOI change still belongs to the old
         // primary, even though advance_to has already switched frames.
@@ -704,6 +710,10 @@ mod tests {
         let flyby = path.patches[2].apsides.peri.unwrap();
         assert_eq!(flyby.body, Body::Lune);
         assert!(path.patches[2].apsides.apo.is_none());
+        let arrival = path.samples[path.patches[2].samples.start].orbit();
+        let altitude = (flyby.pos - lune_pos(flyby.time)).len() - LUNE_RADIUS;
+        assert!((arrival.periapsis - altitude).abs() < 1e-3);
+        assert!(arrival.apoapsis.is_none());
 
         let capture = Maneuver {
             time: flyby.time,
@@ -738,6 +748,9 @@ mod tests {
         let apo = local(lunar.apsides.apo.unwrap());
         let peri = local(lunar.apsides.peri.unwrap());
         assert!(apo.len() < LUNE_SOI && apo.len() > peri.len() && peri.len() > LUNE_RADIUS);
+        let captured = path.samples[lunar.samples.start].orbit();
+        assert!((captured.apoapsis.unwrap() + LUNE_RADIUS - apo.len()).abs() < 1e-3);
+        assert!((captured.periapsis + LUNE_RADIUS - peri.len()).abs() < 1e-3);
         assert!((apo.normalized() + peri.normalized()).len() < 1e-9);
     }
 }

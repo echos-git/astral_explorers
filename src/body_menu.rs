@@ -72,7 +72,44 @@ fn encounter_radius(track: &Track, body: Body) -> Option<f64> {
     Some(closest.max(farthest_apo))
 }
 
+/// Show the incoming conic, or the result of the last burn in this visit.
+/// The same patch supplies the values and the hover targets in the panel.
+#[derive(Clone, Copy)]
+pub(super) struct ProjectedOrbit {
+    pub sample: Sample,
+    pub patch: usize,
+    pub color: Color,
+    pub entry: f64,
+    pub impact: Option<f64>,
+}
+
 impl Chart {
+    pub(super) fn projected_orbit(&self) -> Option<ProjectedOrbit> {
+        let Focus::Body(body) = self.focus else {
+            return None;
+        };
+        let orbit = |track: &Track, burn: usize, color| {
+            let data = &track.data;
+            let range = visit(track, body)?;
+            let patch = range.end - 1;
+            let arc = &data.patches[patch];
+            (arc.burns >= burn).then(|| ProjectedOrbit {
+                sample: data.samples[arc.samples.start],
+                patch,
+                color,
+                entry: data.samples[data.patches[range.start].samples.start].time,
+                impact: data
+                    .impact
+                    .filter(|_| range.end == data.patches.len())
+                    .map(|s| s.time),
+            })
+        };
+        self.planner
+            .preview_start()
+            .and_then(|burn| orbit(&self.planner.track, burn, PLAN))
+            .or_else(|| orbit(&self.coast, 0, PATCH))
+    }
+
     pub(crate) fn focus_body(&mut self, body: Body) {
         self.select_focus(Focus::Body(body));
         // Fit once on selection. Further edits should move the path under
@@ -194,7 +231,10 @@ mod tests {
         assert_eq!(peri.body, Body::Lune);
         assert!(encounter_radius(&chart.coast, Body::Lune).is_none());
         chart.focus_body(Body::Lune);
-        draw(&mut chart, &f, test_input());
+        let pass = draw(&mut chart, &f, test_input());
+        for text in ["LUNE PASS", "PLAN", "152.90 km", "ENTRY"] {
+            assert!(pass.texts.iter().any(|t| t.text == text), "{text}");
+        }
         let frame = Reference::new(&f, chart.focus);
         let map = chart
             .camera
@@ -212,7 +252,8 @@ mod tests {
             .unwrap();
         assert!((pick.time - peri.time).abs() < 0.01);
         assert!(chart.pins.iter().any(|pin| {
-            pin.color == PLAN
+            pin.primary
+                && pin.color == PLAN
                 && pin.points[1]
                     .is_some_and(|(p, s)| s.time == peri.time && distance_sq(p, point) < 0.01)
         }));
@@ -243,6 +284,38 @@ mod tests {
             .view(area(), chart.focus, frame, &f, &[], false);
         assert_eq!(map.scale, after.scale);
         assert_eq!(f.body, Body::Vale);
+        chart.follow_craft();
+        let live = draw(&mut chart, &f, test_input());
+        assert!(live.texts.iter().any(|t| t.text == "ORBITAL MAP"));
+        assert!(chart.projected_orbit().is_none());
+    }
+
+    #[test]
+    fn focused_encounter_uses_the_coast_for_both_arrival_directions() {
+        let v = astral_explorers::flight::lune_vel(0.);
+        for (from, to, direction) in [(Body::Vale, Body::Lune, 1.), (Body::Lune, Body::Vale, -1.)] {
+            let mut f = Flight::try_new(&Craft::default()).unwrap();
+            f.orbit_test();
+            f.body = from;
+            f.pos = lune_pos(0.) + v.normalized() * (direction * LUNE_SOI + 1000.);
+            f.vel = v * 0.5;
+            let mut chart = Chart::default();
+            chart.refresh(&f);
+            chart.focus_body(to);
+            let ui = draw(&mut chart, &f, test_input());
+            let pass = chart.projected_orbit().unwrap();
+            assert_eq!(pass.sample.body, to);
+            assert_eq!(pass.entry, pass.sample.time);
+            assert!(ui.texts.iter().any(|t| t.text == "COAST"));
+            let path = &chart.coast;
+            let i = path.data.patches[pass.patch].samples.start;
+            assert!((path.points[i] - pass.sample.local()).len() < 1e-6);
+            assert_eq!(path.points[i - 1], path.points[i]);
+            if to == Body::Lune {
+                assert_eq!(pass.impact, Some(path.data.impact.unwrap().time));
+                assert!(ui.texts.iter().any(|t| t.text == "IMPACT"));
+            }
+        }
     }
 
     #[test]

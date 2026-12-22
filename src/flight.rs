@@ -2095,19 +2095,7 @@ impl Flight {
     /// Osculating elements about the current primary. Inclination is measured
     /// from the prograde equator, so a due-east launch has zero inclination.
     pub fn orbit(&self) -> Elements {
-        let state = self.orbit_epoch();
-        let mu = self.body.mu();
-        let h = state.r.cross(state.v);
-        let e = state.eccentricity(mu).len();
-        let inverse_a = state.inverse_axis(mu);
-        let peri = h.dot(h) / (mu * (1. + e));
-        let bound = inverse_a > 0.;
-        Elements {
-            periapsis: peri - self.body.radius(),
-            apoapsis: bound.then(|| 2. / inverse_a - peri - self.body.radius()),
-            period: bound.then(|| TAU / (mu * inverse_a.powi(3)).sqrt()),
-            inclination: h.x.hypot(h.y).atan2(-h.z).to_degrees(),
-        }
+        Elements::from_local(self.body, self.orbit_epoch())
     }
     fn orbit_epoch(&self) -> State {
         self.coast
@@ -2154,6 +2142,23 @@ pub struct Elements {
     pub apoapsis: Option<f64>,
     pub inclination: f64,
     pub period: Option<f64>,
+}
+
+impl Elements {
+    fn from_local(body: Body, state: State) -> Self {
+        let mu = body.mu();
+        let h = state.r.cross(state.v);
+        let e = state.eccentricity(mu).len();
+        let inverse_a = state.inverse_axis(mu);
+        let peri = h.dot(h) / (mu * (1. + e));
+        let bound = inverse_a > 0.;
+        Elements {
+            periapsis: peri - body.radius(),
+            apoapsis: bound.then(|| 2. / inverse_a - peri - body.radius()),
+            period: bound.then(|| TAU / (mu * inverse_a.powi(3)).sqrt()),
+            inclination: h.x.hypot(h.y).atan2(-h.z).to_degrees(),
+        }
+    }
 }
 #[cfg(test)]
 mod tests {

@@ -219,7 +219,7 @@ impl Track {
                 pins.push(apsis_ui::Pair {
                     points,
                     color,
-                    primary: color == ORBIT,
+                    primary: (color, index) == view.readout,
                     stationary,
                     compact: patch.apsides.apo.or(patch.apsides.peri).is_some_and(|s| {
                         map.radius(map.origin.center_at(s.body, s.time), s.local_radius()) < 24.
@@ -241,6 +241,7 @@ pub(super) struct View<'a> {
     pub map: &'a Projection,
     pub disks: [(Vec3, f64); 2],
     pub ship: Sample,
+    pub readout: (Color, usize),
 }
 
 fn shade(color: Color, progress: f32, behind: bool) -> Color {
@@ -429,6 +430,16 @@ mod tests {
                     && pair.points[0].is_some_and(|(_, s)| s.body == Body::Lune)
             }));
         }
+        chart.focus_body(Body::Lune);
+        chart.draw(&mut Canvas::new(&mut output, &input), &f, false);
+        let pass = chart.projected_orbit().unwrap();
+        assert_eq!(pass.sample.time, peri.time);
+        assert!(pass.entry < pass.sample.time);
+        let apo = pass.sample.orbit().apoapsis.unwrap();
+        let pair = chart.pins.iter().find(|pair| pair.primary).unwrap();
+        let (point, event) = pair.points[0].unwrap();
+        assert!(rect(210., 105., 925., 500.).has(point.0, point.1));
+        assert!((event.local_radius() - LUNE_RADIUS - apo).abs() < 1e-3);
         assert_eq!(f.sample(), initial);
     }
 
@@ -492,6 +503,7 @@ mod tests {
                 map: &map,
                 disks,
                 ship: f.sample(),
+                readout: (ORBIT, 0),
             };
             // Identical projections. Only the more distant chord crosses
             // the body's silhouette. Both of its endpoints are visible.
