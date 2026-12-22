@@ -131,6 +131,7 @@ fn pair(hull: &Hull, a: &Solid, b: &Solid, until: f64) -> Option<Travel> {
             until - start,
             count * LINK_SPEED,
             count * LINK_ACCELERATION,
+            encounter::LINK_SKIN,
             |dt| {
                 let gear = Gear::preview(start + dt);
                 (

@@ -1012,13 +1012,14 @@ fn center_wedges(pair: &mut [Constraint]) {
 #[derive(Default, Clone)]
 struct BodySweep {
     solids: Range<usize>,
+    bend: Vec3,
+    free: Option<rotation::FreeSpin>,
     drift: Vec3,
     ground: f64,
 }
 
 struct Proxy {
     path: Path,
-    bend: Vec3,
     sag: f64,
     feature: u32,
     swinging: bool,
@@ -1365,7 +1366,32 @@ impl Workspace {
         } else {
             old.spin - spin
         };
-        let deviation = bend.len();
+        // The same constant inertia and angular momentum must hold
+        // across the whole coast. Keep the endpoint approximation for
+        // thrust, flex and contact, including any projected ground pose.
+        let momentum = |f: &Flight| {
+            if id == 0 {
+                f.angular_momentum()
+            } else {
+                f.debris[id - 1].angular_momentum()
+            }
+        };
+        let free = if dt > 0.
+            && !projected
+            && new.coast.is_some()
+            && !old.rest
+            && old.spin != Vec3::ZERO
+            && old.props.inertia == new.props.inertia
+            && momentum(start) == momentum(end)
+            && old.hull.poses() == new.hull.poses()
+        {
+            rotation::FreeSpin::new(x, momentum(start), old.props.inertia)
+                .filter(|s| s.precession.cross(s.roll) != Vec3::ZERO)
+        } else {
+            None
+        };
+        let free_rate = free.map(|_| old.spin.len());
+        let deviation = if free.is_some() { 0. } else { bend.len() };
         let index = self.solids.len();
         let stroke = if dt > 0. && old.gear.requested() {
             old.gear.through(new.gear, dt)
@@ -1419,20 +1445,25 @@ impl Workspace {
             }
             // Tip arc length bounds the displacement of the piece center
             // from the center's tangent-free, purely translating path.
-            let speed =
-                path.spin.cross(offset).len() + if swinging { gear::LINK_SPEED } else { 0. };
+            let distance = offset.len();
+            // The norm of omega stays constant in free precession,
+            // even as the instantaneous spin axis changes.
+            let (center_speed, angular_speed) = if let Some(rate) = free_rate {
+                (rate * distance, rate)
+            } else {
+                (path.spin.cross(offset).len(), path.spin.len())
+            };
+            let speed = center_speed + if swinging { gear::LINK_SPEED } else { 0. };
             let radius = radius + speed * dt + 1e-7;
             // The endpoint chord of the rotation vector can miss the
             // interior by at most |bend| * dt / 4. Skip the curved
             // path when all points stay within the numerical skin.
-            let distance = offset.len();
             let arm = distance + radius;
             let rate = deviation * arm;
             let sag = rate * dt * 0.25;
             let radius = radius + deviation * distance * dt * 0.25;
             self.solids.push(Proxy {
                 path,
-                bend,
                 sag,
                 swinging,
                 feature: (index as u32) << 8 | u32::from(old.hull.damage[s.slot]),
@@ -1440,11 +1471,13 @@ impl Workspace {
                 center: offset,
                 radius,
                 half: piece.half_extents(),
-                rotation_speed: speed + radius * path.spin.len() + rate * 0.25,
+                rotation_speed: speed + radius * angular_speed + rate * 0.25,
             });
         }
         self.sweeps[id] = BodySweep {
             solids: index..self.solids.len(),
+            bend,
+            free,
             ground: new.hull.onset(),
             drift: if projected {
                 Vec3::ZERO
@@ -1533,6 +1566,8 @@ impl Workspace {
             // For constant acceleration the departure from the chord
             // is drift * t * (1 - t/dt), largest at the midpoint.
             let drift = self.sweeps[b].drift - self.sweeps[a].drift;
+            let turns = [&self.sweeps[a], &self.sweeps[b]];
+            let precessing = turns.iter().any(|s| s.free.is_some());
             let speed = drift.len();
             let sag = speed * dt * 0.25;
             for x in &self.solids[self.sweeps[a].solids.clone()] {
@@ -1563,9 +1598,10 @@ impl Workspace {
                         let p = load()?;
                         (p.features == [x.feature, y.feature]).then_some(p.normal)
                     };
-                    let curved = x.curved(y, dt, sag, || load().map(|p| p.features), initial);
+                    let curved =
+                        precessing || x.curved(y, dt, sag, || load().map(|p| p.features), initial);
                     let links =
-                        curved.then(|| swing::Pair::new([x, y], [&av, &bv], end, ids, dt, drift));
+                        curved.then(|| swing::Pair::new([x, y], [&av, &bv], end, ids, dt, turns));
                     let candidate = if let Some(moving) = &links {
                         moving.first([dt, earliest], prior, initial, finish)
                     } else {

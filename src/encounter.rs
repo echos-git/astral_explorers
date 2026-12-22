@@ -161,7 +161,7 @@ impl Piece {
         }
     }
 
-    fn rotated(self, spin: Vec3, t: f64) -> Self {
+    pub(crate) fn rotated(self, spin: Vec3, t: f64) -> Self {
         let rate2 = spin.dot(spin);
         if t == 0. || rate2 == 0. {
             return self;
@@ -599,6 +599,7 @@ pub enum Sweep {
 }
 
 pub(crate) const TOL: f64 = 5e-8;
+pub(crate) const LINK_SKIN: f64 = 2e-9;
 pub(crate) const GRAZE_GAP: f64 = 1e-6;
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1259,11 +1260,12 @@ pub(crate) fn articulated(
     duration: f64,
     reach: f64,
     curvature: f64,
+    skin: f64,
     poses: impl Fn(f64) -> ([Piece; 2], Vec3),
 ) -> Sweep {
     advance_convex(
         [0., duration],
-        2e-9,
+        skin,
         v,
         reach,
         |t| {

@@ -269,3 +269,13 @@ Four paired passes alternating execution order gave the following medians. Some 
 |---|---:|---:|---:|---:|
 | Before | 6.846 | 2.174 | 3.853 | 7.835 |
 | Active slices | 6.462 | 2.027 | 3.639 | 7.277 |
+
+## Contact during free precession
+
+Run `cargo test --locked --lib t02_precession_grazes`. The [coast rotation](../orbit/README.md#free-precession) also applies between contact endpoints. If the trial stays in free motion with constant angular momentum, inertia and fitting poses, transform each piece by the roll and precession at query time. For precession vector *p* and initial roll *r*, the inertial angular velocity is *p + Rₚ(t) r*. Its magnitude and the angular acceleration magnitude *|p × r|* are constant. Use these in the bounds for the entire piece and any moving linkage. A projected ground pose disqualifies this path.
+
+A T-22 turns past a second tank's flat end. Its nose projection toward the other cap is *x = 0.6 cos(4.5 (t − D/2))* in a 60 Hz interval of length *D*. With half-length *h* and radius *r* the farthest point reaches *h x + r √(1 − x²)*. The test inverts this expression and cancels the leading differential gravity term at the midpoint. It checks a single call at 50× warp and two, eight and 32 ordinary steps. Both endpoints are clear.
+
+With the previous approximation at `0042087`, the nominal tangent gave the neighbour about 0.30 mm/s in a diagnostic with equal initial velocities. A 1 µm overlap registered about 5.8 µs early. With [two-axis casts](../../src/swing.rs) and a 1 nm skin on this trajectory, the largest time error for 0.1–100 µm overlaps in the corrected fixture was 0.54 µs. Tangency and the 0.1 and 1 µm misses left the target undisturbed. At 100 µm the final speed change still differed by about 1.4% with 32 steps. Contact point accuracy on the second cap is a separate check.
+
+Halving the skin for every moving link changed all 168 crash histories and shifted two Lune contact times by picoseconds. Restricting it to the analytic turn retained all 151,200 tick digests and the nine recorded mission contact groups.

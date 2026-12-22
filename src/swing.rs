@@ -6,12 +6,20 @@ use super::*;
 struct Shape<'a> {
     proxy: &'a Proxy,
     view: &'a View<'a>,
+    sweep: &'a BodySweep,
     gear: Gear,
     inv_dt: f64,
 }
 
 impl<'a> Shape<'a> {
-    fn new(proxy: &'a Proxy, view: &'a View<'a>, end: &Flight, id: usize, dt: f64) -> Self {
+    fn new(
+        proxy: &'a Proxy,
+        view: &'a View<'a>,
+        end: &Flight,
+        id: usize,
+        dt: f64,
+        sweep: &'a BodySweep,
+    ) -> Self {
         let gear = if proxy.swinging {
             view.gear.through(end.collider(id).gear, dt)
         } else {
@@ -20,6 +28,7 @@ impl<'a> Shape<'a> {
         Self {
             proxy,
             view,
+            sweep,
             gear,
             inv_dt: if dt > 0. { dt.recip() } else { 0. },
         }
@@ -37,11 +46,15 @@ impl<'a> Shape<'a> {
                 v.basis,
             );
         }
-        // The angular displacement is the log of the endpoint turn
-        // plus the unique quadratic matching the starting spin. This
-        // remains nonzero inside a turn that finishes where it began.
-        if self.proxy.bend != Vec3::ZERO {
-            path.spin = path.spin + self.proxy.bend * (1. - t * self.inv_dt);
+        // In free precession, roll the fitting in its own frame
+        // before turning around the conserved angular momentum.
+        // Other motion uses the endpoint log with a quadratic
+        // correction matching the initial spin, even on a reversal.
+        if let Some(free) = self.sweep.free {
+            path.piece = path.piece.rotated(free.roll, t);
+            path.spin = free.precession;
+        } else if self.sweep.bend != Vec3::ZERO {
+            path.spin = path.spin + self.sweep.bend * (1. - t * self.inv_dt);
         }
         path.at(t)
     }
@@ -58,11 +71,17 @@ impl<'a> Shape<'a> {
         // For a rotation exp(R(t)), differentiating its exponential
         // bounds the speed by |R'| * r and the acceleration by
         // (|R'|² + |R''|) * r. Add the two mixed terms of a moving link.
-        let bend = p.bend.len();
-        let speed = spin + bend;
+        let (speed, acceleration) = if let Some(free) = self.sweep.free {
+            // omega(t) = p + exp(p t) r. Its magnitude and the
+            // magnitude of its time derivative p cross r are fixed.
+            (self.view.spin.len(), free.precession.cross(free.roll).len())
+        } else {
+            let bend = self.sweep.bend.len();
+            (spin + bend, 2. * bend * self.inv_dt)
+        };
         (
             speed * r + v,
-            (speed * speed + 2. * bend * self.inv_dt) * r + 2. * speed * v + a,
+            (speed * speed + acceleration) * r + 2. * speed * v + a,
         )
     }
 }
@@ -79,11 +98,14 @@ impl<'a> Pair<'a> {
         end: &Flight,
         [i, j]: [usize; 2],
         dt: f64,
-        drift: Vec3,
+        [u, v]: [&'a BodySweep; 2],
     ) -> Self {
         Self {
-            shapes: [Shape::new(x, a, end, i, dt), Shape::new(y, b, end, j, dt)],
-            drift,
+            shapes: [
+                Shape::new(x, a, end, i, dt, u),
+                Shape::new(y, b, end, j, dt, v),
+            ],
+            drift: v.drift - u.drift,
         }
     }
 
@@ -264,9 +286,16 @@ impl<'a> Pair<'a> {
         let accel = aa + ba + 2. * speed * a.inv_dt;
         let v = b.proxy.path.velocity - a.proxy.path.velocity;
         let mut t = 0.;
+        // Resolve grazing precession at 1 mm/s to about 1 µs.
+        // Retain the ordinary skin on approximate and driven paths.
+        let skin = if a.sweep.free.is_some() || b.sweep.free.is_some() {
+            1e-9
+        } else {
+            encounter::LINK_SKIN
+        };
         let h = loop {
             let end = self.section_end(t, until);
-            let result = encounter::articulated(v, end - t, av + bv + speed, accel, |dt| {
+            let result = encounter::articulated(v, end - t, av + bv + speed, accel, skin, |dt| {
                 let [x, y] = self.at(t + dt);
                 ([x.piece, y.piece], y.center)
             });
@@ -373,7 +402,15 @@ mod tests {
         for speed in [0., -0.02] {
             // Add a brief approach that vanishes again by the end.
             let drift = Vec3::X * speed;
-            let pair = Pair::new([a, b], [&av, &bv], &f, [0, 1], dt, drift);
+            w.sweeps[1].drift = drift;
+            let pair = Pair::new(
+                [a, b],
+                [&av, &bv],
+                &f,
+                [0, 1],
+                dt,
+                [&w.sweeps[0], &w.sweeps[1]],
+            );
             let gap = |t: f64| {
                 let angle = turn * t;
                 let (s, c) = angle.sin_cos();
@@ -396,7 +433,15 @@ mod tests {
         b.path.center.x += 6e-9;
         let (first, _) = encounter::support(a.path, b.path, encounter::TOL).unwrap();
         for speed in [0., -0.003] {
-            let pair = Pair::new([a, b], [&av, &bv], &f, [0, 1], dt, Vec3::X * speed);
+            w.sweeps[1].drift = Vec3::X * speed;
+            let pair = Pair::new(
+                [a, b],
+                [&av, &bv],
+                &f,
+                [0, 1],
+                dt,
+                [&w.sweeps[0], &w.sweeps[1]],
+            );
             let [(v1, a1), (v2, a2)] = pair.shapes.each_ref().map(|s| s.bounds(dt));
             let velocity = v1 + v2 + b.path.velocity.len() + speed.abs();
             let accel = a1 + a2 + 2. * speed.abs() / dt;
@@ -437,7 +482,7 @@ mod tests {
         let new = end.collider(0);
         let mut links = 0;
         for p in w.solids.iter().filter(|p| p.swinging) {
-            let s = Shape::new(p, &old, &end, 0, dt);
+            let s = Shape::new(p, &old, &end, 0, dt, &w.sweeps[0]);
             let cast = s.at(dt);
             let actual = new.contact_piece(p.feature).unwrap().0;
             let down = Vec3::Y * -1.;
@@ -513,6 +558,84 @@ mod tests {
                         "running={running} depth={depth} n={count} kick={kick}"
                     );
                     assert!((kick - *reference.get_or_insert(kick)).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn t02_precession_grazes_a_second_tank() {
+        let tank = Craft::decode("KSP6 0 Ba").unwrap();
+        let mut f = Flight::try_new(&tank).unwrap();
+        f.rendezvous_test(&tank, Approach::Formation).unwrap();
+        f.set_sas(false);
+        let dt = CONTROL_DT;
+        let rate = 4.5;
+        let half = 0.5 * dt;
+        let (s, c) = (rate * half).sin_cos();
+        f.attitude.basis = Basis {
+            nose: Vec3::new(0.6 * c, -0.6 * s, 0.8),
+            right: Vec3::new(s, c, 0.),
+        };
+        f.attitude.momentum = Vec3::Z * (f.collider(0).props.inertia.body.diag.x * rate);
+        let spec = Part::Tank.spec();
+        let h = f64::from(spec.height) * 0.5;
+        let r = f64::from(spec.width) * 0.5;
+        // The first tank's axis precesses about +Z. At its largest
+        // extension in X the rim is well inside the stationary cap.
+        // Both ends of the tick are clear, even for the deepest hit.
+        let peak = 0.6 * h + 0.8 * r;
+        let reach = |x: f64| h * x + r * (1. - x * x).sqrt();
+        // Cancel the leading differential gravity at the midpoint
+        // so the 0 depth case is a tangent, not a nanometre strike.
+        let gradient = VALE_MU / f.pos.len().powi(3);
+        for depth in [
+            0.0001, 0.00001, 0.000001, 0.0000001, 0., -0.0000001, -0.000001,
+        ] {
+            let plane = peak - depth;
+            let d = (plane + h) / (1. + 0.5 * gradient * half * half);
+            assert!(d > reach(0.6 * c) + h);
+            f.debris[0].pos = f.pos + Vec3::X * d;
+            f.debris[0].vel = f.vel + Vec3::X * (d * gradient * half);
+            // Solve h x + r sqrt(1-x²) = plane on the approach.
+            let x = (plane * h - r * (r * r + h * h - plane * plane).sqrt()) / (r * r + h * h);
+            let expected = half - (x / 0.6).min(1.).acos() / rate;
+            let mut w = Workspace::default();
+            let trial = w.trial(&f, dt, None);
+            let mut response = None::<f64>;
+            for count in [1, 2, 8, 32] {
+                let mut g = f.clone();
+                let mut first = None;
+                for i in 1..=count {
+                    let end = dt * f64::from(i) / f64::from(count);
+                    if first.is_none() {
+                        let span = end - g.time;
+                        let shadow = w.trial(&g, end, None);
+                        w.candidates(&g, span);
+                        let hit = w.first(&g, &shadow, span, false).unwrap();
+                        if !w.contacts.is_empty() {
+                            first = Some(g.time + hit);
+                        }
+                    }
+                    if count == 1 {
+                        g.time_warp_to(end, 50.);
+                    } else {
+                        g.step_to(end);
+                    }
+                    assert!(g.time == end && !g.encounters.limited);
+                }
+                let kick = (g.debris[0].vel - trial.debris[0].vel).len();
+                if depth > 0. {
+                    let at = first.expect("a short crossing between clear poses");
+                    assert!(
+                        (at - expected).abs() < 1e-6,
+                        "{depth:e} at {count} steps, {at} vs {expected}"
+                    );
+                    assert!(kick > 0.0005);
+                    assert!((kick - *response.get_or_insert(kick)).abs() < 0.02 * kick);
+                } else {
+                    assert_eq!(first, None);
+                    assert!(kick < 1e-9);
                 }
             }
         }
