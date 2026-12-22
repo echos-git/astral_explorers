@@ -75,3 +75,24 @@ A single quiet released part can now use the original Kepler epoch once at the a
 In `warp_sustained`, 240 ordinary calls per scene sampled 240,000 quiet bodies directly. The three 1,600 s seeks sampled 3,000. End states met the same tolerances. On the same machine the 60 Hz call medians were 69–70 µs, with p99 from 86 to 91 µs. Long seek medians were 111, 180 and 161 µs for distinct, shared and tight scenes respectively. These timings describe simple released parts on clean coasts.
 
 `cargo test --locked --lib t02_mixed -- --nocapture` compares three released parts with ordinary advancement to 1,600 s. One is quiet, a second spins and a third cools from 800 K to 308.57 K. The positions, velocities, epochs, momenta, gear and thermal cells must match exactly. Compare body axes within 1e-9. A 100 s request that reaches an altitude limit after 0.4994494 s must leave the other body at precisely the same early endpoint.
+
+## Measuring crash ticks
+
+Run [wreck_perf](../../examples/wreck_perf.rs) in release mode. Each row times 900 calls to `Flight::step` at 60 Hz. The four combinations vary power after staging and steering during release. Every tick checks that time advances, all debris stays synchronized and the encounter limit stays clear.
+
+```sh
+cargo run --locked --release --example wreck_perf -- --cpu --all
+cargo run --locked --release --example wreck_perf -- --cpu --scale 60
+cargo run --locked --release --example wreck_perf -- --cpu 100
+```
+
+On macOS, putting `--cpu` first adds calling-thread time, the work counters at the most CPU-intensive tick and both clocks at each peak. Omit it for the 16-column wall-time report on any host. The CPU clock brackets the wall clock, so small samples can report slightly more CPU time. A large elapsed spike with little thread time warrants checking scheduling and blocking before changing the solver. These measurements exclude the renderer, worker handoff and staging command itself.
+
+Local M3 Max sample with the simulation at `7bc29f0`. The p95 column is the median of the individual runs’ p95 values. A run counts once in the final column if any tick exceeds the 5 ms physics target.
+
+| Sweep | Runs | CPU p95 (ms) | Max CPU (ms) | Wall at CPU max (ms) | Runs over budget |
+|---|---:|---:|---:|---:|---:|
+| Two boosters, 36 release times | 144 | 0.280 | 10.031 | 10.055 | 5 |
+| One to eight boosters, release 60 | 24 | 0.678 | 10.847 | 10.851 | 3 |
+
+The largest CPU ticks both occurred under power with steering. Two boosters released at tick 100 needed 30 trials and 840 part casts at tick 389. Eight boosters released at tick 60 needed 45 trials and 1,381 casts at tick 390. These runs cover different contact histories and cannot be extrapolated to a large fleet. Compare the same release, pilot actions and resulting contacts when timing an optimization.

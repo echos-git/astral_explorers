@@ -3,11 +3,16 @@
 //! cargo run --release --example wreck_perf -- 60
 //! cargo run --release --example wreck_perf -- --all
 //! cargo run --release --example wreck_perf -- --scale 60
+//! On macOS put --cpu first to add per-thread times to each record.
+//! cargo run --release --example wreck_perf -- --cpu --all
+#[path = "common/thread_clock.rs"]
+mod thread_clock;
 use klone::{
     craft::{Craft, Part, Placement, SYMMETRY, Source},
     flight::Flight,
 };
 use std::{env, time::Instant};
+use thread_clock::thread_ns;
 
 const TICKS: usize = 900;
 const RELEASES: &[usize] = &[
@@ -15,10 +20,14 @@ const RELEASES: &[usize] = &[
     115, 120, 125, 135, 145, 150, 160, 170, 180, 210, 240, 270, 300,
 ];
 
-fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8) {
+fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8, cpu: bool) {
     let mut flight = Flight::try_new(craft).unwrap();
     flight.launch();
     let mut times = [0.; TICKS];
+    let mut thread = [0_u64; TICKS];
+    let mut thread_worst = 0;
+    let mut thread_trials = 0;
+    let mut thread_casts = 0;
     let mut peak = 0.;
     let mut worst = 0;
     let mut trials = 0;
@@ -38,10 +47,21 @@ fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8) 
             flight.steer(0., 0., 0.);
         }
         let before = flight.time;
+        let cpu_start = cpu.then(thread_ns);
         let start = Instant::now();
         flight.step(1. / 60.);
         *sample = start.elapsed().as_secs_f64() * 1000.;
         let work = flight.encounters;
+        if let Some(t0) = cpu_start {
+            thread[i] = thread_ns()
+                .checked_sub(t0)
+                .expect("thread clock went backwards");
+            if i == 0 || thread[i] > thread[thread_worst] {
+                thread_worst = i;
+                thread_trials = work.trials;
+                thread_casts = work.casts;
+            }
+        }
         assert!(
             flight.time > before
                 && !work.limited
@@ -56,8 +76,9 @@ fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8) 
             casts = work.casts;
         }
     }
+    let wall_at_cpu_peak = times[thread_worst];
     times.sort_unstable_by(f64::total_cmp);
-    println!(
+    print!(
         "{release},{powered},{tilt},{:.6},{},{},{:.4},{:.4},{:.4},{peak:.4},{worst},{trials},{casts},{max_trials},{copies},{}",
         flight.time,
         flight.debris().len(),
@@ -67,11 +88,31 @@ fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8) 
         times[TICKS * 99 / 100],
         craft.count()
     );
+    if cpu {
+        let ms = |ns: u64| ns as f64 * 1e-6;
+        let cpu_at_wall_peak = ms(thread[worst]);
+        thread.sort_unstable();
+        print!(
+            ",{:.4},{:.4},{:.4},{:.4},{thread_worst},{thread_trials},{thread_casts},{cpu_at_wall_peak:.4},{wall_at_cpu_peak:.4},{:.4},{:.4}",
+            ms(thread[TICKS / 2]),
+            ms(thread[TICKS * 95 / 100]),
+            ms(thread[TICKS * 99 / 100]),
+            ms(thread[TICKS - 1]),
+            ms(thread.iter().sum()),
+            times.iter().sum::<f64>(),
+        );
+    }
+    println!();
 }
 
 fn main() -> Result<(), &'static str> {
     let mut args = env::args().skip(1).peekable();
-    let usage = "Use --all, [TICK] or --scale [TICK], with TICK from 1 through 894";
+    let usage =
+        "Use [--cpu] followed by --all, [TICK] or --scale [TICK], with TICK from 1 through 894";
+    let cpu = args.next_if(|s| s == "--cpu").is_some();
+    if cpu && !cfg!(target_os = "macos") {
+        return Err("--cpu needs macOS");
+    }
     let scale = args.next_if(|s| s == "--scale").is_some();
     let selected;
     let releases = match args.next().as_deref() {
@@ -89,9 +130,15 @@ fn main() -> Result<(), &'static str> {
     if args.next().is_some() {
         return Err(usage);
     }
-    println!(
+    print!(
         "stage_tick,powered,steer,elapsed_s,debris,hits,median_ms,p95_ms,p99_ms,max_ms,worst_tick,trials_at_worst,casts_at_worst,max_trials,boosters,initial_parts"
     );
+    if cpu {
+        print!(
+            ",cpu_median_ms,cpu_p95_ms,cpu_p99_ms,cpu_max_ms,cpu_worst_tick,cpu_trials_at_worst,cpu_casts_at_worst,cpu_at_wall_peak_ms,wall_at_cpu_peak_ms,cpu_total_ms,wall_total_ms"
+        );
+    }
+    println!();
     let ring: &[u8] = if scale { &SYMMETRY } else { &[2] };
     for &copies in ring {
         let mut core = Craft::default().removed(8)?;
@@ -110,7 +157,7 @@ fn main() -> Result<(), &'static str> {
         for &release in releases {
             for powered in [false, true] {
                 for steer in [false, true] {
-                    replay(&craft, release, powered, steer, copies);
+                    replay(&craft, release, powered, steer, copies, cpu);
                 }
             }
         }
