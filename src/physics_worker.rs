@@ -174,7 +174,7 @@ fn simulate<S: Simulation>(
     let mut tick = 1_u64;
     loop {
         let active = world.running();
-        let due = epoch + Duration::from_secs_f64(tick as f64 / 60.);
+        let due = epoch + klone::epoch::Epoch::tick_offset(tick, 60).unwrap();
         let first = if active {
             match input.recv_timeout(due.saturating_duration_since(Instant::now())) {
                 Ok(command) => Some(command),

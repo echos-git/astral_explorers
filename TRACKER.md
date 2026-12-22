@@ -7,8 +7,9 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 ## Current queue
 
 1. **14, 20, 21** · Check alternating loads on nearby faces, plastic work at fixed displacement and simultaneous separation.
-2. **01, 10** · Preserve 1 µs epoch differences near 10¹² s and verify translated frames against T01a.
-3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
+2. **Active · 01, 10** · Preserve 1 µs epoch differences near 10¹² s, verify translated frames and round-trip stale commands.
+3. **Active · 00** · Pin the Rust build and run a clean headless scene offline.
+4. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
 **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
 
@@ -17,11 +18,11 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | ID | State | Present evidence and next gap |
 |---|---|---|
 | 00 | Partial | Cargo, headless `--mission`, tests and Metal app. Pin toolchain and record run manifest. |
-| 01 | Partial | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. Integer epoch, typed frames, generations and T01a remain. |
+| 01 | Active | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. [Integer epochs and rational tick deadlines](src/epoch.rs) pass rollover and long-offset checks. Typed frames, stale commands and T01a are in progress. |
 | 02 | Partial | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. Add serialized flight checkpoints, transaction and replay checks T09. |
 | 03 | Open | Checkpoint supervisor and exact restart T09. |
 | 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. A [dedicated flight thread](src/physics_worker.rs) publishes coherent snapshots by atomic exchange. Reset retires a busy writer without blocking the UI. Validate compute, replay and presentation T08. |
-| 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Quiet principal-axis coasts reuse the boundary horizon for steps up to 64 s. [Independent T01 vectors](benchmarks/orbit/README.md) pass in both time directions through 10,000 revolutions. [P3b](src/cutoff_fixture.rs) passes. Powered and unpowered frame schedules agree. The map and flight catch brief lunar entries. All 53 coast vectors pass. Integer time and T01a frame checks remain. |
+| 10 | Active | Epoch coasts and moving primaries in [flight](src/flight.rs). Quiet principal-axis coasts reuse the boundary horizon for steps up to 64 s. [Independent T01 vectors](benchmarks/orbit/README.md) pass in both time directions through 10,000 revolutions. [P3b](src/cutoff_fixture.rs) passes. Powered and unpowered frame schedules agree. The map and flight catch brief lunar entries. All 53 coast vectors pass. Integer time and T01a frame checks remain. |
 | 11 | Partial | [Simultaneous moving convex casts](src/encounter.rs) for spheres, boxes and tapered cylinders, with inertial spin, fixed and rotating separating planes and explicit unresolved results. [Live contact](src/intercraft.rs) during flight and warp. Full curved tracks and articulations T02 remain. |
 | 12 | Partial | [Curved orbital sweeps](src/intercept.rs), clear interval reuse, change detection, nearby shape refinement and warp budgets. Extend T02 to mixed controlled fleets and indexed encounters at scale. |
 | 13 | Partial | [Build-time TOML part definitions](content/parts.toml), [explicit stage actions](src/craft/staging.rs) and [per-part propellant routing](src/craft/routing.rs) with separate radial releases. [Vernier wall jets](examples/vernier.craft) use the same routes, wear, contact and structural model. [Mechanical tank welds](src/craft/weld.rs) survive edits and KSP6 saves. The [VAB weld tool](src/editor/weld.rs) supports per-copy preview, batch selection, undo and stale revision checks. Opposing ring positions cancel exactly before individual offsets. Broader panels, generated geometry and mechanism clearance remain. |
@@ -46,6 +47,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **01 · Integer tick deadlines.** `cargo test --locked --lib t01_epoch` round-trips instants 1 µs apart across a second boundary near ±10¹² s and rejects invalid fractions and overflow. At 60, 120 and 144 Hz, even tick 120,000,000,000,001 stays within half a nanosecond of its rational deadline. `cargo test --locked --bin klone physics_worker` passed three checks with the new integer deadlines. Coast queries and local frame conversions remain.
 
 - **10 · Near-parabolic accuracy.** `python3 benchmarks/orbit/reference.py | cmp - benchmarks/orbit/t01.csv` and `cargo test --locked --lib t01_cartesian -- --nocapture` reproduced and passed 53 cases. At ±191,800 s and ±207,800 s the previous Stumpff evaluation missed by 1.55 and 2.95 mm. Extending the series cut both errors below 15 nm. `cargo test --locked` passed 192 library and 111 game tests with one terrain timing probe ignored. Formatting and strict Clippy passed. `cargo run --release --locked -- --mission` landed at 1.50 m/s with 48% fuel. Across this trajectory work, `cargo run --release --locked --example physics_perf` measured two coasters over 1,000 s at 58.7 → 64.8 µs without spin and 68.1 → 73.4 µs with spin. These local medians include concurrent work. The absolute clock and T01a checks remain open.
 
