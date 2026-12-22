@@ -311,7 +311,11 @@ impl Piece {
                     top,
                 } => {
                     let a = d.dot(axis);
-                    let radial = d - axis * a;
+                    // A nearly axial direction is common between flat caps.
+                    // Subtracting the axial component then normalizing
+                    // magnifies its roundoff and puts the witness off the
+                    // disk. The outer cross keeps the result in the plane.
+                    let radial = axis.cross(d.cross(axis));
                     let len = radial.len();
                     let flat = if len < 1e-14 {
                         Vec3::ZERO
@@ -1142,6 +1146,11 @@ mod tests {
             ),
             piece: Piece::tapered(Vec3::ZERO, axle, 0.16, 0.25, 0.25),
         };
+        // Near the cap normal, the extreme point must stay on the rim.
+        let end = disk.piece.support((axle + Vec3::Z * 1e-10).normalized());
+        assert!(
+            (end.dot(axle) - 0.08).abs() < 1e-12 && (end.cross(axle).len() - 0.25).abs() < 1e-12
+        );
         let gap = disk.center.y - 0.08 * axle.y.abs() - 0.25 * (1. - axle.y * axle.y).sqrt();
         for (a, b) in [(slab, disk), (disk, slab)] {
             let (_, measured) = support(a, b, 2e-6).unwrap();
