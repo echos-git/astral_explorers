@@ -33,7 +33,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Shared [terrain LOD](src/landscape.rs) and depth with vehicles. Timing and T08 remain. |
 | 31 | Active | Paged catalogue, 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
-| 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, crew strain and recovery, manual reset menu, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs) and warp. Translation, engine roles and T06 remain. |
+| 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, crew strain and recovery, manual reset menu, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs), and [physics and time warp](src/mission.rs). Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
 | 41 | Partial | Rotating support, parked warp, wake on thrust, gear change and staging. Buoyancy, drag, support edits and shoreline T07 remain. |
@@ -46,6 +46,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **32 · Physics and time warp.** `RUSTC_WRAPPER= cargo test --locked` passed 122 checks in a checkout with the warp changes. The warp cases cover both ladders, Option-period, 100,000× coasting, atmosphere entry, liquid and solid thrust, and exact maneuver arrival. `RUSTC_WRAPPER= cargo run --locked -- --mission` landed on Lune at 1.50 m/s. Metal captures with `--capture target/warp-pad.png pad`, `--capture target/warp-coast.png map 540 0 20 1 248 57` and `--capture target/warp-burn.png map 170 0 20 1 248 57` showed five physics rates, eight time rates and the thrust limit. Translation, engine roles and full T06 remain.
 
 - **30, 51 · Terrain rendering.** `cargo test --release --bin klone landscape -- --include-ignored --nocapture` passed cache, culling and mixed-resolution seam checks including a three-face corner. Across ten views, mesh preparation averaged 0.002–0.40 ms over 120 moving frames per view. The slowest cold view took 11.42 ms. Lune used 29,160 vertices at 90 km and 486 at 12,000 km. After `cargo build --release`, run `target/release/klone --capture target/view.png pad`, then replace `pad` with `map 540 42 60 1.5`, `map 21200 42 65 0.5`, `flight 21420 --camera free 1` and `flight 22000`. Captures show rolling hills, coastlines, scattered lunar rims and touchdown. [Full-panel timing](benchmarks/sky/README.md#full-panel-timing-procedure) gave 5.99 / 6.23 / 4.11 / 1.35 ms median GPU time for pad / flight 300 / lunar descent / map 540, including sky and UI. Camera cuts, temporal stability and sustained frame pacing remain open for T08.
 

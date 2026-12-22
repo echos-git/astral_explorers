@@ -6,9 +6,9 @@
 
 Run `cargo run --release` on macOS with Rust and the Apple command-line development tools. To build a double-clickable application, run `make app` and open `target/Klone Space Program.app`.
 
-**Launch** takes the demonstration vehicle Kestrel to the pad. Leave **Pilot** on and press **Space**. Choose **1024×** in the upper left for faster coasts. The clock shows the effective rate, which drops automatically for burns and landing. Press **M** to watch the 90 km parking orbit, departure burn and transfer. Choose **Menu → Return to assembly** to return to your design.
+**Launch** takes the demonstration vehicle Kestrel to the pad. Leave **Pilot** on and press **Space**. In orbit, choose **1000×** in the upper left for faster coasts. The clock shows the effective rate, which drops automatically for burns and landing. Press **M** to watch the 90 km parking orbit, departure burn and transfer. Choose **Menu → Return to assembly** to return to your design.
 
-During an unpowered orbit, you can use **1024×** while spinning freely, damping rotation with SAS or holding **PRO**, **RET** or **UP**. Holding a manual steering key temporarily reduces warp to **1×**. Release the key to resume the selected rate.
+Physics warp is the default in atmosphere, with **1×, 2×, 4×, 8× and 16×**. In vacuum, time warp offers **1×, 5×, 10×, 50×, 100×, 1000×, 10,000× and 100,000×**. Hold **Option** while pressing **.** to increase physics warp in space, including during a burn. **,** decreases the selected mode. Time warp runs at **1×** during thrust or manual steering and ends on atmosphere entry. Active attitude control and terrain proximity can also limit the effective rate.
 
 | Action | Controls |
 |---|---|
@@ -22,7 +22,7 @@ During an unpowered orbit, you can use **1024×** while spinning freely, damping
 | Set thrust | Shift/Ctrl or I/K change throttle. Drag the THR gauge, use Z for full thrust or X to cut thrust. |
 | Stage and land | Space activates the highest numbered stage. Press again to work down to stage 0. G toggles all attached landing gear. |
 | Flight camera | Press V or click the camera mode below the top-right toolbar. Drag with either mouse button to orbit, scroll from close-up to planetary distance and press C to reset to Auto. |
-| Navigate | M toggles the orbital map. Drag to orbit the map pivot, scroll to zoom and use C to restore automatic framing. Comma and period decrease and increase time warp. |
+| Navigate | M toggles the orbital map. Drag to orbit the map pivot, scroll to zoom and use C to restore automatic framing. Comma and period decrease and increase warp. Option-period selects or increases physics warp. |
 | Help and recovery | Click ? or press / for controls. P pauses. Escape or **Menu** opens the flight menu. Choose **Reset to launch pad** or **Return to assembly** there. R and B also open the menu. |
 
 ## Build in the VAB
@@ -99,7 +99,7 @@ The altimeter measures clearance to the lowest part or foot. The map propagates 
 
 A hard landing can bounce, crush an engine bell or collapse a set of legs. A damaged engine loses thrust in proportion to the damage. At 100% it stops firing. Each physical copy has its own condition, which persists through staging. Damaged hardware retains its mass until a mount breaks or the stage separates. The loss of the last command pod, destruction of all hardware or thermal failure can still end flight. Reset is always manual.
 
-**After touchdown**, the craft stays fixed to the rotating ground while time and cooling continue. You can warp up to 1024×. The **Vehicle damage** panel shows the latest broken mount and up to three damaged parts, including lost thrust and collapsed gear. Press **Shift** or drag the throttle to ease back into flight. Click **Full Thrust** or press **Z** to command full power on surviving engines. **G** changes the landing gear and **Space** advances any remaining stages. These actions resume physics at 1×. A heavy vehicle can burn fuel without lifting off. Retracting its legs can drop it onto the hull.
+**After touchdown**, the craft stays fixed to the rotating ground while time and cooling continue. Physics warp is available on Vale and time warp is available on Lune. The **Vehicle damage** panel shows the latest broken mount and up to three damaged parts, including lost thrust and collapsed gear. Press **Shift** or drag the throttle to ease back into flight. Click **Full Thrust** or press **Z** to command full power on surviving engines. **G** changes the landing gear and **Space** advances any remaining stages. These actions resume physics at 1×. A heavy vehicle can burn fuel without lifting off. Retracting its legs can drop it onto the hull.
 
 Vale has oceans, coastal plains, hills and snowy highlands. Craters of different sizes cover Lune, with raised rims and lower floors. Flight and map views share the same rotating terrain. The renderer generates and caches patches on demand, sampling distant terrain more coarsely and skipping features smaller than the grid can resolve.
 

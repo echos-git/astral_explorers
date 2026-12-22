@@ -767,7 +767,7 @@ mod tests {
                 f.pos = lune_pos(0.) + Vec3::new(x, LUNE_RADIUS + h + radius + offset, 0.);
                 assert!(f.altitude() > 0.004);
             }
-            assert_eq!(f.max_warp(), 1.);
+            assert_eq!(f.physics_warp_limit().0, 1.);
             f.vel = lune_vel(0.) + Vec3::X * 20_000.;
             f.step(0.0002);
             assert_eq!(f.status, expected);

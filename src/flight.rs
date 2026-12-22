@@ -970,52 +970,81 @@ impl Flight {
         }
         dropped
     }
-    pub fn max_warp(&self) -> f64 {
+    pub fn in_atmosphere(&self) -> bool {
+        self.arc().in_air()
+    }
+
+    pub fn under_thrust(&self) -> bool {
+        self.status == Status::Flying && self.thrust() > 0.
+    }
+
+    pub fn physics_warp_limit(&self) -> (f64, &'static str) {
         if self.status == Status::Landed {
-            return 1024.;
+            return (16., "");
         }
-        if self.status != Status::Flying || self.attitude.axes != Vec3::ZERO {
-            return 1.;
+        if self.status != Status::Flying {
+            return (1., "Vehicle inactive");
         }
         let arc = self.arc();
         let h = arc.ground_bound(30_000.);
-        if h < self
-            .sweep(self.airframe.properties(&self.stages), None)
-            .radius
-            + 3.
+        if h < 30_000.
+            && h < self
+                .sweep(self.airframe.properties(&self.stages), None)
+                .radius
+                + 3.
         {
-            return 1.;
+            return (1., "Near terrain");
         }
         // An uphill trajectory can hit the next rim even while ascending.
         let descending_low = h < 30_000.
             && (arc.local.r.dot(arc.local.v) < 0.
                 || self.body == Body::Lune && h < crate::terrain::MAX_HEIGHT);
-        let coast = self.thrust() == 0.
-            && (self.body == Body::Lune || self.center_altitude() > ATMOSPHERE)
-            && !(self.autopilot && self.near_burn());
-        // On a vacuum coast, spin and pointing torques leave the conic
-        // unchanged. A low lunar orbit can also clear the surface throughout.
-        if coast && (!descending_low || self.orbit_bounds().is_some()) {
-            return 1024.;
-        }
         if descending_low {
             if h < 15. {
-                return 1.;
+                return (1., "Near terrain");
             }
             if h < 100. {
-                return 2.;
+                return (2., "Near terrain");
             }
             if h < 1000. {
-                return 4.;
+                return (4., "Near terrain");
             }
         }
-        if !self.autopilot && (self.hold != Hold::Inertial || self.angular_velocity().len() > 0.1) {
-            4.
-        } else if coast {
-            32.
-        } else {
-            16.
+        (16., "")
+    }
+
+    pub fn time_warp_limit(&self) -> (f64, &'static str) {
+        if self.in_atmosphere() {
+            return (1., "Inside atmosphere");
         }
+        if self.under_thrust() {
+            return (1., "Under thrust");
+        }
+        if self.status == Status::Landed {
+            return (100_000., "");
+        }
+        if self.status != Status::Flying {
+            return (1., "Vehicle inactive");
+        }
+        if self.attitude.axes != Vec3::ZERO {
+            return (1., "Manual steering");
+        }
+        let arc = self.arc();
+        let h = arc.ground_bound(30_000.);
+        if h < 30_000.
+            && (arc.local.r.dot(arc.local.v) < 0. || h < crate::terrain::MAX_HEIGHT)
+            && self.orbit_bounds().is_none()
+        {
+            return (1., "Approaching terrain");
+        }
+        if self.autopilot && self.near_burn() {
+            return (1., "Piloting near a burn");
+        }
+        // Active pointing can require an attitude solve on each control tick.
+        if self.hold != Hold::Inertial || self.sas() && self.attitude.momentum != Vec3::ZERO {
+            return (1000., "Active flight control");
+        }
+        (100_000., "")
     }
     pub fn guidance(&self) -> &'static str {
         match self.status {
@@ -1062,13 +1091,23 @@ impl Flight {
     /// Stop at an exact absolute mission time, including fractional maneuver
     /// epochs. Touchdown or loss of the vehicle can stop the step early.
     pub fn step_to(&mut self, target: f64) {
+        self.advance_to(target, false);
+    }
+    /// Advance a time-warp slice only while the vehicle can coast in vacuum.
+    pub fn time_warp_to(&mut self, target: f64) {
+        self.advance_to(target, true);
+    }
+    fn advance_to(&mut self, target: f64, time_warp: bool) {
         if !target.is_finite() || target <= self.time {
+            return;
+        }
+        if time_warp && self.time_warp_limit().0 == 1. {
             return;
         }
         if self.status == Status::Crashed && !self.debris.is_empty() {
             self.advance_wreck(target);
         } else {
-            self.advance_vehicle(target);
+            self.advance_vehicle(target, time_warp);
         }
         // No mutual impulses yet. Advance each piece once to the accepted
         // epoch, even if the pilot cut a stage midway through this call.
@@ -1076,13 +1115,16 @@ impl Flight {
             piece.step_to(self.time);
         }
     }
-    fn advance_vehicle(&mut self, target: f64) {
+    fn advance_vehicle(&mut self, target: f64, time_warp: bool) {
         if self.status == Status::Landed {
             self.crew.advance(self.load_g, target - self.time);
             self.follow_support(target);
             return;
         }
         while self.time < target && self.status == Status::Flying {
+            if time_warp && self.time_warp_limit().0 == 1. {
+                break;
+            }
             self.attitude.aim = None;
             if self.autopilot {
                 self.guide();
@@ -1092,6 +1134,9 @@ impl Flight {
             let row = self.stages.len() - 1;
             let pulse = self.layout.routing.pulse(row, self.throttle);
             let force = pulse.thrust;
+            if time_warp && force > 0. {
+                break;
+            }
             let mass = self.mass();
             if self.grounded()
                 && force * pulse.axis.y
@@ -1405,15 +1450,15 @@ mod tests {
         f.vel = Vec3::X * (VALE_MU / 700_000.).sqrt();
         f.steer(1., 0., 0.);
         assert_eq!(f.direction(), Vec3::Y);
-        assert_eq!(f.max_warp(), 1.);
+        assert_eq!(f.time_warp_limit().0, 1.);
         f.step(4.);
         let l = f.angular_momentum();
         assert!(l.x > 0. && l.x <= 35_000. * 4. + 1e-7);
         f.steer(0., 0., 0.);
         assert!(f.angular_velocity().len() > 0.1);
-        assert_eq!(f.max_warp(), 1024.);
+        assert_eq!(f.time_warp_limit().0, 100_000.);
         let direction = f.direction();
-        f.step(f.max_warp() / 60.);
+        f.time_warp_to(f.time + 1000. / 60.);
         assert_eq!(f.angular_momentum(), l);
         assert!(f.direction().dot(direction) < 0.99);
         let rate = f.angular_velocity();
@@ -1429,12 +1474,12 @@ mod tests {
         f.step(3.);
         assert!(f.angular_velocity().len() < 1e-8);
         f.set_hold(Hold::Prograde);
-        assert_eq!(f.max_warp(), 1024.);
-        f.step(f.max_warp() / 60.);
+        assert_eq!(f.time_warp_limit().0, 1000.);
+        f.time_warp_to(f.time + 1000. / 60.);
         assert!(f.direction().dot(f.vel.normalized()) > 0.999);
         assert_eq!(f.coast.unwrap().epoch, cut);
         f.set_throttle(1.);
-        assert!(f.max_warp() <= 16.);
+        assert_eq!(f.time_warp_limit(), (1., "Under thrust"));
     }
 
     #[test]
@@ -1493,7 +1538,12 @@ mod tests {
         let mut entry = None;
         let mut preview = Vec::new();
         while f.status == Status::Flying && f.time < 60_000. {
-            f.step(f.max_warp() / 60.);
+            let coast_limit = f.time_warp_limit().0;
+            if coast_limit > 1. {
+                f.time_warp_to(f.time + coast_limit / 60.);
+            } else {
+                f.step(f.physics_warp_limit().0 / 60.);
+            }
             coast |= f.coast.is_some();
             if entry.is_none() && f.time > 2000. {
                 let pins = f.preview_into(&mut preview);
@@ -1507,7 +1557,7 @@ mod tests {
             }
             if f.body == Body::Lune && !preview.is_empty() {
                 let event = entry.unwrap();
-                assert!((f.time - event.time).abs() <= 1024. / 60.);
+                assert!((f.time - event.time).abs() <= 16. / 60.);
                 assert!(((event.pos - lune_pos(event.time)).len() - LUNE_SOI).abs() < 0.001);
                 preview.clear();
             }
@@ -1524,7 +1574,7 @@ mod tests {
         // departure. The support follows both orbital and surface motion.
         let local = f.pos - lune_pos(f.time);
         let mass = f.mass();
-        assert_eq!(f.max_warp(), 1024.);
+        assert_eq!(f.time_warp_limit().0, 100_000.);
         f.step(TAU / (4. * f.body.angular_speed()));
         let expected = Vec3::new(local.y, -local.x, local.z);
         assert!((f.pos - lune_pos(f.time) - expected).len() < 1e-6);
@@ -1533,7 +1583,7 @@ mod tests {
         let rest = (f.pos, f.vel, f.angular_momentum());
         f.set_throttle(0.01);
         assert_eq!(rest, (f.pos, f.vel, f.angular_momentum()));
-        assert_eq!(f.max_warp(), 1.);
+        assert_eq!(f.time_warp_limit().0, 1.);
         f.step(0.25);
         assert!(f.altitude() < 0.001 && f.mass() < mass);
         f.set_throttle(1.);

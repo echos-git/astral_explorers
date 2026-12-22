@@ -1,5 +1,5 @@
 //! Compact flight deck. The ball and all steering cues share one attitude basis.
-use super::{Action, Mission, View, WARP, Warp};
+use super::{Action, Mission, View, Warp, WarpMode};
 use crate::draw::*;
 #[cfg(test)]
 use crate::editor::Editor;
@@ -19,7 +19,7 @@ const NIGHT: Color = 0x0c141bff;
 const GLOW: Color = 0xc8ff48ff;
 const SILVER: Color = 0xd1dee7ff;
 const SLATE: Color = 0x233441ff;
-pub(super) const HELP: Rect = rect(14., 118., 302., 440.);
+pub(super) const HELP: Rect = rect(14., 118., 302., 463.);
 
 #[derive(Default)]
 pub(super) struct Instruments {
@@ -131,58 +131,91 @@ impl Mission {
             MONO,
             format_args!("{:02}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60),
         );
-        let index = self.warp.index();
-        let rate = if self.paused() {
-            0.
+        let strip = rect(56., 39., 194., 36.);
+        let cell =
+            |mode: WarpMode| ((g.mx - strip.x) / strip.w * mode.rates().len() as f32) as usize;
+        if g.clicked(strip) {
+            let (mode, _) = self.warp_selection();
+            self.select_warp(mode, cell(mode));
+        }
+        let (mode, index) = self.warp_selection();
+        let rates = mode.rates();
+        let hovered = g.over(strip).then(|| cell(mode));
+        let effective_rate = self.warp_rate();
+        let rate = if self.paused() { 0. } else { effective_rate };
+        let show_limit =
+            effective_rate < rates[index] || mode == WarpMode::Time && self.sim.under_thrust();
+        let (limit, reason) = if hovered.is_some() || show_limit {
+            mode.limit(&self.sim)
         } else {
-            WARP[index].min(self.sim.max_warp())
+            (f64::INFINITY, "")
         };
         well(g, rect(179., 7., 70., 29.));
         g.center(
             214.,
             12.,
             15.,
-            if rate < WARP[index] { AMBER } else { MINT },
+            if rate < rates[index] { AMBER } else { MINT },
             MONO,
             format_args!("{rate:.0}x"),
         );
-        g.txt(13., 50., 11., SILVER, BOLD, "WARP");
-        bevel(g, rect(56., 39., 194., 36.), 5., NIGHT, 0x14202aff);
-        let mut hovered = None;
-        for (i, &speed) in WARP.iter().enumerate() {
-            let x = 57. + i as f32 * 32.;
-            let r = rect(x, 39., 32., 37.);
-            let c = if g.over(r) {
-                hovered = Some(speed);
-                WHITE
+        let label = match mode {
+            WarpMode::Physics => "PHYSICS",
+            WarpMode::Time => "TIME",
+        };
+        g.center(30., 44., 10., SILVER, BOLD, label);
+        g.center(30., 57., 10., SILVER, BOLD, "WARP");
+        bevel(g, strip, 5., NIGHT, 0x14202aff);
+        let width = strip.w / rates.len() as f32;
+        for (i, &speed) in rates.iter().enumerate() {
+            let x = strip.x + (i as f32 + 0.5) * width;
+            let c = if hovered == Some(i) {
+                if speed > limit { AMBER } else { WHITE }
             } else if i <= index {
                 if speed <= rate { LAMP } else { AMBER }
             } else {
                 0x8296a6ff
             };
-            let y = 42.;
-            let a = (x + 6., y);
-            let b = (x + 25., y + 9.);
-            let d = (x + 6., y + 18.);
-            let apex = (x + 12., y + 9.);
+            let a = (x - 7., 43.);
+            let b = (x + 8., 51.);
+            let d = (x - 7., 59.);
+            let apex = (x - 3., 51.);
             g.triangle(a, b, apex, mix(c, WHITE, 0.32));
             g.triangle(b, d, apex, mix(c, NIGHT, 0.34));
             g.triangle(d, a, apex, c);
-            g.center(x + 15., 60., 10., c, MONO, format_args!("{speed}"));
-            if g.clicked(r) {
-                self.warp = Warp::Manual(i);
-            }
+            let (number, suffix) = if speed >= 1000. {
+                (speed / 1000., "k")
+            } else {
+                (speed, "")
+            };
+            g.center(x, 60., 9., c, MONO, format_args!("{number:.0}{suffix}"));
         }
-        if let Some(speed) = hovered {
+        if hovered.is_some() || show_limit {
             g.rounded(rect(9., 82., 244., 19.), 4., 0x101719ed);
-            g.center(
-                131.,
-                84.,
-                12.,
-                WHITE,
-                NORMAL,
-                format_args!("Select {speed}x   /   Auto-limit near ground"),
-            );
+            if let Some(i) = hovered {
+                let speed = rates[i];
+                if speed > limit {
+                    g.center(
+                        131.,
+                        84.,
+                        12.,
+                        AMBER,
+                        NORMAL,
+                        format_args!("{speed:.0}x   /   {reason}"),
+                    );
+                } else {
+                    g.center(
+                        131.,
+                        84.,
+                        12.,
+                        WHITE,
+                        NORMAL,
+                        format_args!("Select {speed:.0}x"),
+                    );
+                }
+            } else {
+                g.center(131., 84., 12., AMBER, NORMAL, reason);
+            }
         }
     }
     fn altimeter(&self, g: &mut Canvas) {
@@ -924,6 +957,7 @@ impl Mission {
     }
     fn readout(&mut self, g: &mut Canvas) {
         let f = &self.sim;
+        let (warp_mode, warp_index) = self.warp_selection();
         let x = g.w - 244.;
         let y = g.h - 129.;
         panel(g, rect(x, y, 252., 137.));
@@ -981,8 +1015,8 @@ impl Mission {
             "SPACE   Ignite"
         } else if f.grounded() && f.stages().len() > 1 {
             "SPACE   Separate"
-        } else if f.autopilot && self.warp.index() < WARP.len() - 1 {
-            "Time warp    ,  slower    .  faster"
+        } else if f.autopilot && warp_index < warp_mode.rates().len() - 1 {
+            "Warp    ,  slower    .  faster"
         } else if f.autopilot {
             "H   Take control"
         } else {
@@ -1036,6 +1070,7 @@ impl Mission {
                 ("H / G", "Pilot / gear"),
                 ("T", "Toggle SAS rate damping"),
                 (", / .", "Warp down / up"),
+                ("Option + .", "Physics warp in space"),
                 ("M / P", "Map / pause"),
                 ("Esc", "Flight menu / reset"),
                 ("V", "Cycle flight camera"),

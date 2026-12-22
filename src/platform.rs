@@ -11,6 +11,8 @@ pub const UP: usize = 130;
 pub const DOWN: usize = 131;
 pub const SHIFT: usize = 132;
 pub const CONTROL: usize = 133;
+/// Edge for a period press with Option held at key-down.
+pub const OPTION_PERIOD: usize = 134;
 
 #[derive(Clone)]
 #[repr(C)]

@@ -35,6 +35,7 @@ typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 @interface GameView: MTKView
 @property(nonatomic,assign) Input *controls;
 @end
+enum { OptionPeriod = 134 }; // Input.hits index shared with platform.rs.
 static unsigned keyIndex(NSEvent *e){
     switch(e.keyCode){
         case 123:return 128; case 124:return 129; case 126:return 130; case 125:return 131;
@@ -49,7 +50,11 @@ static unsigned keyIndex(NSEvent *e){
 @implementation GameView
 -(BOOL)acceptsFirstResponder{return YES;}
 -(void)keyDown:(NSEvent*)e{unsigned k=keyIndex(e); if(!k||!_controls)return;
-    if(!_controls->keys[k])_controls->hits[k]=1;
+    if(!_controls->keys[k]){
+        _controls->hits[k]=1;
+        // The modifier can be released before the next render callback.
+        if(k=='.')_controls->hits[OptionPeriod]=(e.modifierFlags&NSEventModifierFlagOption)!=0;
+    }
     _controls->keys[k]=1;}
 -(void)keyUp:(NSEvent*)e{if(_controls)_controls->keys[keyIndex(e)]=0;}
 -(void)flagsChanged:(NSEvent*)e{
