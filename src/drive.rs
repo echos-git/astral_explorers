@@ -4,6 +4,8 @@ use super::physics_worker::{Simulation, Visible, Worker};
 use crate::{draw::*, platform, spatial::TrackCamera};
 use klone::control::authority::{Order, Port, Session};
 use klone::flight::road::{Input, InputLog, InputLogError, Pedal, Road, TICK, Telemetry};
+#[path = "track_files.rs"]
+mod files;
 #[path = "road_panel.rs"]
 mod panel;
 #[path = "track_save.rs"]
@@ -49,7 +51,6 @@ impl Target {
     }
 }
 const PILOT: u32 = 1;
-#[derive(Clone, Copy)]
 pub(super) enum Command {
     Control {
         input: Input,
@@ -57,6 +58,7 @@ pub(super) enum Command {
         revisions: [u64; 2],
     },
     Suspend(bool),
+    Checkpoint(TrackCamera, files::Reply),
 }
 #[derive(Clone, Copy)]
 pub(super) struct Display {
@@ -207,6 +209,11 @@ impl Simulation for Trial {
                     self.route(input, select, revisions);
                 }
             }
+            Command::Checkpoint(camera, reply) => {
+                // The pause command is ahead of this one in the FIFO.
+                // The one-shot mailbox is empty or its reader has left.
+                let _ = reply.send(save::encode(self, camera));
+            }
             Command::Suspend(open) => {
                 self.suspended = open;
                 self.route(Input::default(), None, self.world.revisions());
@@ -240,6 +247,7 @@ pub(crate) struct Track {
     sent: Input,
     menu: bool,
     crawl: bool,
+    files: files::Files,
 }
 impl Default for Track {
     fn default() -> Self {
@@ -249,6 +257,8 @@ impl Default for Track {
 
 enum Choice {
     Continue,
+    Save,
+    Load,
     Restart(Lane),
     Bay,
 }
@@ -267,6 +277,7 @@ impl Track {
             sent: Input::default(),
             menu: false,
             crawl: false,
+            files: files::Files::default(),
         }
     }
     fn input(&mut self, keys: Input, select: Option<Target>) {
@@ -286,6 +297,9 @@ impl Track {
     }
     fn open(&mut self, open: bool) {
         self.menu = open;
+        if !open {
+            self.files.cancel_load();
+        }
         self.release();
         self.worker.send(Command::Suspend(open));
     }
@@ -326,6 +340,7 @@ impl Track {
     }
     /// True returns to the editor without changing any craft data.
     pub fn draw(&mut self, g: &mut Canvas) -> bool {
+        self.poll_files();
         self.worker.refresh(&mut self.view);
         if self.view.blocked && !self.menu {
             self.open(true);
@@ -343,7 +358,9 @@ impl Track {
             !self.menu,
         );
         if self.menu {
-            match panel::menu(g, self.view.blocked) {
+            match panel::menu(g, &self.view, self.lane, self.files.notice) {
+                Some(Choice::Save) => self.save_run(),
+                Some(Choice::Load) => self.load_run(),
                 Some(Choice::Bay) => return true,
                 Some(Choice::Restart(lane)) => *self = Self::start(lane, self.world + 1),
                 Some(Choice::Continue) => self.open(false),
@@ -386,17 +403,22 @@ fn captured_trial(time: f64, lane: Lane) -> Result<Trial, &'static str> {
 /// with the same poses, panel, camera and track renderer used in play.
 pub fn capture(
     path: &str,
-    mut args: impl Iterator<Item = String>,
+    mut args: std::vec::IntoIter<String>,
     clouds: crate::clouds::CloudQuality,
     terrain_quality: crate::terrain_quality::TerrainQuality,
     ui_scale: crate::ui_scale::UiScale,
 ) -> Result<(), &'static str> {
+    let menu = args.as_slice().last().is_some_and(|s| s == "--menu");
+    if menu {
+        args.next_back();
+    }
     let first = args.next();
     let failure = |e| {
         eprintln!("Track checkpoint failed ({e})");
         "Could not use the track checkpoint"
     };
-    let (lane, trial, mut camera, generation) = if first.as_deref() == Some("resume") {
+    let resume = first.as_deref() == Some("resume");
+    let (lane, trial, mut camera, generation) = if resume {
         let dir = args.next().ok_or("Expected a track checkpoint directory")?;
         if args.next().is_some() {
             return Err("Expected track resume DIRECTORY");
@@ -440,7 +462,16 @@ pub fn capture(
         f.terrain_quality = terrain_quality;
         let mut c = Canvas::scaled(f, i, ui_scale);
         camera.draw(&mut c, &view.data, view.peer.as_ref(), view.target, false);
-        panel::hud(&mut c, &view, lane);
+        if menu {
+            let notice = match generation {
+                None => files::Notice::Ready,
+                Some(n) if resume => files::Notice::Loaded(n),
+                Some(n) => files::Notice::Saved(n),
+            };
+            panel::menu(&mut c, &view, lane, notice);
+        } else {
+            panel::hud(&mut c, &view, lane);
+        }
         c.f.scene[18] = clouds as u8 as f32;
         c.f.active_labels = c.text_count;
     })

@@ -106,6 +106,10 @@ pub(super) struct Worker<S: Simulation> {
 
 impl<S: Simulation> Worker<S> {
     pub fn start(initial: &S::View, world: S) -> Self {
+        Self::try_start(initial, world).expect("start live physics worker")
+    }
+
+    pub fn try_start(initial: &S::View, world: S) -> std::io::Result<Self> {
         // A bounded FIFO preserves edges even when several arrive in one
         // tick. Held inputs publish only transitions, regardless of FPS.
         let (send, receive) = mpsc::sync_channel(128);
@@ -115,13 +119,12 @@ impl<S: Simulation> Worker<S> {
         let mut world = Box::new(world);
         let handle = thread::Builder::new()
             .name("simulation-physics".into())
-            .spawn(move || simulate(&mut *world, receive, &out, back))
-            .expect("start live physics worker");
-        Self {
+            .spawn(move || simulate(&mut *world, receive, &out, back))?;
+        Ok(Self {
             mailbox,
             commands: send,
             thread: Some(handle),
-        }
+        })
     }
 
     pub fn send(&self, command: S::Command) {

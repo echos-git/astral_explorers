@@ -1,0 +1,353 @@
+//! The editor owns the checkpoint directory and the active worker.
+//! The only communication with a file job is its own one-shot mailbox.
+use super::{Command, Display, Input, Lane, Track, TrackCamera, Trial, Visible, Worker, save};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
+    thread,
+};
+
+pub(super) type Reply = SyncSender<io::Result<Vec<u8>>>;
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Notice {
+    #[default]
+    Ready,
+    Saving,
+    Loading,
+    Saved(u64),
+    Loaded(u64),
+    Error(&'static str),
+}
+
+impl Notice {
+    pub fn busy(self) -> bool {
+        matches!(self, Self::Saving | Self::Loading)
+    }
+}
+
+enum Change {
+    Saved(u64),
+    Replace {
+        generation: u64,
+        worker: Worker<Trial>,
+        view: Visible<Display>,
+        lane: Lane,
+        camera: TrackCamera,
+    },
+}
+
+pub(super) struct Files {
+    dir: Option<PathBuf>,
+    pending: Option<Receiver<io::Result<Change>>>,
+    pub notice: Notice,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        let dir = std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| {
+                PathBuf::from(home).join("Library/Application Support/Klone Space Program/Track")
+            });
+        Self {
+            dir,
+            pending: None,
+            notice: Notice::Ready,
+        }
+    }
+}
+
+impl Files {
+    fn fail(&mut self, error: io::Error) {
+        eprintln!("Track checkpoint failed ({error})");
+        self.notice = Notice::Error(match error.kind() {
+            io::ErrorKind::NotFound => "No saved run found",
+            io::ErrorKind::InvalidData => "Damaged or incompatible save",
+            io::ErrorKind::WouldBlock => "Save in use by another session",
+            _ if self.notice == Notice::Saving => "Could not save this run",
+            _ => "Could not load the saved run",
+        });
+    }
+
+    fn start(
+        &mut self,
+        action: Notice,
+        job: impl FnOnce(&Path) -> io::Result<Change> + Send + 'static,
+    ) {
+        let Some(dir) = self.dir.clone() else {
+            self.notice = Notice::Error("No home folder for track saves");
+            return;
+        };
+        let (send, receive) = mpsc::sync_channel(1);
+        self.notice = action;
+        let task = thread::Builder::new()
+            .name("track-storage".into())
+            .spawn(move || {
+                let _ = send.send(job(&dir));
+            });
+        match task {
+            Ok(_) => self.pending = Some(receive),
+            Err(e) => self.fail(e),
+        }
+    }
+
+    pub fn cancel_load(&mut self) {
+        // A load abandoned by the player cannot publish into a later
+        // pause or the next run. A save may finish while driving.
+        if self.notice == Notice::Loading {
+            self.pending = None;
+            self.notice = Notice::Ready;
+        }
+    }
+
+    fn poll(&mut self) -> Option<io::Result<Change>> {
+        let result = match self.pending.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Err(io::Error::other("file worker stopped")),
+        };
+        self.pending = None;
+        Some(result)
+    }
+}
+
+impl Track {
+    pub(super) fn save_run(&mut self) {
+        if !self.menu || self.view.blocked || self.files.notice.busy() {
+            return;
+        }
+        let (reply, record) = mpsc::sync_channel(1);
+        self.worker.send(Command::Checkpoint(self.camera, reply));
+        self.files.start(Notice::Saving, move |dir| {
+            let bytes = record
+                .recv()
+                .map_err(|_| io::Error::other("track retired"))??;
+            save::publish(dir, &bytes).map(Change::Saved)
+        });
+    }
+
+    pub(super) fn load_run(&mut self) {
+        if !self.menu || self.files.notice.busy() {
+            return;
+        }
+        let session = self.world + 1;
+        self.files.start(Notice::Loading, move |dir| {
+            let (generation, run) = save::load(dir, session)?;
+            // Start in private so a failed thread creation cannot retire
+            // the live run. The new worker parks until the player resumes.
+            let view = Visible::new(run.trial.display());
+            let worker = Worker::<Trial>::try_start(&view, run.trial)?;
+            Ok(Change::Replace {
+                generation,
+                worker,
+                view,
+                lane: run.lane,
+                camera: run.camera,
+            })
+        });
+    }
+
+    pub(super) fn poll_files(&mut self) {
+        let Some(result) = self.files.poll() else {
+            return;
+        };
+        match result {
+            Ok(Change::Saved(n)) => self.files.notice = Notice::Saved(n),
+            Ok(Change::Replace {
+                generation,
+                worker,
+                view,
+                lane,
+                camera,
+            }) => {
+                self.worker = worker;
+                self.view = view;
+                self.world += 1;
+                self.lane = lane;
+                self.camera = camera;
+                self.sent = Input::default();
+                self.crawl = false;
+                self.files.notice = Notice::Loaded(generation);
+            }
+            Err(error) => self.files.fail(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{Pedal, Target};
+    use super::*;
+    use crate::{
+        draw::Canvas,
+        platform::{self, Frame, test_input},
+    };
+    use klone::checkpoint::CheckpointStore;
+    use std::{
+        fs,
+        time::{Duration, Instant},
+    };
+
+    fn with_store(name: &str, test: impl FnOnce(&Path)) {
+        let dir = std::env::temp_dir().join(format!("klone-track-{name}-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        test(&dir);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn wait(t: &mut Track, done: impl Fn(&Track) -> bool) {
+        let start = Instant::now();
+        loop {
+            t.poll_files();
+            t.worker.refresh(&mut t.view);
+            if done(t) {
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "{:?}",
+                t.files.notice
+            );
+            thread::yield_now();
+        }
+    }
+
+    fn draw(t: &mut Track, i: &platform::Input) {
+        assert!(!t.draw(&mut Canvas::new(&mut Frame::default(), i)));
+    }
+
+    #[test]
+    fn t09_menu_restores_a_moving_pair_from_another_course() {
+        with_store("pair", |dir| {
+            let mut t = Track::start(Lane::Paired, 4);
+            t.files.dir = Some(dir.into());
+            t.camera = TrackCamera::restore(-1.7, 0.33, 1.73).unwrap();
+            t.input(
+                Input {
+                    pedal: Pedal::Forward,
+                    steering: 0,
+                },
+                Some(Target::Blue),
+            );
+            wait(&mut t, |t| t.view.peer.unwrap().speed > 0.12);
+            let mut i = test_input();
+            i.hits[27] = 1;
+            i.hits[b'S' as usize] = 1;
+            draw(&mut t, &i);
+            assert!(t.menu);
+            assert_eq!(t.files.notice, Notice::Ready);
+            // Issue Save without waiting for the worker to observe pause.
+            i.hits.fill(0);
+            i.pressed = true;
+            i.mx = i.width * 0.5 - 77.;
+            i.my = i.height * 0.5 - 108.;
+            draw(&mut t, &i);
+            assert_eq!(t.files.notice, Notice::Saving);
+            t.load_run();
+            assert_eq!(t.files.notice, Notice::Saving);
+            wait(&mut t, |t| t.view.suspended && !t.files.notice.busy());
+            assert_eq!(t.files.notice, Notice::Saved(1));
+            let saved = *t.view;
+            let angles = t.camera.angles();
+            drop(t);
+
+            let mut t = Track::start(Lane::Ramp, 5);
+            t.files.dir = Some(dir.into());
+            t.open(true);
+            i = test_input();
+            i.hits[b'L' as usize] = 1;
+            draw(&mut t, &i);
+            assert_eq!(t.files.notice, Notice::Loading);
+            t.save_run();
+            wait(&mut t, |t| !t.files.notice.busy());
+            assert_eq!(t.files.notice, Notice::Loaded(1));
+            assert_eq!(t.world, 6);
+            assert_eq!(t.lane, Lane::Paired);
+            assert!(t.menu && t.view.suspended);
+            assert!(t.view.target == Target::Blue);
+            assert_eq!(t.view.links, [false, true]);
+            assert_eq!(t.view.control, Input::default());
+            assert_eq!(t.view.data, saved.data);
+            assert_eq!(t.view.peer, saved.peer);
+            assert_eq!(t.camera.angles(), angles);
+            i.hits.fill(0);
+            i.hits[27] = 1;
+            i.keys[b'W' as usize] = 1;
+            draw(&mut t, &i);
+            wait(&mut t, |t| t.view.data.time > saved.data.time);
+            assert!(!t.menu && !t.view.suspended);
+            assert_eq!(t.view.control.pedal, Pedal::Forward);
+            assert!(t.view.peer.unwrap().speed > saved.peer.unwrap().speed);
+        });
+    }
+
+    #[test]
+    fn t09_failed_load_preserves_the_paused_worker_and_a_torn_slot_recovers() {
+        with_store("failure", |dir| {
+            let mut t = Track::start(Lane::Slick, 8);
+            t.files.dir = Some(dir.into());
+            t.open(true);
+            wait(&mut t, |t| t.view.suspended);
+            let saved = t.view.data;
+            let finish = |t: &mut Track| wait(t, |t| !t.files.notice.busy());
+            t.load_run();
+            finish(&mut t);
+            assert_eq!(t.files.notice, Notice::Error("No saved run found"));
+            let lock = CheckpointStore::open(dir).unwrap();
+            t.save_run();
+            finish(&mut t);
+            assert_eq!(
+                t.files.notice,
+                Notice::Error("Save in use by another session")
+            );
+            drop(lock);
+            assert_eq!(t.world, 8);
+            assert_eq!(t.view.data, saved);
+            for n in 1..=2 {
+                t.save_run();
+                finish(&mut t);
+                assert_eq!(t.files.notice, Notice::Saved(n));
+            }
+            fs::write(dir.join("0.kms"), b"torn").unwrap();
+            t.load_run();
+            finish(&mut t);
+            assert_eq!(t.files.notice, Notice::Loaded(1));
+            assert_eq!(t.world, 9);
+
+            fs::write(dir.join("1.kms"), b"damaged").unwrap();
+            t.load_run();
+            finish(&mut t);
+            assert_eq!(
+                t.files.notice,
+                Notice::Error("Damaged or incompatible save")
+            );
+            assert_eq!(t.world, 9);
+            assert_eq!(t.view.data, saved);
+            t.open(false);
+            wait(&mut t, |t| t.view.data.time > saved.time);
+        });
+    }
+
+    #[test]
+    fn t09_resuming_discards_a_late_result_even_if_paused_again() {
+        let mut t = Track::default();
+        t.files.dir = None;
+        t.open(true);
+        wait(&mut t, |t| t.view.suspended);
+        t.view.blocked = true;
+        t.save_run();
+        assert_eq!(t.files.notice, Notice::Ready);
+        t.view.blocked = false;
+        let (send, receive) = mpsc::sync_channel(1);
+        t.files.pending = Some(receive);
+        t.files.notice = Notice::Loading;
+        t.open(false);
+        t.open(true);
+        assert!(send.send(Err(io::ErrorKind::NotFound.into())).is_err());
+        t.poll_files();
+        assert_eq!(t.world, 1);
+        assert_eq!(t.files.notice, Notice::Ready);
+    }
+}

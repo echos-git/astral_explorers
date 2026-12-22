@@ -1,6 +1,6 @@
 //! Instruments sample the accepted step. A wheel in the air reads
 //! zero support even with its drive motor running.
-use super::{Choice, Display, Lane, Pedal, Target};
+use super::{Choice, Display, Lane, Pedal, Target, files::Notice};
 use crate::draw::*;
 use klone::flight::road::MountState;
 
@@ -257,41 +257,93 @@ pub(super) fn hud(g: &mut Canvas, v: &Display, lane: Lane) -> (bool, Option<Targ
     (open, route)
 }
 
-pub(super) fn menu(g: &mut Canvas, blocked: bool) -> Option<Choice> {
+pub(super) fn menu(g: &mut Canvas, view: &Display, lane: Lane, notice: Notice) -> Option<Choice> {
+    let blocked = view.blocked;
     g.fill(rect(0., 0., g.w, g.h), 0x08111b8c);
     let x = g.w * 0.5;
-    let y = g.h * 0.5 - 204.;
-    panel(g, rect(x - 183., y, 366., 408.));
-    g.center(x, y + 19., 22., WHITE, BOLD, "Test track");
+    let y = g.h * 0.5 - 233.;
+    let mut action = None;
+    panel(g, rect(x - 183., y, 366., 466.));
+    g.center(x, y + 8., 21., WHITE, BOLD, "Test track");
+    g.center(
+        x,
+        y + 33.,
+        13.,
+        MUTED,
+        MONO,
+        format_args!("{}   {:.2} s", lane.title(), view.data.time),
+    );
     if blocked {
         g.center(
             x,
-            y + 60.,
+            y + 65.,
             14.,
             GOLD,
             BOLD,
-            "Contact unresolved. Choose a new run.",
+            "Contact unresolved. Load or start a run.",
         );
-    } else if key(g, rect(x - 150., y + 60., 300., 43.), "Resume", true) {
-        return Some(Choice::Continue);
+    } else if key(g, rect(x - 150., y + 55., 300., 43.), "Resume", true) {
+        action = Some(Choice::Continue);
     }
-    g.center(x, y + 123., 13., MUTED, BOLD, "START A NEW RUN");
+    if notice.busy() {
+        let message = if notice == Notice::Saving {
+            "Saving run..."
+        } else {
+            "Loading run..."
+        };
+        g.center(x, y + 119., 14., GOLD, BOLD, message);
+    } else {
+        let shortcut = |g: &Canvas, k| g.hit(k) && !g.hit(27);
+        if !blocked
+            && (key(
+                g,
+                rect(x - 150., y + 105., 146., 39.),
+                "S   Save run",
+                false,
+            ) || shortcut(g, b'S'))
+        {
+            action = Some(Choice::Save);
+        }
+        let load = if blocked {
+            rect(x - 150., y + 105., 300., 39.)
+        } else {
+            rect(x + 4., y + 105., 146., 39.)
+        };
+        if key(g, load, "L   Load run", false) || shortcut(g, b'L') {
+            action = Some(Choice::Load);
+        }
+    }
+    g.center(x, y + 160., 13., MUTED, BOLD, "START A NEW RUN");
     for (i, lane) in [Lane::Steps, Lane::Ramp, Lane::Slick, Lane::Paired]
         .into_iter()
         .enumerate()
     {
-        let top = y + 147. + 45. * i as f32;
+        let top = y + 184. + 45. * i as f32;
         if key(g, rect(x - 150., top, 300., 39.), lane.title(), false) {
-            return Some(Choice::Restart(lane));
+            action = Some(Choice::Restart(lane));
         }
     }
     if key(
         g,
-        rect(x - 150., y + 340., 300., 43.),
+        rect(x - 150., y + 377., 300., 43.),
         "Return to assembly",
         false,
     ) {
-        return Some(Choice::Bay);
+        action = Some(Choice::Bay);
     }
-    None
+    let footer = y + 434.;
+    match notice {
+        Notice::Saved(n) => g.center(x, footer, 13., LIT, MONO, format_args!("Run saved  #{n}")),
+        Notice::Loaded(n) => g.center(x, footer, 13., LIT, MONO, format_args!("Run loaded  #{n}")),
+        Notice::Error(message) => g.center(x, footer, 13., GOLD, BOLD, message),
+        _ => g.center(
+            x,
+            footer,
+            13.,
+            MUTED,
+            NORMAL,
+            "One saved run across all courses",
+        ),
+    }
+    action
 }
