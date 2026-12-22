@@ -13,6 +13,7 @@ pub struct EncounterStats {
     pub trials: usize,
     pub casts: usize,
     pub refinements: usize,
+    pub warm_starts: usize,
     /// Warp stopped at a safe frontier before its requested endpoint.
     pub limited: bool,
 }

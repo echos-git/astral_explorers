@@ -291,7 +291,11 @@ fn t05_slider_supports_an_offset_load_and_glides_across_plate_seams() {
         let mut rms = 0.;
         let mut angle = 0.;
         let mut peak = 0f64;
-        for _ in 0..300 {
+        let mut history = History::default();
+        let f = Flight::try_new(&Craft::default()).unwrap();
+        let frames = [0, 1].map(|_| manifold::Frame::new(&f.collider(0)));
+        let mut warm = 0;
+        for k in 1..=300 {
             bodies[0].vel.y -= 9.81 * CONTROL_DT;
             if !sliding {
                 bodies[0].vel.x += 1.96 * CONTROL_DT;
@@ -318,7 +322,10 @@ fn t05_slider_supports_an_offset_load_and_glides_across_plate_seams() {
                 }
             }
             assert!(rows.len() >= 3);
+            let time = f64::from(k) * CONTROL_DT;
+            warm += usize::from(history.seed(&mut rows, &frames, &mut bodies, time, CONTROL_DT));
             solve(&mut rows, &mut bodies, 16, &mut accounts);
+            history.store(&rows, &frames, &bodies, time, CONTROL_DT);
             let v = bodies[0].vel;
             rms += if sliding { v.y * v.y } else { v.dot(v) };
             sled.center = sled.center + v * CONTROL_DT;
@@ -333,10 +340,11 @@ fn t05_slider_supports_an_offset_load_and_glides_across_plate_seams() {
         let drift = (sled.center - start - if sliding { Vec3::Z } else { Vec3::ZERO }).len();
         let rms = (rms / 300.).sqrt();
         eprintln!(
-            "plates {segments}: drift {drift:.3e} m, penetration {peak:.3e} m, RMS {rms:.3e} m/s, angle {angle:.3e} rad"
+            "plates {segments}: {warm} warm starts, drift {drift:.3e} m, penetration {peak:.3e} m, RMS {rms:.3e} m/s, angle {angle:.3e} rad"
         );
         assert!(drift < 0.0002 && peak < 0.0002 && rms < 0.001 && angle < 0.002);
         if !sliding {
+            assert!(warm > 270);
             // Raise the tangent acceleration above the 0.45 static
             // coefficient. Reusing the same footprint cannot pin it.
             bodies[0].vel = Vec3::new(6., -9.81, 0.) * CONTROL_DT;
@@ -345,8 +353,16 @@ fn t05_slider_supports_an_offset_load_and_glides_across_plate_seams() {
                 fresh.prepare(row.hit.arm_a - row.hit.arm_b, &bodies, surface);
                 *row = fresh;
             }
+            let time = 301. * CONTROL_DT;
+            assert!(!history.seed(&mut rows, &frames, &mut bodies, time, 0.5 * CONTROL_DT));
+            rows[0].features[0] = 1;
+            assert!(!history.seed(&mut rows, &frames, &mut bodies, time, CONTROL_DT));
+            rows[0].features[0] = 0;
+            assert!(history.seed(&mut rows, &frames, &mut bodies, time, CONTROL_DT));
             solve(&mut rows, &mut bodies, 48, &mut accounts);
             assert!((bodies[0].vel.x - (6. - 0.45 * 9.81) * CONTROL_DT).abs() < 1e-5);
+        } else {
+            assert_eq!(warm, 0);
         }
     }
 }

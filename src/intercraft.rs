@@ -13,6 +13,9 @@ use crate::{
     inertia::Tensor,
 };
 use std::ops::Range;
+#[path = "manifold.rs"]
+mod manifold;
+pub(super) use manifold::History;
 
 /// Last impulse-bearing impact. Body 0 is the pilot or its wreck. Body
 /// n+1 is debris[n]. Indices are stable because releases only append.
@@ -248,6 +251,7 @@ const HARDWARE: Material = Material {
 struct Constraint {
     ids: [usize; 2],
     slots: [usize; 2],
+    features: [u32; 2],
     hit: Touch,
     before: Vec3,
     normal_mass: f64,
@@ -264,6 +268,7 @@ impl Constraint {
         Self {
             ids,
             slots,
+            features: [0; 2],
             hit,
             before: Vec3::ZERO,
             normal_mass: 0.,
@@ -467,6 +472,7 @@ fn solve(
 
 struct Proxy {
     path: Path,
+    feature: u32,
     slot: usize,
     center: Vec3,
     radius: f64,
@@ -484,6 +490,7 @@ pub(super) struct Workspace {
     contacts: Vec<Constraint>,
     accounts: Vec<Account>,
     motion: Vec<Motion>,
+    frames: Vec<manifold::Frame>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -554,7 +561,7 @@ impl Workspace {
             skew * (sin.min(1.).asin() / (sin * dt))
         };
         let index = self.solids.len();
-        for s in old.hull.solids() {
+        for (index, s) in old.hull.solids().iter().enumerate() {
             if s.gear.is_some_and(|g| g != old.gear) {
                 continue;
             }
@@ -586,6 +593,7 @@ impl Workspace {
             // from the center's tangent-free, purely translating path.
             self.solids.push(Proxy {
                 path,
+                feature: (index as u32) << 8 | u32::from(old.hull.damage[s.slot]),
                 slot: s.slot,
                 center: offset,
                 radius: radius + path.spin.cross(offset).len() * dt + 1e-7,
@@ -689,10 +697,13 @@ impl Workspace {
                     }
                     earliest = earliest.min(hit.time);
                     let slots = [x.slot, y.slot];
-                    self.contacts.extend(
-                        encounter::patch(x.path, y.path, hit)
-                            .map(|point| Constraint::new(ids, slots, point)),
-                    );
+                    self.contacts
+                        .extend(
+                            encounter::patch(x.path, y.path, hit).map(|point| Constraint {
+                                features: [x.feature, y.feature],
+                                ..Constraint::new(ids, slots, point)
+                            }),
+                        );
                 }
             }
         }
@@ -746,10 +757,13 @@ impl Workspace {
         }
     }
 
-    fn resolve(&mut self, world: &mut Flight) {
+    fn resolve(&mut self, world: &mut Flight, dt: f64) {
         self.motion.clear();
+        self.frames.clear();
         for id in 0..=world.debris.len() {
-            self.motion.push(Motion::new(&world.collider(id)));
+            let view = world.collider(id);
+            self.motion.push(Motion::new(&view));
+            self.frames.push(manifold::Frame::new(&view));
         }
         let mutual = self.contacts.len();
         let count = self.motion.len();
@@ -769,6 +783,9 @@ impl Workspace {
                 view.gear,
                 |slot, arm, n| {
                     if self.motion.len() == ground {
+                        // Ground velocities are expressed about this
+                        // vehicle center, using the same contact arms.
+                        self.frames.push(manifold::Frame::new(&view));
                         self.motion.push(Motion {
                             vel: origin.v + body.surface_velocity(view.pos - origin.r),
                             spin: Vec3::Z * (-body.angular_speed()),
@@ -792,11 +809,7 @@ impl Workspace {
         }
         for c in &mut self.contacts {
             let [a, b] = c.ids;
-            let delta = if a >= count {
-                Vec3::ZERO
-            } else {
-                world.collider(b).pos - world.collider(a).pos
-            };
+            let delta = self.frames[b].pos - self.frames[a].pos;
             c.prepare(delta, &self.motion, HARDWARE);
         }
         // Seed a face impact uniformly. A sequential first iterate on a
@@ -837,6 +850,19 @@ impl Workspace {
                 }
             }
         }
+        let analytical = seeded;
+        if !seeded
+            && world.manifold.seed(
+                &mut self.contacts,
+                &self.frames,
+                &mut self.motion,
+                world.time,
+                dt,
+            )
+        {
+            self.stats.warm_starts += 1;
+            seeded = true;
+        }
         if !seeded {
             let mut i = 0;
             while i < self.contacts.len() {
@@ -865,6 +891,13 @@ impl Workspace {
             iterations,
             &mut self.accounts,
         );
+        if analytical {
+            world.manifold.clear();
+        } else {
+            world
+                .manifold
+                .store(&self.contacts, &self.frames, &self.motion, world.time, dt);
+        }
         // All rows from one body pair are contiguous. Keep a single
         // event with the full impulse and loss. The strongest point
         // identifies the contact position and the participating parts.
@@ -1106,7 +1139,7 @@ impl Workspace {
                                 }
                             }
                             if !self.contacts.is_empty() && world.debris.len() == count {
-                                self.resolve(world);
+                                self.resolve(world, world.time - start);
                                 if world.time == start {
                                     repeated += 1;
                                     self.trial = Some(trial);

@@ -546,6 +546,7 @@ impl Flight {
     }
 
     fn apply_wear(&mut self) {
+        self.manifold.clear();
         for (row, stage) in self.stages.iter_mut().enumerate() {
             let hull = &mut self.ground.hulls[row];
             if hull.apply_damage(&self.ground.loss) {

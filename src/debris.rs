@@ -633,6 +633,7 @@ impl Flight {
         let mut more = Vec::new();
         for piece in &mut self.debris {
             if piece.failed() {
+                self.manifold.clear();
                 self.cut_energy += piece.fracture(&mut more);
             }
         }
@@ -640,6 +641,7 @@ impl Flight {
     }
 
     pub(super) fn release_debris(&mut self, cuts: &Release, before: Properties) -> Momentum {
+        self.manifold.clear();
         self.cut_energy += cuts.energy;
         self.debris.reserve(cuts.components().len());
         let mut retained = Momentum::default();
