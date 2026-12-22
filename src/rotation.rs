@@ -3,6 +3,7 @@
 //! Controller outputs are torques, never direct changes of attitude.
 use super::*;
 use crate::airframe::{Airframe, Flow, Loads, Properties};
+use crate::inertia::Inertia;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Basis {
@@ -33,9 +34,8 @@ impl Basis {
             right: (right - nose * nose.dot(right)).normalized(),
         }
     }
-    pub(super) fn omega(self, momentum: Vec3, inertia: Vec3) -> Vec3 {
-        let l = self.local(momentum);
-        Vec3::new(l.x / inertia.x, l.y / inertia.y, l.z / inertia.z)
+    pub(super) fn omega(self, momentum: Vec3, inertia: Inertia) -> Vec3 {
+        inertia.inverse.apply(self.local(momentum))
     }
 }
 
@@ -124,7 +124,7 @@ impl Air<'_> {
 }
 
 impl Attitude {
-    pub fn omega(&self, i: Vec3) -> Vec3 {
+    pub fn omega(&self, i: Inertia) -> Vec3 {
         self.basis.omega(self.momentum, i)
     }
     pub fn air<'a>(&self, frame: &'a Airframe, props: Properties, gear: Gear) -> Air<'a> {
@@ -138,9 +138,9 @@ impl Attitude {
         }
     }
     /// Dropped stages and consumed propellant carry away their own spin.
-    pub fn retain_rate(&mut self, old: Vec3, new: Vec3) {
+    pub fn retain_rate(&mut self, old: Inertia, new: Inertia) {
         if self.momentum != Vec3::ZERO {
-            self.momentum = self.basis.world(diag(new, self.omega(old)));
+            self.momentum = self.basis.world(new.body.apply(self.omega(old)));
         }
     }
 
@@ -155,7 +155,7 @@ impl Attitude {
     /// A rate-limited pointing servo brakes before reaching its target.
     /// Wheel capacity is fixed. Differential engine steering adds authority
     /// proportional to thrust. The fin actuators also command body torques.
-    pub fn controls(&mut self, i: Vec3, force: f64, assisted: bool) -> Vec3 {
+    pub fn controls(&mut self, i: Inertia, force: f64, assisted: bool) -> Vec3 {
         let capacity = authority(force);
         if !assisted {
             self.fins = self.axes;
@@ -179,12 +179,12 @@ impl Attitude {
                 Vec3::Z
             };
             let angle = sine.atan2(local.y);
-            let braking = 1.45 * angle * capacity.x / i.x.max(i.z);
+            let braking = 1.45 * angle * capacity.x / i.body.diag.x.max(i.body.diag.z);
             axis * (angle * 4.).min(braking.sqrt()).min(1.35)
         } else {
             self.axes * 0.95
         };
-        let demand = diag(i, (desired - omega) * 11.) + omega.cross(diag(i, omega));
+        let demand = i.body.apply((desired - omega) * 11.) + omega.cross(i.body.apply(omega));
         self.fins = clamp(Vec3::new(
             demand.x / capacity.x,
             demand.y / capacity.y,
@@ -241,7 +241,7 @@ impl Attitude {
     }
     /// Trial and committed poses use the same midpoint update, including
     /// when a contact search bisects the accepted time step.
-    pub fn pose_at(&self, torque: Vec3, i: Vec3, dt: f64) -> Basis {
+    pub fn pose_at(&self, torque: Vec3, i: Inertia, dt: f64) -> Basis {
         if torque == Vec3::ZERO && self.momentum == Vec3::ZERO {
             return self.basis;
         }
@@ -256,23 +256,23 @@ impl Attitude {
         }
         basis
     }
-    pub fn integrate(&mut self, torque: Vec3, i: Vec3, dt: f64) {
+    pub fn integrate(&mut self, torque: Vec3, i: Inertia, dt: f64) {
         self.basis = self.pose_at(torque, i, dt);
         self.momentum = self.momentum + torque * dt;
     }
-    pub fn match_surface_spin(&mut self, body: Body, inertia: Vec3) {
+    pub fn match_surface_spin(&mut self, body: Body, inertia: Inertia) {
         let spin = self.basis.local(Vec3::Z * -body.angular_speed());
-        self.momentum = self.basis.world(diag(inertia, spin));
+        self.momentum = self.basis.world(inertia.body.apply(spin));
     }
 
     /// Small rolling losses for passive hardware, applied only while in
     /// contact. Damp spin relative to the ground, including on a moving moon.
-    pub fn damp_rolling(&mut self, body: Body, inertia: Vec3, dt: f64) -> f64 {
+    pub fn damp_rolling(&mut self, body: Body, inertia: Inertia, dt: f64) -> f64 {
         let surface = self.basis.local(Vec3::Z * -body.angular_speed());
         let spin = self.omega(inertia) - surface;
         self.momentum = self
             .basis
-            .world(diag(inertia, surface + spin * (1. + dt).recip()));
+            .world(inertia.body.apply(surface + spin * (1. + dt).recip()));
         spin.len()
     }
 }

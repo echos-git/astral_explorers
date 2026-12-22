@@ -1399,6 +1399,41 @@ mod tests {
         assert_eq!(f.throttle, 0.);
     }
     #[test]
+    fn spinning_one_sided_cut_keeps_momentum_and_kinetic_energy() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Core, 0).unwrap();
+        craft.insert(Part::Main, 1).unwrap();
+        let rail = craft.attach(Part::Radial, 0, 37, 46, 1).unwrap();
+        craft.mount(Part::Booster, rail).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.ground.release();
+        f.pos.y += 100_000.;
+        f.vel = Vec3::new(2300., 36., -400.);
+        f.attitude.basis = f.attitude.basis.turn(Vec3::new(-0.2, 0.76, 1.3));
+        let props = f.airframe.properties(&f.stages);
+        let spin = Vec3::new(-0.37, 1.2, 0.63);
+        let l = f.attitude.basis.world(props.inertia.body.apply(spin));
+        f.attitude.momentum = l;
+        let (r0, v0) = (f.pos, f.vel);
+        assert!(f.stage());
+        let [d] = f.debris() else { panic!("one cut") };
+        assert!((f.angular_velocity() - spin).len() < 1e-10);
+        assert!((d.angular_velocity() - spin).len() < 1e-10);
+        // Account for both spins plus motion around the old center in a
+        // frame translating at v0. The cut adds no separation impulse.
+        let p = (f.vel - v0) * f.mass();
+        let q = (d.vel - v0) * d.mass();
+        let orbital = (f.pos - r0).cross(p) + (d.pos - r0).cross(q);
+        let intrinsic = f.angular_momentum() + d.angular_momentum();
+        let translation = p.dot(f.vel - v0) + q.dot(d.vel - v0);
+        let rotation_lost = (l - intrinsic).dot(f.attitude.basis.world(spin));
+        assert!((p + q).len() < 1e-7);
+        assert!((intrinsic + orbital - l).len() < 1e-6);
+        assert!((translation - rotation_lost).abs() < 1e-7);
+    }
+
+    #[test]
     fn ignition_with_an_inert_stage_and_a_heavy_upper_stack() {
         use crate::craft::stock::{Engine, Gear, Split, Tank};
         let mut craft = Craft::empty();

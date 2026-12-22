@@ -3,6 +3,7 @@
 use crate::{
     craft::{Instance, MAX_PARTS, Report},
     flight::{Gear, Stage, Vec3},
+    inertia::{Inertia, Tensor},
 };
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_4, PI};
 
@@ -18,9 +19,8 @@ pub(crate) struct Airframe {
 #[derive(Debug, Clone, Copy)]
 pub struct Properties {
     pub mass: f64,
-    /// Body-axis moments about the instantaneous center of mass, kg m².
-    /// The attitude model neglects products of inertia.
-    pub inertia: Vec3,
+    /// Body-axis inertia about the instantaneous center of mass, kg m².
+    pub inertia: Inertia,
     pub center: Vec3,
     stack: usize,
 }
@@ -44,11 +44,6 @@ pub struct Flow {
     pub fins: Vec3,
 }
 
-// Diagonal of the parallel-axis tensor per unit mass.
-fn shift(Vec3 { x, y, z }: Vec3) -> Vec3 {
-    Vec3::new(y * y + z * z, x * x + z * z, x * x + y * y)
-}
-
 #[derive(Debug)]
 struct Stack {
     sites: Vec<Site>,
@@ -64,7 +59,7 @@ struct Site {
     axis: Vec3,
     dry: f64,
     // Inertia per kg about the tip, including the parallel-axis term.
-    diagonal: Vec3,
+    tensor: Tensor,
     // Effective areas (Cd * m²) of the three flow orientations.
     fore: f64,
     aft: f64,
@@ -128,9 +123,8 @@ impl Airframe {
                 let pose = instance.transform();
                 let p = vector(pose.center());
                 let axis = vector(pose.direction([0., 1., 0.]));
-                let transverse = radius * radius / 4. + height * height / 12.;
-                let axial = radius * radius / 2.;
-                let own = Vec3::new(axial, axial, axial) + shift(axis) * (transverse - axial);
+                let mut tensor = Tensor::cylinder(axis.normalized(), radius, height);
+                tensor.accumulate(Tensor::shift(p), 1.);
 
                 let disk = PI * radius * radius;
                 let bottom = p - axis * (height * 0.5);
@@ -152,7 +146,7 @@ impl Airframe {
                     center: p,
                     axis,
                     dry: spec.dry,
-                    diagonal: own + shift(p),
+                    tensor,
                     fore: (disk - covered) * spec.face_cd,
                     aft: 0.73 * disk,
                     side: spec.side_cd * height * radius * 2.,
@@ -190,15 +184,16 @@ impl Airframe {
     pub fn moments(&self, stack: usize, fuel: impl Iterator<Item = f64>) -> Properties {
         let mut mass = 0.;
         let mut first = Vec3::ZERO;
-        let mut diagonal = Vec3::ZERO;
+        let mut tensor = Tensor::default();
         for (site, load) in self.stacks[stack].sites.iter().zip(fuel) {
             let kg = site.dry + load;
             mass += kg;
             first = first + site.center * kg;
-            diagonal = diagonal + site.diagonal * kg;
+            tensor.accumulate(site.tensor, kg);
         }
         let center = first * mass.recip();
-        let inertia = diagonal - shift(center) * mass;
+        tensor.accumulate(Tensor::shift(center), -mass);
+        let inertia = Inertia::new(tensor);
         Properties {
             mass,
             inertia,
@@ -409,10 +404,10 @@ mod tests {
         let expected = (full.center * full.mass - booster * removed) * p.mass.recip();
         assert!((p.center - expected).len() < 1e-9);
         let radius = f64::from(Part::Booster.spec().width) * 0.5;
-        let spin = full.inertia.y + full.mass * shift(full.center).y
-            - removed * (shift(booster).y + radius * radius * 0.5)
-            - p.mass * shift(expected).y;
-        assert!((p.inertia.y - spin).abs() < 1e-8);
+        let spin = full.inertia.body.diag.y + full.mass * Tensor::shift(full.center).diag.y
+            - removed * (Tensor::shift(booster).diag.y + radius * radius * 0.5)
+            - p.mass * Tensor::shift(expected).diag.y;
+        assert!((p.inertia.body.diag.y - spin).abs() < 1e-8);
 
         // Only one booster is delivering thrust. The other copy and the
         // throttled-down central engine receive no steering couple.
@@ -578,7 +573,7 @@ mod tests {
         }
         stages.pop();
         let separated = a.properties(&stages);
-        assert!(separated.inertia.x < p.inertia.x);
+        assert!(separated.inertia.body.diag.x < p.inertia.body.diag.x);
         assert_eq!(torque(separated, 1., Vec3::X), Vec3::ZERO);
     }
 }

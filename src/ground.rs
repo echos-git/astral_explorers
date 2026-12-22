@@ -7,6 +7,7 @@ use super::{
 use crate::{
     airframe::{Loads, Properties},
     craft::Report,
+    inertia::Inertia,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -185,7 +186,7 @@ pub(super) struct Sweep<'a> {
     center: Vec3,
     attitude: &'a Attitude,
     gear: Gear,
-    inertia: Vec3,
+    inertia: Inertia,
     torque: Option<Vec3>,
     pub radius: f64,
 }
@@ -196,7 +197,7 @@ impl<'a> Sweep<'a> {
         center: Vec3,
         attitude: &'a Attitude,
         gear: Gear,
-        inertia: Vec3,
+        inertia: Inertia,
         torque: Option<Vec3>,
     ) -> Self {
         Self {
@@ -231,8 +232,7 @@ impl<'a> Sweep<'a> {
         let travel = start.local.v.len().max(end.local.v.len()) * dt;
         let (angle, turn) = if let Some(torque) = self.torque {
             let rate = self.attitude.omega(self.inertia).len();
-            let min_i = self.inertia.x.min(self.inertia.y).min(self.inertia.z);
-            let turn = torque.len() / min_i * dt * dt;
+            let turn = torque.len() * self.inertia.inverse.norm_bound() * dt * dt;
             (rate * dt + turn, turn)
         } else {
             (0., 0.)

@@ -2,5 +2,6 @@
 mod airframe;
 pub mod craft;
 pub mod flight;
+mod inertia;
 pub mod terrain;
 mod thermal;

@@ -142,6 +142,10 @@ impl Debris {
     pub fn angular_velocity(&self) -> Vec3 {
         self.attitude.omega(self.props.inertia)
     }
+    /// Spin about this fragment's center, in inertial axes (kg m²/s).
+    pub fn angular_momentum(&self) -> Vec3 {
+        self.attitude.momentum
+    }
     pub fn parked(&self) -> bool {
         matches!(self.motion, Motion::Rest(_))
     }

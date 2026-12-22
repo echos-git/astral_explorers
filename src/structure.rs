@@ -5,6 +5,7 @@ use super::{Craft, Instance, MAX_PARTS, Part, RAIL_DEPTH, Report};
 use crate::{
     airframe::Loads,
     flight::{Stage, Vec3},
+    inertia::Tensor,
 };
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -26,10 +27,8 @@ fn vector([x, y, z]: [f32; 3]) -> Vec3 {
 #[derive(Debug)]
 struct Member {
     center: Vec3,
-    axis: Vec3,
     dry: f64,
-    transverse: f64,
-    anisotropy: f64,
+    own: Tensor,
     pod: bool,
 }
 
@@ -38,30 +37,21 @@ impl Member {
         let spec = v.part.spec();
         let pose = v.transform();
         let radius = f64::from(spec.width) * 0.5;
-        let transverse = radius * radius / 4. + f64::from(spec.height).powi(2) / 12.;
+        let axis = vector(pose.direction([0., 1., 0.])).normalized();
         Self {
             center: vector(pose.center()),
-            axis: vector(pose.direction([0., 1., 0.])).normalized(),
             dry: spec.dry,
             pod: v.part.pod(),
-            transverse,
-            anisotropy: radius * radius / 2. - transverse,
+            own: Tensor::cylinder(axis, radius, spec.height.into()),
         }
     }
-
-    // Full cylindrical inertia tensor per kg about the member's own center.
-    fn inertia(&self, v: Vec3) -> Vec3 {
-        v * self.transverse + self.axis * (self.anisotropy * self.axis.dot(v))
-    }
 }
-
-const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 
 #[derive(Debug, Default, Clone, Copy)]
 struct Moments {
     mass: f64,
     first: Vec3,
-    columns: [Vec3; 3],
+    tensor: Tensor,
 }
 
 impl Moments {
@@ -69,9 +59,8 @@ impl Moments {
         let r = member.center;
         self.mass += mass;
         self.first = self.first + r * mass;
-        for (column, unit) in self.columns.iter_mut().zip(AXES) {
-            *column = *column + (member.inertia(unit) + r.cross(unit.cross(r))) * mass;
-        }
+        self.tensor.accumulate(member.own, mass);
+        self.tensor.accumulate(Tensor::shift(r), mass);
     }
 }
 
@@ -242,16 +231,12 @@ impl Stack {
             torque = torque + load.torque + (p.center - center).cross(load.force);
         }
         let acceleration = force * mass.recip();
-        let [x, y, z] = std::array::from_fn(|i| {
-            moments.columns[i] - center.cross(AXES[i].cross(center)) * mass
-        });
-        // Euler's equation in the vehicle frame. The three reciprocal
-        // basis vectors solve I alpha = torque - omega x I omega.
-        let rhs = torque - omega.cross(x * omega.x + y * omega.y + z * omega.z);
-        let yz = y.cross(z);
-        let det = x.dot(yz);
-        debug_assert!(det > 0.);
-        let alpha = Vec3::new(rhs.dot(yz), rhs.dot(z.cross(x)), rhs.dot(x.cross(y))) * det.recip();
+        // Euler's equation in the current vehicle frame.
+        let mut tensor = moments.tensor;
+        tensor.accumulate(Tensor::shift(center), -mass);
+        let alpha = tensor
+            .inverse()
+            .apply(torque - omega.cross(tensor.apply(omega)));
         let mut cabin_a2 = 0_f64;
         for ((p, load), &kg) in self.members.iter().zip(loads).zip(propellant) {
             let r = p.center - center;
@@ -261,7 +246,7 @@ impl Stack {
                 cabin_a2 = cabin_a2.max(a.dot(a));
             }
             load.force = load.force - a * m;
-            load.torque = load.torque - (p.inertia(alpha) + omega.cross(p.inertia(omega))) * m;
+            load.torque = load.torque - (p.own.apply(alpha) + omega.cross(p.own.apply(omega))) * m;
         }
         cabin_a2.sqrt() / crate::flight::G0
     }

@@ -5,6 +5,7 @@ use super::{Attitude, Body, Gear, LAND_HORIZONTAL, LAND_VERTICAL, State, Vec3, r
 use crate::{
     airframe::{Loads, Properties},
     craft::{Instance, Part, RAIL_DEPTH},
+    inertia::Tensor,
 };
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
@@ -366,11 +367,7 @@ impl Hull {
             velocity: basis.local(local.v - body.surface_velocity(position)),
             spin: attitude.omega(props.inertia) + basis.local(Vec3::Z * body.angular_speed()),
             inv_mass: props.mass.recip(),
-            inv_i: Vec3::new(
-                props.inertia.x.recip(),
-                props.inertia.y.recip(),
-                props.inertia.z.recip(),
-            ),
+            inv_i: props.inertia.inverse,
         };
         let limit_sq = (body.radius() + SKIN).powi(2);
         for feature in &self.features {
@@ -521,18 +518,14 @@ struct Motion {
     velocity: Vec3,
     spin: Vec3,
     inv_mass: f64,
-    inv_i: Vec3,
+    inv_i: Tensor,
 }
 impl Motion {
     fn at(&self, arm: Vec3) -> Vec3 {
         self.velocity + self.spin.cross(arm)
     }
     fn rotate(&self, torque: Vec3) -> Vec3 {
-        Vec3::new(
-            torque.x * self.inv_i.x,
-            torque.y * self.inv_i.y,
-            torque.z * self.inv_i.z,
-        )
+        self.inv_i.apply(torque)
     }
     fn apply(&mut self, arm: Vec3, impulse: Vec3) {
         self.velocity = self.velocity + impulse * self.inv_mass;
@@ -547,9 +540,7 @@ impl Motion {
         // (minus one copy of the isotropic translation). This keeps the
         // projected disk step dissipative even on a long, asymmetric hull.
         let r2 = arm.dot(arm);
-        let rotational = self.inv_i.x * (r2 - arm.x * arm.x)
-            + self.inv_i.y * (r2 - arm.y * arm.y)
-            + self.inv_i.z * (r2 - arm.z * arm.z);
+        let rotational = r2 * self.inv_i.trace() - arm.dot(self.rotate(arm));
         let tangent_mass = (self.inv_mass + rotational - axis.dot(self.rotate(axis))).recip();
         let normal_limit = if foot { LAND_VERTICAL } else { 2. };
         Point {
@@ -684,7 +675,7 @@ mod tests {
                 .abs()
                 < 1e-7
         );
-        attitude.momentum = Vec3::Z * (6. * props.inertia.z);
+        attitude.momentum = Vec3::Z * (6. * props.inertia.body.diag.z);
         state.v = planet.surface_velocity(state.r);
         let hit = hull.solve(
             patch,
