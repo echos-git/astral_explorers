@@ -33,7 +33,7 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
         ray=flightRay(p,s);
         sun=float3(s[39],s[40],s[41]);
     }else{
-        // The map can move inside the globe. Like chartSphere, omit its back faces.
+        // The map can move inside Vale, where the terrain mesh is hidden.
         eye=-float3(s[8],s[9],s[10]);
         if(length(eye)<=s[11]){
             sky.write(float4(0),gid);

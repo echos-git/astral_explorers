@@ -2,6 +2,7 @@
 mod chart;
 mod draw;
 mod editor;
+mod landscape;
 mod mission;
 mod model;
 mod platform;

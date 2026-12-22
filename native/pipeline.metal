@@ -8,15 +8,20 @@ vertex Raster bgVertex(uint vid [[vertex_id]]) {
     float2 uv=float2((vid<<1)&2,vid&2);
     return {float4(uv*float2(2,-2)+float2(-1,1),0,1),uv,float4(1)};
 }
+inline SkyLight sampleSky(float2 uv,texture2d<float> sky,texture2d<float> clouds,float distance=1e9f){
+    constexpr sampler ss(coord::normalized,filter::linear,address::clamp_to_edge);
+    float4 field=sky.sample(ss,uv,level(0.f));
+    float3 transmission=exp(-rayleigh*field.a)*clouds.sample(ss,uv,level(0.f)).r;
+    // A nearby hill can terminate a grazing ray well before sea level.
+    // Limit its share of the sky pass to the air in front of the hill.
+    float fraction=saturate(distance*.001f/max(.0001f,field.a));
+    fraction=mix(fraction,1.f,smoothstep(9000.f,40000.f,distance));
+    return {field.rgb*fraction,mix(float3(1),transmission,fraction)};
+}
 fragment float4 bgFragment(Raster in [[stage_in]],constant float* s [[buffer(0)]],
                            texture2d<float> sky [[texture(0)]],texture2d<float> clouds [[texture(1)]]) {
-    constexpr sampler ss(coord::normalized,filter::linear,address::clamp_to_edge);
     SkyLight air={float3(0),float3(1)};
-    if(s[2]>.5f){
-        float4 field=sky.sample(ss,in.uv);
-        air.radiance=field.rgb;
-        air.transmission=exp(-rayleigh*field.a)*clouds.sample(ss,in.uv).r;
-    }
+    if(s[2]>.5f)air=sampleSky(in.uv,sky,clouds);
     return float4(scenery(in.uv*float2(s[0],s[1]),s,air),1);
 }
 vertex Raster shapeVertex(uint vid [[vertex_id]],constant float2 &size [[buffer(1)]],device const Shape *shapes [[buffer(0)]]){
@@ -79,7 +84,7 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     float2 xy=float2(dot(delta,readAxis(s,26)),dot(delta,readAxis(s,29)));
     float2 size=float2(s[0],s[1]);
     float2 center=float2(s[32],s[33])/size*float2(2,-2)+float2(-1,1);
-    float4 clip=float4(center*depth+xy*(2*s[34])/size,depth-.1f,depth);
+    float4 clip=float4(center*depth+xy*(2*s[34])/size,.1f,depth);
     uint part=v.part & ~0x1e000000u;
     float selectAmount=(float(part)==s[11]) ? .56f :
                        (float(part)==s[69]) ? .42f : (float(part)==s[70] ? .18f : 0.f);

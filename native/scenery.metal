@@ -1,7 +1,6 @@
 #include <metal_stdlib>
 using namespace metal;
 
-// The camera and vehicle share the same local axes. Contact uses the simulation's reference spheres.
 inline float hash2(float2 p){
     float3 q=fract(p.xyx*float3(.1031f,.1030f,.0973f));
     q+=dot(q,q.yzx+33.33f);
@@ -10,11 +9,6 @@ inline float hash2(float2 p){
 inline float noise2(float2 p){
     float2 i=floor(p),f=fract(p); f=f*f*(3.f-2.f*f);
     return mix(mix(hash2(i),hash2(i+float2(1,0)),f.x),mix(hash2(i+float2(0,1)),hash2(i+1.f),f.x),f.y);
-}
-inline float fbm(float2 p){
-    float k=.535f,v=0.f;
-    for(int i=0;i<5;++i){v+=k*noise2(p); p=float2(1.63f*p.x+1.23f*p.y,1.63f*p.y-1.23f*p.x)+12.48f;k*=.47f;}
-    return v;
 }
 inline float band(float x,float r,float aa){return saturate(.5f+(r-abs(x))/aa);}
 inline float repeat1(float x,float l){return l*(fract(x/l+.5f)-.5f);}
@@ -191,245 +185,26 @@ float3 hangar(float3 eye,float3 dir,float pixel,float length){
     return c;
 }
 
-// Exact perspective on the same spherical surfaces used for contact. The
-// tangent test uses the signed angle to the limb, linearized over one pixel.
-// Supply squared distance minus squared radius in factored form near ground.
-// This avoids subtracting two ~3.6e11 values to recover the last few metres.
-struct SphereRay {
-    float edge;
-    float t;
-};
-inline SphereRay intersectSphere(float3 eye,float3 ray,float radius,float clearance){
-    float approach=-dot(eye,ray);
-    float edge=(sqrt(clearance)-approach)/radius;
-    float root=sqrt(max(0.f,approach*approach-clearance));
-    return {edge,clearance/max(.001f,approach+root)};
+float3 flightSky(float3 dir,float pixel,constant float* s,SkyLight air){
+    float3 space=0.f;
+    if(s[10]>.5f||s[12]>16200.f){
+        float3 view=flightBasis(s)*dir;
+        float2 dome=view.xy*rsqrt(1.f+abs(view.z));
+        float intensity=s[10]>.5f?1.28f:1.28f*smoothstep(16200.f,37100.f,s[12]);
+        space=stars(dome*1360.f+copysign(1521.f,view.z),intensity);
+    }
+    float d=length(dir-float3(s[39],s[40],s[41]));
+    space+=float3(1.f,.929f,.718f)*(.31f/(1.f+501.f*d*d)+1.f-smoothstep(.015f-pixel,.015f+pixel,d));
+    return throughAir(space,air);
 }
 
-// Terrain is stationary in body coordinates. The stars stay inertial.
-inline float crater(float2 uv,float blur){
-    float2 cell=floor(uv);
-    float2 q=fract(uv)-.5f-.36f*(float2(hash2(cell+3.f),hash2(cell-9.f))-.5f);
-    float radius=.058f+.237f*hash2(cell);
-    float d=length(q);
-    return (.49f*q.x-.17f*q.y+.047f)*band(d-radius,.039f,blur+.025f)
-             -.077f*band(d,radius-.027f,blur+.038f);
-}
-// Interpolate adjacent slices of value noise in the rotating body frame.
-// A single projected texture stretches continents into streaks at the fold.
-inline float globeNoise(float3 p){
-    float k=.56f,v=0.f;
-    for(int i=0;i<4;++i){
-        float2 shift=float2(17.f,43.f);
-        float2 xy=p.xy+floor(p.z)*shift;
-        v+=k*mix(noise2(xy),noise2(xy+shift),smoothstep(0.f,1.f,fract(p.z)));
-        p=float3(1.63f*p.y+1.23f*p.z,1.63f*p.z-1.23f*p.y,2.04f*p.x)+11.1f;
-        k*=.47f;
-    }
-    return v;
-}
-inline float3 surfaceColor(float3 n,float3 normal,float3 ray,float3 sun,bool lunar){
-    float d=globeNoise(n*3.58f);
-    float lit=dot(normal,sun);
-    float light=.201f+.966f*sqrt(saturate(lit));
-    if(lunar){
-        float3 rock=float3(.417f,.453f,.492f)*(.446f+d);
-        float3 w=n*n;
-        float3 pits=float3(crater(n.yz*12.f,.01f),crater(n.zx*12.f,.01f),crater(n.xy*12.f,.01f));
-        rock+=dot(w,pits);
-        return rock*light;
-    }
-    float fine=globeNoise(n*38.f);
-    float land=smoothstep(.518f,.539f,d+.23f*(fine-.5f)+.32f*smoothstep(.98f,.999f,n.y));
-    float3 ocean=float3(.024f,.115f,.25f)+float3(.035f,.084f,.106f)*d;
-    float shine=saturate(dot(reflect(ray,normal),sun));
-    ocean+=float3(.69f,.67f,.58f)*pow(shine,89.f)*saturate(3.f*lit);
-    float3 continent=mix(float3(.121f,.339f,.223f),float3(.583f,.472f,.308f),smoothstep(.534f,.764f,d))+.136f*(fine-.5f);
-    float3 c=mix(ocean,continent,land);
-    float ice=smoothstep(.96f,.99f,abs(n.z)+.18f*(fine-.5f));
-    return mix(c,float3(.889f,.923f,.972f),ice)*light;
-}
-
-// Approximate the shadow by projecting the stack axis onto the tangent
-// plane. The soft edge broadens with distance from the receiving surface.
-inline float stackShadow(float2 point,float3 eye,float3 sun,float altitude,constant float* s){
-    float ambient=.61f*glow(point,float2(4.79f,3.5f))*(1.f-smoothstep(1.f,31.f,altitude));
-    if(sun.y<=0.f||altitude>=124.f)return ambient;
-    float3 tip=eye+float3(s[56],s[57],s[58]);
-    float3 base=tip-s[42]*float3(s[62],s[63],s[64]);
-    float2 slope=sun.xz/max(.099f,sun.y);
-    float2 start=base.xz-slope*(base.y+altitude);
-    float2 delta=tip.xz-slope*(tip.y+altitude)-start;
-    float along=saturate(dot(point-start,delta)/max(.001f,dot(delta,delta)));
-    float radius=1.38f-.91f*smoothstep(.79f,1.f,along);
-    float penumbra=.17f+.047f*abs(altitude+mix(base.y,tip.y,along));
-    float dark=band(length(point-start-along*delta),radius,penumbra);
-    return max(ambient,dark*.549f*smoothstep(0.f,.13f,sun.y)*(1.f-smoothstep(.7f,124.f,altitude)));
-}
-
-inline float3 groundColor(float3 n,float3 normal,float3 ray,float3 sun,float3 eye,float t,
-                          float radius,float altitude,float pixel,bool lunar,constant float* s){
-    float2 p=radius*float2(atan2(n.x,n.y),asin(clamp(n.z,-1.f,1.f)));
-    float aa=t*pixel/max(.13f,-dot(normal,ray));
-    float3 soil=lunar?float3(.319f,.348f,.407f):float3(.157f,.274f,.193f);
-    soil+=(fbm(p*.007f)-.5f)*.179f;
-    if(aa<3.f)soil+=.072f*(noise2(.39f*p)-.5f)*(1.f-smoothstep(.42f,3.f,aa));
-    if(aa<.36f)soil+=.082f*(noise2(2.7f*p)-.5f)*(1.f-smoothstep(.074f,.36f,aa));
-    if(lunar){
-        soil+=crater(p/289.f,aa/289.f)+crater(p/70.f,aa/70.f);
-        if(aa<2.f)soil+=crater(p/15.f,aa/15.f);
-    }else{
-        // The concrete apron is centered at the rotating launch site.
-        float d=length(p);
-        if(d<1300.f){
-            float2 joints=abs(fract(p/5.1f+.5f)-.5f)*5.1f;
-            float3 apron=float3(.277f,.309f,.32f)+.052f*(noise2(p*1.07f)-.5f);
-            apron*=1.f-.31f*band(min(joints.x,joints.y),.048f,aa);
-            apron=mix(apron,float3(.887f,.604f,.151f),.81f*band(d-10.67f,.19f,aa));
-            float road=band(p.x,3.88f,aa)*span1(p.y,-49.f,1287.f,aa);
-            float crossway=band(p.y+49.f,3.88f,aa);
-            float lines=band(abs(p.y+49.f)-3.28f,.099f,aa);
-            lines=max(lines,band(p.y+49.f,.094f,aa)*band(repeat1(p.x,5.4f),1.44f,aa));
-            apron=mix(apron,float3(.8f,.798f,.747f),.71f*lines);
-            soil=mix(soil,apron,max(max(band(d,13.7f,aa),road),crossway));
-        }
-    }
-    if(altitude<124.f)soil*=1.f-stackShadow(eye.xz+ray.xz*t,eye,sun,altitude,s);
-    return soil*((lunar?.544f:.354f)+.787f*sqrt(saturate(dot(normal,sun))));
-}
-
-// Distant relief fades out well before orbital altitudes. Each layer samples
-// body-fixed coordinates on its own ring, so rotating the camera has parallax.
-float3 ridges(float3 c,float3 worldEye,float3 worldRay,float altitude,float pitch,float pixel,bool lunar,float sunY){
-    float fade=1.f-smoothstep(320.f,2600.f,altitude);
-    for(int i=0;i<3;++i){
-        float k=float(i),dist=10700.f-4120.f*k;
-        float base=-altitude/dist;
-        float scale=(1.f-.314f*k)*(lunar?.61f:1.f);
-        if(pitch<=base-.032f||pitch>base+.316f*scale+pixel)continue;
-        float2 samplePos=(worldEye+worldRay*dist).xz;
-        float2 uv=samplePos*(3.7f+k*.96f)/dist;
-        float n=fbm(uv);
-        float ridge=(.047f+.266f*n)*scale;
-        float coverage=smoothstep(-pixel,pixel,base+ridge-pitch)
-                      *smoothstep(-.032f,.012f,pitch-base);
-        float3 rock=lunar?mix(float3(.401f,.43f,.479f),float3(.188f,.204f,.23f),k*.48f)
-                         :mix(float3(.457f,.608f,.709f),float3(.098f,.219f,.23f),k*.49f);
-        float detail=noise2(uv*12.f+pitch*float2(64.f,-29.f));
-        rock+=.095f*(detail-.43f)+.151f*(n-.46f)+.14f*smoothstep(0.f,.1f,base+ridge-pitch);
-        c=mix(c,rock*((lunar?.477f:.28f)+.687f*smoothstep(-.23f,.44f,sunY)),coverage*fade);
-    }
-    return c;
-}
-
-float3 flightSky(float3 eye,float3 dir,float pixel,constant float* s,SkyLight air){
-    float radius=s[9], height=s[12];
-    bool lunar=s[10]>.5f;
-    float3 sun=float3(s[39],s[40],s[41]);
-    float3x3 basis=flightBasis(s);
-    float2 valeSpin=float2(s[52],s[53]),luneSpin=float2(s[54],s[55]);
-    float2 spin=lunar?luneSpin:valeSpin;
-    float3 center=float3(eye.x,radius+s[8]+eye.y,eye.z);
-    float clearance=height*(2.f*radius+height);
-    SphereRay local=intersectSphere(center,dir,radius,clearance);
-    float3 farCenter=-float3(s[35],s[36],s[37]);
-    float farRadius=s[38];
-    float farClearance=max(0.f,dot(farCenter,farCenter)-farRadius*farRadius);
-    SphereRay other=intersectSphere(farCenter,dir,farRadius,farClearance);
-    bool foreground=other.edge<pixel && other.t<local.t;
-    float3 background=float3(0);
-    if(local.edge>-pixel){
-        if(lunar||height>16200.f){
-            float3 view=basis*dir;
-            float2 dome=view.xy*rsqrt(1.f+abs(view.z));
-            float intensity=lunar?1.28f:1.28f*smoothstep(16200.f,37100.f,height);
-            background=stars(dome*1360.f+copysign(1521.f,view.z),intensity);
-        }
-        float d=length(dir-sun);
-        background+=float3(1.f,.929f,.718f)*(.31f/(1.f+501.f*d*d)+1.f-smoothstep(.015f-pixel,.015f+pixel,d));
-    }
-    if(other.edge<pixel){
-        float3 normal=normalize(farCenter+dir*other.t);
-        float3 n=bodyAxes(basis*normal,lunar?valeSpin:luneSpin);
-        float3 paint=surfaceColor(n,normal,dir,sun,!lunar);
-        background=mix(background,paint,1.f-smoothstep(-pixel,pixel,other.edge));
-    }
-    if(lunar)background=throughAir(background,air);
-    if(local.edge<pixel&&!foreground){
-        float3 normal=normalize(center+dir*local.t);
-        float3 n=bodyAxes(basis*normal,spin);
-        float blend=smoothstep(2700.f,16600.f,height);
-        float3 land=float3(0);
-        if(blend<1.f)land=groundColor(n,normal,dir,sun,eye,local.t,radius,s[8],pixel,lunar,s);
-        if(blend>0.f)land=mix(land,surfaceColor(n,normal,dir,sun,lunar),blend);
-        background=mix(background,land,1.f-smoothstep(-pixel,pixel,local.edge));
-    }
-    if(!lunar&&!foreground)background=throughAir(background,air);
-    if(height<2600.f&&dir.y>-.217f&&dir.y<.314f)
-        background=ridges(background,bodyAxes(basis*center,spin),bodyAxes(basis*dir,spin),height,dir.y,pixel,lunar,sun.y);
-    return background;
-}
-// The chart supplies camera-relative centers in metres (+Z forward). A
-// cross product retains the small apparent radii at high zoom-out, where
-// subtracting two squared distances would wipe out the limb.
-inline SphereRay chartSphere(float4 sphere,float3 ray){
-    float range=length(sphere.xyz),radius=sphere.w;
-    float along=dot(ray,sphere.xyz);
-    if(range<=radius||along<=0.f)return {1.f,0.f};
-    float side=length(cross(ray,sphere.xyz));
-    float clearance=(range-radius)*(range+radius);
-    // Signed sine of the angle to the limb. One pixel of feathering works
-    // both near the surface and when the entire disc is a few pixels wide.
-    float edge=(side*sqrt(clearance)-along*radius)/(range*range);
-    float root=sqrt(max(0.f,(radius-side)*(radius+side)));
-    return {edge,clearance/(along+root)};
-}
-
-inline float3 chartSky(float2 p,float pixelSize,constant float* s,SkyLight air){
+inline float3 chartSky(float2 p,constant float* s,SkyLight air){
     float3 view=float3(p.x-s[16],s[17]-p.y,s[18]);
-    float invLength=rsqrt(dot(view,view));
-    float3 ray=view*invLength;
-    float pixel=pixelSize*invLength;
-    float4 vale=float4(s[8],s[9],s[10],s[11]);
-    float4 lune=float4(s[12],s[13],s[14],s[15]);
-    SphereRay a=chartSphere(vale,ray),b=chartSphere(lune,ray);
-    float3 paintSum=float3(0.f);
-    float remaining=1.f;
-    float3x3 basis=chartBasis(s);
-    float3 sun=chartSun();
-    float atmosphere=smoothstep(0.f,.003f*vale.w,length(vale.xyz)-vale.w);
-    if(vale.w<length(vale.xyz)*pixel)atmosphere=0.f;
-    float3 direction=basis*ray;
-    // Composite front to back. Opaque pixels skip the farther sphere and stars.
-    for(int i=0;i<2;++i){
-        bool lunar=(b.t<a.t)==(i==0);
-        SphereRay hit=lunar?b:a;
-        float4 sphere=lunar?lune:vale;
-        // A subpixel sphere is represented by the CPU's chart symbol.
-        // Avoid reconstructing a normal from two nearly equal distant points.
-        float range=length(sphere.xyz);
-        if(sphere.w<range*pixel)continue;
-        if(hit.edge>=pixel)continue;
-        float3 normal=normalize(ray*hit.t-sphere.xyz);
-        float3 world=basis*normal;
-        float angle=lunar?s[29]:s[28];
-        float3 n=bodyAxes(world,float2(sin(angle),cos(angle)));
-        float3 paint=surfaceColor(n,world,direction,sun,lunar);
-        // Orbiting a low-altitude target can take the eye through the ground.
-        // Fade the near surface before crossing it and omit back faces.
-        float coverage=1.f-smoothstep(-pixel,pixel,hit.edge);
-        coverage*=smoothstep(0.f,.003f*sphere.w,length(sphere.xyz)-sphere.w);
-        if(!lunar||a.t<b.t)paint=throughAir(paint,air,atmosphere);
-        paintSum+=paint*(remaining*coverage);
-        remaining*=1.f-coverage;
-        if(remaining<=0.f)return paintSum;
-    }
-    // Rotate the inertial star field with the chart, keeping point sources
-    // small even when the chart lens magnifies a local feature.
-    float3 sky=basis*normalize(float3(view.xy,min(view.z,.9f*s[1])));
+    float3 sky=chartBasis(s)*normalize(float3(view.xy,min(view.z,.9f*s[1])));
     float2 dome=sky.xy*rsqrt(1.f+abs(sky.z));
     float3 space=stars(dome*1360.f+copysign(1521.f,sky.z),1.08f);
-    return paintSum+remaining*throughAir(space,air,atmosphere);
+    float range=length(float3(s[8],s[9],s[10]));
+    return throughAir(space,air,smoothstep(0.f,.003f*s[11],range-s[11]));
 }
 
 float3 scenery(float2 p,constant float* s,SkyLight air){
@@ -442,7 +217,7 @@ float3 scenery(float2 p,constant float* s,SkyLight air){
        float3 dir=flightRay(p,s);
        float pixel=aa*size.y/s[34];
        if(s[2]<.5f)return saturate(hangar(eye,dir,pixel,s[42]));
-       return saturate(flightSky(eye,dir,pixel,s,air));
+       return saturate(flightSky(dir,pixel,s,air));
    }
-   return chartSky(p,aa*size.y,s,air);
+   return chartSky(p,s,air);
 }

@@ -101,6 +101,7 @@ impl<'a> Canvas<'a> {
         let scale = (i.width / 1340.).min(i.height / 850.).clamp(0.25, 1.7);
         let (w, h) = (i.width / scale, i.height / scale);
         f.scene = [0.; 84];
+        f.terrain.begin();
         f.scene[0] = w;
         f.scene[1] = h;
         Self {

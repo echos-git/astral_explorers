@@ -511,6 +511,22 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
             .flight(&group.instances, !moon && pad.len() < 260., f);
     let s = &mut g.f.scene;
     s[8] = altitude as f32;
+    s[13] = (altitude - klone::terrain::height(f.body, up, f.time)) as f32;
+    let inertial = |v: Vec3| east * v.x + up * v.y + south * v.z;
+    let view = crate::landscape::View {
+        axes: [cam.right, cam.up, cam.forward].map(inertial),
+        // The pilot view is offset to leave room for the instruments.
+        size: [
+            2. * f64::from(cam.center.0.max(g.w - cam.center.0)),
+            2. * f64::from(cam.center.1.max(g.h - cam.center.1)),
+        ],
+        focal: cam.focal,
+        time: f.time,
+    };
+    let eye = f.pos + inertial(cam.eye);
+    g.f.terrain.draw(Body::Vale, eye, &view);
+    g.f.terrain
+        .draw(Body::Lune, eye - flight::lune_pos(f.time), &view);
     s[9] = f.body.radius() as f32;
     // Above the limb the eye can be many radii from the craft's vertical.
     let radial = cam.eye + Vec3::Y * (f.body.radius() + altitude);
@@ -519,13 +535,6 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
         // The longest exhaust extends 8 exit radii past the bell, plus flicker.
         let bound = d.radius() + if cached.exhaust.is_empty() { 0. } else { 7. };
         if !cam.visible(delta, bound, g.w, g.h) {
-            continue;
-        }
-        // Planets live in the background pass, outside the hardware depth
-        // buffer. Hide a whole hull only if its sightlines cross the limb.
-        let t = (-radial.dot(delta) / delta.dot(delta).max(1e-12)).clamp(0., 1.);
-        let closest = radial + delta * t;
-        if closest.dot(closest) < (f.body.radius() - bound).powi(2) {
             continue;
         }
         let [x, y, z] = d.basis().map(local);

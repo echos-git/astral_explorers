@@ -51,6 +51,7 @@ pub struct Frame {
     pub active_labels: usize,
     pub scene: [f32; 84],
     pub model: crate::spatial::Model,
+    pub terrain: crate::landscape::Landscape,
 }
 impl Default for Frame {
     fn default() -> Self {
@@ -60,6 +61,7 @@ impl Default for Frame {
             active_labels: 0,
             scene: [0.; 84],
             model: Default::default(),
+            terrain: Default::default(),
         }
     }
 }
@@ -87,11 +89,16 @@ struct Packet {
     revision: u64,
     debris: *const crate::spatial::DebrisDraw,
     debris_count: usize,
+    terrain: *const crate::landscape::Vertex,
+    patch_count: usize,
 }
 // Keep the packet, vertex strides and event layout checked at build time.
 const _: () = {
     assert!(size_of::<Input>() == 544);
-    assert!(size_of::<Packet>() == 432);
+    assert!(size_of::<Packet>() == 448);
+    assert!(std::mem::offset_of!(Packet, terrain) == 432);
+    assert!(size_of::<crate::landscape::Vertex>() == 32);
+    assert!(crate::landscape::COUNT == 81);
     assert!(std::mem::offset_of!(Packet, debris) == 416);
     assert!(size_of::<crate::spatial::DebrisDraw>() == 56);
     assert!(size_of::<crate::vehicle::Vertex>() == 32);
@@ -164,6 +171,8 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             revision: self.frame.model.revision,
             debris: self.frame.model.draws.as_ptr(),
             debris_count: self.frame.model.draws.len(),
+            terrain: self.frame.terrain.vertices.as_ptr(),
+            patch_count: self.frame.terrain.vertices.len() / crate::landscape::COUNT,
         }
     }
 }
@@ -235,7 +244,9 @@ fn invoke<F: FnMut(&Input, &mut Frame)>(
         "\n",
         include_str!("../native/navball.metal"),
         "\n",
-        include_str!("../native/pipeline.metal")
+        include_str!("../native/pipeline.metal"),
+        "\n",
+        include_str!("../native/terrain.metal")
     ))
     .unwrap();
     let mut host = Host {

@@ -8,8 +8,6 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Active · 31** · Project VAB translation and rotation handles in 3D and align dragging with the visible controls.
 
-**Active · 30, 51** · Replace horizon scenery with the terrain mesh and check Metal views and distance-based sampling.
-
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 3. **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -33,7 +31,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware through staging and fracture. [Detached assemblies](src/debris.rs) have independent trajectories, local fuel circuits, continuing thrust and ground contact. Verify transient energy transfer and angular momentum for asymmetric T04 cuts. |
 | 22 | Partial | Part-specific drag, impact and heat limits, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
-| 30 | Active | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Adding terrain LOD. Timing and T08 remain. |
+| 30 | Partial | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Shared [terrain LOD](src/landscape.rs) and depth with vehicles. Timing and T08 remain. |
 | 31 | Active | Paged catalogue, 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, crew strain and recovery, manual reset menu, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
@@ -43,11 +41,13 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Open | Programmable controllers with budgets, leases and faults T06. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Open | Shared-clock multiplayer, docking and impaired-link T10. |
-| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass. [Reference rays and horizon coverage](benchmarks/sky/README.md) pass. Terrain streaming, eclipse checks and full T08 remain. |
+| 51 | Partial | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass. [Reference rays and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **30, 51 · Terrain rendering.** `cargo test --release --bin klone landscape -- --include-ignored --nocapture` passed cache, culling and mixed-resolution seam checks including a three-face corner. Across ten views, mesh preparation averaged 0.002–0.40 ms over 120 moving frames per view. The slowest cold view took 11.42 ms. Lune used 29,160 vertices at 90 km and 486 at 12,000 km. After `cargo build --release`, run `target/release/klone --capture target/view.png pad`, then replace `pad` with `map 540 42 60 1.5`, `map 21200 42 65 0.5`, `flight 21420 --camera free 1` and `flight 22000`. Captures show rolling hills, coastlines, scattered lunar rims and touchdown. [Full-panel timing](benchmarks/sky/README.md#full-panel-timing-procedure) gave 5.99 / 6.23 / 4.11 / 1.35 ms median GPU time for pad / flight 300 / lunar descent / map 540, including sky and UI. Camera cuts, temporal stability and sustained frame pacing remain open for T08.
 
 - **15, 20 · Terrain contact.** `cargo test --lib flight::ground` passed eight checks, including a 20 km/s lunar graze with both endpoints clear and a tilted strike within 1 mm of the forecast. `cargo run --release -- --mission` landed on Lune at 1.50 m/s with 48% fuel. The solver fits one local slope per hull. Short features under a long hull and arbitrary terrain revisions remain outside these checks.
 

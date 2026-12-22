@@ -1,0 +1,390 @@
+//! View-dependent cube-sphere patches. Heights, normals and materials are
+//! cached in the rotating frame. Only camera-relative vertices reach Metal.
+use klone::{
+    flight::{Body, Vec3},
+    terrain::{self, MAX_HEIGHT},
+};
+use std::collections::HashMap;
+
+// One shared index buffer in host.m covers all 8 x 8 patches.
+const N: usize = 8;
+const ROW: usize = N + 1;
+pub const COUNT: usize = ROW * ROW;
+
+#[repr(C)]
+pub struct Vertex {
+    view: [f32; 3],
+    normal: [f32; 3],
+    material: f32,
+    moisture: f32, // negative on Lune
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+struct Tile {
+    face: u8,
+    level: u8,
+    x: u32,
+    y: u32,
+}
+
+impl Tile {
+    // All free axes increase in the same direction across cube faces.
+    // Dyadic coordinates give identical samples on both sides of an edge.
+    fn cube(self, x: f64, y: f64) -> Vec3 {
+        let size = 2. / (1u32 << self.level) as f64;
+        let u = (self.x as f64 + x) * size - 1.;
+        let v = (self.y as f64 + y) * size - 1.;
+        let sign = if self.face & 1 == 0 { 1. } else { -1. };
+        match self.face / 2 {
+            0 => Vec3::new(sign, u, v),
+            1 => Vec3::new(u, sign, v),
+            _ => Vec3::new(u, v, sign),
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Point {
+    pos: Vec3,
+    normal: Vec3,
+    material: f64,
+    moisture: f64,
+}
+
+impl Point {
+    fn blend(self, parent: Self, t: f64) -> Self {
+        if t >= 1. {
+            return parent;
+        }
+        Self {
+            pos: self.pos + (parent.pos - self.pos) * t,
+            normal: self.normal + (parent.normal - self.normal) * t,
+            material: self.material + (parent.material - self.material) * t,
+            moisture: self.moisture + (parent.moisture - self.moisture) * t,
+        }
+    }
+}
+
+struct Patch {
+    used: u64,
+    points: Box<[Point; COUNT]>,
+}
+
+impl Patch {
+    fn generate(body: Body, tile: Tile, width: f64) -> Self {
+        // A one-sample border gives adjacent tiles matching central differences.
+        const SIDE: usize = ROW + 2;
+        let grid: [_; SIDE * SIDE] = std::array::from_fn(|i| {
+            let x = (i % SIDE) as f64 - 1.;
+            let y = (i / SIDE) as f64 - 1.;
+            let unit = tile.cube(x / N as f64, y / N as f64).normalized();
+            let s = terrain::sample(body, unit, width / N as f64);
+            (unit * (body.radius() + s.height), s)
+        });
+        let points = Box::new(std::array::from_fn(|i| {
+            let k = (i / ROW + 1) * SIDE + i % ROW + 1;
+            let (pos, s) = grid[k];
+            let dx = grid[k + 1].0 - grid[k - 1].0;
+            let dy = grid[k + SIDE].0 - grid[k - SIDE].0;
+            let n = dx.cross(dy).normalized();
+            Point {
+                pos,
+                normal: if n.dot(pos) < 0. { n * -1. } else { n },
+                material: s.material,
+                moisture: if body == Body::Lune { -1. } else { s.moisture },
+            }
+        }));
+        Self { used: 0, points }
+    }
+}
+
+#[derive(Default)]
+pub struct Landscape {
+    pub vertices: Vec<Vertex>,
+    cache: [HashMap<Tile, Patch>; 2],
+    frame: u64,
+}
+
+pub struct View {
+    pub axes: [Vec3; 3], // inertial right, up and forward
+    pub size: [f64; 2],
+    pub focal: f64,
+    pub time: f64,
+}
+
+struct Observer {
+    body: Body,
+    axes: [Vec3; 3],
+    eye: Vec3,
+    cube: Vec3,
+    altitude: f64,
+    scale: f64,
+    horizon: f64,
+    tan: [f64; 2],
+}
+
+impl Landscape {
+    pub fn begin(&mut self) {
+        self.vertices.clear();
+        self.frame += 1;
+        for cache in &mut self.cache {
+            // Keep a small working set through camera motion and LOD changes.
+            if cache.len() > 1200 {
+                cache.retain(|_, p| p.used + 1 >= self.frame);
+            }
+        }
+    }
+
+    pub fn draw(&mut self, body: Body, from_center: Vec3, view: &View) {
+        let r = body.radius();
+        let range = from_center.len();
+        if range <= 0. || r * view.focal < range {
+            return;
+        }
+        let spin = |v: Vec3| v.rotated(Vec3::Z, body.angular_speed() * view.time);
+        let eye = spin(from_center);
+        let up = eye * range.recip();
+        let altitude = range - r - terrain::sample(body, up, 0.).height;
+        if altitude <= 0. {
+            return;
+        }
+        let cube = up * up.x.abs().max(up.y.abs()).max(up.z.abs()).recip();
+        // At altitude more of the frame is terrain seen head-on. Raise
+        // angular resolution there while bounding it for long map lenses.
+        let scale =
+            (0.275 + 0.445 / (1. + altitude / (0.07 * r))) * (1200. / view.focal).clamp(0.8, 1.25);
+        let inner = r - MAX_HEIGHT;
+        let observer = Observer {
+            body,
+            axes: view.axes.map(spin),
+            eye,
+            cube,
+            altitude: altitude / r,
+            scale,
+            horizon: (range * range - inner * inner).max(0.).sqrt() + (4. * r * MAX_HEIGHT).sqrt(),
+            tan: view.size.map(|s| s * 0.5 / view.focal),
+        };
+        // A root covers an entire cube face. Cull the body as a whole
+        // before allocating even those six grids.
+        if -eye.dot(observer.axes[2]) < -r - MAX_HEIGHT {
+            return;
+        }
+        let cache = &mut self.cache[usize::from(body == Body::Lune)];
+        for face in 0..6 {
+            let tile = Tile {
+                face,
+                level: 0,
+                x: 0,
+                y: 0,
+            };
+            observer.visit(cache, self.frame, tile, &mut self.vertices);
+        }
+    }
+}
+
+impl Observer {
+    fn distance(&self, cube: Vec3) -> f64 {
+        let d = cube - self.cube;
+        (d.dot(d) + self.altitude * self.altitude).sqrt() * self.scale
+    }
+
+    fn visible(&self, delta: Vec3, bound: f64) -> bool {
+        if delta.dot(delta) > (self.horizon + bound).powi(2) {
+            return false;
+        }
+        let z = delta.dot(self.axes[2]);
+        z > -bound
+            && (0..2).all(|i| {
+                delta.dot(self.axes[i]).abs() <= z * self.tan[i] + bound * (1. + self.tan[i])
+            })
+    }
+
+    fn visit(
+        &self,
+        cache: &mut HashMap<Tile, Patch>,
+        frame: u64,
+        tile: Tile,
+        out: &mut Vec<Vertex>,
+    ) {
+        let size = 2. / (1u32 << tile.level) as f64;
+        let width = self.body.radius() * size;
+        let center = tile.cube(0.5, 0.5);
+        let offset = ((tile.y as usize % 2) * ROW + tile.x as usize % 2) * (N / 2);
+        let parent = (tile.level > 0).then(|| Tile {
+            face: tile.face,
+            level: tile.level - 1,
+            x: tile.x / 2,
+            y: tile.y / 2,
+        });
+        // The parent already has a sample at this tile's centre. Include
+        // room for curvature, unresolved relief and moving edge vertices.
+        if let Some(key) = parent {
+            let mid = cache[&key].points[offset + (ROW + 1) * (N / 4)].pos;
+            if !self.visible(mid - self.eye, 1.1 * width) {
+                return;
+            }
+        }
+        let patch = cache
+            .entry(tile)
+            .or_insert_with(|| Patch::generate(self.body, tile, width));
+        patch.used = frame;
+
+        if self.distance(center) < 2.65 * size && width > N as f64 * 1.5 {
+            for y in 0..2 {
+                for x in 0..2 {
+                    let child = Tile {
+                        face: tile.face,
+                        level: tile.level + 1,
+                        x: tile.x * 2 + x,
+                        y: tile.y * 2 + y,
+                    };
+                    self.visit(cache, frame, child, out);
+                }
+            }
+            return;
+        }
+
+        if tile.level == 0 && !self.visible(patch.points[COUNT / 2].pos - self.eye, width) {
+            return;
+        }
+        let patch = &cache[&tile];
+        let parent = parent.map(|key| &cache[&key]);
+        let view = |v: Vec3| self.axes.map(|axis| v.dot(axis) as f32);
+        out.reserve(COUNT);
+        for (i, &point) in patch.points.iter().enumerate() {
+            let mut p = point;
+            if let Some(parent) = parent {
+                let (x, y) = (i % ROW, i / ROW);
+                let cube = tile.cube(x as f64 / N as f64, y as f64 / N as f64);
+                // The distance varies by at most sqrt(1/2) tile widths from
+                // the centre. At a split the parent is still full resolution
+                // (2.65 + .71), its children fully collapsed (2*(2.65 - .71)).
+                // Odd edge vertices snap onto the same coarse endpoint.
+                let t = (self.distance(cube) / size - 3.36) / 0.52;
+                if t > 0. {
+                    p = point.blend(parent.points[offset + (y / 2) * ROW + x / 2], t);
+                }
+            }
+            out.push(Vertex {
+                view: view(p.pos - self.eye),
+                normal: view(p.normal),
+                material: p.material as f32,
+                moisture: p.moisture as f32,
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn view() -> View {
+        View {
+            axes: [Vec3::X, Vec3::Z, Vec3::Y * -1.],
+            size: [1440., 900.],
+            focal: 1200.,
+            time: 0.,
+        }
+    }
+
+    #[test]
+    fn lod_reuses_tiles_and_culls_distant_or_offscreen_bodies() {
+        let mut mesh = Landscape::default();
+        let view = view();
+        let body = Body::Lune;
+        let near = Vec3::Y * (body.radius() + 1200.);
+        mesh.begin();
+        mesh.draw(body, near, &view);
+        let cached = mesh.cache[1].len();
+        let count = mesh.vertices.len();
+        assert!(count > COUNT && count.is_multiple_of(COUNT));
+        assert!(
+            mesh.vertices
+                .iter()
+                .all(|v| v.view[2] > 0. && v.moisture < 0.)
+        );
+        mesh.begin();
+        mesh.draw(body, near, &view);
+        assert_eq!(mesh.cache[1].len(), cached);
+        assert_eq!(mesh.vertices.len(), count);
+        mesh.begin();
+        mesh.draw(body, Vec3::Y * 15_000_000., &view);
+        assert!(!mesh.vertices.is_empty() && mesh.vertices.len() < count);
+        mesh.begin();
+        mesh.draw(body, Vec3::X * 15_000_000., &view);
+        mesh.draw(body, Vec3::Y * 1e12, &view);
+        assert!(mesh.vertices.is_empty());
+    }
+
+    #[test]
+    fn mixed_lod_and_cube_edges_are_watertight() {
+        let mut mesh = Landscape::default();
+        // Aim at a corner where three cube faces meet, across several levels.
+        let up = Vec3::new(1., 1., 1.).normalized();
+        let right = up.cross(Vec3::Z).normalized();
+        let mut view = view();
+        view.axes = [right, right.cross(up), up * -1.];
+        view.size = [2800., 1500.];
+        mesh.begin();
+        mesh.draw(Body::Lune, up * 205000., &view);
+        let mut edges = HashMap::new();
+        for tile in mesh.vertices.chunks_exact(COUNT) {
+            let mut edge = |i: usize, j: usize| {
+                let mut pair = [
+                    tile[i].view.map(f32::to_bits),
+                    tile[j].view.map(f32::to_bits),
+                ];
+                pair.sort();
+                if pair[0] != pair[1] {
+                    *edges.entry(pair).or_insert(0) += 1;
+                }
+            };
+            for i in 0..N {
+                edge(i, i + 1);
+                edge(N * ROW + i, N * ROW + i + 1);
+                edge(i * ROW, (i + 1) * ROW);
+                edge(i * ROW + N, (i + 1) * ROW + N);
+            }
+        }
+        let mut shared = 0;
+        for (ends, uses) in edges {
+            let [x, y, z] = ends[0].map(f32::from_bits);
+            if x.abs() < z && y.abs() < 0.55 * z {
+                assert_eq!(uses, 2, "unmatched edge at {x}, {y}, {z}");
+                shared += 1;
+            }
+        }
+        assert!(shared > 100);
+    }
+
+    #[test]
+    #[ignore = "release-mode terrain timing"]
+    fn terrain_cost() {
+        use std::time::Instant;
+        for body in [Body::Vale, Body::Lune] {
+            for height in [20., 5000., 90000., 700000., 12000000.] {
+                let mut mesh = Landscape::default();
+                let mut view = view();
+                let eye = Vec3::Y * (body.radius() + terrain::height(body, Vec3::Y, 0.) + height);
+                let start = Instant::now();
+                mesh.begin();
+                mesh.draw(body, eye, &view);
+                let cold = start.elapsed();
+                let start = Instant::now();
+                for i in 1..=120 {
+                    mesh.begin();
+                    view.time = i as f64 / 60.;
+                    mesh.draw(body, eye, &view);
+                    std::hint::black_box(&mesh.vertices);
+                }
+                eprintln!(
+                    "{body:?} {height:>8} m: cold {cold:?} moving mean {:?}, {} vertices, {} cached",
+                    start.elapsed() / 120,
+                    mesh.vertices.len(),
+                    mesh.cache.iter().map(|c| c.len()).sum::<usize>()
+                );
+            }
+        }
+    }
+}

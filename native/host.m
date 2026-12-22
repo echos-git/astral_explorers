@@ -26,8 +26,9 @@ typedef struct {
     uint64_t revision;
     const DebrisDraw *debris;
     size_t debrisCount;
+    const void *terrain; size_t patchCount;
 } Packet;
-_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && sizeof(Packet)==432 && offsetof(Packet,model)==368, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && sizeof(Packet)==448 && offsetof(Packet,terrain)==432 && offsetof(Packet,model)==368, "Rust bridge layout mismatch");
 _Static_assert(offsetof(Packet,debris)==416 && sizeof(DebrisDraw)==56 && offsetof(DebrisDraw,pose)==8, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
@@ -121,10 +122,11 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     float _adv[384];
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _pipelines[5];
+    id<MTLRenderPipelineState> _pipelines[6];
+    id<MTLBuffer> _grid;
     id<MTLComputePipelineState> _sky;
     id<MTLTexture> _air, _noise, _skyView, _cloudTransmission;
-    id<MTLDepthStencilState> _depth;
+    id<MTLDepthStencilState> _depth, _background;
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
     id<MTLTexture> _atlas;
@@ -177,8 +179,17 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [mips generateMipmapsForTexture:_noise];
     [mips endEncoding];
     [init commit];
-    NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav"];
-    for(int j=0;j<5;j++){
+    // One 9 x 9 vertex grid per instance, shared by both bodies and every LOD.
+    uint16_t grid[8*8*6];
+    for(int y=0;y<8;y++)for(int x=0;x<8;x++){
+        int i=(y*8+x)*6, a=y*9+x;
+        grid[i]=a;grid[i+1]=a+1;grid[i+2]=a+10;
+        grid[i+3]=a;grid[i+4]=a+10;grid[i+5]=a+9;
+    }
+    _grid=[device newBufferWithBytes:grid length:sizeof(grid) options:MTLResourceStorageModeShared];
+    if(!_grid)return NO;
+    NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav",@"terrain"];
+    for(NSUInteger j=0;j<prefix.count;j++){
         MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
         pd.vertexFunction=[library newFunctionWithName:[prefix[j] stringByAppendingString:@"Vertex"]];
         pd.fragmentFunction=[library newFunctionWithName:[prefix[j] stringByAppendingString:@"Fragment"]];
@@ -186,7 +197,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
         MTLRenderPipelineColorAttachmentDescriptor *color=pd.colorAttachments[0];
         color.pixelFormat=MTLPixelFormatBGRA8Unorm;
-        color.blendingEnabled=j!=0;
+        color.blendingEnabled=j!=0 && j!=5;
         color.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;
         color.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
         color.sourceAlphaBlendFactor=MTLBlendFactorOne;
@@ -196,11 +207,14 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         if(j<3)_slots[j]=dispatch_semaphore_create(1);
     }
     MTLDepthStencilDescriptor *depth=[MTLDepthStencilDescriptor new];
-    depth.depthCompareFunction=MTLCompareFunctionLess;
+    depth.depthCompareFunction=MTLCompareFunctionGreater;
     depth.depthWriteEnabled=YES;
     _depth=[device newDepthStencilStateWithDescriptor:depth];
+    depth.depthCompareFunction=MTLCompareFunctionEqual;
+    depth.depthWriteEnabled=NO;
+    _background=[device newDepthStencilStateWithDescriptor:depth];
     _atlas=buildFont(device,_adv);
-    return _atlas && _queue && _depth;
+    return _atlas && _queue && _depth && _background;
 }
 // Only the smooth atmospheric field is filtered. Planet silhouettes, surface
 // detail, stars, the vehicle and the UI still use the full drawable.
@@ -239,6 +253,8 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         _revision=p.revision;
     }
     size_t bytes=p.shapeCount*12, split=(bytes+255)&~(size_t)255, total=split+20*p.letterCount;
+    size_t terrainOffset=(total+255)&~(size_t)255, terrainBytes=p.patchCount*81*32;
+    total=terrainOffset+terrainBytes;
     int idx=_next;_next=(idx+1)%3;
     dispatch_semaphore_t available=_slots[idx];
     // The CPU may replace or write only a buffer whose prior reader has retired.
@@ -251,17 +267,30 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(!buf||!cmd){dispatch_semaphore_signal(available);return NO;}
     if(bytes)memcpy(buf.contents,p.shapes,bytes);
     if(p.letterCount)memcpy((char*)buf.contents+split,p.letters,p.letterCount*20);
+    if(terrainBytes)memcpy((char*)buf.contents+terrainOffset,p.terrain,terrainBytes);
     BOOL outside=p.scene[2]!=0;
     if(outside&&![self encodeSky:cmd target:pass.colorAttachments[0].texture packet:&p]){
         dispatch_semaphore_signal(available);return NO;
     }
     id<MTLRenderCommandEncoder> enc=[cmd renderCommandEncoderWithDescriptor:pass];
     if(!enc){dispatch_semaphore_signal(available);return NO;}
-    [enc setRenderPipelineState:_pipelines[0]];
     [enc setFragmentBytes:p.scene length:sizeof(p.scene) atIndex:0];
     [enc setFragmentTexture:outside?_skyView:_air atIndex:0];
     [enc setFragmentTexture:outside?_cloudTransmission:_air atIndex:1];
+    if(p.patchCount){
+        [enc setRenderPipelineState:_pipelines[5]];
+        [enc setFragmentTexture:_noise atIndex:2];
+        [enc setDepthStencilState:_depth];
+        [enc setVertexBuffer:buf offset:terrainOffset atIndex:0];
+        [enc setVertexBytes:p.scene length:sizeof(p.scene) atIndex:2];
+        [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:8*8*6 indexType:MTLIndexTypeUInt16
+                       indexBuffer:_grid indexBufferOffset:0 instanceCount:p.patchCount];
+    }
+    // Reversed depth leaves zero only where the sky is still visible.
+    [enc setDepthStencilState:_background];
+    [enc setRenderPipelineState:_pipelines[0]];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    [enc setDepthStencilState:nil];
     if(showModel){
         [enc setRenderPipelineState:_pipelines[3]];
         [enc setDepthStencilState:_depth];
@@ -354,7 +383,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     d.pixelFormat=MTLPixelFormatDepth32Float;
     d.storageMode=MTLStorageModePrivate;
     pass.depthAttachment.texture=[_device newTextureWithDescriptor:d];
-    pass.depthAttachment.clearDepth=1.;
+    pass.depthAttachment.clearDepth=0.;
     pass.depthAttachment.loadAction=MTLLoadActionClear;
     pass.depthAttachment.storeAction=MTLStoreActionDontCare;
     if(!c.texture||!dest||!pass.depthAttachment.texture||![self render:pass drawable:nil])return NO;
@@ -398,6 +427,7 @@ bool kl_run(void *ctx,Callback callback,const char *title,uint32_t width,uint32_
         window.contentMinSize=NSMakeSize(1050,680);
         GameView *view=[[GameView alloc]initWithFrame:rect device:device];
         view.controls=&renderer->input;
+        view.clearDepth=0.;
         view.depthStencilPixelFormat=MTLPixelFormatDepth32Float;
         view.colorPixelFormat=MTLPixelFormatBGRA8Unorm;view.sampleCount=samples;
         view.preferredFramesPerSecond=60;

@@ -304,6 +304,14 @@ impl Projection {
         Vec3::new(d.dot(self.right), d.dot(self.up), d.dot(self.forward))
     }
     pub(super) fn submit(&self, g: &mut Canvas, frame: Reference, time: f64) {
+        let view = crate::landscape::View {
+            axes: [self.right, self.up, self.forward],
+            size: [g.w.into(), g.h.into()],
+            focal: self.focal,
+            time,
+        };
+        g.f.terrain.draw(Body::Vale, self.eye - frame.vale, &view);
+        g.f.terrain.draw(Body::Lune, self.eye - frame.lune, &view);
         let s = &mut g.f.scene;
         for (i, c, r) in [(8, frame.vale, VALE_RADIUS), (12, frame.lune, LUNE_RADIUS)] {
             let v = self.view_point(c);
