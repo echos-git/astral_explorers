@@ -1,4 +1,4 @@
-//! Version 2 motion records for a known rigid-body scene. The immutable
+//! Version 3 motion records for a known rigid-body scene. The immutable
 //! scene supplies the mass tensors, collision geometry and pair ordering.
 //! Preserve each working origin separately from the local accumulator.
 use super::{Basis, ContactReading, ImpactId, Mechanism, Origin, Vec3};
@@ -19,6 +19,7 @@ pub struct FrameKey {
 pub enum MotionError {
     UnsupportedScene,
     WrongScene,
+    Units,
     Format,
     InvalidState,
     Capacity,
@@ -28,8 +29,11 @@ use MotionError::*;
 
 // Little endian. The counts fix the record length before any allocation.
 // Header, frame ID and revision, counts, primary, epoch, origin, velocity and impact cursor.
-const TAG: &[u8; 4] = b"KMF\x02";
-const HEADER: usize = 4 + 4 * 8 + 1 + 12 + 2 * 24 + 8;
+const TAG: &[u8; 4] = b"KMF\x03";
+// Fixed-width base units for length, mass, time and angle. Velocity,
+// impulse, energy and spin use the corresponding derived units.
+const UNITS: &[u8] = b"m |kg|s |rad";
+const HEADER: usize = 4 + 4 * 8 + 1 + 12 + 2 * 24 + 8 + UNITS.len();
 const MEMBER: usize = 6 * 24;
 const CONTACT: usize = 2 + 8 + 24 + 3 * 8;
 
@@ -91,6 +95,12 @@ impl Mechanism {
             .ok_or(Capacity)
     }
 
+    /// Last issued impact ordinal, including earlier steps with no
+    /// remaining contact reading. Zero before the first impact.
+    pub fn impact_cursor(&self) -> u64 {
+        self.impact_cursor
+    }
+
     /// Capture a completed step, including prescribed supports and retained
     /// contact witnesses. Joints and floats require additional solver state.
     pub fn save_motion(&self, key: FrameKey, frame: OrbitalState) -> Result<Vec<u8>, MotionError> {
@@ -114,6 +124,7 @@ impl Mechanism {
         vector(&mut out, frame.position)?;
         vector(&mut out, frame.velocity)?;
         out.extend_from_slice(&self.impact_cursor.to_le_bytes());
+        out.extend_from_slice(UNITS);
         for b in &self.bodies {
             if !basis_valid(b.basis) {
                 return Err(InvalidState);
@@ -170,6 +181,7 @@ impl Mechanism {
         };
 
         let cursor = u64::from_le_bytes(r.take()?);
+        r.0 = r.0.strip_prefix(UNITS).ok_or(Units)?;
         let mut bodies = Vec::new();
         bodies
             .try_reserve_exact(self.bodies.len())
@@ -241,7 +253,7 @@ fn t09_reject_a_bad_frame_without_publishing_a_partial_restore() {
     rig.collide([a, b], [Piece::sphere(Vec3::ZERO, 0.5); 2], 0.5);
     let saved = rig.save_motion(key, frame).unwrap();
     assert_eq!(saved.len(), HEADER + MEMBER * 2 + CONTACT);
-    assert_eq!(&saved[..4], b"KMF\x02");
+    assert_eq!(&saved[..4], b"KMF\x03");
     rig.step(0.01, Vec3::ZERO).unwrap();
     let live = rig.save_motion(key, frame).unwrap();
     assert_ne!(live, saved);
@@ -265,6 +277,12 @@ fn t09_reject_a_bad_frame_without_publishing_a_partial_restore() {
         bad[i] = 255;
         assert_eq!(rig.restore_motion(key, &bad), Err(err));
     }
+    // A centimetre producer would have exactly the same field sizes.
+    let mut centimetres = saved.clone();
+    let units = HEADER - UNITS.len();
+    centimetres[units..units + 2].copy_from_slice(b"cm");
+    assert_eq!(rig.restore_motion(key, &centimetres), Err(Units));
+    assert_eq!(rig.save_motion(key, frame).unwrap(), live);
     let mut future = saved.clone();
     future[HEADER + 2 * MEMBER + 2] = 1;
     assert_eq!(rig.restore_motion(key, &future), Err(InvalidState));
