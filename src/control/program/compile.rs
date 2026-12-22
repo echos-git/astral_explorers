@@ -42,6 +42,7 @@ pub(super) fn compile(source: &str) -> Result<Program, Error> {
         });
     }
     Ok(Program {
+        source: source.into(),
         code: p.code.into_boxed_slice(),
     })
 }

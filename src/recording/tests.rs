@@ -1,0 +1,371 @@
+use super::*;
+use crate::{
+    control::program::Program,
+    craft::MAX_PARTS,
+    flight::{Body, Hold, Vec3},
+    pilot::{Computer, MapAction, Sticks, Warp, WarpMode},
+    terrain::Terrain,
+};
+
+fn vernier() -> Craft {
+    Craft::decode(include_str!("../../examples/vernier.craft")).unwrap()
+}
+
+fn target() -> Craft {
+    Craft::decode("KSP6 0 AaBaDa").unwrap()
+}
+
+fn ground() -> Terrain {
+    let mut edits = Terrain::default();
+    for body in [Body::Vale, Body::Lune] {
+        edits.excavate(body, Vec3::X, 16., 2.).unwrap();
+    }
+    edits
+}
+
+fn same(a: &Run, b: &Run) {
+    assert_eq!(a.warp(), b.warp());
+    assert_eq!(a.warp_stop(), b.warp_stop());
+    assert_eq!(a.paused(), b.paused());
+    assert_eq!(a.running(), b.running());
+    assert_eq!(a.computer().active(), b.computer().active());
+    let (a, b) = (&a.sim, &b.sim);
+    assert_eq!(a.sample(), b.sample());
+    assert_eq!(a.status, b.status);
+    assert_eq!(a.topology_revision(), b.topology_revision());
+    assert_eq!(a.coast_epoch(), b.coast_epoch());
+    assert_eq!(a.angular_momentum(), b.angular_momentum());
+    assert_eq!(a.direction(), b.direction());
+    assert_eq!(a.right(), b.right());
+    assert_eq!(a.gear(), b.gear());
+    assert_eq!(a.hold(), b.hold());
+    assert_eq!(a.throttle, b.throttle);
+    assert_eq!(a.crew_strain(), b.crew_strain());
+    assert_eq!(a.stages().len(), b.stages().len());
+    assert_eq!(a.mass(), b.mass());
+    assert_eq!(a.collision_count, b.collision_count);
+    assert_eq!(a.last_collision, b.last_collision);
+    assert_eq!(a.pending_work(), b.pending_work());
+    assert_eq!(a.cut_energy, b.cut_energy);
+    assert_eq!(a.terrain().encode(), b.terrain().encode());
+    for i in 0..MAX_PARTS {
+        assert_eq!(a.part_heat(i), b.part_heat(i));
+        assert_eq!(a.propellants(i), b.propellants(i));
+    }
+    assert_eq!(a.debris().len(), b.debris().len());
+    for (x, y) in a.debris().iter().zip(b.debris()) {
+        assert_eq!(x.sample(), y.sample());
+        assert_eq!(x.coast_epoch(), y.coast_epoch());
+        assert_eq!(x.basis(), y.basis());
+        assert_eq!(x.angular_momentum(), y.angular_momentum());
+        assert_eq!(x.mass(), y.mass());
+        assert_eq!(x.pending_work(), y.pending_work());
+        assert_eq!(x.impact_damage(), y.impact_damage());
+        for i in 0..x.instances().len() {
+            assert_eq!(x.part_heat(i), y.part_heat(i));
+            assert_eq!(x.propellants(i), y.propellants(i));
+        }
+    }
+}
+
+fn restore(live: &Session) -> Session {
+    let tape = live.recording().unwrap();
+    let raw = tape.encode().unwrap();
+    let read = Recording::decode(&raw).unwrap();
+    assert_eq!(&read, tape);
+    assert_eq!(read.encode().unwrap(), raw);
+    let resumed = read.resume().unwrap();
+    same(resumed.run(), live.run());
+    resumed
+}
+
+#[test]
+fn t09_record_at_the_control_boundary_and_continue_after_a_cut() {
+    let mut live = Session::new(Craft::default(), Start::Pad).unwrap();
+    live.command(Command::Suspend(true));
+    live.command(Command::Terrain(ground()));
+    live.command(Command::Stage); // no launch while suspended
+    live.command(Command::Suspend(false));
+    live.command(Command::Stage);
+    assert_eq!(live.run().sim.terrain().revision(), 2);
+    for _ in 0..120 {
+        live.tick();
+    }
+    live.command(Command::Autopilot);
+    live.command(Command::Sticks(Sticks {
+        pitch: 1,
+        roll: -1,
+        ..Default::default()
+    }));
+    live.command(Command::Throttle(0.431));
+    for _ in 0..10 {
+        live.tick();
+    }
+    live.command(Command::Suspend(true));
+    for _ in 0..100 {
+        assert!(live.tick());
+    }
+    assert_eq!(live.recording().unwrap().ticks(), 130);
+    let mut resumed = restore(&live);
+    for flight in [&mut live, &mut resumed] {
+        flight.command(Command::Suspend(false));
+        flight.command(Command::Stage);
+        flight.command(Command::Gear);
+        flight.command(Command::Select(WarpMode::Physics, 1));
+        for _ in 0..50 {
+            flight.tick();
+        }
+    }
+    assert!(!live.run().sim.debris().is_empty());
+    same(live.run(), resumed.run());
+    assert_eq!(live.recording(), resumed.recording());
+    restore(&resumed);
+}
+
+#[test]
+fn t09_program_state_and_fractional_warp_are_rebuilt_without_the_source_file() {
+    let mut session = Session::new(vernier(), Start::Orbit).unwrap();
+    let revision = session.run().sim.topology_revision();
+    let text = include_str!("../../examples/vernier.pilot");
+    let code = Program::compile(text).unwrap();
+    assert_eq!(code.source(), text);
+    session.command(Command::Program {
+        revision,
+        code: code.into(),
+    });
+    session.tick();
+    session.command(Command::Select(WarpMode::Time, 7));
+    for _ in 0..100 {
+        session.tick();
+    }
+    let mut copy = restore(&session);
+    assert!(copy.run().computer().active());
+    for _ in 0..200 {
+        session.tick();
+        copy.tick();
+        same(session.run(), copy.run());
+    }
+    assert!(matches!(copy.run().computer(), Computer::Finished));
+    let end = copy.run().sim.time + 75.123;
+    copy.command(Command::Map(MapAction::Warp(end)));
+    for _ in 0..200 {
+        if copy.tick() {
+            break;
+        }
+    }
+    assert_eq!(copy.run().sim.time, end);
+    assert_eq!(copy.run().warp(), Warp::AtNode);
+    let mut at_node = restore(&copy);
+    at_node.command(Command::ResumeNode);
+    at_node.tick();
+    assert!(at_node.run().sim.time > end);
+    restore(&at_node);
+}
+
+#[test]
+fn t09_formation_and_impact_replay_each_control_tick() {
+    for approach in [Approach::Formation, Approach::Closing, Approach::Impact] {
+        let start = Start::Rendezvous(target(), approach);
+        let mut session = Session::new(vernier(), start.clone()).unwrap();
+        session.command(Command::Select(WarpMode::Time, 7));
+        for _ in 0..180 {
+            if session.tick() {
+                break;
+            }
+        }
+        let restored = restore(&session);
+        let tape = restored.recording().unwrap();
+        let mut player = tape.playback().unwrap();
+        let mut direct = start.run(&vernier()).unwrap();
+        direct.command(Command::Select(WarpMode::Time, 7));
+        let mut steps = 0;
+        while player.advance().unwrap() {
+            direct.tick();
+            steps += 1;
+            assert_eq!(player.tick(), steps);
+            same(player.run(), &direct);
+            assert_eq!(
+                player.run().sim.collision_starts(),
+                direct.sim.collision_starts()
+            );
+        }
+        assert_eq!(steps, tape.ticks());
+        assert_eq!(
+            direct.sim.collision_count > 0,
+            approach != Approach::Formation
+        );
+    }
+    let mut splash = Session::new(Craft::default(), Start::Splash).unwrap();
+    for _ in 0..60 {
+        splash.tick();
+    }
+    restore(&splash);
+}
+
+#[test]
+fn all_commands_have_bounded_unambiguous_records() {
+    use Command::*;
+    let commands = [
+        Stage,
+        CancelWarp,
+        ResumeNode,
+        Pause,
+        Suspend(true),
+        WarpStep {
+            up: true,
+            physics: false,
+        },
+        Select(WarpMode::Physics, 1),
+        Map(MapAction::None),
+        Map(MapAction::Warp(19.125)),
+        Map(MapAction::Cancel),
+        Gear,
+        Sas,
+        Rcs,
+        Priority,
+        Autopilot,
+        Hold(crate::flight::Hold::RadialIn),
+        ManeuverTarget(None),
+        ManeuverTarget(Some(Vec3::new(-1., 0.5, 7.))),
+        Reference,
+        Throttle(0.75),
+        Sticks(crate::pilot::Sticks {
+            pitch: 1,
+            yaw: -1,
+            translation: [0, -1, 1],
+            ..Default::default()
+        }),
+        Terrain(ground()),
+        Program {
+            revision: u64::MAX,
+            code: crate::control::program::Program::compile("stop")
+                .unwrap()
+                .into(),
+        },
+    ];
+    for (tag, cmd) in commands.iter().enumerate() {
+        let mut raw = Vec::new();
+        command::encode(&mut raw, cmd).unwrap();
+        assert_eq!(raw[0] as usize, tag);
+        for count in 0..raw.len() {
+            assert!(command::decode(&mut Reader(&raw[..count])).is_err());
+        }
+        let mut input = Reader(&raw);
+        let recovered = command::decode(&mut input).unwrap();
+        assert!(input.0.is_empty());
+        let mut again = Vec::new();
+        command::encode(&mut again, &recovered).unwrap();
+        assert_eq!(again, raw);
+    }
+}
+
+fn recheck(mut bytes: Vec<u8>) -> Result<Recording> {
+    bytes.truncate(bytes.len() - 4);
+    bytes.extend(checksum(&bytes).to_le_bytes());
+    Recording::decode(&bytes)
+}
+
+#[test]
+fn t09_reject_stale_units_corrupt_order_oversized_and_parked_ticks() {
+    let mut session = Session::new(vernier(), Start::Orbit).unwrap();
+    session.tick();
+    session.command(Command::Reference);
+    session.tick();
+    session.command(Command::Throttle(0.75));
+    let tape = session.recording().unwrap();
+    let raw = tape.encode().unwrap();
+    for i in 0..raw.len() {
+        assert!(Recording::decode(&raw[..i]).is_err());
+    }
+    let start = raw.len() - 4 - tape.edges.len();
+    for (at, v, error) in [
+        (3, 2, Error::Format),
+        (4, b'c', Error::Model),
+        (16, 30, Error::Model),
+        (20, 2, Error::Model),
+        (24, raw[24] ^ 1, Error::Model),
+        (31, 128, Error::Limit),
+        (start + 5, 0, Error::Order),
+        (start + 5, 3, Error::Order),
+        (start + 9, 99, Error::Command),
+    ] {
+        let mut corrupt = raw.clone();
+        corrupt[at] = v;
+        assert_eq!(recheck(corrupt), Err(error));
+    }
+    let mut nan = raw.clone();
+    nan[start + 10..start + 18].copy_from_slice(&f64::NAN.to_le_bytes());
+    assert_eq!(recheck(nan), Err(Error::Command));
+    let mut parked = raw;
+    parked[start + 4] = 3; // pause instead of a reference switch
+    assert!(matches!(
+        recheck(parked).unwrap().resume(),
+        Err(Error::Stopped)
+    ));
+    // Losing a recording must never stop control delivery.
+    session.log.as_mut().unwrap().ticks = MAX_TICKS;
+    let before = session.run().sim.time;
+    session.tick();
+    assert_eq!(session.recording(), Err(Error::Limit));
+    assert!(session.run().sim.time > before);
+    session.command(Command::Hold(Hold::Prograde));
+    assert_eq!(session.run().sim.hold(), Hold::Prograde);
+}
+
+#[test]
+fn cancelling_a_private_resume_keeps_the_original_recording() {
+    let mut live = Session::new(vernier(), Start::Orbit).unwrap();
+    for _ in 0..150 {
+        live.tick();
+    }
+    let tape = live.recording().unwrap();
+    let mut seen = Vec::new();
+    assert!(matches!(
+        tape.clone().resume_while(|tick| {
+            seen.push(tick);
+            tick < 64
+        }),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(seen, [0, 64]);
+    same(live.run(), tape.clone().resume().unwrap().run());
+}
+
+#[test]
+fn t09_restore_before_a_command_then_branch_at_the_same_boundary() {
+    let mut s = Session::new(vernier(), Start::Orbit).unwrap();
+    s.command(Command::Throttle(0.));
+    for _ in 0..6 {
+        s.tick();
+    }
+    s.command(Command::Reference);
+    s.command(Command::Throttle(0.65));
+    for _ in 0..12 {
+        s.tick();
+    }
+    s.command(Command::Suspend(true));
+    let tape = s.recording().unwrap();
+    let mut a = tape.playback().unwrap();
+    for _ in 0..5 {
+        assert!(a.advance().unwrap());
+    }
+    let mut b = a.clone();
+    let mut branch = a.branch();
+    assert!(b.advance().unwrap());
+    assert_eq!(b.run().sim.throttle, 0.65);
+    let after = b.branch();
+    assert_eq!(after.recording().unwrap().ticks(), 6);
+    restore(&after);
+    branch.command(Command::Throttle(0.1));
+    for _ in 0..13 {
+        branch.tick();
+    }
+    assert_eq!(branch.run().sim.throttle, 0.1);
+    assert!(branch.run().running());
+    restore(&branch);
+    while a.advance().unwrap() {}
+    while b.advance().unwrap() {}
+    same(s.run(), a.run());
+    same(a.run(), b.run());
+    assert_eq!(a.branch().recording(), s.recording());
+}

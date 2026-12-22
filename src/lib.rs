@@ -25,6 +25,7 @@ pub mod epoch;
 pub mod flight;
 mod inertia;
 pub mod pilot;
+pub mod recording;
 pub mod render;
 pub mod terrain;
 mod thermal;

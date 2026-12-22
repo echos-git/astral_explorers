@@ -1,0 +1,426 @@
+//! KMR v1. Reconstruct a flight from the two designs, launch conditions
+//! and the exact commands consumed by the 60 Hz writer. A tick can span a
+//! fractional stop or a long warp. There is no presentation clock here.
+//!
+//! This is an input recording. A replay never applies recorded impacts
+//! or topology changes on top of the regenerated physical events.
+use crate::{
+    checkpoint::checksum,
+    craft::Craft,
+    flight::{Approach, Flight},
+    pilot::{Command, Run},
+};
+use std::{fmt, time::Duration};
+
+mod command;
+#[cfg(test)]
+mod tests;
+
+const TAG: &[u8; 4] = b"KMR\x01";
+const UNITS: &[u8; 12] = b"m |kg|s |rad";
+const RATE: u32 = 60;
+// Increment when control or simulation semantics change incompatibly.
+const MODEL: u32 = 1;
+const MAX_TICKS: u32 = RATE * 60 * 60 * 24;
+const MAX_DESIGN: usize = Craft::MAX_SAVE_BYTES;
+pub const MAX_BYTES: usize = 64 * 1024 * 1024;
+const MAX_EDGES: usize = MAX_BYTES - 2 * MAX_DESIGN - 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Error {
+    Format,
+    Model,
+    Design,
+    Command,
+    Order,
+    Stopped,
+    Limit,
+    Cancelled,
+}
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Format => "Malformed flight recording",
+            Self::Model => "Incompatible flight model, rate, units or part catalogue",
+            Self::Design => "Invalid launch configuration",
+            Self::Command => "Invalid flight command",
+            Self::Order => "Command outside the recorded tick sequence",
+            Self::Stopped => "Recorded tick while the writer was parked",
+            Self::Limit => "Flight recording limit reached",
+            Self::Cancelled => "Flight restore cancelled",
+        })
+    }
+}
+impl std::error::Error for Error {}
+type Result<T> = std::result::Result<T, Error>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Start {
+    Pad,
+    Orbit,
+    Splash,
+    Rendezvous(Craft, Approach),
+}
+
+impl Start {
+    pub fn run(&self, craft: &Craft) -> std::result::Result<Run, &'static str> {
+        let mut sim = Flight::try_new(craft)?;
+        sim.set_autopilot(true);
+        match self {
+            Self::Pad => {}
+            Self::Orbit => sim.orbit_test(),
+            Self::Splash => sim.drop_offshore(),
+            Self::Rendezvous(target, approach) => sim.rendezvous_test(target, *approach)?,
+        }
+        Ok(Run::new(sim))
+    }
+}
+
+/// Keep this on the writer. Only the Run is published to the UI. Copy
+/// the stream on an explicit save request, never at the display rate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recording {
+    craft: Craft,
+    start: Start,
+    ticks: u32,
+    edges: Vec<u8>,
+}
+
+/// A writer with its own replay prefix. Cloning explicitly forks the
+/// physical state and the command stream. Publish only `run()` for display.
+#[derive(Clone)]
+pub struct Session {
+    run: Run,
+    log: Result<Recording>,
+}
+
+impl Session {
+    pub fn new(craft: Craft, start: Start) -> std::result::Result<Self, &'static str> {
+        let run = start.run(&craft)?;
+        Ok(Self {
+            run,
+            log: Ok(Recording {
+                craft,
+                start,
+                ticks: 0,
+                edges: Vec::new(),
+            }),
+        })
+    }
+
+    pub fn run(&self) -> &Run {
+        &self.run
+    }
+
+    pub fn recording(&self) -> Result<&Recording> {
+        self.log.as_ref().map_err(|e| *e)
+    }
+
+    /// Record at dispatch, including edges later ignored by pilot policy.
+    /// A full log stops recording and never changes the flight controls.
+    pub fn command(&mut self, cmd: Command) {
+        if let Ok(log) = &mut self.log
+            && let Err(error) = log.push(&cmd)
+        {
+            self.log = Err(error);
+        }
+        self.run.command(cmd);
+    }
+
+    /// Advance one running step. A true return value tells a real-time
+    /// driver to end catch-up. A parked session consumes no tick.
+    pub fn tick(&mut self) -> bool {
+        if !self.run.running() {
+            return true;
+        }
+        if let Ok(log) = &mut self.log {
+            if log.ticks == MAX_TICKS {
+                self.log = Err(Error::Limit);
+            } else {
+                log.ticks += 1;
+            }
+        }
+        self.run.tick()
+    }
+
+    /// The live writer accounts for elapsed work outside the simulation.
+    /// Wall timing never goes into a recording or restored control clock.
+    pub fn account_step(&mut self, elapsed: Duration) {
+        self.run.timing.steps += 1;
+        self.run.timing.elapsed += elapsed;
+    }
+}
+
+fn bytes(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+}
+
+#[derive(Clone)]
+struct Reader<'a>(&'a [u8]);
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let (first, rest) = self.0.split_at_checked(n).ok_or(Error::Format)?;
+        self.0 = rest;
+        Ok(first)
+    }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N]> {
+        Ok(self.take(N)?.try_into().unwrap())
+    }
+    fn byte(&mut self) -> Result<u8> {
+        Ok(self.array::<1>()?[0])
+    }
+    fn flag(&mut self) -> Result<bool> {
+        match self.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(Error::Command),
+        }
+    }
+    fn number(&mut self) -> Result<f64> {
+        Ok(f64::from_le_bytes(self.array()?))
+    }
+    fn count(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.array()?))
+    }
+    fn bytes(&mut self, limit: usize) -> Result<&'a [u8]> {
+        let n = self.count()? as usize;
+        if n > limit {
+            return Err(Error::Limit);
+        }
+        self.take(n)
+    }
+    fn text(&mut self, limit: usize) -> Result<&'a str> {
+        std::str::from_utf8(self.bytes(limit)?).map_err(|_| Error::Format)
+    }
+    fn craft(&mut self) -> Result<Craft> {
+        Craft::decode(self.text(MAX_DESIGN)?).map_err(|_| Error::Design)
+    }
+}
+
+fn catalogue() -> u32 {
+    checksum(include_bytes!("../content/parts.toml"))
+}
+
+impl Recording {
+    pub fn craft(&self) -> &Craft {
+        &self.craft
+    }
+    pub fn start(&self) -> &Start {
+        &self.start
+    }
+    pub fn ticks(&self) -> u32 {
+        self.ticks
+    }
+
+    fn push(&mut self, cmd: &Command) -> Result<()> {
+        self.edges.extend(self.ticks.to_le_bytes());
+        command::encode(&mut self.edges, cmd)?;
+        if self.edges.len() > MAX_EDGES {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let mut out = Vec::with_capacity(self.edges.len() + 512);
+        out.extend(TAG);
+        out.extend(UNITS);
+        for word in [RATE, MODEL, catalogue(), self.ticks] {
+            out.extend(word.to_le_bytes());
+        }
+        let mut write = |c: &Craft| -> Result<()> {
+            let design = c.encode();
+            if design.len() > MAX_DESIGN {
+                return Err(Error::Limit);
+            }
+            bytes(&mut out, design.as_bytes());
+            Ok(())
+        };
+        write(&self.craft)?;
+        let origin = match &self.start {
+            Start::Pad => 0,
+            Start::Orbit => 1,
+            Start::Splash => 2,
+            Start::Rendezvous(_, Approach::Formation) => 3,
+            Start::Rendezvous(_, Approach::Closing) => 4,
+            Start::Rendezvous(_, Approach::Impact) => 5,
+        };
+        if let Start::Rendezvous(target, _) = &self.start {
+            write(target)?;
+        } else {
+            bytes(&mut out, &[]);
+        }
+        out.push(origin);
+        bytes(&mut out, &self.edges);
+        out.extend(checksum(&out).to_le_bytes());
+        Ok(out)
+    }
+
+    /// Check the envelope, launch records and every command. Building
+    /// a playable vehicle and checking that each step can run happen at
+    /// playback, before a restored session can take over the controls.
+    pub fn decode(raw: &[u8]) -> Result<Self> {
+        if raw.len() > MAX_BYTES {
+            return Err(Error::Limit);
+        }
+        let (payload, trailer) = raw.split_last_chunk::<4>().ok_or(Error::Format)?;
+        if checksum(payload) != u32::from_le_bytes(*trailer) {
+            return Err(Error::Format);
+        }
+        let mut data = Reader(payload);
+        if data.take(TAG.len())? != TAG {
+            return Err(Error::Format);
+        }
+        if data.take(UNITS.len())? != UNITS
+            || data.count()? != RATE
+            || data.count()? != MODEL
+            || data.count()? != catalogue()
+        {
+            return Err(Error::Model);
+        }
+        let ticks = data.count()?;
+        if ticks > MAX_TICKS {
+            return Err(Error::Limit);
+        }
+        let craft = data.craft()?;
+        let other = data.text(MAX_DESIGN)?;
+        let start = match data.byte()? {
+            0 if other.is_empty() => Start::Pad,
+            1 if other.is_empty() => Start::Orbit,
+            2 if other.is_empty() => Start::Splash,
+            n @ 3..=5 => Start::Rendezvous(
+                Craft::decode(other).map_err(|_| Error::Design)?,
+                [Approach::Formation, Approach::Closing, Approach::Impact][(n - 3) as usize],
+            ),
+            _ => return Err(Error::Design),
+        };
+        let stream = data.bytes(MAX_EDGES)?;
+        if !data.0.is_empty() {
+            return Err(Error::Format);
+        }
+        // Validate the entire stream before executing any control ticks.
+        // Decode one edge at a time, including large terrain snapshots.
+        let mut r = Reader(stream);
+        let mut earliest = 0;
+        while !r.0.is_empty() {
+            let at = r.count()?;
+            if !(earliest..=ticks).contains(&at) {
+                return Err(Error::Order);
+            }
+            earliest = at;
+            command::decode(&mut r)?;
+        }
+        Ok(Self {
+            craft,
+            start,
+            ticks,
+            edges: stream.to_vec(),
+        })
+    }
+
+    pub fn playback(&self) -> Result<Playback<'_>> {
+        let mut player = Playback {
+            run: self.start.run(&self.craft).map_err(|_| Error::Design)?,
+            remaining: Reader(&self.edges),
+            tape: self,
+            next: None,
+            tick: 0,
+        };
+        player.dispatch()?;
+        Ok(player)
+    }
+
+    pub fn resume(self) -> Result<Session> {
+        self.resume_while(|_| true)
+    }
+
+    /// Discard a private reconstruction if its owner has gone away.
+    /// Progress is measured in control ticks, even during time warp.
+    pub fn resume_while(self, mut proceed: impl FnMut(u32) -> bool) -> Result<Session> {
+        let mut player = self.playback()?;
+        loop {
+            if !proceed(player.tick()) {
+                return Err(Error::Cancelled);
+            }
+            let end = (player.tick() + 64).min(self.ticks);
+            if end == player.tick() {
+                break;
+            }
+            while player.tick() < end {
+                player.advance()?;
+            }
+        }
+        Ok(Session {
+            run: player.run,
+            log: Ok(self),
+        })
+    }
+}
+
+/// Clone only at a chosen checkpoint. The input bytes remain shared and
+/// a resumed copy has its own physical world and command cursor.
+#[derive(Clone)]
+pub struct Playback<'a> {
+    run: Run,
+    remaining: Reader<'a>,
+    tape: &'a Recording,
+    next: Option<u32>,
+    tick: u32,
+}
+
+impl Playback<'_> {
+    pub fn run(&self) -> &Run {
+        &self.run
+    }
+
+    pub fn tick(&self) -> u32 {
+        self.tick
+    }
+
+    /// Take control at this boundary. Keep the consumed input prefix and
+    /// discard every later command, including the next timestamp read ahead.
+    pub fn branch(&self) -> Session {
+        let read = self.tape.edges.len() - self.remaining.0.len();
+        let consumed = read - usize::from(self.next.is_some()) * size_of::<u32>();
+        Session {
+            run: self.run.clone(),
+            log: Ok(Recording {
+                craft: self.tape.craft.clone(),
+                start: self.tape.start.clone(),
+                ticks: self.tick,
+                edges: self.tape.edges[..consumed].to_vec(),
+            }),
+        }
+    }
+
+    fn dispatch(&mut self) -> Result<()> {
+        loop {
+            if self.next.is_none() && !self.remaining.0.is_empty() {
+                self.next = Some(self.remaining.count()?);
+            }
+            if self.next != Some(self.tick) {
+                return Ok(());
+            }
+            self.run.command(command::decode(&mut self.remaining)?);
+            self.next = None;
+        }
+    }
+
+    /// Boundary zero includes every command before the first tick.
+    /// Commands at the final tick can park or change the saved run.
+    pub fn advance(&mut self) -> Result<bool> {
+        if self.tick == self.tape.ticks {
+            return Ok(false);
+        }
+        if !self.run.running() {
+            return Err(Error::Stopped);
+        }
+        self.run.tick();
+        self.tick += 1;
+        if self.next == Some(self.tick) {
+            self.dispatch()?;
+        }
+        Ok(true)
+    }
+}

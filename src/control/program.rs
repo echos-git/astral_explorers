@@ -245,10 +245,17 @@ struct Instruction {
 
 #[derive(Debug)]
 pub struct Program {
+    source: Box<str>,
     code: Box<[Instruction]>,
 }
 
 impl Program {
+    /// Source accepted by this compiler, retained for a self-contained
+    /// flight recording. No file lookup is needed to restore a program.
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
     /// Compile once on the loading thread. The simulator sees only complete,
     /// immutable programs. The evaluator never allocates or parses text.
     pub fn compile(source: &str) -> Result<Self, Error> {

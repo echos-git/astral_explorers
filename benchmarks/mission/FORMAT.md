@@ -1,0 +1,84 @@
+# KMR v1 flight recordings
+
+A recording holds the initial designs and the command stream consumed
+by one 60 Hz [pilot](../../src/pilot.rs). It contains no camera, display
+cadence, worker timing, file paths or regenerated events. Use it with
+the same simulation model. Changes to control or physics semantics
+that invalidate a recording require a new model revision. An incompatible
+wire layout requires the next format number.
+
+```sh
+RUSTC_WRAPPER= cargo test --frozen --no-default-features --lib recording::
+```
+
+## Layout
+
+All integers and IEEE 754 values use little-endian byte order. A blob
+has a u32 byte count followed by exactly that many bytes. There is no
+padding. The whole file is limited to 64 MiB.
+
+| Field | Type | Content |
+|---|---|---|
+| Magic and version | 4 bytes | ASCII KMR followed by byte 1 |
+| Units | 12 bytes | ASCII `m \|kg\|s \|rad` |
+| Rate, model | 2 × u32 | 60 and 1 |
+| Part catalogue | u32 | IEEE CRC-32 of the exact bytes of `content/parts.toml` |
+| Ticks | u32 | Number of running control ticks, at most 5,184,000 |
+| Pilot, target | 2 blobs | UTF-8 KSP6 designs, each at most 512 KiB. Empty target for solo flight |
+| Start | u8 | 0 pad, 1 orbit, 2 splash, 3 formation, 4 closing, 5 impact |
+| Edges | blob | At most 63 MiB less 64 bytes. See below |
+| Checksum | u32 | IEEE CRC-32 over all preceding bytes |
+
+The tick limit covers 24 hours of continuous control at 60 Hz.
+Mission time can advance faster under warp or stop partway through a
+tick. A pause consumes no ticks. An exhausted recording reports a
+limit error and leaves the pilot in control.
+
+## Command edges
+
+Each edge starts with a u32 completed tick count and a u8 command tag.
+Counts never decrease and must be at most the file's tick count.
+The payload immediately follows the tag. Flags are u8 values 0 or 1.
+Vectors are three f64 values in X, Y, Z order. Directions and velocity
+changes use the same inertial axes as the simulation.
+
+| Tag | Meaning | Payload |
+|---:|---|---|
+| 0–3 | Stage, cancel warp, resume node, toggle pause | None |
+| 4 | Menu suspension | Flag |
+| 5 | Change warp step | Up flag, physics flag |
+| 6 | Select warp | Time-warp flag, u8 index into that mode's rates |
+| 7–9 | No map action, warp to epoch, cancel | Tag 8 alone takes a finite nonnegative f64 in seconds |
+| 10–14 | Gear, SAS, reaction control, priority, autopilot | None |
+| 15 | Attitude hold | u8 selector below |
+| 16–17 | Clear, set maneuver target | Tag 17 takes a vector in m/s with finite squared length |
+| 18 | Cycle reference | None |
+| 19 | Throttle | f64 from 0 to 1 inclusive |
+| 20 | Sticks | Seven signed bytes in −1, 0, 1 for pitch, yaw, roll, throttle and translation X, Y, Z |
+| 21 | Terrain | Complete TER v1 blob with its ordered excavations |
+| 22 | Pilot program | u64 expected topology revision and UTF-8 source blob up to 8,192 bytes |
+
+Hold selectors 0 through 11 are inertial, stability, maneuver,
+target, anti-target, prograde, retrograde, normal, anti-normal,
+radial out, radial in and upright.
+
+## Recording and replay
+
+Record when the writer dispatches a command. Preserve FIFO order at
+equal tick counts, including an input the controller ultimately ignores.
+Re-evaluate that decision against the same state. An event such as a
+cut or impact is an outcome and is never applied a second time.
+
+[Recording::decode](../../src/recording.rs) checks layout, checksum,
+commands and ordering before playback. Playback constructs the launch
+state and dispatches all tick-zero commands. Each advance steps exactly
+once and then drains that boundary's commands, including commands at
+the final tick. A requested step while parked is an error. Read
+`Flight::collision_starts()` on the writer before advancing again.
+
+Clone a playback to restore a checkpoint in memory. Branching takes
+control with only the consumed prefix. A complete resume replays the
+file from launch and can be cancelled every 64 ticks. Reconstruction
+time therefore depends on the recorded flight. The seven tests cover
+all tags, short and malformed inputs, a control program, fractional
+warp, terrain, cuts, rendezvous, cancellation and branching.
