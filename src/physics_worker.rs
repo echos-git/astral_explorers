@@ -5,7 +5,7 @@ use std::{
     ops::{Deref, DerefMut},
     sync::{
         Arc,
-        atomic::{AtomicPtr, Ordering},
+        atomic::{AtomicBool, AtomicPtr, Ordering},
         mpsc::{self, Receiver, SyncSender},
     },
     thread::{self, JoinHandle},
@@ -26,7 +26,10 @@ pub(super) trait Simulation: Send + 'static {
 /// Three owned buffers rotate through writer, mailbox and reader. Tag the
 /// mailbox pointer's low bit on publication. A separate dirty flag could race
 /// a second publication and cause the reader to swap an older frame back in.
-struct Mailbox<T: Send>(AtomicPtr<T>);
+struct Mailbox<T: Send> {
+    slot: AtomicPtr<T>,
+    retired: AtomicBool,
+}
 const READY: usize = 1;
 
 impl<T: Send> Mailbox<T> {
@@ -34,13 +37,16 @@ impl<T: Send> Mailbox<T> {
         // Each buffer is a distinct, taggable allocation. Send is
         // required even though AtomicPtr itself can hold any pointer.
         const { assert!(align_of::<T>() > READY && size_of::<T>() > 0) }
-        Self(AtomicPtr::new(Box::into_raw(value)))
+        Self {
+            slot: AtomicPtr::new(Box::into_raw(value)),
+            retired: AtomicBool::new(false),
+        }
     }
 
     fn exchange(&self, next: Box<T>, publish: bool) -> Box<T> {
         let raw = Box::into_raw(next);
         let tagged = raw.map_addr(|a| a | usize::from(publish));
-        let previous = self.0.swap(tagged, Ordering::AcqRel);
+        let previous = self.slot.swap(tagged, Ordering::AcqRel);
         // SAFETY: every stored pointer came from Box::into_raw. Both
         // endpoints surrender that allocation before the swap, and only
         // the thread removing a pointer can turn it back into a Box. The
@@ -50,13 +56,13 @@ impl<T: Send> Mailbox<T> {
     }
 
     fn ready(&self) -> bool {
-        self.0.load(Ordering::Relaxed).addr() & READY != 0
+        self.slot.load(Ordering::Relaxed).addr() & READY != 0
     }
 }
 
 impl<T: Send> Drop for Mailbox<T> {
     fn drop(&mut self) {
-        let ptr = *self.0.get_mut();
+        let ptr = *self.slot.get_mut();
         // SAFETY: the last Arc owns the one remaining mailbox allocation
         // exclusively. Strip the tag exactly as in exchange.
         unsafe { drop(Box::from_raw(ptr.map_addr(|a| a & !READY))) }
@@ -94,7 +100,7 @@ impl<T: Send> DerefMut for Visible<T> {
 
 pub(super) struct Worker<S: Simulation> {
     mailbox: Arc<Mailbox<S::View>>,
-    commands: Option<SyncSender<S::Command>>,
+    commands: SyncSender<S::Command>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -113,15 +119,13 @@ impl<S: Simulation> Worker<S> {
             .expect("start live physics worker");
         Self {
             mailbox,
-            commands: Some(send),
+            commands: send,
             thread: Some(handle),
         }
     }
 
     pub fn send(&self, command: S::Command) {
         self.commands
-            .as_ref()
-            .unwrap()
             .send(command)
             .expect("live physics worker stopped");
     }
@@ -135,7 +139,6 @@ impl<S: Simulation> Worker<S> {
     }
 
     fn join(&mut self) {
-        drop(self.commands.take());
         if let Some(thread) = self.thread.take()
             && let Err(panic) = thread.join()
             && !thread::panicking()
@@ -146,7 +149,15 @@ impl<S: Simulation> Worker<S> {
 }
 impl<S: Simulation> Drop for Worker<S> {
     fn drop(&mut self) {
-        self.join();
+        // Reset must never wait for an in-flight crash or warp tick.
+        // Dropping the sender wakes a parked receiver. A busy writer
+        // owns its world and its own Arc until it returns. A new mission
+        // always has a different mailbox, even if publication races us.
+        // The flag only cancels work, it publishes no other data.
+        self.mailbox.retired.store(true, Ordering::Relaxed);
+        if self.thread.as_ref().is_some_and(JoinHandle::is_finished) {
+            self.join();
+        }
     }
 }
 
@@ -176,11 +187,20 @@ fn simulate<S: Simulation>(
                 Err(_) => return,
             }
         };
+        if out.retired.load(Ordering::Relaxed) {
+            return;
+        }
         if let Some(command) = first {
             world.command(command);
             for command in input.try_iter().take(127) {
+                if out.retired.load(Ordering::Relaxed) {
+                    return;
+                }
                 world.command(command);
             }
+        }
+        if out.retired.load(Ordering::Relaxed) {
+            return;
         }
         if !active && world.running() {
             epoch = Instant::now();
@@ -195,6 +215,9 @@ fn simulate<S: Simulation>(
                 epoch = Instant::now();
                 tick = 1;
             }
+        }
+        if out.retired.load(Ordering::Relaxed) {
+            return;
         }
         world.publish(&mut back);
         back = out.exchange(back, true);
@@ -213,6 +236,57 @@ mod tests {
     };
     use klone::flight::Status;
     use std::hint::black_box;
+
+    #[test]
+    fn reset_retires_a_busy_writer_without_waiting_for_the_tick() {
+        // Hold the old physics tick open until Drop has returned. The
+        // timeout only bounds a regression that joins the blocked writer.
+        const TIMEOUT: Duration = Duration::from_secs(3);
+        struct Busy {
+            started: mpsc::Sender<()>,
+            gate: Receiver<()>,
+            stale_work: mpsc::Sender<()>,
+        }
+        impl Simulation for Busy {
+            type Command = ();
+            type View = u64;
+            fn command(&mut self, (): ()) {
+                self.stale_work.send(()).unwrap();
+            }
+            fn running(&self) -> bool {
+                true
+            }
+            fn tick(&mut self) -> bool {
+                self.started.send(()).unwrap();
+                self.gate.recv_timeout(TIMEOUT).unwrap();
+                false
+            }
+            fn publish(&self, _: &mut u64) {
+                self.stale_work.send(()).unwrap();
+            }
+        }
+        let (started, inside) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let (stale_work, finished) = mpsc::channel();
+        let worker = Worker::start(
+            &0,
+            Busy {
+                started,
+                gate,
+                stale_work,
+            },
+        );
+        inside.recv_timeout(TIMEOUT).unwrap();
+        worker.send(());
+        drop(worker);
+        release.send(()).unwrap();
+        // The world and its sender are reclaimed without a late
+        // publication or processing the queued command.
+        assert_eq!(
+            finished.recv_timeout(TIMEOUT),
+            Err(mpsc::RecvTimeoutError::Disconnected)
+        );
+    }
 
     #[test]
     fn live_ticks_continue_while_drawing_and_accept_ordered_edges() {
@@ -266,7 +340,7 @@ mod tests {
         assert_eq!(m.run.sim.status, Status::Flying);
         assert_eq!(m.run.sim.stages().len(), 1);
         assert!(m.run.sim.debris().iter().all(|d| d.time == m.run.sim.time));
-        // Drop terminates an idle worker before the next launch.
+        // Disconnect wakes an idle worker.
         drop(m);
     }
 
