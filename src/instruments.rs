@@ -2,16 +2,19 @@
 use super::{Action, Mission, View, WARP, Warp};
 use crate::{draw::*, editor::Editor};
 use klone::flight::{self, Body, Gear, Hold, Reference, Status};
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
+#[path = "instruments/skin.rs"]
+mod skin;
+use skin::{key, lamp, panel, screw, well};
 
-const MINT: Color = 0x9df4adff;
-const LAMP: Color = 0x64e593ff;
-const AMBER: Color = 0xffb440ff;
-const METAL: Color = 0x505b65ff;
-const NIGHT: Color = 0x10161bff;
+const MINT: Color = 0xa8ffd0ff;
+const LAMP: Color = 0x58ed9cff;
+const AMBER: Color = 0xffb844ff;
+const METAL: Color = 0x54697bff;
+const NIGHT: Color = 0x0c141bff;
 const GLOW: Color = 0xc8ff48ff;
-const SILVER: Color = 0xc2ccd1ff;
-const SLATE: Color = 0x26313aff;
+const SILVER: Color = 0xd1dee7ff;
+const SLATE: Color = 0x233441ff;
 pub(super) const HELP: Rect = rect(14., 118., 302., 394.);
 
 #[derive(Default)]
@@ -22,12 +25,6 @@ pub(super) struct Instruments {
 fn radial(x: f32, y: f32, r: f32, ang: f32) -> (f32, f32) {
     let (s, c) = ang.sin_cos();
     (x + r * c, y + r * s)
-}
-fn dial(g: &mut Canvas, x: f32, y: f32, r: f32) {
-    g.circle(x, y + 1., r + 3., 0x8c9aa1ff);
-    g.circle(x, y, r + 3., 0x11171bff);
-    g.circle(x, y, r, 0x1a242aff);
-    g.ring(x, y, r - 1., 1., 0x5d707aff);
 }
 
 fn maneuver_marker(g: &mut Canvas, center: (f32, f32), r: f32, direction: flight::Vec3) {
@@ -87,6 +84,7 @@ impl Mission {
             format_args!("{rate:.0}x"),
         );
         g.txt(13., 50., 11., SILVER, BOLD, "WARP");
+        bevel(g, rect(56., 39., 194., 36.), 5., NIGHT, 0x14202aff);
         let mut hovered = None;
         for (i, &speed) in WARP.iter().enumerate() {
             let x = 57. + i as f32 * 32.;
@@ -97,11 +95,16 @@ impl Mission {
             } else if i <= index {
                 if speed <= rate { LAMP } else { AMBER }
             } else {
-                0x83929dff
+                0x8296a6ff
             };
             let y = 42.;
-            g.triangle((x + 5., y), (x + 27., y + 9.), (x + 5., y + 18.), NIGHT);
-            g.triangle((x + 7., y + 2.), (x + 24., y + 9.), (x + 7., y + 16.), c);
+            let a = (x + 6., y);
+            let b = (x + 25., y + 9.);
+            let d = (x + 6., y + 18.);
+            let apex = (x + 12., y + 9.);
+            g.triangle(a, b, apex, mix(c, WHITE, 0.32));
+            g.triangle(b, d, apex, mix(c, NIGHT, 0.34));
+            g.triangle(d, a, apex, c);
             g.center(x + 15., 60., 10., c, MONO, format_args!("{speed}"));
             if g.clicked(r) {
                 self.warp = Warp::Manual(i);
@@ -122,8 +125,8 @@ impl Mission {
     fn altimeter(&self, g: &mut Canvas) {
         let f = &self.sim;
         let x = g.w * 0.5 - 169.;
-        panel(g, rect(x, -14., 338., 90.));
-        for dx in [10., 328.] {
+        panel(g, rect(x, -14., 338., 94.));
+        for dx in [11., 326.] {
             screw(g, x + dx, 11.);
             screw(g, x + dx, 63.);
         }
@@ -158,8 +161,8 @@ impl Mission {
         well(g, rect(x + 20., 20., 198., 35.));
         for i in (0..8).rev() {
             let a = x + 23. + i as f32 * 21.;
-            g.gradient(rect(a, 23., 19.5, 14.), 0x11171cff, 0x333c40ff);
-            g.gradient(rect(a, 37.5, 19.5, 14.), 0x253035ff, 0x111619ff);
+            g.gradient(rect(a, 23., 19.5, 14.), 0x0b161cff, 0x354650ff);
+            g.gradient(rect(a, 38., 19.5, 14.), 0x253640ff, 0x0b141cff);
             g.center(
                 a + 9.75,
                 23.,
@@ -184,19 +187,20 @@ impl Mission {
         } else {
             (1. - h / flight::ATMOSPHERE).clamp(0., 1.) as f32
         };
-        g.fill(rect(x + 48., 59., 166., 6.), NIGHT);
+        bevel(g, rect(x + 47., 57., 169., 13.), 3., NIGHT, 0x526371ff);
+        g.fill(rect(x + 49., 59., 165., 9.), NIGHT);
         for j in 0..24 {
             g.fill(
-                rect(x + 50. + j as f32 * 6.8, 60., 5.8, 4.),
+                rect(x + 50. + j as f32 * 6.8, 60., 5.8, 7.),
                 if (j as f32) < fill * 24. {
-                    mix(BLUE, WHITE, j as f32 / 32.)
+                    mix(0x429adeff, WHITE, j as f32 / 32.)
                 } else {
                     SLATE
                 },
             );
         }
-        let (cx, cy) = (x + 272., 34.);
-        dial(g, cx, cy, 34.);
+        let (cx, cy) = (x + 272., 37.);
+        skin::dial(g, cx, cy);
         for i in -10..=10 {
             let theta = PI + i as f32 * 0.203;
             g.line(
@@ -206,17 +210,16 @@ impl Mission {
                 if i < -6 { RED } else { SILVER },
             );
         }
-        g.txt(cx + 1., cy - 24., 9., LAMP, BOLD, "UP");
-        g.txt(cx + 1., cy + 12., 9., AMBER, BOLD, "DN");
+        g.txt(cx + 10., cy - 20., 9., LAMP, BOLD, "UP");
+        g.txt(cx + 10., cy + 10., 9., AMBER, BOLD, "DN");
         let angle = PI + 1.33 * (f.vertical_speed() as f32 / 22.).atan();
-        g.line(
-            radial(cx, cy, -6., angle),
-            radial(cx, cy, 28., angle),
-            2.3,
-            AMBER,
-        );
-        g.circle(cx, cy, 4., SILVER);
-        g.circle(cx, cy, 2., NIGHT);
+        let tip = radial(cx, cy, 29., angle);
+        let right = radial(cx, cy, 3., angle - PI / 2.);
+        let left = radial(cx, cy, 3., angle + PI / 2.);
+        g.triangle(right, tip, left, AMBER);
+        g.triangle(right, tip, (cx, cy), 0xffe09bff);
+        g.line(radial(cx, cy, -6., angle), (cx, cy), 3., AMBER);
+        screw(g, cx, cy);
     }
     fn toolbar(&mut self, g: &mut Canvas) -> Action {
         let x = g.w - 264.;
@@ -273,30 +276,7 @@ impl Mission {
             ]);
         }
         g.f.scene[80..83].copy_from_slice(&[x, y, r + 1.]);
-        // Draw annuli only. The shader paints the moving face below these.
-        for (radius, width, c) in [
-            (102., 24., 0x0c1115ff),
-            (102., 20., 0x707e88ff),
-            (102., 16., SLATE),
-            (93., 5., 0x10161bff),
-            (110., 1.4, 0x98a5a9ff),
-        ] {
-            g.ring(x, y, radius, width, c);
-        }
-        for i in 0..72 {
-            let theta = TAU * i as f32 / 72.;
-            g.line(
-                radial(x, y, 96., theta),
-                radial(x, y, if i % 6 == 0 { 106. } else { 100. }, theta),
-                if i % 6 == 0 { 2. } else { 1. },
-                if i % 6 == 0 { WHITE } else { DIM },
-            );
-        }
-        for i in [-1., 1.] {
-            for j in [-1., 1.] {
-                screw(g, x + i * 75., y + j * 70.);
-            }
-        }
+        skin::ball_rim(g, x, y);
         let velocity = f.reference_velocity();
         if velocity.len() > 0.1 {
             let v = velocity.normalized();
@@ -377,7 +357,7 @@ impl Mission {
             g.circle(x, y, w * 0.72, color);
         }
         let speed = rect(x - 89., y - 132., 178., 34.);
-        panel(g, speed);
+        panel(g, speed.inset(-2.));
         well(g, speed.inset(4.));
         let label = if f.orbital_reference() {
             "ORBIT"
@@ -391,7 +371,7 @@ impl Mission {
             speed.x + 24.,
             speed.y + 10.,
             11.,
-            if g.over(speed) { WHITE } else { SILVER },
+            if g.over(speed) { AMBER } else { SILVER },
             BOLD,
             label,
         );
@@ -411,7 +391,7 @@ impl Mission {
             };
         }
         let hdg = rect(x - 62., y + 88., 124., 31.);
-        panel(g, hdg);
+        panel(g, hdg.inset(-1.));
         well(g, hdg.inset(4.));
         g.txt(x - 49., y + 97., 11., SILVER, BOLD, "HDG");
         let a = forward.dot(east);
@@ -436,44 +416,14 @@ impl Mission {
             (-1., f.throttle as f32),
             (1., (f.load_g as f32 / 7.).min(1.)),
         ] {
-            let mid = if side < 0. { PI } else { 0. };
-            let span = 0.63;
-            for (w, c) in [(29., NIGHT), (25., 0x66737dff), (21., SLATE), (13., NIGHT)] {
-                g.arc((x, y), 126., mid - span, mid + span, w, c);
-            }
-            for i in 0..28 {
-                let t = i as f32 / 28.;
-                let angle = mid + side * (1. - 2. * t) * span;
-                let next = angle - side * (2. * span / 28.) * 0.83;
-                let c = if side > 0. && t >= 0.78 {
-                    RED
-                } else if side > 0. {
-                    LAMP
-                } else {
-                    AMBER
-                };
-                g.arc(
-                    (x, y),
-                    126.,
-                    angle,
-                    next,
-                    9.,
-                    if t < amount { c } else { alpha(c, 43) },
-                );
-            }
-            let angle = mid + side * (1. - 2. * amount) * span;
-            g.line(
-                radial(x, y, 115., angle),
-                radial(x, y, 139., angle),
-                3.,
-                WHITE,
-            );
+            skin::quadrant(g, x, y, side, amount);
             let cx = x + side * 125.;
-            well(g, rect(cx - 33., y + 74., 66., 23.));
+            panel(g, rect(cx - 38., y + 81., 76., 32.));
+            well(g, rect(cx - 33., y + 85., 66., 23.));
             if side < 0. {
                 g.center(
                     cx,
-                    y + 78.,
+                    y + 89.,
                     12.,
                     AMBER,
                     MONO,
@@ -482,14 +432,14 @@ impl Mission {
             } else {
                 g.center(
                     cx,
-                    y + 78.,
+                    y + 89.,
                     12.,
                     if f.load_g > flight::SAFE_G { RED } else { MINT },
                     MONO,
                     format_args!("{:.1}g", f.load_g),
                 );
             }
-            let cap = rect(cx - 30., y - 99., 60., 26.);
+            let cap = rect(cx - 33., y - 109., 66., 26.);
             panel(g, cap);
             g.center(
                 cx,
@@ -555,12 +505,13 @@ impl Mission {
         well(g, rect(bx + 9., y - 33., 70., 25.));
         lamp(g, bx + 21., y - 21., if deployed { LAMP } else { AMBER });
         g.right(bx + 71., y - 28., 12., WHITE, MONO, gear);
-        g.center(bx + 44., y + 3., 10., SILVER, BOLD, "TILT  deg");
+        well(g, rect(bx + 9., y - 5., 70., 74.));
+        g.center(bx + 44., y + 2., 10., SILVER, BOLD, "TILT  deg");
         g.center(
             bx + 44.,
             y + 17.,
             15.,
-            WHITE,
+            MINT,
             MONO,
             format_args!("{:.1}", f.tilt()),
         );
@@ -595,13 +546,16 @@ impl Mission {
                 group.dv
             };
             panel(g, rect(-9., y, 177., 75.));
+            well(g, rect(4., y + 5., 33., 65.));
             bevel(
                 g,
-                rect(5., y + 7., 29., 60.),
-                4.,
-                if active { AMBER } else { SILVER },
-                if active { 0xb4721aff } else { METAL },
+                rect(6., y + 7., 29., 60.),
+                3.,
+                if active { 0xffdf8fff } else { SILVER },
+                if active { 0xda8621ff } else { METAL },
             );
+            g.fill(rect(8., y + 33., 25., 1.), 0x0000004f);
+            g.fill(rect(8., y + 34., 25., 1.), 0xffffff85);
             g.center(19.5, y + 9., 17., NIGHT, MONO, index);
             if stage.thrust > 0. {
                 // Engine bell pictogram.
@@ -634,20 +588,19 @@ impl Mission {
                 g.right(137., y + 10., 11., AMBER, MONO, "DROP");
             }
             lamp(g, 151., y + 16., if active { LAMP } else { METAL });
-            well(g, rect(41., y + 28., 117., 14.));
+            well(g, rect(39., y + 26., 122., 41.));
             for n in 0..20 {
-                g.fill(
-                    rect(44. + n as f32 * 5.55, y + 31., 4.6, 8.),
-                    if (n as f32) < amount * 20. {
-                        if amount < 0.1 { AMBER } else { LAMP }
-                    } else {
-                        SLATE
-                    },
+                let lit = (n as f32) < amount * 20.;
+                let color = if amount < 0.1 { AMBER } else { LAMP };
+                g.gradient(
+                    rect(45. + n as f32 * 5.5, y + 31., 4.5, 11.),
+                    if lit { mix(color, WHITE, 0.37) } else { SLATE },
+                    if lit { mix(color, NIGHT, 0.23) } else { NIGHT },
                 );
             }
             if group.stage.fuel > 0. {
                 g.txt(
-                    42.,
+                    46.,
                     y + 48.,
                     12.,
                     MINT,
@@ -655,10 +608,10 @@ impl Mission {
                     format_args!("{:.0}%", 100. * amount),
                 );
             } else {
-                g.txt(42., y + 48., 12., SILVER, MONO, "--");
+                g.txt(46., y + 48., 12., SILVER, MONO, "--");
             }
             g.right(
-                157.,
+                154.,
                 y + 48.,
                 12.,
                 WHITE,
@@ -711,7 +664,7 @@ impl Mission {
                 for edge in [10., 146.] {
                     let a = r.x + edge;
                     let b = r.y + 8. + j as f32 * 8.;
-                    g.line((a, b + 4.), (a + 5., b), 3., AMBER);
+                    g.line((a, b + 4.), (a + 5., b), 3., NIGHT);
                 }
             }
         }
@@ -763,9 +716,13 @@ impl Mission {
                 Hold::Inertial => "SAS OFF",
             }
         };
-        lamp(g, x + 21., y + 24., if damping { LAMP } else { AMBER });
+        well(g, rect(x + 11., y + 8., 136., 32.));
+        lamp(g, x + 23., y + 24., if damping { LAMP } else { AMBER });
         g.txt(x + 36., y + 17., 12., WHITE, BOLD, mode);
         well(g, rect(x + 11., y + 44., 222., 68.));
+        for dy in [67., 87.] {
+            g.fill(rect(x + 17., y + dy, 210., 1.), 0x86c4ce39);
+        }
         for (i, label) in ["TURN RATE", "DRAG", "FINS"].iter().enumerate() {
             g.txt(x + 20., y + 51. + i as f32 * 20., 11., SILVER, BOLD, label);
         }
@@ -817,7 +774,9 @@ impl Mission {
         let y = g.h - 129.;
         panel(g, rect(x, y, 252., 137.));
         screw(g, x + 11., y + 12.);
-        g.txt(x + 24., y + 9., 11., SILVER, BOLD, "FLIGHT COMPUTER");
+        g.txt(x + 24., y + 9., 11., WHITE, BOLD, "FLIGHT COMPUTER");
+        g.fill(rect(x + 145., y + 15., 64., 1.), NIGHT);
+        g.fill(rect(x + 145., y + 16., 64., 1.), METAL);
         lamp(g, x + 222., y + 15., if f.autopilot { LAMP } else { AMBER });
         well(g, rect(x + 11., y + 29., 222., 43.));
         let status = if self.warp == Warp::AtNode {
@@ -875,6 +834,8 @@ impl Mission {
         if self.hud.help {
             let r = HELP;
             panel(g, r);
+            screw(g, r.right() - 18., r.y + 20.);
+            well(g, rect(r.x + 8., r.y + 35., r.w - 16., r.h - 43.));
             g.txt(r.x + 18., r.y + 12., 14., WHITE, BOLD, "FLIGHT CONTROLS");
             for (i, (key, name)) in [
                 ("Space", "Ignite / separate"),
@@ -897,6 +858,9 @@ impl Mission {
             .enumerate()
             {
                 let y = r.y + 42. + i as f32 * 23.;
+                if i % 2 != 0 {
+                    g.fill(rect(r.x + 12., y - 4., r.w - 24., 23.), 0xa8d7e911);
+                }
                 g.txt(r.x + 16., y, 12., MINT, MONO, key);
                 g.right(r.right() - 16., y, 12., WHITE, NORMAL, name);
             }

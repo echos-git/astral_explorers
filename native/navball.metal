@@ -69,8 +69,8 @@ float3 navball(float2 xy, constant float* s) {
     float pitchBand = dialOffset(pitch, 30.f);
 
     const float3 ink = float3(.986f, .988f, .962f);
-    float3 sky = mix(float3(.109f,.545f,.834f), float3(.034f,.229f,.505f), abs(v.y));
-    float3 ground = mix(float3(.769f,.359f,.139f), float3(.434f,.165f,.079f), abs(v.y));
+    float3 sky = mix(float3(.069f,.604f,.936f), float3(.026f,.264f,.624f), abs(v.y));
+    float3 ground = mix(float3(.818f,.424f,.185f), float3(.474f,.187f,.067f), abs(v.y));
     float3 enamel = mix(ground, sky, smoothstep(-py, py, pitch));
     float3 color = enamel;
 
@@ -124,8 +124,11 @@ float3 navball(float2 xy, constant float* s) {
 
     // Curved glass shading stays fixed to the instrument as the ball turns.
     float3 normal = float3(xy, front);
-    float reflection = saturate(dot(normal, float3(-.36f,.65f,.669f)));
-    color *= (.66f+.34f*sqrt(front)) * (.953f+.047f*xy.y);
-    color += float3(.095f,.132f,.172f)*pow(reflection, 18.f);
+    float reflection = saturate(dot(normal, float3(-.41f,.62f,.669f)));
+    float rim = 1.f-smoothstep(.17f,.53f,front);
+    color *= (.59f+.41f*sqrt(front)) * (.94f+.09f*xy.y);
+    color += float3(.13f,.17f,.20f)*pow(reflection, 17.f);
+    color += float3(.32f,.38f,.43f)*pow(reflection, 95.f);
+    color += float3(.12f,.18f,.20f)*rim*max(0.f, -xy.x-xy.y);
     return saturate(color);
 }

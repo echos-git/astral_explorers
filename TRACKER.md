@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Also active · 31, 32.** Three-axis assembly tools, detached parts and flight instrument styling.
+**Also active · 31.** Three-axis assembly tools and detached parts.
 
 1. **21, 22, 42** · Couple impact loads to the structure, then improve air and heat within the single-craft mission. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
@@ -32,7 +32,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Local camera](src/spatial.rs), Metal geometry and perspective map. Terrain patches, timing and T08 remain. |
 | 31 | Active | 3D assembly, symmetry, undo and draggable staging. Load overlay and weld preview remain. |
-| 32 | Active | Attitude, SAS, [maneuver plans](src/planner.rs) and warp. Translation, engine roles and T06 remain. |
+| 32 | Partial | Restyled [flight instruments](src/instruments.rs), attitude, SAS, [maneuver plans](src/planner.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
 | 41 | Open | Buoyancy, drag, parking, wake and shoreline T07. |
@@ -53,3 +53,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **14 · Attachment loads.** `cargo test structure::tests` checks inertial relief, spin, off-axis bending, fuel change, symmetry and stage retention. Uniform acceleration gives zero internal load. A 16 N localized force on the 1 kg member of a 1 + 3 kg pair transfers 12 N. `cargo run -- --mission` still lands at 1.50 m/s. The JOINT gauge shows yield utilization separately from vehicle acceleration. Strengths are gameplay values.
 
 - **15, 20, 22 · Ground.** `cargo test flight::ground` checks a tilted 20 km/s strike against its projected footprint within 1 mm and a bare tank settling on rotating Vale. `cargo test flight::contact` checks local spin, slip, support and release. `cargo test guided_landing` still reaches Lune. The launch pad holds the craft until thrust can lift it. Terrain relief and fin deflection do not change contact shapes.
+
+- **32 · Instrument styling.** Checked Metal captures with `--capture target/pad.png pad`, `--capture target/ascent.png flight 42` and `--capture target/coast.png flight 1500`. Labels and indicators remain visible at both throttle limits. Control behavior and flight content are unchanged by this pass. T06 remains open.
