@@ -1,4 +1,4 @@
-//! Single-writer storage for one immutable rigid scene per directory.
+//! Single-writer checkpoint storage for one scene family per directory.
 //! Keep the newest valid slot untouched until a replacement is complete.
 use crate::flight::{
     OrbitalState,
@@ -14,7 +14,7 @@ use std::{
 #[path = "checkpoint_tests.rs"]
 mod tests;
 
-// KMS version 1 wraps exactly one KMF record. Little-endian generation
+// KMS version 1 wraps exactly one versioned record. Little-endian generation
 // followed by the record and a CRC-32 of all preceding bytes.
 const TAG: &[u8; 4] = b"KMS\x01";
 const HEADER: usize = TAG.len() + 8;
@@ -42,18 +42,19 @@ fn checksum(bytes: &[u8]) -> u32 {
 }
 
 fn invalid(e: MotionError) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("motion record: {e:?}"))
+    io::Error::new(io::ErrorKind::InvalidData, format!("checkpoint: {e:?}"))
 }
 
-pub struct MotionStore {
+/// Two rotating slots. The caller supplies the record decoder and a
+/// byte limit independent of the declared sizes in the saved data.
+pub struct CheckpointStore {
     dir: PathBuf,
-    key: FrameKey,
     _lock: File,
 }
 
-impl MotionStore {
+impl CheckpointStore {
     /// Hold an exclusive advisory lock until this store is dropped.
-    pub fn open(dir: &Path, key: FrameKey) -> io::Result<Self> {
+    pub fn open(dir: &Path) -> io::Result<Self> {
         fs::create_dir_all(dir)?;
         let dir = fs::canonicalize(dir)?;
         let lock = File::options()
@@ -62,11 +63,7 @@ impl MotionStore {
             .write(true)
             .open(dir.join("writer.lock"))?;
         lock.try_lock()?;
-        Ok(Self {
-            dir,
-            key,
-            _lock: lock,
-        })
+        Ok(Self { dir, _lock: lock })
     }
 
     fn slot(&self, generation: u64) -> PathBuf {
@@ -79,11 +76,9 @@ impl MotionStore {
 
     // A short write or bad checksum can fall back. Propagate I/O errors
     // so a temporarily unreadable slot can never become the write target.
-    fn latest(&self, scene: &Mechanism) -> io::Result<Option<(u64, Vec<u8>)>> {
-        let size = scene
-            .motion_record_size()
-            .map_err(invalid)?
-            .checked_add(HEADER + TRAILER)
+    fn latest(&self, limit: usize) -> io::Result<Option<(u64, Vec<u8>)>> {
+        let cap = limit
+            .checked_add(HEADER + TRAILER + 1)
             .ok_or_else(|| invalid(MotionError::Capacity))?;
         let mut latest = None;
         let mut present = false;
@@ -94,8 +89,14 @@ impl MotionStore {
             };
             present = true;
             let mut bytes = Vec::new();
-            file.take(size as u64 + 1).read_to_end(&mut bytes)?;
-            if bytes.len() != size {
+            file.take(cap as u64).read_to_end(&mut bytes)?;
+            let size = bytes.len();
+            if size == cap {
+                // A larger record may belong to a different schema.
+                // Never silently overwrite that generation.
+                return Err(invalid(MotionError::Capacity));
+            }
+            if size < HEADER + TRAILER {
                 continue;
             }
             let (data, trailer) = bytes.split_at(size - TRAILER);
@@ -122,34 +123,40 @@ impl MotionStore {
 
     /// Return the generation actually restored. It may be the previous
     /// generation if the newer file was damaged. Never merge two records.
-    pub fn restore(&self, scene: &mut Mechanism) -> io::Result<(u64, OrbitalState)> {
-        let (generation, record) = self.latest(scene)?.ok_or(io::ErrorKind::NotFound)?;
-        let frame = scene
-            .restore_motion(self.key, &record[HEADER..])
-            .map_err(invalid)?;
-        Ok((generation, frame))
+    pub fn restore<T>(
+        &self,
+        limit: usize,
+        decode: impl FnOnce(&[u8]) -> io::Result<T>,
+    ) -> io::Result<(u64, T)> {
+        let (generation, record) = self.latest(limit)?.ok_or(io::ErrorKind::NotFound)?;
+        Ok((generation, decode(&record[HEADER..])?))
     }
 
-    /// Publish a completed step. A failed check or write keeps the last
-    /// good slot available to this supervisor and to its successor.
-    pub fn publish(&mut self, scene: &Mechanism, frame: OrbitalState) -> io::Result<u64> {
-        let mut check = scene.clone();
-        let generation = match self.latest(scene)? {
+    /// Validate both the existing generation and its replacement before
+    /// touching either slot. A valid checksum with incompatible content
+    /// is an error, even if the previous generation would have loaded.
+    pub fn publish(
+        &mut self,
+        limit: usize,
+        payload: &[u8],
+        mut validate: impl FnMut(&[u8]) -> io::Result<()>,
+    ) -> io::Result<u64> {
+        if payload.len() > limit {
+            return Err(invalid(MotionError::Capacity));
+        }
+        let generation = match self.latest(limit)? {
             Some((n, previous)) => {
-                check
-                    .restore_motion(self.key, &previous[HEADER..])
-                    .map_err(invalid)?;
+                validate(&previous[HEADER..])?;
                 n.checked_add(1)
                     .ok_or_else(|| invalid(MotionError::Capacity))?
             }
             None => 1,
         };
-        let mut bytes = Vec::from(TAG.as_slice());
+        validate(payload)?;
+        let mut bytes = Vec::with_capacity(HEADER + payload.len() + TRAILER);
+        bytes.extend_from_slice(TAG);
         bytes.extend_from_slice(&generation.to_le_bytes());
-        bytes.extend_from_slice(&scene.save_motion(self.key, frame).map_err(invalid)?);
-        check
-            .restore_motion(self.key, &bytes[HEADER..])
-            .map_err(invalid)?;
+        bytes.extend_from_slice(payload);
         bytes.extend_from_slice(&checksum(&bytes).to_le_bytes());
 
         // Only the lock holder may stage a write. Never follow a stale
@@ -172,5 +179,38 @@ impl MotionStore {
         }
         fs::rename(temp, self.slot(generation))?;
         Ok(generation)
+    }
+}
+
+/// A rigid scene has one fixed record length and frame key.
+pub struct MotionStore {
+    store: CheckpointStore,
+    key: FrameKey,
+}
+
+impl MotionStore {
+    pub fn open(dir: &Path, key: FrameKey) -> io::Result<Self> {
+        Ok(Self {
+            store: CheckpointStore::open(dir)?,
+            key,
+        })
+    }
+
+    pub fn restore(&self, scene: &mut Mechanism) -> io::Result<(u64, OrbitalState)> {
+        self.store
+            .restore(scene.motion_record_size().map_err(invalid)?, |bytes| {
+                scene.restore_motion(self.key, bytes).map_err(invalid)
+            })
+    }
+
+    pub fn publish(&mut self, scene: &Mechanism, frame: OrbitalState) -> io::Result<u64> {
+        let record = scene.save_motion(self.key, frame).map_err(invalid)?;
+        let mut check = scene.clone();
+        self.store.publish(record.len(), &record, |bytes| {
+            check
+                .restore_motion(self.key, bytes)
+                .map(|_| ())
+                .map_err(invalid)
+        })
     }
 }

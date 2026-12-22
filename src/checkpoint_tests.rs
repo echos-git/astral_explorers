@@ -159,3 +159,48 @@ fn t09_damaged_newest_slot_can_be_replaced_without_losing_the_good_record() {
         check_rejected(&MotionStore::open(dir, KEY).unwrap());
     });
 }
+
+#[test]
+fn t09_variable_records_are_bounded_and_validate_both_generations() {
+    in_directory("variable", |dir| {
+        let mut store = super::CheckpointStore::open(dir).unwrap();
+        let validate = |bytes: &[u8]| {
+            if bytes.starts_with(b"A") {
+                Ok(())
+            } else {
+                Err(std::io::ErrorKind::InvalidData.into())
+            }
+        };
+        let read = |b: &[u8]| Ok(b.to_vec());
+        assert_eq!(store.publish(8, b"A", validate).unwrap(), 1);
+        assert_eq!(store.publish(8, b"Amber123", validate).unwrap(), 2);
+        assert_eq!(store.restore(8, read).unwrap(), (2, b"Amber123".to_vec()));
+        assert!(store.restore(7, read).is_err());
+        assert!(store.restore(usize::MAX, read).is_err());
+        assert!(store.publish(7, b"A", validate).is_err());
+        assert!(store.publish(8, b"Amber1234", validate).is_err());
+        assert!(store.publish(8, b"B", validate).is_err());
+        // A complete file with a different schema cannot be replaced
+        // through a reader that understands only the candidate.
+        assert!(
+            store
+                .publish(8, b"A", |b| {
+                    if b == b"A" {
+                        Ok(())
+                    } else {
+                        Err(std::io::ErrorKind::InvalidData.into())
+                    }
+                })
+                .is_err()
+        );
+        assert_eq!(store.restore(8, read).unwrap(), (2, b"Amber123".to_vec()));
+        let mut bytes = fs::read(dir.join("0.kms")).unwrap();
+        bytes.pop();
+        fs::write(dir.join("0.kms"), bytes).unwrap();
+        assert_eq!(store.restore(8, read).unwrap(), (1, b"A".to_vec()));
+        assert_eq!(store.publish(8, b"Again", validate).unwrap(), 2);
+        drop(store);
+        let next = super::CheckpointStore::open(dir).unwrap();
+        assert_eq!(next.restore(8, read).unwrap(), (2, b"Again".to_vec()));
+    });
+}
