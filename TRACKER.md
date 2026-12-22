@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and support-aware cuts. Keep **23** running as a regression check.
+1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 
 ## Status and next exit check
@@ -25,7 +25,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts. Full frame, permanent deformation and transient oracle T03 remain. |
 | 15 | Partial | Rotating surface velocity and angular support on both bodies. Terrain, ridges and revision checks T07 remain. |
 | 20 | Partial | [Profile and foot contact](src/contact.rs), friction and [event timing](src/ground.rs). Bounded grazing refinement. Certified sweeps, convex pairs, persistent manifolds and mechanisms T05 remain. |
-| 21 | Partial | A finite contact pulse loads the touched members. A cut clears residual pulse history. Verify loaded cuts and fragment accounting T04. |
+| 21 | Partial | A finite contact pulse loads the touched members. Unspent loads follow retained hardware across cuts. Verify simultaneous loaded cuts and fragment accounting T04. |
 | 22 | Partial | Per-site drag, fuel flow, thrust limits, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Partial | [Local camera](src/spatial.rs), Metal geometry and perspective map. Terrain patches, timing and T08 remain. |
@@ -71,3 +71,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **20 · Grazing impacts.** `cargo test high_speed_graze` previously missed a 20 km/s pass whose endpoints both cleared the surface by over 0.2 mm. The impact now stops on approach. Raising the path by 50 µm preserves the original coast even when sampled at closest approach. Refinement uses an estimated curvature and at most 64 subdivisions. Extremely shallow grazes can still escape detection.
 
 - **31 · Balance markers.** `cargo test balance` passed with a 1 m offset and a 90° engine rotation. Wet mass includes fuel, parked copies have no effect and a blank first event draws no thrust vector. The markers describe the pad and first activation. Dynamic load overlays and weld previews remain open.
+
+- **21 · Staging during a contact pulse.** `cargo test cutting_a_loaded_rail` passes. A retained booster moves into a released assembly’s slot and transfers 60 N·s and 4 N·m·s over the next half-life. The discarded rail’s 300 N·s contributes zero. This supersedes the earlier reset of all residual loads. Dropped hardware still leaves the simulation.

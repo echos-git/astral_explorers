@@ -812,7 +812,7 @@ impl Flight {
         let seated = self.grounded();
         let before = self.airframe.properties(&self.stages);
         let released = self.stages.pop().unwrap();
-        self.ground.reset_contacts();
+        self.ground.cut(&self.structure, self.stages.len());
         self.stress = Stress {
             damage: self.structure.damage(&self.stages),
             ..Stress::default()

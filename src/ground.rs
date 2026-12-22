@@ -1,7 +1,10 @@
 //! The orbit propagates the center of mass. The surface event belongs to
 //! the lowest actual contact feature, evaluated at that same instant.
 use super::{contact::Hull, *};
-use crate::{airframe::Properties, craft::Report};
+use crate::{
+    airframe::{Loads, Properties},
+    craft::Report,
+};
 
 #[derive(Debug, Clone, Copy)]
 enum Support {
@@ -22,7 +25,7 @@ pub(super) struct Ground {
     settling: f64,
     touching: bool,
     // Remaining part-local impulse, used only for the structural response.
-    pending: Vec<crate::airframe::Loads>,
+    pending: Vec<Loads>,
     transmitting: bool,
 }
 
@@ -33,22 +36,35 @@ impl Ground {
 
     pub fn release(&mut self) {
         self.support = Support::Free;
-        self.reset_contacts();
-    }
-
-    pub fn reset_contacts(&mut self) {
-        // Stage layouts use compact indices. A cut or change of support
-        // invalidates the previous contact sites and their force tails.
         self.transmitting = false;
         self.pending.fill(Default::default());
         self.settling = 0.;
         self.touching = false;
     }
 
+    pub fn cut(&mut self, structure: &Structure, old_row: usize) {
+        self.settling = 0.;
+        self.touching = false;
+        if !self.transmitting {
+            return;
+        }
+        // A cut can move a surviving booster into a discarded one's slot.
+        // Recover the unspent pulse by physical identity. Slot zero is
+        // always the root, and moments are already about each part center.
+        let mut by_id = [Loads::default(); MAX_PARTS];
+        for (slot, _, id) in structure.attachments(old_row) {
+            by_id[id] = self.pending[slot];
+        }
+        self.pending[1..].fill(Loads::default());
+        for (slot, _, id) in structure.attachments(old_row - 1) {
+            self.pending[slot] = by_id[id];
+        }
+    }
+
     /// Apply an exponential pulse with a 25 ms time constant. Its integral
     /// is the contact impulse regardless of how a step was split by the
     /// impact search. Never feed this force back into the rigid motion.
-    pub fn transmit(&mut self, parts: &mut [crate::airframe::Loads], dt: f64) -> Vec3 {
+    pub fn transmit(&mut self, parts: &mut [Loads], dt: f64) -> Vec3 {
         if !self.transmitting || dt <= 0. {
             return Vec3::ZERO;
         }
@@ -84,7 +100,7 @@ impl Ground {
             support: Support::Pad,
             settling: 0.,
             touching: false,
-            pending: vec![crate::airframe::Loads::default(); report.instances().len()],
+            pending: vec![Loads::default(); report.instances().len()],
             transmitting: false,
         }
     }
@@ -368,6 +384,38 @@ impl Flight {
 mod tests {
     use super::*;
     use crate::craft::Part;
+
+    #[test]
+    fn cutting_a_loaded_rail_retains_only_the_surviving_pulse() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Core, 0).unwrap();
+        craft.insert(Part::Main, 1).unwrap();
+        let rail = craft.attach(Part::Radial, 0, 0, 0, 2).unwrap();
+        craft.mount(Part::Booster, rail).unwrap();
+        let kept = craft.attach(Part::Booster, 0, 90, 0, 2).unwrap();
+        let report = craft.check();
+        let slot = |row: usize| {
+            report.groups[row]
+                .instances
+                .iter()
+                .position(|p| p.index == kept)
+                .unwrap()
+        };
+        assert_ne!(slot(1), slot(0));
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.ground.release();
+        f.ground.transmitting = true;
+        f.ground.pending[slot(0)].force = Vec3::X * 300.;
+        f.ground.pending[slot(1)].force = Vec3::Y * 120.;
+        f.ground.pending[slot(1)].torque = Vec3::Z * 8.;
+        assert!(f.stage());
+        let mut loads = vec![Loads::default(); craft.count()];
+        let dt = 0.025 * std::f64::consts::LN_2;
+        let applied = f.ground.transmit(&mut loads, dt);
+        assert!((applied * dt - Vec3::Y * 60.).len() < 1e-9);
+        assert!((loads[slot(0)].torque * dt - Vec3::Z * 4.).len() < 1e-9);
+    }
 
     #[test]
     fn high_speed_graze_between_clear_endpoints() {
