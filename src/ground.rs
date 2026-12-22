@@ -1,5 +1,7 @@
 //! The orbit propagates the center of mass. The surface event belongs to
 //! the lowest actual contact feature, evaluated at that same instant.
+#[path = "ground/trace.rs"]
+mod trace;
 use super::{
     contact::{GroundPatch, Hull},
     *,
@@ -9,6 +11,7 @@ use crate::{
     craft::Report,
     inertia::Inertia,
 };
+use trace::{Envelope, Reach};
 
 #[derive(Debug, Clone, Copy)]
 enum Support {
@@ -191,6 +194,18 @@ fn contact_range(radius: f64) -> f64 {
     2. * radius + 1.
 }
 
+// Envelope of metres of relief per metre of travel. The noise
+// interpolant has |∇noise| <= 3√3 / wavelength. For Vale this gives
+// < 3.2 for relief, plus < 2.1 and < 4.4 for coast and apron blends.
+// On Lune allow eight crater contributions at each of five scales.
+// Separate the ground-height bound from changes in the footprint.
+fn terrain_slope(body: Body) -> f64 {
+    match body {
+        Body::Vale => 10.,
+        Body::Lune => 50.,
+    }
+}
+
 impl Arc {
     // A distance bound suffices outside the highest terrain shell. Inside,
     // query the immutable body-fixed terrain at the actual epoch of the arc.
@@ -259,57 +274,94 @@ impl<'a> Sweep<'a> {
         }
     }
 
-    /// A near-tangent pass can enter and leave the surface between two
-    /// separated samples. Estimate how far the height of any one site can
-    /// bow below the chord, then refine just those ambiguous intervals.
-    pub fn interior(
+    /// Resolve ground separately: endpoint signs cannot distinguish a
+    /// single approach, a brief graze, or a ridge before a deeper hit.
+    pub fn advance(
         &self,
         start: Arc,
         end: Arc,
         sample: impl Fn(f64) -> Result<Arc, InvalidCoast>,
-    ) -> Result<Option<Arc>, InvalidCoast> {
+    ) -> Result<(Arc, Option<Boundary>), InvalidCoast> {
         let dt = end.time - start.time;
         let range = contact_range(self.radius) + 1.;
-        if dt <= 0. || start.ground_bound(range) > range {
-            return Ok(None);
+        // limit() approaches the contact zone from outside in a
+        // separate step. Distant conics need no terrain evaluation.
+        if dt <= 0. || (start.ground_bound(range) > range && end.ground_bound(range) > range) {
+            return Ok((end, None));
         }
         let a = self.gap(start, 0.);
-        if a <= 1e-7 {
-            return Ok(None);
+        let b = self.gap(end, dt);
+        if self.hull.in_contact(start.time, a) {
+            // Already in the manifold. A zero-duration first touch would
+            // leave no time for support impulses or a subsequent release.
+            return Ok((end, (b < 0.).then_some(Boundary::Ground)));
         }
-        let travel = start.local.v.len().max(end.local.v.len()) * dt;
-        let (angle, turn) = if let Some(torque) = self.torque {
-            let rate = self.attitude.omega(self.inertia).len();
-            let turn = torque.len() * self.inertia.inverse.norm_bound() * dt * dt;
-            (rate * dt + turn, turn)
+        let envelope = self.envelope(start, end);
+        let event = envelope.search((start.time, a), (end.time, b), |time| {
+            Ok::<_, InvalidCoast>(self.gap(sample(time)?, time - start.time))
+        })?;
+        match event {
+            Reach::Clear => Ok((end, None)),
+            Reach::Prefix(t) => Ok((sample(t)?, None)),
+            Reach::Touch(t) => {
+                let at = if t == end.time { end } else { sample(t)? };
+                Ok((at, Some(Boundary::Ground)))
+            }
+        }
+    }
+
+    fn envelope(&self, start: Arc, end: Arc) -> Envelope {
+        let dt = end.time - start.time;
+        let body = start.body;
+        let up = start.local.r.normalized();
+        let rate = |arc: Arc| {
+            let v = arc.local.v - body.surface_velocity(arc.local.r);
+            v.cross(arc.local.r.normalized()).len()
+        };
+        let acceleration = (end.local.v - start.local.v).len() / dt;
+        let travel = start.local.v.len().max(end.local.v.len());
+        let (spin, alpha) = if let Some(torque) = self.torque {
+            let alpha = torque.len() * self.inertia.inverse.norm_bound();
+            (self.attitude.omega(self.inertia).len() + alpha * dt, alpha)
         } else {
             (0., 0.)
         };
-        // Linear interpolation error scales with acceleration * dt²/8.
-        // Include curvature of the spherical surface, translation and the
-        // rotating arm. Use a factor of two for changing acceleration.
-        let curvature = (travel + self.radius * angle).powi(2) / start.body.radius();
-        let sag = 0.25
-            * (curvature
-                + (end.local.v - start.local.v).len() * dt
-                + self.radius * (angle * angle + turn));
-        // Short craters can meet a nearly horizontal pass between two
-        // clear endpoints. Refine fast travel over the rotating surface.
-        let across = start.local.v - start.body.surface_velocity(start.local.r);
-        let run = across.cross(start.local.r.normalized()).len() * dt;
-        let sag = sag + (0.05 * run * run).min(run);
-        if a.min(self.gap(end, dt)) > sag {
-            return Ok(None);
-        }
-        // Bounded gameplay refinement targeting 1 µm of chord error.
-        let divisions = ((sag / 1e-6).sqrt().ceil() as usize).clamp(2, 64);
-        for i in 1..divisions {
-            let arc = sample(start.time + dt * (i as f64 / divisions as f64))?;
-            if self.gap(arc, arc.time - start.time) <= 0. {
-                return Ok(Some(arc));
+        // Translation, rotation of the arm and radial projection onto
+        // the planet. Pad and open-water passes need just these terms.
+        let mut envelope = Envelope {
+            rate: 0.,
+            curvature: 2.
+                * (acceleration
+                    + self.radius * (spin * spin + alpha)
+                    + (travel + self.radius * spin).powi(2) / body.radius()),
+        };
+        let across = rate(start).max(rate(end));
+        let run = across * dt;
+        if body == Body::Vale {
+            let site = body.rotation().carry(up, -start.time) - Vec3::Y;
+            if site.len() * body.radius() + run + 2. < 300. {
+                return envelope;
+            }
+            let solid = self.torque.is_some() && self.attitude.water.is_some();
+            if !solid && crate::terrain::surface(body, up, start.time).material < -(run + 2.) {
+                return envelope;
             }
         }
-        Ok(None)
+
+        // The one-metre slope stencil adds two varying components to
+        // the support normal, multiplied by the longest possible arm.
+        // Lunar relief is smooth away from the elevation clamp. Vale
+        // has absolute-value ridges and needs a linear term near cusps.
+        let scale = 1. + 1.5 * self.radius;
+        if body == Body::Lune
+            && crate::terrain::height(body, up, start.time).abs() + 50. * (run + 2.)
+                < crate::terrain::MAX_HEIGHT
+        {
+            envelope.curvature += 20. * scale * (across + spin).powi(2);
+        } else {
+            envelope.rate = terrain_slope(body) * scale * across;
+        }
+        envelope
     }
 
     pub fn gap(&self, arc: Arc, dt: f64) -> f64 {
@@ -331,17 +383,23 @@ impl<'a> Sweep<'a> {
         // Only resolve individual sites near the surface. Away from the
         // shell, use a conservative approach time at the current speed.
         let dt = end - start.time;
-        let speed = (start.local.v - start.body.surface_velocity(start.local.r)).len();
-        // Allow for rising slopes as well as the craft's descent.
+        let relative = start.local.v - start.body.surface_velocity(start.local.r);
+        let speed = relative.len();
         let reach = contact_range(self.radius);
-        let closing = 2. * speed + 20. * dt;
-        let travel = 1. + dt * closing;
-        let gap = start.ground_bound(reach + travel) - reach;
-        if gap > travel {
+        let shell = start.local.r.len() - start.body.radius() - crate::terrain::MAX_HEIGHT - reach;
+        let radial = speed + 20. * dt;
+        if shell > 1. + dt * radial {
             return end;
         }
+        let gap = start.gap(Boundary::Ground) - reach;
         if gap > 1. {
-            return end.min(start.time + gap / closing);
+            // Either bound can exclude an interval. Above the peak use
+            // the enclosing sphere. Near the ground also bound rising
+            // relief, including lateral travel on an ascending trajectory.
+            let across = relative.cross(start.local.r.normalized()).len();
+            let closing = radial + terrain_slope(start.body) * (across + 20. * dt);
+            let approach = (gap / closing).max(shell / radial);
+            return end.min(start.time + approach);
         }
         let max_dt = if self.torque.is_some() {
             let rate = self.attitude.omega(self.inertia).len();
@@ -642,19 +700,7 @@ impl Flight {
         let props = self.airframe.properties(&self.stages);
         let mut arc = self.arc();
         let hull = &mut self.ground.hulls[self.stages.len() - 1];
-        let patch = arc
-            .contact_patch(hull.radius(props.center))
-            .filter(|&patch| {
-                self.ground.touching
-                    || hull.clearance(
-                        patch,
-                        arc.local.r,
-                        self.attitude.basis,
-                        props.center,
-                        self.gear,
-                    ) <= 1e-7
-            });
-        let Some(patch) = patch else {
+        let Some(patch) = arc.contact_patch(hull.radius(props.center)) else {
             self.ground.touching = false;
             self.ground.settling = 0.;
             return;

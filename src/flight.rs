@@ -558,17 +558,11 @@ impl Arc {
                 coast,
             })
         };
-        let mut end = sample(until)?;
-        let mut boundary = None;
+        let (mut end, mut boundary) = sweep.advance(start, sample(until)?, sample)?;
         let warp_boundary = warp_floor
             .filter(|&floor| start.body != Body::Vale || floor > ATMOSPHERE)
             .map(Boundary::WarpAltitude);
-        let boundaries = [
-            Some(Boundary::Ground),
-            Some(Boundary::Sphere),
-            Some(Boundary::Air),
-            warp_boundary,
-        ];
+        let boundaries = [Some(Boundary::Sphere), Some(Boundary::Air), warp_boundary];
         for kind in boundaries.into_iter().flatten() {
             if kind == Boundary::Air && start.body != Body::Vale {
                 continue;
@@ -578,16 +572,9 @@ impl Arc {
             } else {
                 1.
             };
-            let gap = |arc: Self| {
-                if kind == Boundary::Ground {
-                    sweep.gap(arc, arc.time - start.time)
-                } else {
-                    sign * arc.gap(kind)
-                }
-            };
+            let gap = |arc: Self| sign * arc.gap(kind);
             if gap(end) >= 0. {
                 let inside = match kind {
-                    Boundary::Ground => sweep.interior(start, end, sample)?,
                     Boundary::Air | Boundary::WarpAltitude(_)
                         if warp_floor.is_some()
                             && !air
@@ -605,12 +592,6 @@ impl Arc {
                     continue;
                 };
                 end = inside;
-            }
-            // A sustained manifold consumes the whole contact tick. Only
-            // bisect the first approach, or a parked foot stalls the clock.
-            if kind == Boundary::Ground && gap(start) <= 1e-7 {
-                boundary = Some(kind);
-                continue;
             }
             end = start.crossing(end, sample, gap)?;
             boundary = Some(kind);
@@ -909,6 +890,7 @@ impl Flight {
         }
         if self.gear != Gear::Missing {
             self.wake();
+            self.ground.hulls[self.stages.len() - 1].invalidate_contact();
         }
         if matches!(self.status, Status::Pad | Status::Flying) {
             let seated = self.grounded();

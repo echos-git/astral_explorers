@@ -177,6 +177,7 @@ pub(super) struct Hull {
     extent: f64,
     points: Vec<Point>,
     stamp: Option<Stamp>,
+    last_push: f64,
     poses: Vec<PartPose>,
     growth: f64,
 }
@@ -188,6 +189,7 @@ reuse_clone!(Hull {
     extent,
     points,
     stamp,
+    last_push,
     poses,
     growth,
 });
@@ -484,6 +486,7 @@ impl Hull {
             extent: (high - low).len() * 0.5 + 0.4,
             points: Vec::with_capacity(capacity),
             stamp: None,
+            last_push: f64::NEG_INFINITY,
             poses: Vec::new(),
             growth: 0.,
         }
@@ -599,7 +602,7 @@ impl Hull {
             });
         }
         if changed {
-            self.stamp = None;
+            self.invalidate_contact();
             for (frame, value) in self.shape.frames.iter().zip(&mut self.damage) {
                 *value = percent(loss[frame.id]);
             }
@@ -636,6 +639,18 @@ impl Hull {
     /// Conservative extent about a moving mass center, for both gear poses.
     pub fn radius(&self, center: Vec3) -> f64 {
         self.extent + self.growth + (self.midpoint - center).len()
+    }
+
+    pub fn invalidate_contact(&mut self) {
+        self.stamp = None;
+        self.last_push = f64::NEG_INFINITY;
+        self.points.clear();
+    }
+
+    /// Use the manifold margin only to maintain a real, consecutive
+    /// contact. Neither a close flyby nor a new shape can claim it.
+    pub fn in_contact(&self, time: f64, gap: f64) -> bool {
+        gap <= 1e-7 || gap <= SKIN && (time - self.last_push).abs() <= 1e-9
     }
 
     pub fn clearance(
@@ -706,7 +721,7 @@ impl Hull {
         let basis = attitude.basis;
         let body = patch.body;
         let gap = self.clearance(patch, local.r, basis, props.center, gear);
-        if gap > SKIN {
+        if !self.in_contact(time - dt, gap) {
             self.points.clear();
             return Contact::default();
         }
@@ -853,6 +868,7 @@ impl Hull {
         // A separating graze must retain the original conic. Publish the
         // projection only when the impulse also invalidates the coast.
         if result.touching {
+            self.last_push = time;
             let predicted = local.r;
             local.r = position;
             if slow && dt >= 1e-6 && !result.damaged {
@@ -1021,6 +1037,13 @@ mod tests {
         )
     }
 
+    fn planted(planet: Body, props: Properties) -> Vec3 {
+        // The inner corners touch first. Placing the feet on the plane
+        // at the centerline would leave every corner several µm aloft.
+        let y = (planet.radius().powi(2) - 2.72_f64.powi(2) - 0.28_f64.powi(2)).sqrt();
+        Vec3::Y * (y + f64::from(3.45_f32 + 2.99) + props.center.y)
+    }
+
     #[test]
     fn planted_feet_follow_a_rotating_support_and_release_without_a_kick() {
         let (mut hull, mut attitude, props, mut loss) = lander();
@@ -1028,7 +1051,7 @@ mod tests {
         let patch = GroundPatch::level(planet);
         let step = 1. / 60.;
         let angle = -step * planet.angular_speed();
-        let initial = Vec3::Y * (planet.radius() + 3.45 + 2.99 + props.center.y);
+        let initial = planted(planet, props);
         let mut center = initial;
         let mut cached = 0;
         let mut drift = 0.;
@@ -1087,7 +1110,7 @@ mod tests {
         let (mut hull, mut attitude, props, mut loss) = lander();
         let planet = Body::Vale;
         let patch = GroundPatch::level(planet);
-        let r = Vec3::Y * (planet.radius() + 3.45 + 2.99 + props.center.y);
+        let r = planted(planet, props);
         let mut state = State {
             r,
             v: planet.surface_velocity(r) + Vec3::new(0.3, -1.5, 0.),
