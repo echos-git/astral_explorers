@@ -24,11 +24,13 @@ headless:
 	cargo run $(HEADLESS) --example headless > "$(REPORT)/debug.txt"
 	cargo run $(HEADLESS) --example headless --release > "$(REPORT)/release.txt"
 	cmp "$(REPORT)/debug.txt" "$(REPORT)/release.txt"
+	cargo run $(HEADLESS) --example checkpoint_restart --release > "$(REPORT)/restart.txt"
+	cat "$(REPORT)/restart.txt"
 	@set -e; { \
 		echo "source=$$(git --no-optional-locks describe --always --dirty --abbrev=40 2>/dev/null || echo archive)"; \
 		rustc -vV; cargo -V; \
 		echo "profiles=dev,release flags=$(HEADLESS)"; \
-		cksum Cargo.lock Cargo.toml content/parts.toml examples/headless.rs; \
+		cksum Cargo.lock Cargo.toml content/parts.toml examples/headless.rs examples/checkpoint_restart.rs; \
 		cat "$(REPORT)/release.txt"; \
 	} > "$(REPORT)/manifest.txt"
 	cat "$(REPORT)/manifest.txt"

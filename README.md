@@ -215,6 +215,8 @@ Use Rust and Cargo 1.95.0 with the dependencies from `Cargo.lock` already cached
 
 Read `target/headless/manifest.txt` for the source revision, toolchain, input checksums and mission results. Use `CARGO_TARGET_DIR=target/fresh make headless` with an empty directory for a clean build. To run only the scene, use `cargo run --frozen --no-default-features --release --example headless`.
 
+The [restart check](benchmarks/restart/README.md) also runs under `make headless`. It tests incompatible units and a worker capacity failure, then compares a fresh process with 20 uninterrupted steps of a rigid scene. See `target/headless/restart.txt` for the saved epoch, impact cursor and recovery time.
+
 ## Add a part
 
 Add a `[[parts]]` record in [content/parts.toml](content/parts.toml) and run `cargo build`. This short tank can mount on a wall, hold fuel and accept stack attachments.
