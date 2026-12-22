@@ -22,20 +22,18 @@ use skin::{key, lamp, panel, screw, well};
 
 const MINT: Color = 0xa8ffd0ff;
 
-impl WarpStop {
-    fn message(self) -> &'static str {
-        match self {
-            Self::Atmosphere => "Warp stopped   /   Atmosphere entry",
-            Self::Contact => "Warp stopped   /   Vehicle contact",
-            Self::EncounterLimit => "Warp stopped   /   Encounter limit",
-            Self::Landed => "Warp stopped   /   Touchdown",
-            Self::Crashed => "Warp stopped   /   Vehicle lost",
-            Self::Liftoff => "Warp stopped   /   Liftoff",
-            Self::Terrain => "Warp stopped   /   Terrain changed",
-            Self::Program => "Warp stopped   /   Flight program",
-            Self::Pilot => "Warp stopped   /   Pilot input",
-            Self::Cancelled => "Warp canceled",
-        }
+fn warp_message(stop: WarpStop) -> &'static str {
+    match stop {
+        WarpStop::Atmosphere => "Warp stopped   /   Atmosphere entry",
+        WarpStop::Contact => "Warp stopped   /   Vehicle contact",
+        WarpStop::EncounterLimit => "Warp stopped   /   Encounter limit",
+        WarpStop::Landed => "Warp stopped   /   Touchdown",
+        WarpStop::Crashed => "Warp stopped   /   Vehicle lost",
+        WarpStop::Liftoff => "Warp stopped   /   Liftoff",
+        WarpStop::Terrain => "Warp stopped   /   Terrain changed",
+        WarpStop::Program => "Warp stopped   /   Flight program",
+        WarpStop::Pilot => "Warp stopped   /   Pilot input",
+        WarpStop::Cancelled => "Warp canceled",
     }
 }
 
@@ -283,7 +281,7 @@ impl Mission {
                     );
                 }
             } else if let Some(stop) = stopped {
-                g.center(131., 84., 12., AMBER, NORMAL, stop.message());
+                g.center(131., 84., 12., AMBER, NORMAL, warp_message(stop));
             } else {
                 g.center(131., 84., 12., AMBER, NORMAL, reason);
             }
@@ -879,8 +877,8 @@ impl Mission {
             format_args!("{dv:.0} m/s"),
         );
         let r = rect(7., base + 29., 147., 34.);
-        if !matches!(self.run.warp, Warp::Manual(_)) {
-            let label = if self.run.warp == Warp::AtNode {
+        if !matches!(self.run.warp(), Warp::Manual(_)) {
+            let label = if self.run.warp() == Warp::AtNode {
                 "RESUME   SPACE"
             } else {
                 "CANCEL WARP   SPACE"
@@ -1176,11 +1174,11 @@ impl Mission {
         let expanded = self.run.paused
             || pilot && self.hud.data
             || !matches!(f.status, Status::Pad | Status::Flying)
-            || !matches!(self.run.warp, Warp::Manual(_))
+            || !matches!(self.run.warp(), Warp::Manual(_))
             || f.blacked_out()
             || f.crew_strain() >= 0.005
             || self.loader.notice.is_some() && f.status == Status::Flying
-            || !matches!(self.run.computer, Computer::Idle);
+            || !matches!(self.run.computer(), Computer::Idle);
         let top = if expanded {
             self.readout(g, bottom - 127.);
             bottom - 129.
@@ -1207,9 +1205,9 @@ impl Mission {
             g,
             x + 222.,
             y + 15.,
-            if f.autopilot || self.run.computer.active() {
+            if f.autopilot || self.run.computer().active() {
                 LAMP
-            } else if matches!(self.run.computer, Computer::Failed(_)) {
+            } else if matches!(self.run.computer(), Computer::Failed(_)) {
                 RED
             } else {
                 AMBER
@@ -1233,7 +1231,7 @@ impl Mission {
             };
             g.center(x + 122., y + 40., 16., color, MONO, title);
             g.center(x + 122., y + 79., 12., WHITE, BOLD, text);
-            let continuing = if self.run.computer.active() {
+            let continuing = if self.run.computer().active() {
                 "PROGRAM LIVE"
             } else if f.autopilot {
                 "PILOT LIVE"
@@ -1269,23 +1267,23 @@ impl Mission {
             }
             return;
         }
-        let status = if self.run.warp == Warp::AtNode {
+        let status = if self.run.warp() == Warp::AtNode {
             "Node reached"
         } else if self.run.paused {
             "Flight paused"
         } else if blackout {
             "Crew blackout"
-        } else if matches!(self.run.warp, Warp::ToNode(_)) {
+        } else if matches!(self.run.warp(), Warp::ToNode(_)) {
             "Warp to node"
-        } else if let Computer::Active(p) = &self.run.computer {
+        } else if let Computer::Active(p) = self.run.computer() {
             if p.sleeping() {
                 "Program waiting"
             } else {
                 "Program running"
             }
-        } else if matches!(self.run.computer, Computer::Finished) {
+        } else if matches!(self.run.computer(), Computer::Finished) {
             "Program complete"
-        } else if matches!(self.run.computer, Computer::Failed(_)) {
+        } else if matches!(self.run.computer(), Computer::Failed(_)) {
             "Program stopped"
         } else if f.grounded() && matches!(f.status, Status::Pad | Status::Flying) {
             "On the pad"
@@ -1296,7 +1294,7 @@ impl Mission {
             x + 122.,
             y + 40.,
             16.,
-            if blackout || matches!(self.run.computer, Computer::Failed(_)) {
+            if blackout || matches!(self.run.computer(), Computer::Failed(_)) {
                 RED
             } else {
                 MINT
@@ -1311,15 +1309,15 @@ impl Mission {
             }
             return;
         }
-        let hint = if self.run.warp == Warp::AtNode {
+        let hint = if self.run.warp() == Warp::AtNode {
             "Paused     P or Space to resume"
-        } else if matches!(self.run.warp, Warp::ToNode(_)) {
+        } else if matches!(self.run.warp(), Warp::ToNode(_)) {
             "SPACE   Cancel warp"
         } else if blackout {
             "X   Emergency engine cutoff"
-        } else if let Computer::Failed(e) = self.run.computer {
+        } else if let Computer::Failed(e) = self.run.computer() {
             e.fault.message()
-        } else if self.run.computer.active() {
+        } else if self.run.computer().active() {
             "X   Cut program     /     Steer to fly"
         } else if f.status == Status::Landed {
             match (f.stages().len() > 1, f.gear() != Gear::Missing) {
@@ -1360,7 +1358,7 @@ impl Mission {
             );
             return;
         }
-        match &self.run.computer {
+        match self.run.computer() {
             Computer::Active(p) if p.sleeping() => {
                 g.center(
                     x + 122.,
@@ -1402,7 +1400,7 @@ impl Mission {
             11.,
             SILVER,
             NORMAL,
-            if self.run.warp == Warp::AtNode {
+            if self.run.warp() == Warp::AtNode {
                 "Blue diamond    Maneuver direction"
             } else if f.has_rcs() && f.status == Status::Flying {
                 "1   Slide      2   Run file      X   Cut"
@@ -1549,7 +1547,7 @@ fn t06_contact_stop_survives_publication_hover_and_camera_changes() {
         }
     }
     assert!(m.run.sim.collision_count > 0);
-    assert_eq!(m.run.warp, Warp::REALTIME);
+    assert_eq!(m.run.warp(), Warp::REALTIME);
     // The live writer can advance through separation before the next draw.
     for _ in 0..12 {
         m.run.tick();

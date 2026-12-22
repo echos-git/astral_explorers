@@ -1,6 +1,6 @@
 //! Program authority belongs to the flight writer. Neither presentation
 //! rate nor an outstanding file read can advance the controller's clock.
-use klone::{
+use crate::{
     control::{
         Priority,
         program::{Action, Demand, Error, Fault, Memory, Program, Work},
@@ -10,7 +10,7 @@ use klone::{
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
-pub(crate) enum Computer {
+pub enum Computer {
     #[default]
     Idle,
     Active(Instance),
@@ -19,7 +19,7 @@ pub(crate) enum Computer {
 }
 
 #[derive(Clone)]
-pub(crate) struct Instance {
+pub struct Instance {
     program: Arc<Program>,
     revision: u64,
     memory: Memory,
@@ -44,10 +44,10 @@ impl Instance {
     fn elapsed(&self) -> f64 {
         self.anchor + self.ticks as f64 / 60.
     }
-    pub(crate) fn boundary(&self) -> f64 {
+    pub fn boundary(&self) -> f64 {
         self.start + self.elapsed()
     }
-    pub(crate) fn sleeping(&self) -> bool {
+    pub fn sleeping(&self) -> bool {
         self.sleeping
     }
     fn evaluate(&mut self, f: &Flight) -> Result<Action, Error> {
@@ -118,13 +118,13 @@ fn apply(f: &mut Flight, d: Demand) {
 }
 
 impl Computer {
-    pub(crate) fn active(&self) -> bool {
+    pub fn active(&self) -> bool {
         matches!(self, Self::Active(_))
     }
-    pub(crate) fn sampling(&self) -> bool {
+    pub(super) fn sampling(&self) -> bool {
         matches!(self,Self::Active(p) if !p.sleeping)
     }
-    pub(crate) fn install(&mut self, f: &mut Flight, revision: u64, program: Arc<Program>) {
+    pub(super) fn install(&mut self, f: &mut Flight, revision: u64, program: Arc<Program>) {
         if revision != f.topology_revision() {
             if !self.active() {
                 *self = Self::Failed(Error {
@@ -174,7 +174,7 @@ impl Computer {
             }
         }
     }
-    pub(crate) fn cancel(&mut self, f: &mut Flight) {
+    pub(super) fn cancel(&mut self, f: &mut Flight) {
         self.clear(f, true);
         *self = Self::Idle;
     }
@@ -183,7 +183,7 @@ impl Computer {
         *self = Self::Failed(Error { line: 0, fault });
     }
 
-    pub(crate) fn sample(&mut self, f: &mut Flight) {
+    pub(super) fn sample(&mut self, f: &mut Flight) {
         let Self::Active(active) = self else {
             return;
         };
@@ -204,7 +204,7 @@ impl Computer {
             }
         }
     }
-    pub(crate) fn target(&self, normal: f64) -> f64 {
+    pub(super) fn target(&self, normal: f64) -> f64 {
         match self {
             Self::Active(p) if p.sleeping => normal.min(p.boundary()),
             Self::Active(p) => p.boundary(),
@@ -213,7 +213,7 @@ impl Computer {
     }
     /// Invalidate a controller even if it was asleep during a failure.
     /// Stop accelerated catch-up before a wake or an authority change.
-    pub(crate) fn finish_step(&mut self, f: &mut Flight) -> bool {
+    pub(super) fn finish_step(&mut self, f: &mut Flight) -> bool {
         let Self::Active(p) = self else {
             return false;
         };
@@ -235,7 +235,7 @@ impl Computer {
 mod tests {
     use super::super::{Command, Run, Sticks, Warp, WarpMode};
     use super::*;
-    use klone::craft::Craft;
+    use crate::craft::Craft;
 
     fn orbit(craft: &str) -> Run {
         let mut f = Flight::try_new(&Craft::decode(craft).unwrap()).unwrap();

@@ -211,7 +211,7 @@ fn dropped_file_needs_run_and_can_be_replaced_or_cancelled_in_flight() {
     input.pilot_changed = true;
     m.pilot_files(&input);
     assert!(matches!(m.loader.notice, Some(Notice::Selected)));
-    assert!(!m.run.computer.active() && m.loader.task.is_none());
+    assert!(!m.run.computer().active() && m.loader.task.is_none());
     input.pilot_changed = false;
     let press = |m: &mut Mission| {
         let mut hit = input.clone();
@@ -230,10 +230,10 @@ fn dropped_file_needs_run_and_can_be_replaced_or_cancelled_in_flight() {
     press(&mut m);
     m.command(Command::Throttle(0.));
     finish(&mut m);
-    assert!(!m.run.computer.active());
+    assert!(!m.run.computer().active());
     press(&mut m);
     finish(&mut m);
-    assert!(m.run.computer.active());
+    assert!(m.run.computer().active());
     m.loader.start(
         Some(Path::new("examples/vernier.craft")),
         m.run.sim.topology_revision(),
@@ -243,12 +243,12 @@ fn dropped_file_needs_run_and_can_be_replaced_or_cancelled_in_flight() {
         m.loader.notice,
         Some(Notice::Invalid(Error { line: 1, .. }))
     ));
-    assert!(m.run.computer.active());
+    assert!(m.run.computer().active());
     let initial = m.run.sim.angular_velocity().len();
     let mass = m.run.sim.mass();
     for _ in 0..1250 {
         m.run.tick();
-        if !m.run.computer.active() {
+        if !m.run.computer().active() {
             break;
         }
     }
@@ -258,7 +258,7 @@ fn dropped_file_needs_run_and_can_be_replaced_or_cancelled_in_flight() {
         m.run.sim.time,
         mass - m.run.sim.mass()
     );
-    assert!(matches!(m.run.computer, Computer::Finished));
+    assert!(matches!(m.run.computer(), Computer::Finished));
     assert!(initial > 0.05 && final_rate < 1e-4 && mass > m.run.sim.mass());
     assert!(!m.run.sim.under_thrust());
 }

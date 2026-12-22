@@ -24,23 +24,16 @@ pub enum Action {
     Revert,
     Retry,
 }
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum MapAction {
-    None,
-    Warp(f64),
-    Cancel,
-}
+pub(crate) use klone::pilot::MapAction;
+use klone::pilot::{self, Command, Run, Sticks, Warp, WarpMode};
 
 #[path = "drive.rs"]
 pub(crate) mod drive;
 #[path = "physics_worker.rs"]
 mod physics_worker;
-#[path = "pilot.rs"]
-mod pilot;
 #[path = "pilot_file.rs"]
 mod pilot_file;
 use physics_worker::{Visible, Worker};
-use pilot::{Command, Run, Sticks, Warp, WarpMode};
 
 impl physics_worker::Simulation for Run {
     type Command = Command;
@@ -175,7 +168,7 @@ impl Mission {
         }
     }
     fn space(&mut self) {
-        self.command(match self.run.warp {
+        self.command(match self.run.warp() {
             Warp::AtNode => Command::ResumeNode,
             Warp::ToNode(_) => Command::CancelWarp,
             Warp::Manual(_) => Command::Stage,
@@ -274,7 +267,7 @@ impl Mission {
             self.toggle_pause();
             return;
         }
-        if space && !self.run.paused && !matches!(self.run.warp, Warp::Manual(_)) {
+        if space && !self.run.paused && !matches!(self.run.warp(), Warp::Manual(_)) {
             self.space();
             return;
         }
@@ -357,7 +350,7 @@ impl Mission {
         // A click can cancel or edit the target. Let the controls handle it
         // before a high-warp frame could advance past the requested stop.
         if self.worker.is_none()
-            && !((g.i.pressed || g.i.right_pressed) && matches!(self.run.warp, Warp::ToNode(_)))
+            && !((g.i.pressed || g.i.right_pressed) && matches!(self.run.warp(), Warp::ToNode(_)))
         {
             self.advance_with_stats(g.i.dt.clamp(0., 0.1) as f64, frame_stats.as_mut());
         }
@@ -413,7 +406,7 @@ impl Mission {
                 }
                 let action =
                     self.chart
-                        .draw(g, &self.run.sim, matches!(self.run.warp, Warp::ToNode(_)));
+                        .draw(g, &self.run.sim, matches!(self.run.warp(), Warp::ToNode(_)));
                 (g.mx, g.my) = cursor;
                 self.map_action(action);
             }
@@ -621,7 +614,7 @@ fn rcs_flight_deck_releases_keys_and_never_maps_a_held_jet_to_throttle() {
     m.run.sim.vel = Vec3::X * 2246.;
     m.advance(0.2);
     m.map_action(MapAction::Warp(60.));
-    assert!(matches!(m.run.warp, Warp::ToNode(_)));
+    assert!(matches!(m.run.warp(), Warp::ToNode(_)));
     let mut frame = platform::Frame::default();
     let mut input = platform::test_input();
     input.hits[b'R' as usize] = 1;
@@ -629,7 +622,7 @@ fn rcs_flight_deck_releases_keys_and_never_maps_a_held_jet_to_throttle() {
     game.render(&input, &mut frame);
     let m = game.mission();
     assert!(m.run.sim.rcs() && !m.menu);
-    assert_eq!(m.run.warp, Warp::REALTIME);
+    assert_eq!(m.run.warp(), Warp::REALTIME);
     assert!(
         frame.texts[..frame.active_labels]
             .iter()
@@ -708,7 +701,7 @@ fn warp_thrust_interlock_allows_powered_physics_warp() {
     assert!(mission.run.sim.under_thrust());
     press_warp(&mut mission, b'.', false);
     mission.select_warp(WarpMode::Time, 3);
-    assert_eq!(mission.run.warp, Warp::REALTIME);
+    assert_eq!(mission.run.warp(), Warp::REALTIME);
     press_warp(&mut mission, b'.', true);
     assert_eq!(mission.warp_rate(), 2.);
     let start = mission.run.sim.time;
@@ -739,7 +732,7 @@ fn warp_stops_time_warp_at_atmosphere_entry() {
     mission.advance(1. / 60.);
     assert!((mission.run.sim.time - start - 0.1).abs() < 0.001);
     assert!(mission.run.sim.in_atmosphere());
-    assert_eq!(mission.run.warp, Warp::REALTIME);
+    assert_eq!(mission.run.warp(), Warp::REALTIME);
     assert_eq!(mission.run.warp_stop(), Some(pilot::WarpStop::Atmosphere));
     press_warp(&mut mission, b'.', false);
     assert_eq!(mission.warp_selection(), (WarpMode::Physics, 1));
@@ -754,9 +747,9 @@ fn warp_blocks_time_warp_for_lit_solids_with_throttle_cut() {
     mission.run.sim.pos = klone::flight::Vec3::Y * 700_000.;
     assert!(mission.run.sim.under_thrust());
     press_warp(&mut mission, b'.', false);
-    assert_eq!(mission.run.warp, Warp::REALTIME);
+    assert_eq!(mission.run.warp(), Warp::REALTIME);
     mission.map_action(MapAction::Warp(100.));
-    assert_eq!(mission.run.warp, Warp::REALTIME);
+    assert_eq!(mission.run.warp(), Warp::REALTIME);
     press_warp(&mut mission, b'.', true);
     assert_eq!(mission.warp_rate(), 2.);
 }
@@ -798,7 +791,7 @@ fn t06_pilot_input_ends_node_warp_and_new_selection_clears_the_reason() {
     let mut m = warp_fixture();
     m.map_action(MapAction::Warp(m.run.sim.time + 60.));
     m.command(Command::Throttle(0.));
-    assert_eq!(m.run.warp, Warp::REALTIME);
+    assert_eq!(m.run.warp(), Warp::REALTIME);
     assert_eq!(m.run.warp_stop(), Some(pilot::WarpStop::Pilot));
     m.select_warp(WarpMode::Time, 0);
     assert_eq!(m.run.warp_stop(), None);

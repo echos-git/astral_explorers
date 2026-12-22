@@ -24,6 +24,7 @@ pub mod encounter;
 pub mod epoch;
 pub mod flight;
 mod inertia;
+pub mod pilot;
 pub mod render;
 pub mod terrain;
 mod thermal;

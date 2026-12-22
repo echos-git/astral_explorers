@@ -1,28 +1,27 @@
 //! Authoritative flight controls and fixed-rate stepping. No rendering or
 //! wall-clock dependencies. Live flight and headless missions use this path.
-use super::MapAction;
 #[path = "flight_program.rs"]
 mod flight_program;
-pub(crate) use flight_program::Computer;
-use klone::{
+use crate::{
     control,
     flight::{Flight, Hold, Status, TIME_WARP_RATES, Vec3},
 };
+pub use flight_program::Computer;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum WarpMode {
+pub enum WarpMode {
     Physics,
     Time,
 }
 impl WarpMode {
-    pub(super) fn rates(self) -> &'static [f64] {
+    pub fn rates(self) -> &'static [f64] {
         match self {
             Self::Physics => &[1., 2., 4., 8., 16.],
             Self::Time => &TIME_WARP_RATES,
         }
     }
-    pub(super) fn limit(self, flight: &Flight) -> (f64, &'static str) {
+    pub fn limit(self, flight: &Flight) -> (f64, &'static str) {
         match self {
             Self::Physics => flight.physics_warp_limit(),
             Self::Time => flight.time_warp_limit(),
@@ -31,19 +30,19 @@ impl WarpMode {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) enum Warp {
+pub enum Warp {
     Manual(Option<(WarpMode, usize)>),
     ToNode(f64),
     AtNode,
 }
 impl Warp {
-    pub(super) const REALTIME: Self = Self::Manual(None);
+    pub const REALTIME: Self = Self::Manual(None);
 }
 
 /// Retain the event on the writer. Several ticks may complete before the
 /// renderer sees a snapshot and the original contact can already be gone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum WarpStop {
+pub enum WarpStop {
     Atmosphere,
     Contact,
     EncounterLimit,
@@ -57,7 +56,7 @@ pub(super) enum WarpStop {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub(super) struct Sticks {
+pub struct Sticks {
     pub pitch: i8,
     pub yaw: i8,
     pub roll: i8,
@@ -65,11 +64,20 @@ pub(super) struct Sticks {
     pub translation: [i8; 3],
 }
 
+/// The map only supplies a requested epoch. The flight writer owns
+/// validation, engine cutoff, warp limits and the final stop.
+#[derive(Clone, Copy, Debug)]
+pub enum MapAction {
+    None,
+    Warp(f64),
+    Cancel,
+}
+
 /// Edge commands are interpreted once, against the writer's current state.
 /// In particular a delayed "cancel warp" cannot accidentally stage the ship.
 #[derive(Debug)]
-pub(super) enum Command {
-    Terrain(klone::terrain::Terrain),
+pub enum Command {
+    Terrain(crate::terrain::Terrain),
     Program {
         revision: u64,
         code: std::sync::Arc<control::program::Program>,
@@ -98,21 +106,21 @@ pub(super) enum Command {
 }
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct Timing {
+pub struct Timing {
     pub steps: u64,
     pub elapsed: Duration,
 }
 
 /// Everything the renderer must observe at the same committed epoch.
-pub(crate) struct Run {
+pub struct Run {
     pub sim: Flight,
-    pub(super) computer: Computer,
-    pub(super) warp: Warp,
+    computer: Computer,
+    warp: Warp,
     stop: Option<(WarpStop, u8)>,
-    pub(super) paused: bool,
-    pub(super) suspended: bool,
+    pub paused: bool,
+    pub suspended: bool,
     sticks: Sticks,
-    pub(super) timing: Timing,
+    pub timing: Timing,
 }
 
 impl Clone for Run {
@@ -148,10 +156,16 @@ impl Run {
             timing: Timing::default(),
         }
     }
-    pub(super) fn paused(&self) -> bool {
+    pub fn warp(&self) -> Warp {
+        self.warp
+    }
+    pub fn computer(&self) -> &Computer {
+        &self.computer
+    }
+    pub fn paused(&self) -> bool {
         self.suspended || self.paused || self.warp == Warp::AtNode
     }
-    pub(super) fn warp_stop(&self) -> Option<WarpStop> {
+    pub fn warp_stop(&self) -> Option<WarpStop> {
         self.stop.map(|(reason, _)| reason)
     }
     fn end_warp(&mut self, reason: WarpStop) {
@@ -172,7 +186,7 @@ impl Run {
             WarpMode::Time
         }
     }
-    pub(super) fn warp_selection(&self) -> (WarpMode, usize) {
+    pub fn warp_selection(&self) -> (WarpMode, usize) {
         let default = self.default_warp_mode();
         match self.warp {
             Warp::Manual(Some((WarpMode::Time, _))) if default == WarpMode::Physics => (default, 0),
@@ -197,14 +211,14 @@ impl Run {
             self.warp = Warp::Manual(Some((mode, index)));
         }
     }
-    pub(super) fn warp_limit(&self, mode: WarpMode) -> (f64, &'static str) {
+    pub fn warp_limit(&self, mode: WarpMode) -> (f64, &'static str) {
         if self.computer.sampling() {
             (1., "Flight program")
         } else {
             mode.limit(&self.sim)
         }
     }
-    pub(super) fn warp_rate(&self) -> f64 {
+    pub fn warp_rate(&self) -> f64 {
         let (mode, index) = self.warp_selection();
         if index == 0 {
             return 1.;
@@ -260,7 +274,7 @@ impl Run {
         }
     }
 
-    pub(super) fn command(&mut self, command: Command) {
+    pub fn command(&mut self, command: Command) {
         use Command::*;
         let parked = self.sim.status == Status::Landed;
         // Direct pilot input takes authority back in FIFO order. Stage
@@ -312,13 +326,13 @@ impl Run {
             ManeuverTarget(dv) => self.sim.set_maneuver_target(dv),
             Reference => {
                 self.sim.reference = match self.sim.reference {
-                    klone::flight::Reference::Auto => klone::flight::Reference::Orbit,
-                    klone::flight::Reference::Orbit => klone::flight::Reference::Surface,
-                    klone::flight::Reference::Surface if self.sim.target().is_some() => {
-                        klone::flight::Reference::Target
+                    crate::flight::Reference::Auto => crate::flight::Reference::Orbit,
+                    crate::flight::Reference::Orbit => crate::flight::Reference::Surface,
+                    crate::flight::Reference::Surface if self.sim.target().is_some() => {
+                        crate::flight::Reference::Target
                     }
-                    klone::flight::Reference::Surface | klone::flight::Reference::Target => {
-                        klone::flight::Reference::Auto
+                    crate::flight::Reference::Surface | crate::flight::Reference::Target => {
+                        crate::flight::Reference::Auto
                     }
                 }
             }
@@ -376,7 +390,7 @@ impl Run {
             Hold(mode) => {
                 self.cancel_node(WarpStop::Pilot);
                 self.sim.set_hold(if self.sim.hold() == mode {
-                    klone::flight::Hold::Inertial
+                    crate::flight::Hold::Inertial
                 } else {
                     mode
                 });
