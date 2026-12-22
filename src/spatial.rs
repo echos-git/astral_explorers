@@ -565,6 +565,30 @@ pub fn bay(
     bay_pose(g, bay, orbit, instances, size, false)
 }
 
+/// Inspect the same articulated mesh as flight. The editor animates
+/// one extra pose record and reuses the vertex and index buffers.
+pub fn bay_gear(
+    g: &mut Canvas,
+    bay: Rect,
+    orbit: &Orbit,
+    instances: &[Instance],
+    size: StackSize,
+    gear: Gear,
+) -> Camera {
+    let camera = bay_pose(g, bay, orbit, instances, size, false);
+    let model = &mut g.f.model;
+    let (_, count) = append_poses(
+        &mut model.flex,
+        &[],
+        instances,
+        gear,
+        |_| Some(flight::PartHeat::default()),
+        |_| None,
+    );
+    model.active_flex = count as usize;
+    camera
+}
+
 pub fn bay_pose(
     g: &mut Canvas,
     bay: Rect,

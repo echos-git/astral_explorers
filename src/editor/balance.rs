@@ -80,11 +80,15 @@ fn arrow(g: &mut Canvas, (x, y): (f32, f32), (u, v): (f32, f32), r: f32) {
 }
 impl Balance {
     pub(super) fn bounds(h: f32) -> Rect {
-        rect(LEFT + 10., h - FOOT - 60., 425., 46.)
+        rect(LEFT + 10., h - FOOT - 60., 529., 46.)
     }
     pub(super) fn wind_button(h: f32) -> Rect {
         let r = Self::bounds(h);
         rect(r.x + 340., r.y + 7., 77., 32.)
+    }
+    pub(super) fn leg_button(h: f32) -> Rect {
+        let r = Self::bounds(h);
+        rect(r.x + 444., r.y + 7., 77., 32.)
     }
     pub(super) fn switches(&mut self, g: &mut Canvas, report: &Report) {
         let r = Self::bounds(g.h);
@@ -121,8 +125,13 @@ impl Balance {
             g.line((x - 8. + pad, y), (x + 6., y), 2., BLUE);
         }
         key(g, wind, "N  Wind", false);
-        if !self.loads && (g.over(a) || g.over(b) || g.over(c) || g.over(wind)) {
-            let hint = if g.over(wind) {
+        let legs = Self::leg_button(g.h);
+        super::legs::icon(g, legs.x - 14., legs.cy(), 8.);
+        key(g, legs, "H  Legs", false);
+        if !self.loads && (g.over(a) || g.over(b) || g.over(c) || g.over(wind) || g.over(legs)) {
+            let hint = if g.over(legs) {
+                "Check landing gear travel before and after staging"
+            } else if g.over(wind) {
                 "Test lift, drag and heating in the wind tunnel"
             } else if g.over(a) {
                 "Wet center of mass"

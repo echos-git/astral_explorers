@@ -138,7 +138,15 @@ Press **Esc** to pause. Choose **Save run** (**S**) and wait for **Run saved**. 
 - **Duplicate an assembly.** **Option-click** a part in Place mode to carry a copy of its entire subtree. Click to attach or park it. Escape or a catalog click discards the copy. For an instant grey spare beside the original, select a part and click **Copy** or press **Ctrl+D**. A center part brings the stack below it and its side mounts. A rail brings its payload. Move the copy into position or keep it as a spare.
 - **Ignition loads.** Press **U** or click **Loads**. Hover a circle for a mount or a diamond for a weld. Opposing blue arrows mark a gap between neighbouring tank walls. The arrows meet and turn amber when the walls bear on one another. Inspect the gap or compression at each end of the common span and the total normal force. When the readout says **LOOP**, the selected link is gold and blue lines trace an alternate route through the craft. It can still overload, and a weld does not create a fuel line. The arrow buttons cycle through connections, including overlapping ones. The display starts on the first predicted failure, or the connection closest to yield, and updates after edits. **IF HELD** estimates how long each initial load would take to jam an actuator or break a connection. Only the earliest result before the first propellant source changes is shown. Flex, fuel use or steering can change the loads in flight. It shows separate fitting and wall loads, total force and torque. The estimate assumes first ignition with the current fuel, full throttle, no pad support, no air and no steering. The panel never blocks launch.
 - **Balance.** Toggle **M** for the wet center of mass and **J** for the thrust line at ignition. The yellow marker includes all attached fuel. The blue arrow starts at the thrust-weighted center of firing engines and follows their combined direction. An unpowered first row has no arrow. Both update during placement and transform previews.
-- **Clearance.** Each copy counts toward the 64-part limit. The bay checks hull overlap before accepting a group. Leave space for fins and moving landing gear yourself.
+- **Clearance.** Each copy counts toward the 64-part limit. The bay checks hull overlap before accepting a group. Leave space for fins.
+
+### Check landing gear travel
+
+Press **H** or click **Legs** to unfold the gear on the current assembly. **[** and **]** switch between stage layouts. Drag the time slider, press **Space** to pause or play and **G** to reverse. **P** toggles the dotted paths of the feet facing you. Amber dots show the part of the path beyond the travel limit.
+
+The preview pauses at first contact. **Show limit** returns to that position. **Edit part** selects the obstruction with the Translate tool. **Esc** returns to the bay. This check uses the unloaded shape, leaves the design alone and never blocks a launch.
+
+For a repeatable example use [this lander with a side tank](examples/gear-fit.craft). The feet stop 1.41 s into a 2.4 s stroke. Switch to stage 00 to see them clear the tank after separation. To render the contact, run `cargo run -- --capture target/legs.png bay --blocked-legs 2.4`.
 
 ## Compare aerodynamic loads
 

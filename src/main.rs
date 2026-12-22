@@ -251,6 +251,16 @@ fn main() -> Result<(), &'static str> {
             {
                 match option.as_str() {
                     "--jets" => game.editor.load_jets(),
+                    "--legs" | "--blocked-legs" => {
+                        if option == "--blocked-legs" {
+                            let craft = klone::craft::Craft::decode(include_str!(
+                                "../examples/gear-fit.craft"
+                            ))?;
+                            game.editor.report = craft.check();
+                            game.editor.craft = craft;
+                        }
+                        game.editor.capture_legs(seconds(args.next(), 2.4)?)?;
+                    }
                     "--rendezvous" => {
                         game.editor.load_jets();
                         game.editor.open_rendezvous()?;
@@ -276,7 +286,11 @@ fn main() -> Result<(), &'static str> {
                             game.editor.open_welds();
                         }
                     }
-                    _ => return Err("Expected --welds, --loads, --wind, --jets or --rendezvous"),
+                    _ => {
+                        return Err(
+                            "Expected --welds, --loads, --wind, --jets, --legs, --blocked-legs or --rendezvous",
+                        );
+                    }
                 }
             }
             if matches!(mode.as_str(), "entry" | "splash") {

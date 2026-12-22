@@ -3,6 +3,7 @@ mod balance;
 mod config;
 mod floating;
 mod gizmo;
+mod legs;
 mod loads;
 use gizmo::Tool;
 mod placement;
@@ -114,6 +115,7 @@ pub struct Editor {
     revision: u64,
     welding: Option<weld::Preview>,
     wind: Option<Box<wind::Preview>>,
+    legs: Option<Box<legs::Preview>>,
     rendezvous: rendezvous::Setup,
     selected: Option<usize>,
     grip: Option<Grip>,
@@ -142,6 +144,7 @@ impl Default for Editor {
             revision: 0,
             welding: None,
             wind: None,
+            legs: None,
             rendezvous: rendezvous::Setup::default(),
             selected: None,
             grip: None,
@@ -199,6 +202,7 @@ impl Editor {
             .expect("editor revision exhausted");
         self.welding = None;
         self.wind = None;
+        self.legs = None;
         self.loads = None;
     }
     fn changed(&mut self, report: Report, selected: Option<usize>) {
@@ -1019,6 +1023,10 @@ impl Editor {
             self.draw_wind(g, time, true);
             return None;
         }
+        if self.legs.is_some() {
+            self.draw_legs(g, time, true);
+            return None;
+        }
         if self.rendezvous.open() {
             return self.draw_rendezvous(g, time, true);
         }
@@ -1029,6 +1037,18 @@ impl Editor {
             match self.open_rendezvous() {
                 Ok(()) => return self.draw_rendezvous(g, time, false),
                 Err(error) => self.notify(error),
+            }
+        }
+        if ready
+            && self.part_window.is_none()
+            && (g.hit(b'H') || g.clicked(balance::Balance::leg_button(g.h)))
+        {
+            match self.open_legs() {
+                Ok(()) => {
+                    self.draw_legs(g, time, false);
+                    return None;
+                }
+                Err(reason) => self.notify(reason),
             }
         }
         if ready
