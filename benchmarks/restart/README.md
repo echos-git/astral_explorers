@@ -51,3 +51,19 @@ check requires exact records and exit statuses on every run.
 rewinds, wrong revisions, interrupted writes and damaged slots. Each worker
 constructs the same rigid scene. Editor state, full flight saves, first
 rendered frame and long-run memory across edits remain separate checks.
+
+## Checksum cost
+
+Compare hardware and portable KMS checksum paths on the M3 Max. Use the
+default macOS arm64 target and a second build without its CRC feature.
+
+```sh
+RUSTC_WRAPPER= cargo test --frozen --release --lib checkpoint::tests -- --include-ignored --nocapture
+RUSTC_WRAPPER= RUSTFLAGS=-Ctarget-feature=-crc cargo test --frozen --release --lib checkpoint::tests -- --include-ignored --nocapture
+```
+
+Both builds passed the eight selected tests, including CRC-32 reference
+values from zlib for all possible tail lengths. Over 10,000 checks of one
+15,226-byte paired track record, the portable path took 104.71 µs median
+and 122.83 µs p95. The hardware path took 1.58 µs median and 1.63 µs p95.
+These times exclude serialization, slot I/O and synchronization.

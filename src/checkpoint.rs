@@ -22,6 +22,16 @@ const TRAILER: usize = 4;
 
 fn checksum(bytes: &[u8]) -> u32 {
     let mut crc = u32::MAX;
+    #[cfg(all(target_arch = "aarch64", target_feature = "crc"))]
+    let bytes = {
+        let (words, tail) = bytes.as_chunks::<8>();
+        for &word in words {
+            // SAFETY: CRC support is required by this compile target.
+            // Use IEEE CRC-32 in stream order, including unaligned input.
+            crc = unsafe { std::arch::aarch64::__crc32d(crc, u64::from_le_bytes(word)) };
+        }
+        tail
+    };
     for &b in bytes {
         crc ^= u32::from(b);
         for _ in 0..8 {

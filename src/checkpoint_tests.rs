@@ -50,6 +50,41 @@ fn check_rejected(store: &MotionStore) {
 }
 
 #[test]
+fn t09_crc32_handles_unaligned_words_and_every_tail() {
+    // Reference values from zlib.crc32(bytes(range(256))[1:1+n]).
+    let data: Vec<_> = (0..=255u8).collect();
+    assert_eq!(super::checksum(&[]), 0);
+    assert_eq!(super::checksum(&data), 0x29058c73);
+    assert_eq!(super::checksum(b"123456789"), 0xcbf43926);
+    for (n, answer) in (8..=16).zip([
+        0x3fca88c5, 0x40efab9e, 0x2520577b, 0x8222bee6, 0x925fc655, 0xb720698d, 0xa6041d7e,
+        0xf5a6aa3a, 0x094c80f1,
+    ]) {
+        assert_eq!(super::checksum(&data[1..1 + n]), answer);
+    }
+}
+
+#[test]
+#[ignore = "release timing for a paired track checkpoint"]
+fn checksum_timing() {
+    let data = crate::flight::road::Road::paired().checkpoint().unwrap();
+    let mut times = Vec::with_capacity(10_000);
+    for _ in 0..10_000 {
+        let start = std::time::Instant::now();
+        std::hint::black_box(super::checksum(std::hint::black_box(&data)));
+        times.push(start.elapsed().as_nanos());
+    }
+    times.sort_unstable();
+    eprintln!(
+        "{} bytes, CRC p50/p95/p99 {}/{}/{} ns",
+        data.len(),
+        times[5000],
+        times[9500],
+        times[9900]
+    );
+}
+
+#[test]
 fn t09_reopen_uses_the_last_publication_and_excludes_competing_writers() {
     in_directory("reopen", |dir| {
         let mut store = MotionStore::open(dir, KEY).unwrap();

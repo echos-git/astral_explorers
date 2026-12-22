@@ -47,6 +47,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Verification log
 
+- **03 · Checkpoint checksum cost.** [Both release builds](benchmarks/restart/README.md#checksum-cost) passed eight checks including unaligned input and every tail length. The M3 Max hardware path reduced median CRC time for 15,226 bytes from 104.71 µs to 1.58 µs without a KMS change. Publication still needs bounded variable records and an editor command.
+
 - **40 · Rover thread timing.** `cargo run --frozen --release --example rover_stress -- 48 pair --cpu --restart` passed. [Thread CPU time](benchmarks/rover/README.md#thread-time) p99 was 3.44 ms. The 31.94 ms slowest wall tick used 0.62 ms of CPU. The heaviest CPU tick used 13.20 ms. These headless figures exclude presentation, profiling the live worker and time actually spent reloading.
 
 - **03 · Checkpoint formatting.** `cargo fmt --check` passed after ordering the bracket history re-export added for KTR. No schema or behavior changed. The editor still needs a way to restore the saved run.
