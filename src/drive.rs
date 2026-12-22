@@ -101,11 +101,10 @@ impl Simulation for Trial {
         !self.suspended && !self.blocked
     }
     fn tick(&mut self) -> bool {
-        let coast = Input::default();
         let step = match self.target {
             Target::Both => self.world.tick(self.control),
-            Target::Amber => self.world.drive(self.control, coast),
-            Target::Blue => self.world.drive(coast, self.control),
+            Target::Amber => self.world.drive_units(Some(self.control), None),
+            Target::Blue => self.world.drive_units(None, Some(self.control)),
         };
         if let Err(e) = step {
             eprintln!(

@@ -7,7 +7,7 @@ use crate::encounter::Piece;
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Steering {
     pub angle: f64,
-    pub target: f64,
+    pub target: Option<f64>,
     pub torque: f64,
     pub rate: f64,
     pub row: usize,
@@ -26,7 +26,7 @@ impl Mechanism {
         );
         joint.steering = Some(Steering {
             angle: 0.,
-            target: 0.,
+            target: Some(0.),
             torque,
             rate,
             row: 0,
@@ -39,7 +39,17 @@ impl Mechanism {
             .steering
             .as_mut()
             .expect("fixed axle")
-            .target = radians.clamp(-1.4, 1.4);
+            .target = Some(radians.clamp(-1.4, 1.4));
+    }
+    /// Cut both motors at a wheel. Keep the physical kingpin, camber
+    /// constraint, suspension and current angle, including any backdrive.
+    pub fn coast_wheel(&mut self, id: JointId) {
+        let joint = &mut self.joints[id.0];
+        assert!(matches!(joint.kind, JointKind::Wheel { .. }));
+        joint.drive = Drive::Off;
+        if let Some(rack) = &mut joint.steering {
+            rack.target = None;
+        }
     }
 }
 

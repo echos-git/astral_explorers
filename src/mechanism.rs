@@ -542,9 +542,11 @@ impl Joint {
                 let base = Row::new(self.pair, free, state, 0., LOCK);
                 rows.push(base.suspension(self.travel - s.rest, s.k, s.damping, h));
             }
-            if let Some(rack) = &mut self.steering {
+            if let Some(rack) = &mut self.steering
+                && let Some(target) = rack.target
+            {
                 rack.row = rows.len();
-                let speed = (20. * (rack.target - rack.angle)).clamp(-rack.rate, rack.rate);
+                let speed = (20. * (target - rack.angle)).clamp(-rack.rate, rack.rate);
                 let torque = rack.torque * h;
                 rows.push(Row::new(self.pair, spin, state, speed, [-torque, torque]));
             }
@@ -915,7 +917,7 @@ impl Mechanism {
             j.rotation = state.rotation;
             if let Some(s) = &mut j.steering {
                 s.angle = state.steering;
-                if j.attached {
+                if j.attached && s.target.is_some() {
                     s.work += rows[s.row].work(motion);
                 }
             }

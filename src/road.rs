@@ -214,6 +214,16 @@ impl Road {
     /// Both commands take effect on the same tick boundary. Units with
     /// no pilot coast. All controls use the same pre-step observations.
     pub fn drive(&mut self, lead: Input, partner: Input) -> Result<(), Unresolved> {
+        self.drive_units(Some(lead), Some(partner))
+    }
+
+    /// None releases the steering servo as well as the shaft motor.
+    /// A linked driver may instead coast while actively steering.
+    pub fn drive_units(
+        &mut self,
+        lead: Option<Input>,
+        partner: Option<Input>,
+    ) -> Result<(), Unresolved> {
         let before = self.lead.command(&mut self.rig, lead);
         let other = self
             .partner
@@ -279,9 +289,15 @@ impl Vehicle {
             .chain(self.rover.wheels.map(|w| (w.disk, rim())))
     }
 
-    fn command(&self, rig: &mut Mechanism, input: Input) -> Vec3 {
+    fn command(&self, rig: &mut Mechanism, input: Option<Input>) -> Vec3 {
         let body = rig.body(self.rover.frame);
         let before = body.center();
+        let Some(input) = input else {
+            for w in self.rover.wheels {
+                rig.coast_wheel(w.drive);
+            }
+            return before;
+        };
         let speed = body.velocity().dot(body.direction(Vec3::X));
         // Keep lateral acceleration manageable as speed rises. Coasting
         // unpowers the drives. Braking explicitly requests zero shaft rate.
@@ -459,7 +475,7 @@ mod tests {
         // Without an actual impact the latter cannot move horizontally.
         let mut road = Road::start(Vec3::Z * 11., Some(Vec3::new(3., 0., 11.)));
         for _ in 0..100 {
-            road.drive(go, Input::default()).unwrap();
+            road.drive_units(Some(go), None).unwrap();
         }
         let a = road.view();
         let b = road.partner().unwrap();
@@ -484,12 +500,9 @@ mod tests {
         assert!(
             readings
                 .iter()
-                .all(|r| r.motor_work == 0. && r.effort == 0.)
+                .all(|r| r.motor_work == 0. && r.effort == 0. && r.steering_work == 0.)
         );
-        assert_eq!(
-            b.motor_work,
-            readings.iter().map(|r| r.steering_work).sum::<f64>()
-        );
+        assert_eq!(b.motor_work, 0.);
         assert!(b.frame.center.x - a.frame.center.x > 1.5);
     }
 
