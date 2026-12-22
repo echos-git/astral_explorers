@@ -225,13 +225,15 @@ impl Arc {
     }
 
     pub(super) fn contact_patch(self, radius: f64, terrain: &Terrain) -> Option<GroundPatch> {
-        self.patch(contact_range(radius), true, terrain).ok()
+        self.patch(contact_range(radius), true, terrain)
+            .ok()
+            .map(|p| p.0)
     }
 
     // An out-of-range query returns a lower bound without sampling slopes.
     // Use the ocean for initial entry and for the map. During water
     // integration a second crossing can occur at the underlying rock.
-    fn patch(self, range: f64, solid: bool, terrain: &Terrain) -> Result<GroundPatch, f64> {
+    fn patch(self, range: f64, solid: bool, terrain: &Terrain) -> Result<(GroundPatch, bool), f64> {
         let altitude = self.local.r.len() - self.body.radius();
         let bound = altitude - crate::terrain::MAX_HEIGHT;
         if bound > range {
@@ -243,11 +245,20 @@ impl Arc {
         if h > range {
             Err(h)
         } else if !solid && floor < surface.height {
-            Ok(GroundPatch::level(self.body))
+            Ok((GroundPatch::level(self.body), false))
         } else {
-            Ok(GroundPatch::at(self, h, terrain))
+            Ok((GroundPatch::at(self, h, terrain), true))
         }
     }
+}
+
+/// The full-step pose and solid clearance. An air-water crossing can
+/// predict splashdown but cannot supply a solid floor for the solver.
+#[derive(Clone, Copy)]
+pub(super) struct Endpoint {
+    pub basis: rotation::Basis,
+    pub bed: Option<GroundPatch>,
+    pub gap: f64,
 }
 
 pub(super) struct Sweep<'a> {
@@ -290,6 +301,7 @@ impl<'a> Sweep<'a> {
         start: Arc,
         end: Arc,
         sample: impl Fn(f64) -> Result<Arc, InvalidCoast>,
+        endpoint: &mut Option<Endpoint>,
     ) -> Result<(Arc, Option<Boundary>), InvalidCoast> {
         let dt = end.time - start.time;
         let range = contact_range(self.radius) + 1.;
@@ -302,7 +314,7 @@ impl<'a> Sweep<'a> {
             return Ok((end, None));
         }
         let a = self.gap(start, 0.);
-        let b = self.gap(end, dt);
+        let b = self.measure(end, dt, endpoint);
         if self.hull.in_contact(start.time, a) {
             // Already in the manifold. A zero-duration first touch would
             // leave no time for support impulses or a subsequent release.
@@ -454,9 +466,13 @@ impl<'a> Sweep<'a> {
     }
 
     pub fn gap(&self, arc: Arc, dt: f64) -> f64 {
+        self.measure(arc, dt, &mut None)
+    }
+
+    fn measure(&self, arc: Arc, dt: f64, endpoint: &mut Option<Endpoint>) -> f64 {
         let range = contact_range(self.radius);
         let solid = self.torque.is_some() && self.attitude.water.is_some();
-        let patch = match arc.patch(range, solid, self.terrain) {
+        let (patch, bed) = match arc.patch(range, solid, self.terrain) {
             Ok(patch) => patch,
             Err(h) => return h - self.radius,
         };
@@ -469,8 +485,15 @@ impl<'a> Sweep<'a> {
         } else {
             self.gear
         };
-        self.hull
-            .clearance(patch, arc.local.r, basis, self.center, gear)
+        let gap = self
+            .hull
+            .clearance(patch, arc.local.r, basis, self.center, gear);
+        *endpoint = Some(Endpoint {
+            basis,
+            bed: bed.then_some(patch),
+            gap,
+        });
+        gap
     }
 
     /// The ordinary two-second coast still resolves every threshold.
@@ -910,6 +933,7 @@ impl Flight {
             &mut self.attitude,
             props,
             contact::Surface {
+                end_gap: None,
                 time: arc.time,
                 dt,
                 loss: &mut self.ground.loss,
@@ -1408,7 +1432,7 @@ mod tests {
                 arc
             };
             let end = sample(0.005483525);
-            let (at, hit) = sweep.advance(a, end, |t| Ok(sample(t))).unwrap();
+            let (at, hit) = sweep.advance(a, end, |t| Ok(sample(t)), &mut None).unwrap();
             if speed < 0. {
                 assert_eq!(hit, Some(Boundary::Ground));
                 assert!(at.time > 0. && at.time < end.time && sweep.gap(at, at.time).abs() < 2e-9);
@@ -1449,7 +1473,7 @@ mod tests {
             arc.local.r = a.local.r + a.local.v * t;
             Ok(arc)
         };
-        let (at, hit) = sweep.advance(a, b, sample).unwrap();
+        let (at, hit) = sweep.advance(a, b, sample, &mut None).unwrap();
         assert_eq!(hit, Some(Boundary::Ground));
         assert!(at.time > 0. && at.time < dt && sweep.gap(at, at.time).abs() < 2e-9);
 
@@ -1468,7 +1492,7 @@ mod tests {
             }
             f.ground.hulls[0].probed(-1., 0.);
             let check = f.sweep(props, Some(Vec3::ZERO));
-            let (at, _) = check.advance(a, b, sample).unwrap();
+            let (at, _) = check.advance(a, b, sample, &mut None).unwrap();
             let h = at.time;
             assert!(
                 h > 5. * last && h <= CONTROL_DT / 16.,

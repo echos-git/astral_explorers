@@ -346,7 +346,7 @@ impl Attitude {
     /// Trial and committed poses use the same midpoint update, including
     /// when a contact search bisects the accepted time step.
     pub fn pose_at(&self, torque: Vec3, i: Inertia, dt: f64) -> Basis {
-        if torque == Vec3::ZERO && self.momentum == Vec3::ZERO {
+        if dt == 0. || (torque == Vec3::ZERO && self.momentum == Vec3::ZERO) {
             return self.basis;
         }
         let mut basis = self.basis;
@@ -361,7 +361,10 @@ impl Attitude {
         basis
     }
     pub fn integrate(&mut self, torque: Vec3, i: Inertia, dt: f64) {
-        self.basis = self.pose_at(torque, i, dt);
+        self.apply_pose(self.pose_at(torque, i, dt), torque, dt);
+    }
+    pub fn apply_pose(&mut self, basis: Basis, torque: Vec3, dt: f64) {
+        self.basis = basis;
         self.momentum = self.momentum + torque * dt;
     }
     pub fn match_surface_spin(&mut self, body: Body, inertia: Inertia) {

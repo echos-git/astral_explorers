@@ -697,8 +697,9 @@ impl Debris {
                     .predict(0, self.feed.masses(), exposure, old.time..end)
             };
             let trial = predict(until);
+            let mut endpoint = None;
             let mut boundary = arc
-                .advance_to(trial.end, burn, CONTROL_DT, &sweep, None)
+                .advance_probed(trial.end, burn, CONTROL_DT, &sweep, None, &mut endpoint)
                 .expect("valid detached trajectory");
             let mut dt = arc.time - start;
             // Compute loads at the same mass and pose used by the bulk
@@ -736,7 +737,14 @@ impl Debris {
                         Some(torque),
                     );
                     boundary = arc
-                        .advance_to(start + accepted, burn, CONTROL_DT, &sweep, None)
+                        .advance_probed(
+                            start + accepted,
+                            burn,
+                            CONTROL_DT,
+                            &sweep,
+                            None,
+                            &mut endpoint,
+                        )
                         .expect("valid shortened fragment trajectory");
                     dt = arc.time - start;
                 }
@@ -748,7 +756,23 @@ impl Debris {
             };
             let applied = burn.direction * burn.force;
             let burned = self.thermal.commit(trial);
-            self.attitude.integrate(torque, self.props.inertia, dt);
+            if let Some(measured) = endpoint {
+                debug_assert_eq!(
+                    measured.basis,
+                    self.attitude.pose_at(torque, self.props.inertia, dt)
+                );
+                self.attitude.apply_pose(measured.basis, torque, dt);
+            } else {
+                self.attitude.integrate(torque, self.props.inertia, dt);
+            }
+            // Burning can recenter the body, and an elastic update or
+            // a jam can move its contact sites. Use the measured gap
+            // only on the identical, fixed geometry of a passive piece.
+            let measured = if changed || force > 0. || self.gear.requested() {
+                None
+            } else {
+                endpoint.and_then(|p| p.bed.map(|patch| (patch, p.gap)))
+            };
             if self.gear.requested()
                 && self.instances.iter().enumerate().any(|(i, instance)| {
                     instance.part.gear()
@@ -800,7 +824,7 @@ impl Debris {
             if boundary == Some(Boundary::Ground) {
                 self.hull.probed(start, arc.time);
             }
-            let settled = self.contact(&mut arc, dt, terrain, applied);
+            let settled = self.contact(&mut arc, dt, terrain, applied, measured);
             if self.failed() {
                 break;
             }
@@ -821,8 +845,20 @@ impl Debris {
 
     /// Apply the same contact geometry and impulses as the active ship.
     /// Even a fully crushed part retains its mass and remaining profile.
-    fn contact(&mut self, arc: &mut Arc, dt: f64, terrain: &Terrain, applied: Vec3) -> bool {
-        let Some(patch) = arc.contact_patch(self.radius(), terrain) else {
+    fn contact(
+        &mut self,
+        arc: &mut Arc,
+        dt: f64,
+        terrain: &Terrain,
+        applied: Vec3,
+        measured: Option<(contact::GroundPatch, f64)>,
+    ) -> bool {
+        let (patch, end_gap) = if let Some((patch, gap)) = measured {
+            debug_assert_eq!(Some(patch), arc.contact_patch(self.radius(), terrain));
+            (patch, Some(gap))
+        } else if let Some(patch) = arc.contact_patch(self.radius(), terrain) {
+            (patch, None)
+        } else {
             self.gear = self.gear.after(dt).with_speed(1.);
             self.quiet = 0.;
             return false;
@@ -841,6 +877,7 @@ impl Debris {
             &mut self.attitude,
             self.props,
             contact::Surface {
+                end_gap,
                 time: arc.time,
                 dt,
                 loss: &mut self.loss,

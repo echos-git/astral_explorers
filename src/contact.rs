@@ -21,7 +21,7 @@ const FOOT_GRIP: f64 = 0.9;
 /// The profile solver uses an analytic sphere. Translate its center to match
 /// the height and tangent of the ground under this craft. This resolves a
 /// sloping footprint with four extra samples regardless of the part count.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct GroundPatch {
     body: Body,
     offset: Vec3,
@@ -65,6 +65,8 @@ pub(super) struct Contact {
 }
 
 pub(super) struct Surface<'a> {
+    /// Exact swept clearance when no contact sites moved after the sweep.
+    pub end_gap: Option<f64>,
     pub time: f64,
     pub dt: f64,
     pub loss: &'a mut [f64],
@@ -955,6 +957,7 @@ impl Hull {
         attitude: &mut Attitude,
         props: Properties,
         Surface {
+            end_gap,
             time,
             dt,
             loss,
@@ -968,7 +971,16 @@ impl Hull {
         let previous = self.stamp.take();
         let basis = attitude.basis;
         let body = patch.body;
-        let (stroke, gap) = self.stroke(patch, local.r, basis, props.center, *actuator, dt);
+        let (stroke, gap) = if let Some(gap) = end_gap {
+            debug_assert!(!actuator.requested());
+            debug_assert_eq!(
+                gap,
+                self.clearance(patch, local.r, basis, props.center, *actuator)
+            );
+            (*actuator, gap)
+        } else {
+            self.stroke(patch, local.r, basis, props.center, *actuator, dt)
+        };
         // Re-evaluate a stalled command at every accepted interval so
         // the motor can resume as soon as the load comes off.
         let gear = stroke.with_speed(1.);
@@ -1451,6 +1463,7 @@ mod tests {
                 &mut attitude,
                 props,
                 Surface {
+                    end_gap: None,
                     time,
                     dt,
                     loss: &mut loss,
@@ -1492,6 +1505,7 @@ mod tests {
             &mut attitude,
             props,
             Surface {
+                end_gap: None,
                 time: 0.,
                 dt: 0.,
                 loss: &mut loss,
@@ -1519,6 +1533,7 @@ mod tests {
                     &mut attitude,
                     props,
                     Surface {
+                        end_gap: None,
                         time: 0.,
                         dt: 0.,
                         loss: &mut loss,
@@ -1555,6 +1570,7 @@ mod tests {
             &mut attitude,
             props,
             Surface {
+                end_gap: None,
                 time: 0.,
                 dt: 0.,
                 loss: &mut loss,
@@ -1579,6 +1595,7 @@ mod tests {
             &mut attitude,
             props,
             Surface {
+                end_gap: None,
                 time: 0.,
                 dt: 0.,
                 loss: &mut loss,

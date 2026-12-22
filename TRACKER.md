@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-1. **11, 20, 23** · Avoid repeated support geometry and attitude work during ground sweeps. Compare the release and scale traces, profile outliers and then check accelerating translations.
+1. **11, 20, 23** · Resolve mid-step encounters when the thrust reverses the approach. Check timing, tap contacts, loaded slides and the cost on crash replays.
 2. **Active · 22, 23, 32, 33** · Measure reuse of fixed airframe geometry. Restore a paused flight and map, including disassembly and rendezvous.
 3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
@@ -710,3 +710,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **31 · Stage hover.** `cargo test --locked --bin klone editor::stages::` passed both checks. Hover over a booster icon in Kestrel, orbit until one booster is behind the core and hover again. Metal captures showed a translucent blue fill and a bright cyan outline on both linked copies and on a hidden radial decoupler. Moving off the rack restores the selection highlight without rebuilding the mesh. Parametric parts and mechanism clearance checks remain open.
 
 - **31 · VAB compass alignment.** `cargo test --locked --bin klone bay_opens_and_resets_facing_north` passed. The east and west mounts project to the same height at startup and after C. `target/release/klone --capture target/bay-north.png bay` showed the rollout rails centered on Kestrel’s north–south axis. Free orbit and flight camera defaults are unchanged. Parametric parts and mechanism checks remain open.
+
+- **11, 20, 23 · Reuse the final ground sample on detached bodies.** [Paired replay timings](benchmarks/encounters/README.md#keeping-the-final-ground-sample) cover fixed geometry, sliding and rotating fragments. All 151,200 digests matched. Across 36 demanding cases median total thread time fell 2.5% and the median worst tick fell from 9.13 to 8.59 ms. The 5 ms target remains open.

@@ -630,6 +630,19 @@ impl Arc {
         sweep: &Sweep<'_>,
         warp_floor: Option<f64>,
     ) -> Result<Option<Boundary>, InvalidCoast> {
+        self.advance_probed(target, burn, step_cap, sweep, warp_floor, &mut None)
+    }
+
+    fn advance_probed(
+        &mut self,
+        target: f64,
+        burn: Burn<'_>,
+        step_cap: f64,
+        sweep: &Sweep<'_>,
+        warp_floor: Option<f64>,
+        endpoint: &mut Option<ground::Endpoint>,
+    ) -> Result<Option<Boundary>, InvalidCoast> {
+        *endpoint = None;
         let start = *self;
         let field = start.body.gravity();
         let air = field.in_air(start.local);
@@ -641,13 +654,17 @@ impl Arc {
         };
         let until = sweep.limit(start, until);
         let sample = field.sampler(start, active, |s, t| burn.proper(start.body, s, t));
-        let (end, ground) = sweep.advance(start, sample(until)?, sample)?;
+        let (end, ground) = sweep.advance(start, sample(until)?, sample, endpoint)?;
         let warp_boundary = warp_floor
             .filter(|&floor| start.body != Body::Vale || floor > ATMOSPHERE)
             .map(Shell::WarpAltitude);
         let (end, radial) = field.radial_step(start, end, sample, air, warp_boundary, |dt| {
             burn.can_exit(start.local, dt, sweep.radius)
         })?;
+        // A prefix or radial crossing uses its own pose and terrain.
+        if end.time != until || radial.is_some() {
+            *endpoint = None;
+        }
         *self = end;
         Ok(radial.map(Boundary::Radial).or(ground))
     }
