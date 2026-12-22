@@ -1,4 +1,4 @@
-//! Rigid hulls against the rotating spherical surface. Profile rings and
+//! Rigid hulls against the rotating terrain. Profile rings and
 //! point features are baked in the same model space as the mass moments.
 //! Only the current contact set needs planetary precision.
 use super::{Attitude, Body, Gear, LAND_HORIZONTAL, LAND_VERTICAL, State, Vec3, rotation::Basis};
@@ -10,6 +10,44 @@ use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 // Include coplanar contacts across a foot, even on the smaller primary.
 const SKIN: f64 = 0.00018;
+
+/// The profile solver uses an analytic sphere. Translate its center to match
+/// the height and tangent of the ground under this craft. This resolves a
+/// sloping footprint with four extra samples regardless of the part count.
+#[derive(Clone, Copy)]
+pub(super) struct GroundPatch {
+    body: Body,
+    offset: Vec3,
+}
+
+impl GroundPatch {
+    pub fn level(body: Body) -> Self {
+        Self {
+            body,
+            offset: Vec3::ZERO,
+        }
+    }
+
+    pub fn at(arc: super::Arc, clearance: f64) -> Self {
+        let body = arc.body;
+        let up = arc.local.r.normalized();
+        let ground = arc.local.r - up * clearance;
+        let east = if up.z.abs() < 0.9 {
+            up.clockwise()
+        } else {
+            up.cross(Vec3::X)
+        }
+        .normalized();
+        let north = up.cross(east);
+        let sample = |p: Vec3| crate::terrain::height(body, p.normalized(), arc.time);
+        let slope = |dir| (sample(ground + dir) - sample(ground - dir)) * 0.5;
+        let normal = (up - east * slope(east) - north * slope(north)).normalized();
+        Self {
+            body,
+            offset: ground - normal * body.radius(),
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub(super) struct Contact {
@@ -277,8 +315,15 @@ impl Hull {
         self.extent + (self.midpoint - center).len()
     }
 
-    pub fn clearance(&self, body: Body, pos: Vec3, basis: Basis, center: Vec3, gear: Gear) -> f64 {
-        let origin = basis.local(pos) - center;
+    pub fn clearance(
+        &self,
+        patch: GroundPatch,
+        pos: Vec3,
+        basis: Basis,
+        center: Vec3,
+        gear: Gear,
+    ) -> f64 {
+        let origin = basis.local(pos - patch.offset) - center;
         let mut nearest = f64::INFINITY;
         for feature in &self.features {
             if feature.gear.is_some_and(|g| g != gear) {
@@ -287,7 +332,7 @@ impl Hull {
             let p = origin + feature.nearest(origin, &self.frames[feature.part]);
             nearest = nearest.min(p.dot(p));
         }
-        nearest.sqrt() - body.radius()
+        nearest.sqrt() - patch.body.radius()
     }
 
     /// Both State fields are primary-relative. Work in rotating ground
@@ -295,7 +340,7 @@ impl Hull {
     /// overlap without injecting kinetic energy into the velocity solve.
     pub fn solve(
         &mut self,
-        body: Body,
+        patch: GroundPatch,
         local: &mut State,
         attitude: &mut Attitude,
         props: Properties,
@@ -305,17 +350,20 @@ impl Hull {
         attitude.parts.fill(Loads::default());
         self.points.clear();
         let basis = attitude.basis;
-        let gap = self.clearance(body, local.r, basis, props.center, gear);
+        let body = patch.body;
+        let gap = self.clearance(patch, local.r, basis, props.center, gear);
         if gap > SKIN {
             return Contact::default();
         }
         let up = local.r.normalized();
-        if gap < 0. {
-            local.r = local.r + up * (1e-9 - gap);
-        }
-        let origin = basis.local(local.r) - props.center;
+        let position = if gap < 0. {
+            local.r + (local.r - patch.offset).normalized() * (1e-9 - gap)
+        } else {
+            local.r
+        };
+        let origin = basis.local(position - patch.offset) - props.center;
         let mut motion = Motion {
-            velocity: basis.local(local.v - body.surface_velocity(local.r)),
+            velocity: basis.local(local.v - body.surface_velocity(position)),
             spin: attitude.omega(props.inertia) + basis.local(Vec3::Z * body.angular_speed()),
             inv_mass: props.mass.recip(),
             inv_i: Vec3::new(
@@ -392,6 +440,11 @@ impl Hull {
             part.torque = part.torque + offset.cross(impulse);
             total.force = total.force + impulse;
             total.torque = total.torque + point.arm.cross(impulse);
+        }
+        // A separating graze must retain the original conic. Publish the
+        // projection only when the impulse also invalidates the coast.
+        if result.touching {
+            local.r = position;
         }
         local.v = local.v + basis.world(total.force) * motion.inv_mass;
         attitude.momentum = attitude.momentum + basis.world(total.torque);
@@ -560,6 +613,7 @@ mod tests {
     fn feet_absorb_impulse_and_grip_in_the_surface_frame() {
         let (mut hull, mut attitude, props, mut loss) = lander();
         let planet = Body::Vale;
+        let patch = GroundPatch::level(planet);
         let r = Vec3::Y * (planet.radius() + 3.45 + 2.99 + props.center.y);
         let mut state = State {
             r,
@@ -567,7 +621,7 @@ mod tests {
         };
         let before = state.v;
         let hit = hull.solve(
-            planet,
+            patch,
             &mut state,
             &mut attitude,
             props,
@@ -581,11 +635,13 @@ mod tests {
         assert!((attitude.parts[1].force - (state.v - before) * props.mass).len() < 1e-8);
         // A launch immediately after contact must not receive a second kick.
         state.v = state.v + Vec3::Y;
+        state.r = state.r - Vec3::Y * 0.0001;
+        let position = state.r;
         let before = state.v;
         assert!(
             !hull
                 .solve(
-                    planet,
+                    patch,
                     &mut state,
                     &mut attitude,
                     props,
@@ -595,16 +651,18 @@ mod tests {
                 .touching
         );
         assert_eq!(state.v, before);
+        assert_eq!(state.r, position);
     }
 
     #[test]
     fn tilt_selects_the_low_foot_and_spin_can_strike_without_descent() {
         let (mut hull, mut attitude, props, mut loss) = lander();
         let planet = Body::Vale;
+        let patch = GroundPatch::level(planet);
         attitude.basis = attitude.basis.turn(Vec3::Z * 0.21);
         let basis = attitude.basis;
         let initial = Vec3::Y * planet.radius();
-        let gap = |gear| hull.clearance(planet, initial, basis, props.center, gear);
+        let gap = |gear| hull.clearance(patch, initial, basis, props.center, gear);
         assert!(gap(Gear::Deployed) < gap(Gear::Stowed) - 0.7);
         let r = initial - Vec3::Y * (gap(Gear::Deployed) + 0.001);
         let mut state = State {
@@ -612,7 +670,7 @@ mod tests {
             v: planet.surface_velocity(r) - Vec3::Y,
         };
         let hit = hull.solve(
-            planet,
+            patch,
             &mut state,
             &mut attitude,
             props,
@@ -622,14 +680,14 @@ mod tests {
         assert!(hit.touching && !hit.supported && !hit.damaged);
         assert!(attitude.momentum.z < 0.);
         assert!(
-            hull.clearance(planet, state.r, basis, props.center, Gear::Deployed)
+            hull.clearance(patch, state.r, basis, props.center, Gear::Deployed)
                 .abs()
                 < 1e-7
         );
         attitude.momentum = Vec3::Z * (6. * props.inertia.z);
         state.v = planet.surface_velocity(state.r);
         let hit = hull.solve(
-            planet,
+            patch,
             &mut state,
             &mut attitude,
             props,

@@ -143,7 +143,7 @@ impl Apsides {
             };
             e * (signed_radius / eccentricity)
         };
-        if local.len() <= body.radius() {
+        if local.len() <= body.radius() + crate::terrain::height(body, local.normalized(), time) {
             return None;
         }
         // Drag may create a new conic before a second extremum. Do not
@@ -259,7 +259,7 @@ impl Arc {
         // crossing that boundary. Low parking orbits can use longer chords.
         let floor = match self.body {
             Body::Vale => VALE_RADIUS + ATMOSPHERE,
-            Body::Lune => LUNE_RADIUS + reach,
+            Body::Lune => LUNE_RADIUS + crate::terrain::MAX_HEIGHT + reach,
         };
         let h = state.r.cross(state.v);
         let clear = h.dot(h) > floor * mu * (1. + state.eccentricity(mu).len());
@@ -289,12 +289,12 @@ impl Arc {
         let approach = self.gap(Boundary::Sphere) / (speed + mean_motion() * LUNE_ORBIT);
         step = step.min((0.8 * approach).max(2.));
         if !clear {
-            let floor = if self.body == Body::Vale {
-                Boundary::Air
+            let gap = if self.body == Body::Vale {
+                self.gap(Boundary::Air)
             } else {
-                Boundary::Ground
+                self.ground_bound(0.)
             };
-            step = step.min((0.8 * self.gap(floor) / speed).max(2.));
+            step = step.min((0.8 * gap / speed).max(2.));
         }
         step
     }

@@ -101,7 +101,7 @@ A hard landing can bounce, crush an engine bell or collapse a set of legs. A dam
 
 **After touchdown**, the craft stays fixed to the rotating ground while time and cooling continue. You can warp up to 1024×. The **Vehicle damage** panel shows the latest broken mount and up to three damaged parts, including lost thrust and collapsed gear. Press **Shift** or drag the throttle to ease back into flight. Click **Full Thrust** or press **Z** to command full power on surviving engines. **G** changes the landing gear and **Space** advances any remaining stages. These actions resume physics at 1×. A heavy vehicle can burn fuel without lifting off. Retracting its legs can drop it onto the hull.
 
-The MVP uses rigid stack and radial attachments with local damage. The surface is spherical. Terrain relief is visual.
+The MVP uses rigid stack and radial attachments with local damage. The altimeter and impact forecast follow the terrain. Landing and debris contact use the local slope under each craft. Oceans act as level, solid surfaces. Orbital altitudes and atmospheric density still use the reference radius.
 
 **Detached hardware** keeps flying. Each connected branch becomes one rigid body, including during a first ignition that drops a stage. It inherits the spin and velocity of its mount, then follows its own trajectory. Ground impacts can dent, bounce or topple it. Once still, it follows the rotating surface through time warp. Detached bodies cannot collide with one another or the controlled craft yet, so they can pass through each other.
 

@@ -81,7 +81,9 @@ fn vale(p: Vec3, spacing: f64) -> Surface {
     let ridges = 1. - noise(p, 39000., 16).abs();
     let relief = (440. + hills * 2.1 + 1470. * ridges.powi(4)).max(55.);
     let land = smooth(0., 0.68, coast);
-    let plateau = smooth(300., 5700., site);
+    // Blend out into the surrounding hills gradually. The pad is flat,
+    // but a low valley can run all the way to the apron.
+    let plateau = smooth(300., 10200. - 3900. * noise(p, 3400., 257), site);
     let height = (land * relief * plateau).min(MAX_HEIGHT);
     Surface {
         height,
@@ -126,7 +128,7 @@ fn craters(p: Vec3, up: Vec3, scale: f64, seed: u32) -> (f64, f64) {
                 let rim = smooth(0.74, 1., t) * (1. - smooth(1., 1.4, t));
                 let strength = 1. - smooth(0.23, 0.52, radial.abs());
                 depth += r * strength * (0.049 * rim - 0.19 * bowl);
-                albedo += strength * (0.24 * rim - 0.13 * bowl);
+                albedo += strength * (0.31 * rim - 0.21 * bowl);
             }
         }
     }
@@ -136,7 +138,7 @@ fn craters(p: Vec3, up: Vec3, scale: f64, seed: u32) -> (f64, f64) {
 fn lune(p: Vec3, up: Vec3, spacing: f64) -> Surface {
     let rock = noise(p, 53000., 102) + 0.48 * noise(p, 21000., 9);
     let mut height = 670. + 430. * rock;
-    let mut material = 0.51 + 0.22 * rock;
+    let mut material = 0.51 + 0.27 * rock;
     for (scale, seed) in [
         (59000., 139),
         (14000., 43),
@@ -161,7 +163,7 @@ fn lune(p: Vec3, up: Vec3, spacing: f64) -> Surface {
         material += 0.056 * n;
     }
     Surface {
-        height: height.min(MAX_HEIGHT),
+        height: height.clamp(-MAX_HEIGHT, MAX_HEIGHT),
         material,
         moisture: 0.,
     }

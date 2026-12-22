@@ -1,6 +1,9 @@
 //! The orbit propagates the center of mass. The surface event belongs to
 //! the lowest actual contact feature, evaluated at that same instant.
-use super::{contact::Hull, *};
+use super::{
+    contact::{GroundPatch, Hull},
+    *,
+};
 use crate::{
     airframe::{Loads, Properties},
     craft::Report,
@@ -152,6 +155,31 @@ impl Ground {
     }
 }
 
+// Begin testing individual hull features at twice the radius so a slope
+// can reach the low side of an extended craft before its center descends.
+fn contact_range(radius: f64) -> f64 {
+    2. * radius + 1.
+}
+
+impl Arc {
+    // A distance bound suffices outside the highest terrain shell. Inside,
+    // query the immutable body-fixed terrain at the actual epoch of the arc.
+    pub(super) fn ground_bound(self, range: f64) -> f64 {
+        let low = self.local.r.len() - self.body.radius() - crate::terrain::MAX_HEIGHT;
+        if low > range {
+            low
+        } else {
+            self.gap(Boundary::Ground)
+        }
+    }
+
+    pub(super) fn contact_patch(self, radius: f64) -> Option<GroundPatch> {
+        let range = contact_range(radius);
+        let height = self.ground_bound(range);
+        (height <= range).then(|| GroundPatch::at(self, height))
+    }
+}
+
 pub(super) struct Sweep<'a> {
     hull: &'a Hull,
     center: Vec3,
@@ -192,7 +220,8 @@ impl<'a> Sweep<'a> {
         sample: impl Fn(f64) -> Result<Arc, InvalidCoast>,
     ) -> Result<Option<Arc>, InvalidCoast> {
         let dt = end.time - start.time;
-        if dt <= 0. || start.gap(Boundary::Ground) > self.radius + 2. {
+        let range = contact_range(self.radius) + 1.;
+        if dt <= 0. || start.ground_bound(range) > range {
             return Ok(None);
         }
         let a = self.gap(start, 0.);
@@ -216,6 +245,11 @@ impl<'a> Sweep<'a> {
             * (curvature
                 + (end.local.v - start.local.v).len() * dt
                 + self.radius * (angle * angle + turn));
+        // Short craters can meet a nearly horizontal pass between two
+        // clear endpoints. Refine fast travel over the rotating surface.
+        let across = start.local.v - start.body.surface_velocity(start.local.r);
+        let run = across.cross(start.local.r.normalized()).len() * dt;
+        let sag = sag + (0.05 * run * run).min(run);
         if a.min(self.gap(end, dt)) > sag {
             return Ok(None);
         }
@@ -231,29 +265,35 @@ impl<'a> Sweep<'a> {
     }
 
     pub fn gap(&self, arc: Arc, dt: f64) -> f64 {
-        let h = arc.gap(Boundary::Ground);
-        if h > self.radius + 1. {
+        let range = contact_range(self.radius);
+        let h = arc.ground_bound(range);
+        if h > range {
             return h - self.radius;
         }
+        let patch = GroundPatch::at(arc, h);
         let basis = match self.torque {
             Some(torque) => self.attitude.pose_at(torque, self.inertia, dt),
             None => self.attitude.basis, // the map holds the current pose
         };
         self.hull
-            .clearance(arc.body, arc.local.r, basis, self.center, self.gear)
+            .clearance(patch, arc.local.r, basis, self.center, self.gear)
     }
 
     pub fn limit(&self, start: Arc, end: f64) -> f64 {
         // Only resolve individual sites near the surface. Away from the
         // shell, use a conservative approach time at the current speed.
         let dt = end - start.time;
-        let speed = start.local.v.len();
-        let gap = start.gap(Boundary::Ground) - self.radius;
-        if gap > 2. + dt * (speed + 20. * dt) {
+        let speed = (start.local.v - start.body.surface_velocity(start.local.r)).len();
+        // Allow for rising slopes as well as the craft's descent.
+        let reach = contact_range(self.radius);
+        let closing = 2. * speed + 20. * dt;
+        let travel = 1. + dt * closing;
+        let gap = start.ground_bound(reach + travel) - reach;
+        if gap > travel {
             return end;
         }
-        if gap > 2. {
-            return end.min(start.time + (gap - 1.) / (speed + 20. * dt));
+        if gap > 1. {
+            return end.min(start.time + gap / closing);
         }
         let max_dt = if self.torque.is_some() {
             let rate = self.attitude.omega(self.inertia).len();
@@ -294,7 +334,7 @@ impl Flight {
         self.attitude
             .match_surface_spin(self.body, self.airframe.properties(&self.stages).inertia);
         let density = if self.body == Body::Vale {
-            air_density(0.)
+            air_density(self.center_altitude())
         } else {
             0.
         };
@@ -344,20 +384,25 @@ impl Flight {
         self.attitude.basis.world(center * -1.)
     }
 
+    /// Mass center relative to the reference radius (atmosphere and orbits).
     pub fn center_altitude(&self) -> f64 {
-        self.arc().gap(Boundary::Ground)
+        self.arc().local.r.len() - self.body.radius()
     }
 
+    /// Clearance to the lowest hull or foot. Only resolve the local
+    /// slope near the ground, where the contact solver needs it too.
     pub fn altitude(&self) -> f64 {
         let (hull, center) = self.geometry(self.airframe.properties(&self.stages));
-        hull.clearance(
-            self.body,
-            self.arc().local.r,
-            self.attitude.basis,
-            center,
-            self.gear,
-        )
-        .max(0.)
+        let arc = self.arc();
+        let clearance =
+            |patch| hull.clearance(patch, arc.local.r, self.attitude.basis, center, self.gear);
+        let elevation = crate::terrain::height(self.body, arc.local.r.normalized(), self.time);
+        let h = arc.local.r.len() - self.body.radius() - elevation;
+        if h > contact_range(hull.radius(center)) {
+            clearance(GroundPatch::level(self.body)) - elevation
+        } else {
+            clearance(GroundPatch::at(arc, h)).max(0.)
+        }
     }
 
     pub(super) fn seat_on_pad(&mut self) {
@@ -366,7 +411,13 @@ impl Flight {
         self.attitude.basis.right = Vec3::new(c, -s, 0.);
         let (hull, center) = self.geometry(self.airframe.properties(&self.stages));
         let r = self.direction() * VALE_RADIUS;
-        let gap = hull.clearance(Body::Vale, r, self.attitude.basis, center, self.gear);
+        let gap = hull.clearance(
+            GroundPatch::level(Body::Vale),
+            r,
+            self.attitude.basis,
+            center,
+            self.gear,
+        );
         self.pos = self.direction() * (VALE_RADIUS - gap);
         self.vel = Body::Vale.surface_velocity(self.pos);
     }
@@ -419,22 +470,25 @@ impl Flight {
         let props = self.airframe.properties(&self.stages);
         let mut arc = self.arc();
         let hull = &mut self.ground.hulls[self.stages.len() - 1];
-        if arc.gap(Boundary::Ground) > hull.radius(props.center) + 1.
-            || (!self.ground.touching
-                && hull.clearance(
-                    arc.body,
-                    arc.local.r,
-                    self.attitude.basis,
-                    props.center,
-                    self.gear,
-                ) > 1e-7)
-        {
+        let patch = arc
+            .contact_patch(hull.radius(props.center))
+            .filter(|&patch| {
+                self.ground.touching
+                    || hull.clearance(
+                        patch,
+                        arc.local.r,
+                        self.attitude.basis,
+                        props.center,
+                        self.gear,
+                    ) <= 1e-7
+            });
+        let Some(patch) = patch else {
             self.ground.touching = false;
             self.ground.settling = 0.;
             return;
-        }
+        };
         let hit = hull.solve(
-            arc.body,
+            patch,
             &mut arc.local,
             &mut self.attitude,
             props,
@@ -669,21 +723,20 @@ mod tests {
 
     #[test]
     fn high_speed_graze_between_clear_endpoints() {
-        // A horizontal tank travels 20 m in one near-ground step. At
-        // either end its center is 0.25 mm farther from the primary.
+        // A horizontal tank travels almost 20 m over the level spaceport
+        // in one step. Curvature raises both ends of the chord by ~80 µm.
         let mut craft = Craft::empty();
         craft.insert(Part::Tank, 0).unwrap();
         let radius = f64::from(Part::Tank.spec().width) * 0.5;
         for (offset, expected) in [(-0.000025, Status::Crashed), (0.000025, Status::Flying)] {
             let mut f = Flight::try_new(&craft).unwrap();
             f.launch();
-            f.body = Body::Lune;
             f.attitude.basis = f.attitude.basis.turn(Vec3::X * (TAU * 0.25));
-            f.pos = lune_pos(0.) + Vec3::new(-10., LUNE_RADIUS + radius + offset, 0.);
-            f.vel = lune_vel(0.) + Vec3::X * 20_000.;
-            assert!(f.altitude() > 0.0002);
+            f.pos = Vec3::new(-10., VALE_RADIUS + radius + offset, 0.);
+            f.vel = Vec3::X * 20_000.;
+            assert!(f.altitude() > 0.00005);
             if expected == Status::Flying {
-                // Stop at closest approach, inside the contact manifold's
+                // Stop near closest approach, inside the contact manifold's
                 // numerical margin. A margin cannot initiate an impact.
                 f.step(0.0005);
             }
@@ -691,6 +744,35 @@ mod tests {
             assert_eq!(f.status, expected);
             if expected == Status::Crashed {
                 assert!(f.time < 0.0005 && f.altitude() < 1e-6);
+            } else {
+                assert!(f.altitude() > 0.00005);
+            }
+        }
+    }
+
+    #[test]
+    fn lunar_relief_between_clear_endpoints() {
+        // This 4 m chord skims a local crest. Both endpoints clear the
+        // surface, but only the second trajectory clears the middle.
+        let mut craft = Craft::empty();
+        craft.insert(Part::Tank, 0).unwrap();
+        let radius = f64::from(Part::Tank.spec().width) * 0.5;
+        let h = crate::terrain::height(Body::Lune, Vec3::Y, 0.);
+        for (offset, expected) in [(0.49, Status::Crashed), (0.55, Status::Flying)] {
+            let mut f = Flight::try_new(&craft).unwrap();
+            f.launch();
+            f.body = Body::Lune;
+            f.attitude.basis = f.attitude.basis.turn(Vec3::X * (TAU * 0.25));
+            for x in [6., 2.] {
+                f.pos = lune_pos(0.) + Vec3::new(x, LUNE_RADIUS + h + radius + offset, 0.);
+                assert!(f.altitude() > 0.004);
+            }
+            assert_eq!(f.max_warp(), 1.);
+            f.vel = lune_vel(0.) + Vec3::X * 20_000.;
+            f.step(0.0002);
+            assert_eq!(f.status, expected);
+            if expected == Status::Crashed {
+                assert!(f.time < 0.0002 && f.altitude() < 1e-6);
             } else {
                 assert_eq!(f.coast.unwrap().epoch, 0.);
             }
@@ -705,16 +787,33 @@ mod tests {
         f.launch();
         f.body = Body::Lune;
         f.attitude.basis = f.attitude.basis.turn(Vec3::Z * (std::f64::consts::PI / 3.));
-        f.pos = lune_pos(0.) + Vec3::Y * (LUNE_RADIUS + 500.);
+        let h = crate::terrain::height(Body::Lune, Vec3::Y, 0.);
+        f.pos = lune_pos(0.) + Vec3::Y * (LUNE_RADIUS + h + 500.);
         f.vel = lune_vel(0.) - Vec3::Y * 20_000.;
         let mut forecast = Forecast::default();
         f.forecast_into(&mut forecast, &[]);
-        let end = forecast.samples.last().unwrap();
+        let end = forecast.impact.expect("terrain strike");
         f.step(2.);
         assert_eq!(f.status, Status::Crashed);
+        // Project the tank analytically along the local slope normal.
+        let sample = |d| {
+            crate::terrain::height(
+                f.body,
+                (Vec3::Y * (LUNE_RADIUS + h) + d).normalized(),
+                f.time,
+            )
+        };
+        let normal = Vec3::new(
+            (sample(Vec3::X * -1.) - sample(Vec3::X)) * 0.5,
+            1.,
+            (sample(Vec3::Z * -1.) - sample(Vec3::Z)) * 0.5,
+        )
+        .normalized();
         let tank = Part::Tank.spec();
-        let reach = f64::from(tank.height) * 0.25 + f64::from(tank.width) * 3_f64.sqrt() * 0.25;
-        assert!((f.center_altitude() - reach).abs() < 0.0001);
+        let along = f.direction().dot(normal).abs();
+        let reach = f64::from(tank.height) * along * 0.5
+            + f64::from(tank.width) * (1. - along * along).sqrt() * 0.5;
+        assert!((f.center_altitude() - sample(Vec3::ZERO) - reach / normal.y).abs() < 0.0001);
         assert!((f.time - end.time).abs() < 1e-7 && (end.pos - f.pos).len() < 0.001);
         assert!(f.touchdown_speed > 19_999.);
     }

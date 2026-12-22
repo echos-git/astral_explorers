@@ -430,7 +430,11 @@ impl Arc {
     }
     fn gap(self, event: Boundary) -> f64 {
         match event {
-            Boundary::Ground => self.local.r.len() - self.body.radius(),
+            Boundary::Ground => {
+                self.local.r.len()
+                    - self.body.radius()
+                    - crate::terrain::height(self.body, self.local.r.normalized(), self.time)
+            }
             Boundary::Sphere => match self.body {
                 Body::Vale => (self.local.r - lune_pos(self.time)).len() - LUNE_SOI,
                 Body::Lune => LUNE_SOI - self.local.r.len(),
@@ -779,12 +783,11 @@ impl Flight {
     pub fn orbital_reference(&self) -> bool {
         match self.reference {
             Reference::Auto => {
-                self.altitude()
-                    > if self.body == Body::Vale {
-                        ATMOSPHERE
-                    } else {
-                        10_000.
-                    }
+                if self.body == Body::Vale {
+                    self.center_altitude() > ATMOSPHERE
+                } else {
+                    self.altitude() > 10_000.
+                }
             }
             Reference::Orbit => true,
             Reference::Surface => false,
@@ -975,7 +978,7 @@ impl Flight {
             return 1.;
         }
         let arc = self.arc();
-        let h = arc.gap(Boundary::Ground);
+        let h = arc.ground_bound(30_000.);
         if h < self
             .sweep(self.airframe.properties(&self.stages), None)
             .radius
@@ -983,9 +986,12 @@ impl Flight {
         {
             return 1.;
         }
-        let descending_low = h < 30_000. && arc.local.r.dot(arc.local.v) < 0.;
+        // An uphill trajectory can hit the next rim even while ascending.
+        let descending_low = h < 30_000.
+            && (arc.local.r.dot(arc.local.v) < 0.
+                || self.body == Body::Lune && h < crate::terrain::MAX_HEIGHT);
         let coast = self.thrust() == 0.
-            && (self.body == Body::Lune || h > ATMOSPHERE)
+            && (self.body == Body::Lune || self.center_altitude() > ATMOSPHERE)
             && !(self.autopilot && self.near_burn());
         // On a vacuum coast, spin and pointing torques leave the conic
         // unchanged. A low lunar orbit can also clear the surface throughout.
@@ -1250,6 +1256,7 @@ impl Flight {
             Body::Vale => VALE_RADIUS + ATMOSPHERE,
             Body::Lune => {
                 LUNE_RADIUS
+                    + crate::terrain::MAX_HEIGHT
                     + self
                         .sweep(self.airframe.properties(&self.stages), None)
                         .radius

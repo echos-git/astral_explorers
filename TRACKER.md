@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Active · 15, 30, 51** · Replace horizon scenery with body-fixed terrain, scattered lunar craters and distance-based sampling. Check landing and Metal views.
+**Active · 30, 51** · Replace horizon scenery with the terrain mesh and check Metal views and distance-based sampling.
 
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
@@ -26,8 +26,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
 | 13 | Partial | [Build-time TOML part definitions](content/parts.toml), [explicit stage actions](src/craft/staging.rs) and [per-part propellant routing](src/craft/routing.rs) with separate radial releases. Complete general weld and resource graphs T03–04. |
 | 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts, including local detachment. Full frame, permanent deformation and transient oracle T03 remain. |
-| 15 | Active | Adding body-fixed terrain to rotating support. Ridge and revision checks T07 remain. |
-| 20 | Partial | [Profile and foot contact](src/contact.rs), friction and [event timing](src/ground.rs). Grazing refinement, localized impact wear, collapsed legs and crushed nozzles. Certified sweeps, convex pairs, persistent manifolds and mechanisms T05 remain. |
+| 15 | Partial | Rotating [terrain](src/terrain.rs) drives clearance, contact, warp limits and the impact forecast. The sweep approximates slopes across each hull. Full ridge and revision checks T07 remain. |
+| 20 | Partial | [Profile and foot contact](src/contact.rs) on local slopes, friction and [event timing](src/ground.rs). Grazing refinement, localized impact wear, collapsed legs and crushed nozzles. Certified sweeps, convex pairs, persistent manifolds and mechanisms T05 remain. |
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware through staging and fracture. [Detached assemblies](src/debris.rs) have independent trajectories, local fuel circuits, continuing thrust and ground contact. Verify transient energy transfer and angular momentum for asymmetric T04 cuts. |
 | 22 | Partial | Part-specific drag, impact and heat limits, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
@@ -46,6 +46,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **15, 20 · Terrain contact.** `cargo test --lib flight::ground` passed eight checks, including a 20 km/s lunar graze with both endpoints clear and a tilted strike within 1 mm of the forecast. `cargo run --release -- --mission` landed on Lune at 1.50 m/s with 48% fuel. The solver fits one local slope per hull. Short features under a long hull and arbitrary terrain revisions remain outside these checks.
 
 - **15, 30 · Terrain field.** `cargo test --lib terrain` passed both checks for the [body-fixed sampler](src/terrain.rs). The launch apron is level, rotating samples match, and 4,096 directions per hemisphere find ocean, highlands, crater bowls and raised rims. Mesh LOD, terrain contact and T07 remain.
 
@@ -67,7 +69,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 - **31 · Placement and poses.** `cargo test` covers keyboard and pointer input, undo, save, transformed tank hits and attachment alignment. Rotated sockets follow their parents. Fine adjustments allow clipping. T03 load visualization remains open.
 
-- **15, 20, 22 · Ground.** `cargo test flight::ground` checks a tilted 20 km/s strike against its projected footprint within 1 mm and a bare tank settling on rotating Vale. `cargo test flight::contact` checks local spin, slip, support and release. `cargo test guided_landing` still reaches Lune. The launch pad holds the craft until thrust can lift it. Terrain relief and fin deflection do not change contact shapes.
+- **15, 20, 22 · Ground.** `cargo test flight::ground` checks a tilted 20 km/s strike against its projected footprint within 1 mm and a bare tank settling on rotating Vale. `cargo test flight::contact` checks local spin, slip, support and release. `cargo test guided_landing` still reaches Lune. The launch pad holds the craft until thrust can lift it. Fin deflection does not change contact shapes.
 
 - **32 · Instrument styling.** Checked Metal captures with `--capture target/pad.png pad`, `--capture target/ascent.png flight 42` and `--capture target/coast.png flight 1500`. Labels and indicators remain visible at both throttle limits. Control behavior and flight content are unchanged by this pass. T06 remains open.
 

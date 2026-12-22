@@ -219,12 +219,12 @@ impl Debris {
     /// Apply the same contact geometry and impulses as the active ship.
     /// Even a fully crushed part retains its mass and remaining profile.
     fn contact(&mut self, arc: &mut Arc, dt: f64) -> bool {
-        if arc.gap(Boundary::Ground) > self.radius() + 1. {
+        let Some(patch) = arc.contact_patch(self.radius()) else {
             self.quiet = 0.;
             return false;
-        }
+        };
         let hit = self.hull.solve(
-            arc.body,
+            patch,
             &mut arc.local,
             &mut self.attitude,
             self.props,
