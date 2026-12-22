@@ -3,6 +3,7 @@
 use super::*;
 
 const ROW: f32 = 74.;
+const WRAP: f32 = 43.;
 const HEADER: f32 = 44.;
 const FOOTER: f32 = 29.;
 const COLUMNS: usize = 4;
@@ -24,25 +25,39 @@ impl Editor {
             return;
         }
         let enabled = preview.is_none() && self.grip.is_none();
-        let strips = groups
+        let lines = groups
             .iter()
-            .enumerate()
-            .flat_map(|(row, group)| {
-                (0..group.actions.len().div_ceil(COLUMNS).max(1)).map(move |n| (row, n))
-            })
-            .collect::<Vec<_>>();
+            .map(|group| group.actions.len().div_ceil(COLUMNS).max(1));
+        let total: usize = lines.clone().sum();
         let clearance = if selected.is_some() { 211. } else { 0. };
         let available = g.h - TOP - FOOT - 28. - clearance - HEADER - FOOTER;
-        let n = ((available / ROW) as usize).max(1).min(strips.len());
-        let h = HEADER + ROW * n as f32 + FOOTER;
-        let rack = rect(g.w - RIGHT + 4., g.h - FOOT - 14. - h, RIGHT - 16., h);
-        let max_scroll = strips.len() - n;
+        let n = ((available / ROW) as usize).max(1).min(total);
+        let max_scroll = total - n;
         // Offset from the bottom keeps ignition visible when adding stages.
         let mut scroll = self.stage_scroll.min(max_scroll);
+        let window = |scroll: usize| {
+            let start = max_scroll - scroll;
+            let mut offset = 0;
+            lines.clone().enumerate().filter_map(move |(row, count)| {
+                let first = start.saturating_sub(offset);
+                let end = (start + n).saturating_sub(offset).min(count);
+                offset += count;
+                (first < end).then_some((row, first, end))
+            })
+        };
+        // One card per stage even when the top or bottom strip is clipped.
+        let bounds = |scroll| {
+            let cards = window(scroll).count();
+            let h = HEADER + ROW * cards as f32 + WRAP * (n - cards) as f32 + FOOTER;
+            rect(g.w - RIGHT + 4., g.h - FOOT - 14. - h, RIGHT - 16., h)
+        };
+        let mut rack = bounds(scroll);
         if enabled && g.over(rack) && g.i.scroll != 0. {
             scroll =
                 (scroll as i32 + g.i.scroll.signum() as i32).clamp(0, max_scroll as i32) as usize;
+            rack = bounds(scroll);
         }
+        let visible = window(scroll);
         panel(g, rack);
         screw(g, rack.x + 13., rack.y + 21.);
         g.txt(rack.x + 26., rack.y + 12., 15., WHITE, BOLD, "STAGING");
@@ -82,11 +97,14 @@ impl Editor {
             "Drag parts or stage numbers"
         };
         let drag = self.stage_drag;
-        for (line, &(row, strip)) in strips.iter().skip(max_scroll - scroll).take(n).enumerate() {
+        let mut top_y = rack.y + HEADER;
+        for (row, first, end) in visible {
             let group = &groups[row];
-            let y = rack.y + HEADER + line as f32 * ROW;
-            let r = rect(rack.x + 8., y, rack.w - 16., ROW - 4.);
-            if enabled && g.over(rect(r.x, y - 2., r.w, ROW)) {
+            let y = top_y;
+            let height = ROW + WRAP * (end - first - 1) as f32;
+            top_y += height;
+            let r = rect(rack.x + 8., y, rack.w - 16., height - 4.);
+            if enabled && g.over(rect(r.x, y - 2., r.w, height)) {
                 target = Some(row);
             }
             let receiving = drag.is_some_and(|d| d.row != row) && target == Some(row);
@@ -148,11 +166,16 @@ impl Editor {
             for (k, &i) in group
                 .actions
                 .iter()
-                .skip(strip * COLUMNS)
-                .take(COLUMNS)
+                .take(end * COLUMNS)
+                .skip(first * COLUMNS)
                 .enumerate()
             {
-                let tile = rect(r.x + 42. + 34. * k as f32, y + 5., 32., 39.);
+                let tile = rect(
+                    r.x + 42. + 34. * (k % COLUMNS) as f32,
+                    y + 5. + WRAP * (k / COLUMNS) as f32,
+                    32.,
+                    39.,
+                );
                 let hot = enabled && g.over(tile);
                 let p = craft.part(i).unwrap();
                 let linked = craft.ring_number(i);
@@ -204,7 +227,7 @@ impl Editor {
             }
             g.txt(
                 r.x + 7.,
-                y + 48.,
+                r.bottom() - 22.,
                 12.,
                 c,
                 MONO,
@@ -212,7 +235,7 @@ impl Editor {
             );
             g.right(
                 plus.x - 7.,
-                y + 48.,
+                r.bottom() - 22.,
                 12.,
                 STEEL,
                 MONO,
@@ -276,4 +299,31 @@ impl Editor {
             self.stage_scroll = scroll;
         }
     }
+}
+
+#[test]
+fn wrapped_stage_shows_one_total_and_keeps_draggable_icons() {
+    use crate::platform::{Frame, test_input};
+    let mut e = Editor::default();
+    e.load_jets();
+    let group = &e.report.groups[0];
+    let expected = group.actions[COLUMNS];
+    let dv = format!("{:.0} m/s", group.dv);
+    let mut frame = Frame::default();
+    let mut click = test_input();
+    click.pressed = true;
+    click.down = true;
+    click.mx = 1162.;
+    click.my = 713.;
+    e.stages(&mut Canvas::new(&mut frame, &click), None);
+    let labels = &frame.texts;
+    assert_eq!(labels.iter().filter(|t| t.text == "00").count(), 1);
+    assert_eq!(labels.iter().filter(|t| t.text == dv).count(), 1);
+    assert!(matches!(e.stage_drag, Some(Drag {row:0, action:Some(id)}) if id==expected));
+    click.down = false;
+    click.pressed = false;
+    click.released = true;
+    e.stages(&mut Canvas::new(&mut frame, &click), None);
+    assert_eq!(e.selected, Some(expected));
+    assert_eq!(e.report.groups.len(), 1);
 }
