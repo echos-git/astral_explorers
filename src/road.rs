@@ -392,13 +392,14 @@ impl Vehicle {
             if mount.state == MountState::Detached {
                 continue;
             }
-            let old = mount.set();
             let r = rig.reaction(wheel.drive);
             mount.respond(on_frame(r.support), on_frame(r.impact), dt);
             if mount.state == MountState::Detached {
                 self.detach(rig, i);
                 released = true;
-            } else if old != mount.set() {
+            } else if mount.state != MountState::Sound {
+                // A bottomed suspension may have blocked part of an
+                // earlier bend. Refit it as the wheel unloads.
                 self.rover.bend(rig, i, mount.set());
             }
         }
@@ -541,6 +542,53 @@ mod tests {
     }
 
     #[test]
+    fn damaged_suspension_keeps_its_stroke_on_ramp_landing() {
+        use Pedal::*;
+        // Ramp runs 11, 23 and 41 of rover_stress. A hard landing can
+        // bend a mount at full compression on either side of the frame.
+        let mut peak = 0_f64;
+        for commands in [
+            &[(Forward, 0), (Forward, 0), (Forward, 1)][..],
+            &[(Forward, 0), (Forward, 0), (Forward, -1)],
+            &[
+                (Forward, 0),
+                (Crawl, -1),
+                (Reverse, -1),
+                (Crawl, -1),
+                (Coast, 0),
+                (Coast, -1),
+                (Forward, 1),
+                (Forward, 0),
+            ],
+        ] {
+            let mut road = Road::new(7.);
+            let mut bent = false;
+            for tick in 0..commands.len() * 83 {
+                let (pedal, steering) = commands[tick / 83];
+                road.tick(Input { pedal, steering }).unwrap();
+                for w in road.view().wheels {
+                    peak = peak.max(w.stroke.abs());
+                    if !bent && w.stroke > 0.099 && w.mount != MountState::Sound {
+                        // The current socket and permanent material set
+                        // may differ while the physical stop carries load.
+                        let before = road.checkpoint().unwrap();
+                        let mut copy = Road::from_checkpoint(&before).unwrap();
+                        let next = Input { pedal, steering };
+                        let mut reference = road.clone();
+                        copy.tick(next).unwrap();
+                        reference.tick(next).unwrap();
+                        assert_eq!(copy.checkpoint().unwrap(), reference.checkpoint().unwrap());
+                        bent = true;
+                    }
+                }
+            }
+            assert!(bent);
+        }
+        eprintln!("peak damaged suspension stroke {peak:.9} m");
+        assert!(peak < RunningGear::TRAVEL_LIMIT + 0.0002);
+    }
+
+    #[test]
     fn paired_squeeze_respects_extension_stop_and_floor() {
         // Course 23 of rover_stress. The coasting vehicle is forced
         // sideways, trapping its right front wheel against the deck.
@@ -564,7 +612,7 @@ mod tests {
         }
         eprintln!("squeeze depth {depth:.9} m, extension {extension:.9} m, support {load:.1} N");
         assert!(load > 500., "did not exercise the loaded stop");
-        assert!(depth < 0.0002 && extension < 0.1002);
+        assert!(depth < 0.0002 && extension < RunningGear::TRAVEL_LIMIT + 0.0002);
         assert_eq!(road.control_tick(), 332);
     }
 

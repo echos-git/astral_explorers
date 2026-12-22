@@ -89,3 +89,23 @@ The wall-time outlier at solo course 30, tick 1095 did not reproduce.
 Starting at its checkpoint, 120 repetitions took 0.822 ms median and
 0.914 ms maximum with three impact groups each. Five solo samples on
 damaged wheels still exceeded 0.2 mm of stop travel error.
+
+## Permanent set at full travel
+
+Run `cargo test --frozen --lib damaged_suspension -- --nocapture` for
+the three ramp landings with excess stroke. Moving the spring seat while
+the suspension was bottomed added up to 0.492 mm in a single tick.
+The material keeps its full permanent set. The mounted socket takes up
+the blocked axial displacement as the suspension unloads. The KMF joint
+and KTR mount records already preserve these two quantities separately.
+The three landings went from 0.497 to 0.012 mm maximum excess stroke.
+The next tick matched a checkpoint restart on all three.
+
+The stress example now fails at 0.2 mm of suspension overtravel as well
+as 0.2 mm of tire intrusion. With `48 solo --restart` and `48 pair --restart`
+all 172,800 ticks and 2,880 checkpoint comparisons passed. The solo
+and paired runs peaked at 0.012 and 0.109 mm of excess stroke and
+0.041 and 0.085 mm of tire intrusion. Tick p99 was 0.72 and 3.51 ms.
+Keep the maxima of 16.50 and 68.18 ms in the wall-time report. The
+slowest paired tick (course 24, tick 1424) took 1.33 ms on a separate
+replay of the same course.

@@ -125,6 +125,10 @@ fn main() {
                     assert!(depth < 0.0002, "wheel {course} {i} depth={depth} {w:?}");
                     peak_spin = peak_spin.max(w.spin.abs());
                     worst_travel = worst_travel.max(w.stroke.abs());
+                    assert!(
+                        w.stroke.abs() < RunningGear::TRAVEL_LIMIT + 0.0002,
+                        "suspension {course} {i} {w:?}"
+                    );
                 }
                 assert!(
                     v.frame.center.y > -0.1

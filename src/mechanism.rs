@@ -272,7 +272,7 @@ pub enum Drive {
     Rate(f64),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Socket {
     local: Vec3,
     axis: Vec3,
@@ -460,6 +460,15 @@ impl Joint {
             damping_loss: self.damping_loss,
             release_loss: self.release_loss,
             stop_loss: self.stop_loss,
+        }
+    }
+
+    fn refresh_coordinates(&mut self, bodies: &[Rigid]) {
+        let state = self.measure(bodies);
+        self.travel = state.travel;
+        self.rotation = state.rotation;
+        if let Some(s) = &mut self.steering {
+            s.angle = state.steering;
         }
     }
 
@@ -964,14 +973,12 @@ impl Mechanism {
             if let Some(s) = j.spring {
                 j.damping_loss += s.damping * h * rows[s.row].mean(motion).powi(2);
             }
-            let state = j.measure(&self.bodies);
-            j.travel = state.travel;
-            j.rotation = state.rotation;
-            if let Some(s) = &mut j.steering {
-                s.angle = state.steering;
-                if j.attached && s.target.is_some() {
-                    s.work += rows[s.row].work(motion);
-                }
+            j.refresh_coordinates(&self.bodies);
+            if let Some(s) = &mut j.steering
+                && j.attached
+                && s.target.is_some()
+            {
+                s.work += rows[s.row].work(motion);
             }
             impact |= j.strikes_stop(&self.bodies);
         }

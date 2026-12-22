@@ -73,6 +73,7 @@ impl RunningGear {
     pub const HALF_TRACK: f64 = 0.615;
     pub const HALF_BASE: f64 = 0.57;
     pub const RIDE_HEIGHT: f64 = 0.52;
+    pub const TRAVEL_LIMIT: f64 = 0.10;
 
     pub fn tread() -> Piece {
         Piece::sphere(Vec3::ZERO, Self::RADIUS)
@@ -89,12 +90,28 @@ impl RunningGear {
     }
 
     pub(crate) fn bend(&self, world: &mut Mechanism, i: usize, rest: crate::flight::Deflection) {
-        let socket = &mut world.joints[self.wheels[i].drive.0].sockets[0];
+        let joint = &mut world.joints[self.wheels[i].drive.0];
         let hub = Self::hub(i);
         let pose = crate::flight::PartPose::new(hub, rest);
-        socket.local = hub + rest.translation;
-        socket.axis = pose.direction(Vec3::Y);
-        socket.guide = pose.direction(Vec3::Z);
+        let target = super::Socket {
+            local: hub + rest.translation,
+            axis: pose.direction(Vec3::Y),
+            guide: pose.direction(Vec3::Z),
+        };
+        if joint.sockets[0] == target {
+            return;
+        }
+        // A deformed support can move the spring seat, but cannot push
+        // that seat through the wheel's end stop at a fixed body pose.
+        // Leave any existing solver error to the coupled projection.
+        joint.sockets[0] = target;
+        if let Some(stops) = joint.stops {
+            let [(a, [n, ..]), (b, _)] = joint.frames(&world.bodies);
+            let travel = n.dot(b - a);
+            let allowed = travel.clamp(stops.low.min(joint.travel), stops.high.max(joint.travel));
+            joint.sockets[0].local = target.local + target.axis * (travel - allowed);
+        }
+        joint.refresh_coordinates(&world.bodies);
     }
 
     /// Launch rolling in +X with four motors off. The origin of the
@@ -119,7 +136,7 @@ impl RunningGear {
             // Preload the four springs to share the sprung mass equally.
             let k = 6000.;
             world.suspend(drive, -Self::KG * g / (4. * k), k, 510.);
-            world.limit(drive, -0.10, 0.10);
+            world.limit(drive, -Self::TRAVEL_LIMIT, Self::TRAVEL_LIMIT);
             if i < 2 {
                 world.steerable(drive, 25., 1.8);
             }
@@ -161,6 +178,41 @@ mod tests {
                 .iter()
                 .map(|b| b.mass.map_or(0., |m| m.kg * G * b.center.y))
                 .sum::<f64>()
+    }
+
+    #[test]
+    fn blocked_bend_is_taken_up_on_unloading_without_moving_the_disk() {
+        for sign in [-1., 1.] {
+            let mut rig = Mechanism::default();
+            let gear = RunningGear::install(&mut rig, Vec3::ZERO, 2., G);
+            let wheel = gear.wheels[0];
+            let joint = wheel.drive.0;
+            let disk = wheel.disk.0;
+            let axis = Vec3::Y * sign;
+            let stop = RunningGear::TRAVEL_LIMIT;
+            let initial = rig.bodies[disk];
+            rig.bodies[disk].center = initial.center + axis * (stop - 0.001);
+            rig.joints[joint].refresh_coordinates(&rig.bodies);
+            let rest = crate::flight::Deflection {
+                translation: axis * -0.004,
+                rotation: Vec3::ZERO,
+            };
+            let center = rig.bodies[disk].center;
+            gear.bend(&mut rig, 0, rest);
+            assert_eq!(rig.bodies[disk].center, center);
+            assert_eq!(rig.bodies[disk].velocity, initial.velocity);
+            assert_eq!(rig.bodies[disk].spin, initial.spin);
+            assert!((rig.reading(wheel.drive).travel - sign * stop).abs() < 1e-13);
+            assert_eq!(rig.joints[joint].travel, rig.reading(wheel.drive).travel);
+            rig.bodies[disk] = initial;
+            rig.joints[joint].refresh_coordinates(&rig.bodies);
+            gear.bend(&mut rig, 0, rest);
+            assert_eq!(
+                rig.joints[joint].sockets[0].local,
+                RunningGear::hub(0) + rest.translation
+            );
+            assert!((rig.reading(wheel.drive).travel - sign * 0.004).abs() < 1e-13);
+        }
     }
 
     struct Run {
