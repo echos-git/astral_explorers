@@ -111,6 +111,12 @@ Choose **Esc → Paired run** to drive a second rover beside the step lane. Pres
 - **Balance.** Toggle **M** for the wet center of mass and **J** for the thrust line at ignition. The yellow marker includes all attached fuel. The blue arrow starts at the thrust-weighted center of firing engines and follows their combined direction. An unpowered first row has no arrow. Both update during placement and transform previews.
 - **Clearance.** Each copy counts toward the 64-part limit. The bay checks hull overlap before accepting a group. Leave space for fins and moving landing gear yourself.
 
+## Compare aerodynamic loads
+
+Run `cargo run --release --example wind_tunnel > target/wind.csv` for the default design or add `-- path/to/design.craft` before the redirection. The [exporter](examples/wind_tunnel.rs) samples each stage layout at 10 km over Vale, with its starting propellant, stationary controls and a 288 K skin. It sweeps Mach 0.3, 0.8, 1, 1.2, 2 and 5 at −20° to +20° in 2° steps. Stage indices count down to zero.
+
+Positive incidence tilts the nose toward local +X. A negative pitch slope near zero indicates a restoring response in this plane. The derivative uses ±0.05°. Multiply Reynolds number per metre by the chord in metres. Absorbed power is the instantaneous rate on a cold vehicle. Each row is marked as a game extrapolation. The fin and heating curves have no matched flight or tunnel calibration.
+
 ## Follow the craft
 
 **V** cycles through **Auto**, **Free**, **Orbital**, **Chase** and **Locked**. The display shows the camera distance and current mode. **Auto** uses Free near the ground and switches to Orbital when periapsis clears Vale’s atmosphere or Lune’s surface. **Free** keeps the local horizon level. **Orbital** keeps a fixed direction in space with north up. **Chase** follows the direction of horizontal travel over the surface, keeping the last heading during vertical flight. **Locked** follows the craft’s attitude, including roll.

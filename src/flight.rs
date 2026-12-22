@@ -9,6 +9,8 @@ use atmosphere::air_density;
 mod contact;
 #[path = "debris.rs"]
 mod debris;
+#[path = "wind.rs"]
+pub mod wind;
 pub use debris::Debris;
 #[path = "ground.rs"]
 mod ground;

@@ -56,6 +56,19 @@ reuse_clone!(Thermal {
     quiet
 });
 
+/// Resolve the active network once per aerodynamic evaluation. The
+/// immutable store maps each physical site to its surviving heat cell.
+pub(crate) struct Skin<'a> {
+    stores: &'a [Store],
+    cells: &'a [PartHeat],
+}
+impl Skin<'_> {
+    #[inline]
+    pub fn kelvin(&self, slot: usize) -> f64 {
+        self.cells[self.stores[slot].id].kelvin
+    }
+}
+
 /// Integral of exp(-x t) over t in [0,1]. A series covers ordinary
 /// frame intervals (truncation < 1e-16) without calling libm per seam.
 #[inline]
@@ -146,6 +159,13 @@ impl Network {
 }
 
 impl Thermal {
+    pub fn skin(&self, row: usize) -> Skin<'_> {
+        Skin {
+            stores: &self.stacks[row].stores,
+            cells: &self.cells,
+        }
+    }
+
     fn networks(report: &Report, structure: &Structure) -> std::sync::Arc<Vec<Network>> {
         std::sync::Arc::new(
             report

@@ -35,6 +35,12 @@ impl Layer {
     pub fn inverse_sound(self) -> f64 {
         self.sound.recip()
     }
+
+    pub fn reynolds_per_m(self, speed: f64) -> f64 {
+        let ratio = self.temperature / 288.;
+        let viscosity = 1.79e-5 * ratio * ratio.sqrt() * (288. + 110.) / (self.temperature + 110.);
+        self.density * speed / viscosity
+    }
 }
 
 /// Local flight conditions at the center of mass. The force solver
@@ -66,16 +72,13 @@ impl Flight {
         } else {
             v.cross(nose).len().atan2(v.dot(nose))
         };
-        let t = layer.temperature;
-        let ratio = t / 288.;
-        let viscosity = 1.79e-5 * ratio * ratio.sqrt() * (288. + 110.) / (t + 110.);
         Some(AirData {
             density: layer.density,
-            temperature: t,
+            temperature: layer.temperature,
             speed,
             pressure: 0.5 * layer.density * speed * speed,
             mach: speed * layer.inverse_sound(),
-            reynolds_per_m: layer.density * speed / viscosity,
+            reynolds_per_m: layer.reynolds_per_m(speed),
             incidence,
         })
     }

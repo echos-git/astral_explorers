@@ -45,8 +45,7 @@ impl Loads {
 /// Convert positive local aerodynamic work into absorbed power. In
 /// calibration fixtures we can instead collect total drag dissipation.
 pub struct Entry<'a> {
-    stores: &'a crate::thermal::Thermal,
-    row: usize,
+    skin: Option<crate::thermal::Skin<'a>>,
     temperature: f64,
     rarefaction: f64,
 }
@@ -59,8 +58,14 @@ impl<'a> Entry<'a> {
     ) -> Self {
         debug_assert!(density > 0.);
         Self {
-            stores,
-            row: props.stack,
+            skin: Some(stores.skin(props.stack)),
+            temperature,
+            rarefaction: density.sqrt().recip(),
+        }
+    }
+    pub fn cold(density: f64, temperature: f64) -> Self {
+        Self {
+            skin: None,
             temperature,
             rarefaction: density.sqrt().recip(),
         }
@@ -87,7 +92,12 @@ impl Readings<'_> {
         // stops collecting drag heat. Background cooling is accounted once
         // by the thermal solver. The soft floor removes a low-speed singularity.
         let rise = speed_sq * 0.000445;
-        let kelvin = entry.stores.part(Some(entry.row), slot).unwrap().kelvin;
+        let kelvin = entry
+            .skin
+            .as_ref()
+            .map_or(crate::thermal::PartHeat::default().kelvin, |skin| {
+                skin.kelvin(slot)
+            });
         let head = (entry.temperature + rise - kelvin).max(0.);
         // In the high-speed cold-wall limit, drag power scales with rho*v³.
         // The multiplier yields sqrt(rho/radius)*v³ up to the energy cap.
