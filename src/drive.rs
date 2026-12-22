@@ -11,6 +11,7 @@ enum Lane {
     Steps,
     Ramp,
     Slick,
+    Paired,
 }
 impl Lane {
     fn title(self) -> &'static str {
@@ -18,31 +19,44 @@ impl Lane {
             Self::Steps => "Step course",
             Self::Ramp => "Jump ramp",
             Self::Slick => "Low grip",
+            Self::Paired => "Paired run",
         }
     }
-    fn offset(self) -> f64 {
+    fn run(self) -> Road {
         match self {
-            Self::Steps => 0.,
-            Self::Ramp => 7.,
-            Self::Slick => -7.,
+            Self::Steps => Road::new(0.),
+            Self::Ramp => Road::new(7.),
+            Self::Slick => Road::new(-7.),
+            Self::Paired => Road::paired(),
         }
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum Target {
+    #[default]
+    Both,
+    Amber,
+    Blue,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Command {
-    Control(Input),
+    Control(Input, Target),
     Suspend(bool),
 }
 #[derive(Clone, Copy)]
 pub(super) struct Display {
     data: Telemetry,
+    peer: Option<Telemetry>,
+    target: Target,
     control: Input,
     blocked: bool,
     suspended: bool,
 }
 struct Trial {
     world: Road,
+    target: Target,
     control: Input,
     suspended: bool,
     blocked: bool,
@@ -50,7 +64,8 @@ struct Trial {
 impl Trial {
     fn new(lane: Lane) -> Self {
         Self {
-            world: Road::new(lane.offset()),
+            world: lane.run(),
+            target: Target::Both,
             control: Input::default(),
             suspended: false,
             blocked: false,
@@ -59,6 +74,8 @@ impl Trial {
     fn display(&self) -> Display {
         Display {
             data: self.world.view(),
+            peer: self.world.partner(),
+            target: self.target,
             control: self.control,
             suspended: self.suspended,
             blocked: self.blocked,
@@ -70,7 +87,10 @@ impl Simulation for Trial {
     type Command = Command;
     fn command(&mut self, cmd: Command) {
         match cmd {
-            Command::Control(input) => self.control = input,
+            Command::Control(input, target) => {
+                self.control = input;
+                self.target = target;
+            }
             Command::Suspend(open) => {
                 self.suspended = open;
                 self.control = Input::default();
@@ -81,7 +101,13 @@ impl Simulation for Trial {
         !self.suspended && !self.blocked
     }
     fn tick(&mut self) -> bool {
-        if let Err(e) = self.world.tick(self.control) {
+        let coast = Input::default();
+        let step = match self.target {
+            Target::Both => self.world.tick(self.control),
+            Target::Amber => self.world.drive(self.control, coast),
+            Target::Blue => self.world.drive(coast, self.control),
+        };
+        if let Err(e) = step {
             eprintln!(
                 "Wheel contact {:?} unresolved at {:.9} s",
                 e.pair,
@@ -102,6 +128,7 @@ pub(crate) struct Track {
     view: Visible<Display>,
     worker: Worker<Trial>,
     sent: Input,
+    target: Target,
     menu: bool,
     crawl: bool,
 }
@@ -128,19 +155,21 @@ impl Track {
             view,
             worker,
             sent: Input::default(),
+            target: Target::Both,
             menu: false,
             crawl: false,
         }
     }
-    fn input(&mut self, keys: Input) {
-        if self.sent != keys {
+    fn input(&mut self, keys: Input, target: Target) {
+        if self.sent != keys || self.target != target {
             self.sent = keys;
-            self.worker.send(Command::Control(keys));
+            self.target = target;
+            self.worker.send(Command::Control(keys, target));
         }
     }
     pub fn release(&mut self) {
         self.crawl = false;
-        self.input(Input::default());
+        self.input(Input::default(), self.target);
         self.camera.release();
     }
     fn open(&mut self, open: bool) {
@@ -174,7 +203,18 @@ impl Track {
             Pedal::Coast
         };
         let steering = i8::from(down(b'A', platform::LEFT)) - i8::from(down(b'D', platform::RIGHT));
-        self.input(Input { pedal, steering });
+        let target = if self.lane != Lane::Paired {
+            Target::Both
+        } else if g.hit(b'1') {
+            Target::Amber
+        } else if g.hit(b'2') {
+            Target::Blue
+        } else if g.hit(b'3') {
+            Target::Both
+        } else {
+            self.target
+        };
+        self.input(Input { pedal, steering }, target);
     }
     /// True returns to the editor without changing any craft data.
     pub fn draw(&mut self, g: &mut Canvas) -> bool {
@@ -187,7 +227,13 @@ impl Track {
         if !self.menu {
             self.controls(g);
         }
-        self.camera.draw(g, &self.view.data, !self.menu);
+        self.camera.draw(
+            g,
+            &self.view.data,
+            self.view.peer.as_ref(),
+            self.view.target,
+            !self.menu,
+        );
         if self.menu {
             match panel::menu(g, self.view.blocked) {
                 Some(Choice::Bay) => return true,
@@ -195,8 +241,13 @@ impl Track {
                 Some(Choice::Continue) => self.open(false),
                 None => {}
             }
-        } else if panel::hud(g, &self.view, self.lane) {
-            self.open(true);
+        } else {
+            let (open, route) = panel::hud(g, &self.view, self.lane);
+            if open {
+                self.open(true);
+            } else if let Some(target) = route {
+                self.input(self.sent, target);
+            }
         }
         false
     }
@@ -216,7 +267,8 @@ pub fn capture(
         None | Some("steps") => Lane::Steps,
         Some("slick") => Lane::Slick,
         Some("ramp") => Lane::Ramp,
-        _ => return Err("Expected steps, ramp or slick"),
+        Some("pair") => Lane::Paired,
+        _ => return Err("Expected steps, ramp, slick or pair"),
     };
     let mut trial = Trial::new(lane);
     trial.control.pedal = Pedal::Forward;
@@ -229,7 +281,7 @@ pub fn capture(
     let mut camera = TrackCamera::default();
     platform::screenshot(path, 1440, 900, move |i, f| {
         let mut c = Canvas::new(f, i);
-        camera.draw(&mut c, &view.data, false);
+        camera.draw(&mut c, &view.data, view.peer.as_ref(), view.target, false);
         panel::hud(&mut c, &view, lane);
         c.f.scene[18] = clouds as u8 as f32;
         c.f.active_labels = c.text_count;
@@ -292,6 +344,34 @@ mod tests {
         game.render(&i, &mut f);
         wait(&mut game, |v| !v.suspended && v.data.frame.center.z == 7.);
         assert_eq!(f.model.revision, mesh);
+        i.pressed = false;
+        i.hits[27] = 1;
+        game.render(&i, &mut f);
+        i.hits.fill(0);
+        i.pressed = true;
+        i.my = i.height * 0.5 + 96.;
+        game.render(&i, &mut f);
+        wait(&mut game, |v| v.peer.is_some() && v.target == Target::Both);
+        i.pressed = false;
+        i.keys[b'W' as usize] = 1;
+        i.hits[b'2' as usize] = 1;
+        game.render(&i, &mut f);
+        assert_eq!(f.model.draws.len(), 18);
+        assert_eq!(f.model.revision, mesh);
+        wait(&mut game, |v| {
+            v.target == Target::Blue && v.peer.unwrap().speed > 0.18 && v.data.speed.abs() < 0.001
+        });
+        // Clicking the group button takes effect even while W stays down.
+        i.hits.fill(0);
+        i.pressed = true;
+        i.mx = i.width * 0.5 + 116.;
+        i.my = 37.;
+        game.render(&i, &mut f);
+        wait(&mut game, |v| {
+            v.target == Target::Both && v.data.speed > 0.12
+        });
+        i.keys.fill(0);
+        i.mx = i.width * 0.5;
         i.pressed = false;
         i.hits[27] = 1;
         game.render(&i, &mut f);

@@ -15,6 +15,7 @@ pub struct Span {
 #[derive(Clone, Copy)]
 pub struct Parts {
     pub fixed: usize,
+    pub partner: Span,
     pub wheel: Span,
     pub slide: Span,
     pub ball: Span,
@@ -38,7 +39,7 @@ pub fn build(mesh: &mut Mesh) -> Parts {
         sides: 12,
         part: 0,
     };
-    b.frame();
+    b.frame(AMBER);
     b.part = 0x4000_0001;
     b.ground();
     let fixed = b.out.indices.len();
@@ -54,6 +55,7 @@ pub fn build(mesh: &mut Mesh) -> Parts {
     };
     Parts {
         fixed,
+        partner: span(|b| b.frame(0x1597e8ff)),
         wheel: span(|b| b.wheel()),
         slide: span(|b| b.slide()),
         ball: span(|b| b.weight()),
@@ -155,10 +157,10 @@ impl Builder<'_> {
         }
     }
 
-    fn frame(&mut self) {
+    fn frame(&mut self, paint: u32) {
         // Sandwich deck, sealed avionics tray and brushed end rails.
         self.box_at([0.; 3], v(RunningGear::DECK), INK);
-        self.box_at([0., 0.012, 0.], [1.59, 0.128, 0.931], AMBER);
+        self.box_at([0., 0.012, 0.], [1.59, 0.128, 0.931], paint);
         self.box_at([0., 0.105, 0.], [1.57, 0.052, 0.94], CERAMIC);
         self.box_at([-0.057, 0.148, 0.], [1.12, 0.041, 0.85], STEEL);
         self.box_at([-0.057, 0.170, 0.], [1.10, 0.008, 0.826], INK);
@@ -203,7 +205,7 @@ impl Builder<'_> {
                     );
                 }
                 self.box_at([xx, -0.092, 0.49 * side], [0.21, 0.066, 0.063], INK);
-                self.box_at([xx, 0.07, 0.49 * side], [0.205, 0.07, 0.076], GOLD);
+                self.box_at([xx, 0.07, 0.49 * side], [0.205, 0.07, 0.076], paint);
             }
             // End bumpers and contrasting front/rear lamps.
             self.box_at([0.789 * side, -0.083, 0.], [0.062, 0.07, 0.95], IRON);
@@ -226,10 +228,10 @@ impl Builder<'_> {
         // Camera bar and navigation mast.
         self.box_at([0.58, 0.183, 0.], [0.17, 0.115, 0.28], IRON);
         self.tube([0.58, 0.2, 0.], [0.58, 0.55, 0.], 0.055, CERAMIC);
-        self.tube([0.58, 0.42, 0.], [0.58, 0.47, 0.], 0.060, GOLD);
+        self.tube([0.58, 0.42, 0.], [0.58, 0.47, 0.], 0.060, paint);
         self.box_at([0.58, 0.56, 0.], [0.18, 0.15, 0.48], CERAMIC);
         self.box_at([0.675, 0.56, 0.], [0.026, 0.124, 0.455], INK);
-        self.box_at([0.49, 0.56, 0.], [0.018, 0.082, 0.4], IRON);
+        self.box_at([0.49, 0.56, 0.], [0.018, 0.082, 0.4], paint);
         for z in [-0.15, 0.15] {
             self.tube([0.66, 0.56, z], [0.71, 0.56, z], 0.054, STEEL);
             self.box_at([0.71, 0.56, z], [0.01, 0.083, 0.083], 0x10283fff);
@@ -237,7 +239,7 @@ impl Builder<'_> {
         }
         self.tube([-0.68, 0.13, -0.31], [-0.8, 0.77, -0.31], 0.008, STEEL);
         self.tube([-0.68, 0.13, -0.31], [-0.70, 0.24, -0.31], 0.035, IRON);
-        self.box_at([-0.8, 0.77, -0.31], [0.032, 0.053, 0.032], AMBER);
+        self.box_at([-0.8, 0.77, -0.31], [0.032, 0.053, 0.032], paint);
     }
 
     fn slide(&mut self) {

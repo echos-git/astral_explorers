@@ -1,14 +1,46 @@
 //! Instruments sample the accepted step. A wheel in the air reads
 //! zero support even with its drive motor running.
-use super::{Choice, Display, Lane, Pedal};
+use super::{Choice, Display, Lane, Pedal, Target};
 use crate::draw::*;
 use klone::flight::road::MountState;
 
 const LIT: Color = 0x7df8bdff;
 const SHADE: Color = 0x576879ff;
 
-pub(super) fn hud(g: &mut Canvas, v: &Display, lane: Lane) -> bool {
-    let d = &v.data;
+pub(super) fn hud(g: &mut Canvas, v: &Display, lane: Lane) -> (bool, Option<Target>) {
+    let mut route = None;
+    let mut d = &v.data;
+    if let Some(peer) = &v.peer {
+        let x = (0.5 * g.w - 180.).max(298.);
+        panel(g, rect(x, 12., 360., 80.));
+        for (i, (target, title)) in [
+            (Target::Amber, "1   Amber"),
+            (Target::Blue, "2   Blue"),
+            (Target::Both, "3   Both"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let left = x + 9. + i as f32 * 116.;
+            if key(g, rect(left, 20., 110., 36.), title, target == v.target) {
+                route = Some(target);
+            }
+        }
+        let gap = (v.data.frame.center - peer.frame.center).len();
+        for (i, (color, label)) in [
+            (GOLD, format_args!("{:.1} m/s", v.data.speed)),
+            (0x69d6ffff, format_args!("{:.1} m/s", peer.speed)),
+            (MUTED, format_args!("{gap:.1} m gap")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            g.center(x + 64. + i as f32 * 116., 63., 14., color, MONO, label);
+        }
+        if v.target == Target::Blue {
+            d = peer;
+        }
+    }
     let pod = rect(14., 12., 273., 66.);
     panel(g, pod);
     lamp(g, 34., 33., if v.suspended { GOLD } else { LIT });
@@ -36,7 +68,12 @@ pub(super) fn hud(g: &mut Canvas, v: &Display, lane: Lane) -> bool {
     let open = key(g, menu, "ESC   Menu", false);
     let y = g.h - 150.;
     panel(g, rect(14., y, 326., 136.));
-    g.txt(29., y + 11., 13., WHITE, BOLD, "SUSPENSION");
+    let (title, accent) = match (v.peer.is_some(), v.target) {
+        (true, Target::Blue) => ("BLUE", 0x69d6ffff),
+        (true, _) => ("AMBER", GOLD),
+        _ => ("SUSPENSION", WHITE),
+    };
+    g.txt(29., y + 11., 13., accent, BOLD, title);
     g.txt(140., y + 11., 12., MUTED, MONO, "TRAVEL");
     g.txt(214., y + 11., 12., MUTED, MONO, "LOAD");
     g.txt(263., y + 11., 11., MUTED, MONO, "SLIP m/s");
@@ -181,7 +218,7 @@ pub(super) fn hud(g: &mut Canvas, v: &Display, lane: Lane) -> bool {
         g.txt(x + 17., top, 13., GOLD, MONO, keys);
         g.txt(x + 90., top, 14., WHITE, NORMAL, caption);
     }
-    open
+    (open, route)
 }
 
 pub(super) fn menu(g: &mut Canvas, blocked: bool) -> Option<Choice> {
@@ -203,12 +240,12 @@ pub(super) fn menu(g: &mut Canvas, blocked: bool) -> Option<Choice> {
         return Some(Choice::Continue);
     }
     g.center(x, y + 123., 13., MUTED, BOLD, "START A NEW RUN");
-    for (i, lane) in [Lane::Steps, Lane::Ramp, Lane::Slick]
+    for (i, lane) in [Lane::Steps, Lane::Ramp, Lane::Slick, Lane::Paired]
         .into_iter()
         .enumerate()
     {
-        let top = y + 148. + 54. * i as f32;
-        if key(g, rect(x - 150., top, 300., 42.), lane.title(), false) {
+        let top = y + 147. + 45. * i as f32;
+        if key(g, rect(x - 150., top, 300., 39.), lane.title(), false) {
             return Some(Choice::Restart(lane));
         }
     }

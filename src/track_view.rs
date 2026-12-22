@@ -1,5 +1,6 @@
 //! Retained 3D course and an orbit camera in the rotating launch frame.
 use super::*;
+use crate::drive::Target;
 use klone::flight::road::{COURSE, Finish, Pose, Telemetry};
 
 pub(crate) struct TrackCamera {
@@ -23,7 +24,14 @@ impl TrackCamera {
         self.orbit.drag = None;
     }
 
-    pub fn draw(&mut self, g: &mut Canvas, data: &Telemetry, interactive: bool) {
+    pub fn draw(
+        &mut self,
+        g: &mut Canvas,
+        data: &Telemetry,
+        peer: Option<&Telemetry>,
+        watch: Target,
+        interactive: bool,
+    ) {
         let area = crate::draw::rect(0., 0., g.w, g.h);
         g.scene(1, area, data.time as f32);
         if interactive {
@@ -31,7 +39,11 @@ impl TrackCamera {
         } else {
             self.release();
         }
-        let body = data.frame;
+        let body = if watch == Target::Blue {
+            peer.unwrap_or(data).frame
+        } else {
+            data.frame
+        };
         let heading = (-body.ahead.z).atan2(body.ahead.x);
         let lead =
             Vec3::new(heading.cos(), 0., -heading.sin()) * (0.56 / f64::from(self.orbit.zoom));
@@ -39,12 +51,25 @@ impl TrackCamera {
             yaw: self.orbit.yaw + heading - std::f64::consts::FRAC_PI_2,
             ..self.orbit
         };
-        let target = body.center + lead + Vec3::Y * 0.29;
+        let mut target = body.center + lead + Vec3::Y * 0.29;
+        let mut size = 4.1;
+        // Ease from a two-car view to the leader if the other rover
+        // drives away. Wheel zoom and orbit remain relative to this view.
+        if let Some(other) = peer
+            && watch == Target::Both
+        {
+            let delta = other.frame.center - body.center;
+            let gap = delta.len();
+            let weight = ((11. - gap) / 6.).clamp(0., 1.);
+            let mix = weight * weight * (3. - 2. * weight);
+            target = target + delta * (0.5 * mix);
+            size += 0.64 * gap * mix;
+        }
         // Lift the sight line over a barrier between the lens and the
         // wheels. Do this in the local frame, before building the camera,
         // so orbit input stays continuous as the vehicle drives away.
         let (x, z) = follow.yaw.sin_cos();
-        let distance = 4.1 * 1.38 / f64::from(follow.zoom);
+        let distance = size * 1.38 / f64::from(follow.zoom);
         for wall in COURSE.iter().filter(|s| s.finish == Finish::Fence) {
             let (p, axis, center, width) = if wall.size.x > wall.size.z {
                 (target.z, z, wall.center.z, wall.size.z)
@@ -61,7 +86,7 @@ impl TrackCamera {
                 follow.elevation = follow.elevation.max(height.atan2(near.max(0.1)).min(1.46));
             }
         }
-        let mut cam = Camera::new(&follow, area, target, body.center, 4.1, 0.);
+        let mut cam = Camera::new(&follow, area, target, data.frame.center, size, 0.);
         cam.center.1 = g.h * 0.515;
         let (a, b) = (Body::Vale.angular_speed() * data.time).sin_cos();
         let (c, d) = (Body::Lune.angular_speed() * data.time).sin_cos();
@@ -87,17 +112,22 @@ impl TrackCamera {
         s[12] = (eye.len() - flight::VALE_RADIUS) as f32;
         s[13] = s[12];
         put(s, 14, data.ball.center - cam.eye);
-        // The rover has no navball draw (s[82] stays zero). Reuse
-        // those eight axis/center floats for separated wheel shadows.
+        // No navball on the track. Use those eight uniforms for
+        // detached tire shadows, each with two 12-bit positions
+        // inside the course. The authoritative poses are untouched.
         let mut detached = 0u32;
-        for (i, tire) in data.wheels.iter().enumerate() {
-            if tire.mount == klone::flight::road::MountState::Detached {
-                detached |= 1 << i;
-                let p = tire.pose.center - body.center;
-                s[74 + 2 * i] = p.x as f32;
-                s[75 + 2 * i] = p.z as f32;
-                if tire.pose.center.y < 0.37 {
-                    detached |= 16 << i;
+        for (rig, t) in std::iter::once(data).chain(peer).enumerate() {
+            for (i, tire) in t.wheels.iter().enumerate() {
+                if tire.mount == klone::flight::road::MountState::Detached {
+                    let bit = rig * 4 + i;
+                    detached |= 1 << bit;
+                    if tire.pose.center.y < 0.37 {
+                        detached |= 256 << bit;
+                        let p = tire.pose.center;
+                        let x = ((p.x + 25.) * 50.).round().clamp(0., 4095.) as u32;
+                        let z = ((p.z + 16.) * 125.).round().clamp(0., 4095.) as u32;
+                        s[74 + bit] = (x | (z << 12)) as f32;
+                    }
                 }
             }
         }
@@ -109,13 +139,19 @@ impl TrackCamera {
         put(s, 46, up);
         put(s, 49, Vec3::Z);
         s[52..56].copy_from_slice(&[a as f32, b as f32, c as f32, d as f32]);
-        cam.submit(s, body.ahead, body.up, Vec3::ZERO);
-        g.f.model.course(cam.eye, data);
+        cam.submit(s, data.frame.ahead, data.frame.up, Vec3::ZERO);
+        if let Some(other) = peer {
+            // Flight throttle and editor selection are unused here.
+            put(s, 68, other.frame.center - cam.eye);
+            s[19] = other.frame.ahead.x as f32;
+            s[83] = other.frame.ahead.z as f32;
+        }
+        g.f.model.course(cam.eye, data, peer);
     }
 }
 
 impl Model {
-    fn course(&mut self, eye: Vec3, data: &Telemetry) {
+    fn course(&mut self, eye: Vec3, data: &Telemetry, peer: Option<&Telemetry>) {
         let parts = *self.track.get_or_insert_with(|| {
             self.revision += 1;
             self.last_pick = None;
@@ -142,22 +178,27 @@ impl Model {
                 flex_count: 0,
             });
         };
-        let frame = data.frame;
-        let across = frame.ahead.cross(frame.up);
-        for (i, tire) in data.wheels.iter().enumerate() {
-            draw(parts.wheel, tire.pose);
-            if tire.mount == klone::flight::road::MountState::Detached {
-                continue;
+        if let Some(other) = peer {
+            draw(parts.partner, other.frame);
+        }
+        for data in std::iter::once(data).chain(peer) {
+            let frame = data.frame;
+            let across = frame.ahead.cross(frame.up);
+            for (i, tire) in data.wheels.iter().enumerate() {
+                draw(parts.wheel, tire.pose);
+                if tire.mount == klone::flight::road::MountState::Detached {
+                    continue;
+                }
+                let side = if i % 2 == 0 { -1. } else { 1. };
+                draw(
+                    parts.slide,
+                    Pose {
+                        center: tire.pose.center - across * (0.125 * side),
+                        ahead: frame.ahead * side,
+                        up: frame.up,
+                    },
+                );
             }
-            let side = if i % 2 == 0 { -1. } else { 1. };
-            draw(
-                parts.slide,
-                Pose {
-                    center: tire.pose.center - across * (0.125 * side),
-                    ahead: frame.ahead * side,
-                    up: frame.up,
-                },
-            );
         }
         draw(parts.ball, data.ball);
     }

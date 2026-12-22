@@ -103,11 +103,28 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     float2 center=float2(s[32],s[33])/size*float2(2,-2)+float2(-1,1);
     float4 clip=float4(center*depth+xy*(2*s[34])/size,.1f,depth);
     uint part=v.part & ~0x1e3f0000u;
-    float selectAmount=(float(part)==s[11]) ? .56f :
+    float selectAmount=s[2]!=0.f ? 0.f : (float(part)==s[11]) ? .56f :
                        (float(part)==s[69]) ? .42f : (float(part)==s[70] ? .18f : 0.f);
     float material=flame?1.f:(floating?-1.f:(track?-2.f:0.f));
     return {clip,normal,-delta,decodeColor(v.color),float4(material,selectAmount,heat)};
 }
+// All positions are relative to the camera. Reuse one projection for
+// the main deck and the additional retained chassis in a paired run.
+inline float roverShadow(float3 r, float2 heading, float2 slope, uint mask) {
+    float2 along=normalize(heading+float2(1.e-6f,0));
+    float2x2 local=float2x2(along,float2(-along.y,along.x));
+    float2 q=abs((r.xz-r.y*slope)*local);
+    float pen=.07f+.12f*abs(r.y);
+    float frame=1.f-smoothstep(-pen,pen,max(q.x-.8f,q.y-.47f));
+    float2 side=r.xz*local;
+    float2 under=abs(side);
+    float ao=(1.f-smoothstep(.1f,1.f,length(under*float2(1.f,1.25f))))*saturate(1.52f+r.y);
+    float tires=(1.f-smoothstep(.09f,.255f,length((under-float2(.57f,.615f))*float2(1.f,1.6f))))*saturate(2.f+2.25f*r.y);
+    uint wheel=(side.x>0.f?0u:2u)+(side.y>0.f?1u:0u);
+    if(mask&(1u<<wheel)) tires=0.f;
+    return max(frame*.52f,max(tires*.76f,ao*.72f));
+}
+
 fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[buffer(0)]]) {
     if(in.light.x>.5f)return in.color;
     float3 n=normalize(in.normal),v=normalize(in.eye);
@@ -122,32 +139,24 @@ fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[b
     if(in.light.x < -1.5f) {
         // Project the frame and ball on the actual receiving surface.
         // Use the same camera-relative coordinate system as the rigid draws.
-        float3 r=-in.eye-readAxis(s,56);
+        float2 p=-in.eye.xz-readAxis(s,71).xz;
         float2 slope=sun.xz/max(sun.y,.12f);
-        float2 along=normalize(readAxis(s,59).xz+float2(1.e-6f,0));
-        float2x2 local=float2x2(along,float2(-along.y,along.x));
-        float2 q=abs((r.xz-r.y*slope)*local);
-        float pen=.07f+.12f*abs(r.y);
-        float frame=1.f-smoothstep(-pen,pen,max(q.x-.8f,q.y-.47f));
-        float2 under=abs(r.xz*local);
-        float ao=(1.f-smoothstep(.1f,1.f,length(under*float2(1.f,1.25f))))*saturate(1.52f+r.y);
-        float tires=(1.f-smoothstep(.09f,.255f,length((under-float2(.57f,.615f))*float2(1.f,1.6f))))*saturate(2.f+2.25f*r.y);
-        if(s[17]>0.f) {
-            uint mask=uint(s[17]);
-            float2 side=r.xz*local;
-            uint wheel=(side.x>0.f?0u:2u)+(side.y>0.f?1u:0u);
-            if(mask&(1u<<wheel)) tires=0.f;
-            for(uint i=0;i<4;i++) {
-                if(mask&(16u<<i)) {
-                    float2 center=float2(s[74+2*i],s[75+2*i]);
-                    tires=max(tires,.8f*(1.f-smoothstep(.11f,.315f,length(r.xz-center))));
+        uint mask=uint(s[17]);
+        float shadow=roverShadow(-in.eye-readAxis(s,56),readAxis(s,59).xz,slope,mask);
+        float2 heading=float2(s[19],s[83]);
+        if(dot(heading,heading)>0.f)
+            shadow=max(shadow,roverShadow(-in.eye-readAxis(s,68),heading,slope,mask>>4));
+        if(mask>>8) {
+            for(uint i=0;i<8;i++) {
+                if(mask&(256u<<i)) {
+                    uint code=uint(s[74+i]);
+                    float2 center=float2(code&4095u,code>>12)*float2(.02f,.008f)-float2(25,16);
+                    shadow=max(shadow,.61f*(1.f-smoothstep(.11f,.315f,length(p-center))));
                 }
             }
         }
         float3 ball=-in.eye-readAxis(s,14);
-        float weight=1.f-smoothstep(.225f,.38f,length(ball.xz-ball.y*slope));
-        float shadow=max(max(frame,weight)*.52f,max(tires*.76f,ao*.72f));
-        float2 p=-in.eye.xz-readAxis(s,71).xz;
+        shadow=max(shadow,.52f*(1.f-smoothstep(.225f,.38f,length(ball.xz-ball.y*slope))));
         float2 seams=abs(fract((p+1.45f)*.25f)-.5f)*4.f;
         float aa=clamp(.65f*length(fwidth(p)),.001f,.35f);
         float score=1.f-smoothstep(.004f,.011f+aa,min(seams.x,seams.y));

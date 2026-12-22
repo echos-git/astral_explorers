@@ -47,6 +47,8 @@ Press **P** or click **Test track** in the assembly bay. Your rocket stays on th
 
 Hold **W/S** to drive forward or reverse, **A/D** to steer, or use the arrows. Release to coast. **Space** brakes. **C** toggles a 1 m/s crawl, canceled by braking or taking manual drive. Right-drag to orbit the camera, scroll to zoom and use **F** to recenter. The lower-left instruments report spring travel from the installed position, vertical contact load and slip speed for each wheel. The center display shows forward speed, signed motor power and cumulative work. The test uses rigid, rounded wheel contacts and a box collider for the chassis. The sensor mast and antenna are visual details.
 
+Choose **Esc → Paired run** to drive a second rover beside the step lane. Press **1** for amber, **2** for blue or **3** for both. The buttons above the two speeds also switch control. A rover outside the group coasts with its steering returning to center. Both rovers can push each other and the ball. With both selected, amber supplies the detailed instruments and the camera widens to include blue while it is nearby.
+
 **Bent** means a suspension mount has taken a permanent set. **Drive out** disables the affected wheel motor, including its brake. **Detached** leaves the wheel rolling independently. The peak multiple compares the worst bracket load with the start of permanent bending. To see a failure, hold W down the step course through the loose ball and into the end barrier. Keep driving or restart from the menu.
 
 ## Build in the VAB
@@ -141,7 +143,7 @@ A vehicle carries bulk momentum as a rigid body while individual parts flex and 
 
 **Engines after separation.** A running liquid engine keeps the throttle setting at the instant of separation, including any thrust limiter. It can draw only from tanks that went with it, using the same fuel priorities and mixture as before. Losing the last fuel or oxidizer source cuts thrust immediately. Engines still waiting for ignition remain off. Press **X** before staging to drop a liquid stage with its engines off. Pressing it afterward affects only the controlled craft. Solid boosters keep burning even at zero throttle. Impact damage can still reduce thrust or destroy an engine.
 
-For a 3D snapshot of the suspension course, run `cargo run -- --capture target/range.png track 2.78 ramp`. Choose `steps`, `slick` or `ramp` after the elapsed seconds. The rover starts at rest and drives straight ahead under full throttle.
+For a 3D snapshot of the suspension course, run `cargo run -- --capture target/range.png track 2.78 ramp`. Choose `steps`, `slick`, `ramp` or `pair` after the elapsed seconds. The rover starts at rest and drives straight ahead under full throttle.
 
 Run `cargo run --release -- --mission` to fly without a window. To render a single Metal frame, use `target/release/klone --capture target/transfer.png map 1500` after a release build. For a fast atmospheric return use `target/release/klone --capture target/entry.png entry 52`. This starts a single Aster at 65 km over Vale with 3,600 m/s eastward and 1,250 m/s downward airspeed. The [architecture](ARCHITECTURE.md), [coordinates](design/coordinates.md), [simulation rules](design/simulation.md), [validation plan](design/validation.md) and [work plan](WORK_PLAN.md) describe longer-term targets.
 
