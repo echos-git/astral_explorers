@@ -108,14 +108,16 @@ pub(super) struct Normal {
     pub normal: Vec3,
     pub gap: f64,
     pub stiffness: f64,
+    /// Scratch during the trial, compressive force in N on success.
+    pub force: f64,
 }
 
 impl Normal {
-    fn distance(self, x: &[Deflection]) -> f64 {
+    fn distance(&self, x: &[Deflection]) -> f64 {
         self.normal.dot(self.ends.relative(x).translation)
     }
 
-    fn load(self, gap: f64) -> Loads {
+    fn load(&self, gap: f64) -> Loads {
         Loads {
             force: self.normal * (gap * self.stiffness),
             torque: Vec3::ZERO,
@@ -128,11 +130,10 @@ pub(super) struct Step<'a> {
     pub springs: &'a [Spring],
     pub history: &'a [Set],
     pub damping: f64,
-    pub contact: Option<Normal>,
 }
 
 impl Step<'_> {
-    fn multiply(&self, p: &[Deflection], out: &mut [Loads], half: f64, contact: Option<Normal>) {
+    fn multiply(&self, p: &[Deflection], out: &mut [Loads], half: f64, patch: &[Normal]) {
         let beta = half * (half + self.damping);
         for ((w, &x), m) in out.iter_mut().zip(p).zip(self.masses) {
             *w = m.apply(x);
@@ -141,21 +142,17 @@ impl Step<'_> {
             let load = link.k.load(link.ends.relative(p));
             link.ends.scatter(out, load, beta);
         }
-        if let Some(c) = contact {
-            c.ends.scatter(out, c.load(c.distance(p)), half * half);
+        for c in patch {
+            if c.force > 0. {
+                c.ends.scatter(out, c.load(c.distance(p)), half * half);
+            }
         }
     }
 
     /// Mass-preconditioned conjugate gradients. Every input is immutable
     /// until the residual and the contact active set have passed. A failed
     /// trial can be discarded and split without applying any impulse.
-    fn solve(
-        &self,
-        half: f64,
-        active: Option<Normal>,
-        r: &mut [Loads],
-        a: &mut [Deflection],
-    ) -> bool {
+    fn solve(&self, half: f64, patch: &[Normal], r: &mut [Loads], a: &mut [Deflection]) -> bool {
         let n = r.len();
         let mut p = [Deflection::default(); MAX_PARTS];
         let mut product = [Loads::default(); MAX_PARTS];
@@ -171,7 +168,7 @@ impl Step<'_> {
             return norm.is_finite();
         }
         for _ in 0..64 {
-            self.multiply(&p[..n], &mut product[..n], half, active);
+            self.multiply(&p[..n], &mut product[..n], half, patch);
             let mut denom = 0.;
             for i in 0..n {
                 denom += p[i].work(product[i]);
@@ -200,8 +197,12 @@ impl Step<'_> {
         false
     }
 
-    /// Return the compressive midpoint force. A closing gap is negative.
-    /// This includes the compliance and inertia of both contact members.
+    /// Solve all touching members together. Each normal carries its
+    /// compressive midpoint force on success. A negative gap closes the
+    /// contact. If the active set changes, discard this acceleration and
+    /// solve again at the same instant. The caller can shorten the step
+    /// on a cycle without rolling back physical state.
+    #[must_use]
     pub fn acceleration(
         &self,
         h: f64,
@@ -209,7 +210,8 @@ impl Step<'_> {
         v: &[Deflection],
         f: &[Loads],
         a: &mut [Deflection],
-    ) -> Option<f64> {
+        patch: &mut [Normal],
+    ) -> bool {
         let n = self.masses.len();
         let half = 0.5 * h;
         let mut sample = [Deflection::default(); MAX_PARTS];
@@ -217,33 +219,35 @@ impl Step<'_> {
         for i in 0..n {
             sample[i] = x[i] + v[i] * (half + self.damping);
         }
-        let distance = self
-            .contact
-            .map_or(0., |c| c.gap + c.distance(x) + half * c.distance(v));
-        let mut active = distance < 0.;
-        for _ in 0..2 {
+        let predictor = |c: &Normal| c.gap + c.distance(x) + half * c.distance(v);
+        for c in &mut *patch {
+            c.force = (-predictor(c) * c.stiffness).max(0.);
+        }
+        for _ in 0..8 {
             rhs[..n].copy_from_slice(&f[..n]);
             for link in self.springs {
                 let load = link.k.load(link.elastic(&sample, self.history));
                 link.ends.scatter(&mut rhs, load, -1.);
             }
-            let normal = self.contact.filter(|_| active);
-            if let Some(c) = normal {
-                c.ends.scatter(&mut rhs, c.load(distance), -1.);
+            for c in &*patch {
+                if c.force > 0. {
+                    c.ends.scatter(&mut rhs, c.load(predictor(c)), -1.);
+                }
             }
-            if !self.solve(half, normal, &mut rhs[..n], a) {
-                return None;
+            if !self.solve(half, patch, &mut rhs[..n], a) {
+                return false;
             }
-            let Some(c) = self.contact else {
-                return Some(0.);
-            };
-            let gap = distance + half * half * c.distance(a);
-            if active == (gap < 0.) || gap.abs() < 1e-14 {
-                return Some((-gap * c.stiffness).max(0.));
+            let mut matched = true;
+            for c in &mut *patch {
+                let gap = predictor(c) + half * half * c.distance(a);
+                matched &= (c.force > 0.) == (gap < 0.) || gap.abs() < 1e-14;
+                c.force = (-gap * c.stiffness).max(0.);
             }
-            active = !active;
+            if matched {
+                return true;
+            }
         }
-        None
+        false
     }
 
     /// Commit once, returning the energy dissipated by viscous strain
@@ -431,9 +435,8 @@ impl Structure {
                 springs: &stack.springs,
                 history: state.history,
                 damping: 0.0015,
-                contact: None,
             };
-            if step.acceleration(h, &x, &v, &force, &mut a).is_none() {
+            if !step.acceleration(h, &x, &v, &force, &mut a, &mut []) {
                 assert!(h > 1e-9, "non-finite or invalid transient response");
                 step_size = h * 0.5;
                 continue;
@@ -447,7 +450,7 @@ impl Structure {
                 force[..n].copy_from_slice(&loads[..n]);
                 stack.balance(fuel, omega, &mut force[..n]);
                 let mut base = [Deflection::default(); MAX_PARTS];
-                if step.acceleration(h, &x, &v, &force, &mut base).is_none() {
+                if !step.acceleration(h, &x, &v, &force, &mut base, &mut []) {
                     assert!(h > 1e-9, "invalid unforced frame response");
                     step_size = h * 0.5;
                     continue;

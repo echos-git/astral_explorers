@@ -272,7 +272,6 @@ fn t03_equal_impulse_distinguishes_short_pulse_from_full_period() {
         masses: &masses,
         springs: &[spring],
         history: &history,
-        contact: None,
         damping: 0.,
     };
     for duration in [0.01, std::f64::consts::TAU / 10.] {
@@ -286,7 +285,7 @@ fn t03_equal_impulse_distinguishes_short_pulse_from_full_period() {
         });
         let h = duration / 512.;
         for _ in 0..512 {
-            step.acceleration(h, &x, &v, &f, &mut a).unwrap();
+            assert!(step.acceleration(h, &x, &v, &f, &mut a, &mut []));
             assert_eq!(step.commit(h, &mut x, &mut v, &a), 0.);
             peak = peak.max((x[1].translation.y - x[0].translation.y).abs());
         }
@@ -304,32 +303,70 @@ fn t03_equal_impulse_distinguishes_short_pulse_from_full_period() {
 const CUT: f64 = 0.00025;
 const END: f64 = 0.010;
 const K: f64 = 200_000.;
-const SPHERE: usize = 20;
+const STRIKER: usize = 20;
 const HIT: usize = 10;
+const CLEARANCE: f64 = 0.0008;
 
-#[derive(Clone, Copy, Debug, Default)]
-struct Record {
-    peak: f64,
-    impulse: f64,
-    cut_force: f64,
-    sink: f64,
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Tool {
+    Sphere,
+    Bar,
 }
 
-fn impact() -> ([Deflection; 21], [Deflection; 21]) {
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Record {
+    peak: [f64; 2],
+    impulse: [f64; 2],
+    cut_force: [f64; 2],
+    sink: f64,
+}
+impl Record {
+    fn sample(&mut self, tip: usize, load: f64, dt: f64) {
+        self.peak[tip] = self.peak[tip].max(load);
+        self.impulse[tip] += load * dt;
+    }
+
+    fn error(self, other: Self) -> f64 {
+        let delta = |a: f64, b: f64| (a - b).abs() / b.abs().max(1e-12);
+        (0..2)
+            .map(|i| {
+                delta(self.peak[i], other.peak[i]).max(delta(self.impulse[i], other.impulse[i]))
+            })
+            .fold(0., f64::max)
+    }
+}
+
+fn impact(tool: Tool) -> ([Deflection; 21], [Deflection; 21]) {
     let mut x = [Deflection::default(); 21];
     for row in &mut x[10..] {
         row.translation.x = 0.0005;
     }
     let mut v = [Deflection::default(); 21];
-    v[SPHERE].translation.x = 2.;
+    if tool == Tool::Bar {
+        // Small-angle rigid spin of the entire assembly and a striker
+        // with its own rotation. No initial strain rate at a bonded seam.
+        let omega = Vec3::Y * 0.035;
+        for (slot, rate) in v.iter_mut().enumerate() {
+            let row = slot / 2;
+            let (x, z) = if slot == STRIKER {
+                (-0.55, 5.02)
+            } else {
+                (0., row as f64 + if row >= 5 { 0.02 } else { 0. })
+            };
+            rate.translation = omega.cross(Vec3::new(x, 0., z));
+            rate.rotation = omega;
+        }
+        v[STRIKER].rotation.z += 0.25;
+    }
+    v[STRIKER].translation.x += 2.;
     (x, v)
 }
 
 // Independent velocity-Verlet reference. Build the row forces directly
 // from the cube dimensions. No runtime endpoint scatter, compliance,
 // matrix product or iterative solve participates in the reference.
-fn reference(h: f64) -> Record {
-    let (mut x, mut v) = impact();
+fn reference(h: f64, tool: Tool) -> Record {
+    let (mut x, mut v) = impact(tool);
     let mut report = Record::default();
     let cut = (CUT / h).round() as usize;
     let end = (END / h).round() as usize;
@@ -362,21 +399,31 @@ fn reference(h: f64) -> Record {
                 bond(2 * i + 1, 2 * i + 3, arm);
             }
         }
-        let load = (x[SPHERE].translation.x - x[HIT].translation.x).max(0.) * K;
-        forces[HIT].force.x += load;
-        forces[SPHERE].force.x -= load;
-        report.peak = report.peak.max(load);
         let dt = if tick == 0 || tick == end { h * 0.5 } else { h };
-        report.impulse += load * dt;
-        if tick == cut {
-            report.cut_force = load;
+        let arms: &[f64] = if tool == Tool::Bar {
+            &[-0.5, 0.5]
+        } else {
+            &[0.]
+        };
+        for (i, &y) in arms.iter().enumerate() {
+            let extra_gap = if i == 0 { 0. } else { CLEARANCE };
+            let tip = x[STRIKER].translation.x - y * x[STRIKER].rotation.z;
+            let load = (tip - extra_gap - x[HIT + i].translation.x).max(0.) * K;
+            forces[HIT + i].force.x += load;
+            forces[STRIKER].force.x -= load;
+            forces[STRIKER].torque.z += y * load;
+            report.sample(i, load, dt);
+            if tick == cut {
+                report.cut_force[i] = load;
+            }
         }
         for i in 0..21 {
             // Half the step on either side of the cut sees the
             // corresponding left/right limit of the coupler force.
             v[i].translation =
-                v[i].translation + forces[i].force * (dt * if i == SPHERE { 1. } else { 0.5 });
-            v[i].rotation = v[i].rotation + forces[i].torque * (dt * 3.);
+                v[i].translation + forces[i].force * (dt * if i == STRIKER { 1. } else { 0.5 });
+            v[i].rotation =
+                v[i].rotation + forces[i].torque * (dt * if i == STRIKER { 6. } else { 3. });
             if tick < end {
                 x[i] = x[i] + v[i] * h;
             }
@@ -385,34 +432,61 @@ fn reference(h: f64) -> Record {
     report
 }
 
-#[test]
-fn t04_coupled_impact_before_and_after_the_loaded_cut() {
+fn coupled(tool: Tool, reverse: bool) -> Record {
     let mut stack = ladder();
-    let mut ball = stack.members[HIT];
-    ball.center.x = -0.55;
-    ball.dry = 1.;
-    ball.id = SPHERE;
-    let masses: Vec<_> = stack
-        .members
-        .iter()
-        .chain([&ball])
-        .map(|m| Mass::new(m, 0.))
-        .collect();
+    let mut striker = stack.members[HIT];
+    striker.center.x = -0.55;
+    if tool == Tool::Bar {
+        striker.center.y = 0.;
+    }
+    striker.dry = 1.;
+    striker.id = STRIKER;
+    let members = stack.members.iter().chain([&striker]);
+    let masses: Vec<_> = members.clone().map(|m| Mass::new(m, 0.)).collect();
     let mut history = [Set::default(); 29];
-    let contact = Normal {
+    let point = |b, y, gap| Normal {
         ends: Ends {
-            a: SPHERE,
-            b: HIT,
-            ra: Vec3::X * 0.05,
+            a: STRIKER,
+            b,
+            ra: Vec3::new(0.05 - gap, y, 0.),
             rb: Vec3::X * (-0.5),
         },
         normal: Vec3::X,
-        gap: 0.,
+        gap,
         stiffness: K,
+        force: 0.,
     };
-    let (mut x, mut v) = impact();
+    let mut points = [point(HIT, 0., 0.), point(HIT + 1, 0.5, CLEARANCE)];
+    let patch = match tool {
+        Tool::Sphere => &mut points[..1],
+        Tool::Bar => {
+            points[0].ends.ra.y = -0.5;
+            &mut points[..]
+        }
+    };
+    if reverse {
+        patch.reverse();
+    }
+    let (mut x, mut v) = impact(tool);
     let mut a = [Deflection::default(); 21];
     let external = [Loads::default(); 21];
+    // Total energy and both momenta about the common rest origin.
+    let totals = |vel: &[Deflection; 21]| {
+        let mut p = Vec3::ZERO;
+        let mut spin = Vec3::ZERO;
+        let mut energy = 0.;
+        for (i, m) in members.clone().enumerate() {
+            let dp = vel[i].translation * m.dry;
+            p = p + dp;
+            spin = spin + m.center.cross(dp) + m.own.apply(vel[i].rotation) * m.dry;
+            energy += masses[i].energy(vel[i]);
+        }
+        (p, spin, energy)
+    };
+    let (p0, l0, e0) = totals(&v);
+    let compression = |c: &Normal, x: &[Deflection]| {
+        (-c.gap - c.normal.dot(c.ends.relative(x).translation)).max(0.)
+    };
     let mut actual = Record::default();
     let h = CUT * 0.25;
     for t in 0..160 {
@@ -425,50 +499,68 @@ fn t04_coupled_impact_before_and_after_the_loaded_cut() {
             assert_eq!(released.components(), &[0xffc00]);
             actual.sink = released.energy;
             stack.springs.retain(|s| s.id != 10 && s.id != 11);
-            actual.cut_force = K * (x[SPHERE].translation.x - x[HIT].translation.x);
+            for c in &*patch {
+                actual.cut_force[c.ends.b - HIT] = K * compression(c, &x);
+            }
         }
         let step = Step {
             masses: &masses,
             springs: &stack.springs,
             history: &history,
-            contact: Some(contact),
             damping: 0.,
         };
-        let load = step.acceleration(h, &x, &v, &external, &mut a).unwrap();
+        assert!(step.acceleration(h, &x, &v, &external, &mut a, patch));
         step.commit(h, &mut x, &mut v, &a);
-        actual.peak = actual.peak.max(load);
-        actual.impulse += h * load;
+        for c in &*patch {
+            actual.sample(c.ends.b - HIT, c.force, h);
+        }
     }
-    let mut old = reference(10e-6);
-    let mut expected = reference(5e-6);
-    let error = |a: Record, b: Record| {
-        ((a.peak / b.peak - 1.).abs()).max((a.impulse / b.impulse - 1.).abs())
-    };
-    if error(old, expected) >= 0.001 {
-        old = expected;
-        expected = reference(2.5e-6);
+    let (p, spin, mut energy) = totals(&v);
+    energy += actual.sink;
+    for c in &*patch {
+        energy += 0.5 * K * compression(c, &x).powi(2);
+        assert_eq!(c.force, 0., "contact still active after separation");
     }
-    assert!(error(old, expected) < 0.001);
-    assert!(error(actual, expected) < 0.02);
-    assert!(actual.cut_force > 0. && (actual.cut_force - expected.cut_force).abs() < 0.2);
-    assert!((actual.sink - expected.sink).abs() < 1e-4);
-    let separation = (x[SPHERE].translation.x - x[HIT].translation.x).max(0.);
-    let mut energy = actual.sink + 0.5 * K * separation * separation;
     for link in &stack.springs {
         let strain = link.elastic(&x, &history);
         energy += 0.5 * strain.work(link.k.load(strain));
     }
-    let mut p = Vec3::ZERO;
-    let mut spin = Vec3::ZERO;
-    // Small-displacement angular momentum about the common rest origin.
-    for (i, m) in stack.members.iter().chain([&ball]).enumerate() {
-        energy += masses[i].energy(v[i]);
-        let dp = v[i].translation * m.dry;
-        p = p + dp;
-        spin = spin + m.center.cross(dp) + m.own.apply(v[i].rotation) * m.dry;
+    if tool == Tool::Sphere {
+        assert_eq!(p0, Vec3::X * 2.);
+        assert_eq!(l0, striker.center.cross(p0));
+        assert_eq!(e0, 2.);
     }
-    eprintln!("T04 {actual:?}, reference {expected:?}, E {energy:.10}, p {p:?}, L {spin:?}");
-    assert!((p - Vec3::X * 2.).len() < 1e-6);
-    assert!((spin - ball.center.cross(Vec3::X * 2.)).len() < 1e-6);
-    assert!((energy - 2.05).abs() < 0.00205);
+    assert!((p - p0).len() < 1e-6 && (spin - l0).len() < 1e-6);
+    assert!(
+        (energy - e0 - 0.05).abs() < 0.001 * (e0 + 0.05),
+        "{tool:?} final {energy} J"
+    );
+    actual
+}
+
+#[test]
+fn t04_coupled_impact_before_and_after_the_loaded_cut() {
+    for tool in [Tool::Sphere, Tool::Bar] {
+        let actual = coupled(tool, false);
+        let mut old = reference(10e-6, tool);
+        let mut expected = reference(5e-6, tool);
+        if old.error(expected) >= 0.001 {
+            old = expected;
+            expected = reference(2.5e-6, tool);
+        }
+        eprintln!("T04 {tool:?} {actual:?}, reference {expected:?}");
+        assert!(old.error(expected) < 0.001);
+        assert!(actual.error(expected) < 0.02);
+        assert!(
+            actual.cut_force[0] > 0. && (actual.cut_force[0] - expected.cut_force[0]).abs() < 0.2
+        );
+        assert!((actual.sink - expected.sink).abs() < 1e-4);
+        if tool == Tool::Bar {
+            // The second pad starts clear and closes after the cut.
+            assert_eq!(actual.cut_force[1], 0.);
+            assert!(actual.impulse[1] > 0.);
+            assert_eq!(actual, coupled(tool, false));
+            assert!(actual.error(coupled(tool, true)) < 1e-10);
+        }
+    }
 }
