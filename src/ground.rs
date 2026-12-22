@@ -635,6 +635,8 @@ impl Flight {
             &mut self.attitude,
             props,
             contact::Surface {
+                time: arc.time,
+                dt,
                 loss: &mut self.ground.loss,
                 pulses: &mut self.ground.pending,
                 gear: self.gear,

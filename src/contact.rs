@@ -61,9 +61,13 @@ pub(super) struct Contact {
     pub supported: bool,
     pub speed: f64,
     pub remaining: f64,
+    #[cfg(test)]
+    reused: bool,
 }
 
 pub(super) struct Surface<'a> {
+    pub time: f64,
+    pub dt: f64,
     pub loss: &'a mut [f64],
     pub pulses: &'a mut [super::Impact],
     pub gear: Gear,
@@ -124,6 +128,41 @@ struct Shape {
     solids: Vec<Solid>,
 }
 
+/// Keep the previous impulse only on the same moving support and for
+/// consecutive comparable steps. Orientation and feature checks use the
+/// vehicle frame, so a long equatorial launch need not slide over its pad.
+#[derive(Clone, Copy, Debug)]
+struct Stamp {
+    time: f64,
+    dt: f64,
+    body: Body,
+    mass: f64,
+    gear: Gear,
+    position: Vec3,
+    basis: Basis,
+}
+impl Stamp {
+    fn follows(&self, prev: &Self) -> bool {
+        if self.body != prev.body
+            || self.gear != prev.gear
+            || self.mass != prev.mass
+            || self.dt < 1e-6
+            || (self.dt - prev.dt).abs() > 0.01 * prev.dt
+            || (self.time - self.dt - prev.time).abs() > 1e-9
+        {
+            return false;
+        }
+        let angle = -self.body.angular_speed() * self.dt;
+        let close = |a: Vec3, b: Vec3, limit: f64| {
+            let d = a.rotated(Vec3::Z, angle) - b;
+            d.dot(d) < limit * limit
+        };
+        close(prev.position, self.position, 0.00015)
+            && close(prev.basis.right, self.basis.right, 0.00005)
+            && close(prev.basis.nose, self.basis.nose, 0.00005)
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct Hull {
     shape: std::sync::Arc<Shape>,
@@ -131,6 +170,7 @@ pub(super) struct Hull {
     midpoint: Vec3,
     extent: f64,
     points: Vec<Point>,
+    stamp: Option<Stamp>,
     poses: Vec<PartPose>,
     growth: f64,
 }
@@ -141,6 +181,7 @@ reuse_clone!(Hull {
     midpoint,
     extent,
     points,
+    stamp,
     poses,
     growth,
 });
@@ -426,6 +467,7 @@ impl Hull {
             // Thickness beyond the tip markers of fins and folded feet.
             extent: (high - low).len() * 0.5 + 0.4,
             points: Vec::with_capacity(capacity),
+            stamp: None,
             poses: Vec::new(),
             growth: 0.,
         }
@@ -536,6 +578,7 @@ impl Hull {
             });
         }
         if changed {
+            self.stamp = None;
             for (frame, value) in self.shape.frames.iter().zip(&mut self.damage) {
                 *value = percent(loss[frame.id]);
             }
@@ -628,6 +671,8 @@ impl Hull {
         attitude: &mut Attitude,
         props: Properties,
         Surface {
+            time,
+            dt,
             loss,
             gear,
             field,
@@ -635,11 +680,12 @@ impl Hull {
         }: Surface<'_>,
     ) -> Contact {
         attitude.parts.fill(Loads::default());
-        self.points.clear();
+        let previous = self.stamp.take();
         let basis = attitude.basis;
         let body = patch.body;
         let gap = self.clearance(patch, local.r, basis, props.center, gear);
         if gap > SKIN {
+            self.points.clear();
             return Contact::default();
         }
         let up = local.r.normalized();
@@ -656,6 +702,19 @@ impl Hull {
             inv_mass: props.mass.recip(),
             inv_i: props.inertia.inverse,
         };
+        let stamp = Stamp {
+            time,
+            dt,
+            body,
+            gear,
+            mass: props.mass,
+            position,
+            basis,
+        };
+        let mut reuse = previous.is_some_and(|last| stamp.follows(&last));
+        let ratio = previous.filter(|_| reuse).map_or(0., |last| dt / last.dt);
+        let mut count = 0;
+        let mut slow = true;
         self.shape.visit(
             patch.body,
             origin,
@@ -664,20 +723,53 @@ impl Hull {
             &self.poses,
             |arm, normal, feature| {
                 let axis = motion.mode.axis(field.at(feature.part, arm + props.center));
-                self.points.push(motion.point(arm, normal, feature, axis));
+                let mut next = motion.point(arm, normal, feature, axis);
+                let incoming = motion.at(arm, axis);
+                slow &= incoming.dot(incoming) < 0.25;
+                if let Some(old) = self.points.get_mut(count) {
+                    if reuse {
+                        let delta = arm - old.arm;
+                        reuse = old.part == next.part
+                            && old.grip == next.grip
+                            && normal.dot(old.normal) > 0.99999
+                            && delta.dot(delta) < 0.00015_f64.powi(2);
+                        if reuse {
+                            next.push = old.push * ratio;
+                            let t = old.friction - normal * old.friction.dot(normal);
+                            next.friction =
+                                friction(t * ratio, Vec3::ZERO, normal, 0., next.grip * next.push);
+                        }
+                    }
+                    *old = next;
+                } else {
+                    self.points.push(next);
+                    reuse = false;
+                }
+                count += 1;
             },
         );
-        // Only the final accumulated impulses are applied to the vehicle.
+        reuse &= slow && count == self.points.len() && count > 0;
+        self.points.truncate(count);
+        // Revalidate the entire footprint before applying the first guess.
+        // Cold starts spread support over the rim to avoid a spin bias.
         let before = motion;
-        // Start a flat impact with the translational impulse shared over
-        // its footprint. Starting one rim point at a time leaves spurious
-        // spin on tall rockets even after several friction iterations.
-        if self.points.len() > 1 {
-            let share = props.mass / self.points.len() as f64;
+        if count > 0 {
+            let share = props.mass / count as f64;
             for point in &mut self.points {
-                let vn = before.at(point.arm, point.axis).dot(point.normal);
-                point.push = (point.rebound - vn).max(0.) * share;
-                motion.apply(point.arm, point.axis, point.normal * point.push);
+                if !reuse {
+                    let vn = before.at(point.arm, point.axis).dot(point.normal);
+                    point.push = if count == 1 {
+                        0.
+                    } else {
+                        (point.rebound - vn).max(0.) * share
+                    };
+                    point.friction = Vec3::ZERO;
+                }
+                motion.apply(
+                    point.arm,
+                    point.axis,
+                    point.normal * point.push + point.friction,
+                );
             }
         }
         for _ in 0..24 {
@@ -691,6 +783,8 @@ impl Hull {
         }
         let mut result = Contact {
             remaining: motion.mode.factor(),
+            #[cfg(test)]
+            reused: reuse,
             ..Contact::default()
         };
         let mut total = Loads::default();
@@ -738,6 +832,9 @@ impl Hull {
         // projection only when the impulse also invalidates the coast.
         if result.touching {
             local.r = position;
+            if slow && dt >= 1e-6 && !result.damaged {
+                self.stamp = Some(stamp);
+            }
         }
         local.v = local.v + basis.world(total.force) * motion.inv_mass;
         attitude.momentum = attitude.momentum + basis.world(total.torque);
@@ -884,6 +981,67 @@ mod tests {
     }
 
     #[test]
+    fn planted_feet_follow_a_rotating_support_and_release_without_a_kick() {
+        let (mut hull, mut attitude, props, mut loss) = lander();
+        let planet = Body::Vale;
+        let patch = GroundPatch::level(planet);
+        let step = 1. / 60.;
+        let angle = -step * planet.angular_speed();
+        let initial = Vec3::Y * (planet.radius() + 3.45 + 2.99 + props.center.y);
+        let mut center = initial;
+        let mut cached = 0;
+        let mut drift = 0.;
+        for i in 0..=302 {
+            let dt = if i == 300 { step * 0.5 } else { step };
+            let time = if i <= 299 {
+                (i + 1) as f64 * step
+            } else {
+                (i as f64 + 0.5) * step
+            };
+            let angle = angle * dt / step;
+            center = center.rotated(Vec3::Z, angle);
+            attitude.basis = attitude.basis.turn(Vec3::Z * angle);
+            let support = planet.surface_velocity(center);
+            let velocity = if i == 302 {
+                Vec3::Y * 0.35
+            } else {
+                Vec3::new(1.96, -9.81, 0.) * dt
+            };
+            let mut state = State {
+                r: center,
+                v: support + attitude.basis.world(velocity),
+            };
+            let old = state.v;
+            let hit = hull.solve(
+                patch,
+                &mut state,
+                &mut attitude,
+                props,
+                Surface {
+                    time,
+                    dt,
+                    loss: &mut loss,
+                    pulses: &mut [],
+                    gear: Gear::Deployed,
+                    field: Field::default(),
+                },
+            );
+            if i == 302 {
+                assert!(hit.reused);
+                assert!(!hit.touching);
+                assert!((state.v - old).len() < 1e-9);
+            } else {
+                assert!(hit.touching && hit.supported && !hit.damaged);
+                assert_eq!(hit.reused, i > 0 && i < 300, "step {i}");
+                cached += usize::from(hit.reused);
+                drift += (state.v - support).len() * dt;
+            }
+        }
+        eprintln!("planted feet {cached} warm starts, integrated residual {drift:.3e} m");
+        assert!(drift < 0.0002);
+    }
+
+    #[test]
     fn feet_absorb_impulse_and_grip_in_the_surface_frame() {
         let (mut hull, mut attitude, props, mut loss) = lander();
         let planet = Body::Vale;
@@ -900,6 +1058,8 @@ mod tests {
             &mut attitude,
             props,
             Surface {
+                time: 0.,
+                dt: 0.,
                 loss: &mut loss,
                 pulses: &mut [],
                 gear: Gear::Deployed,
@@ -924,6 +1084,8 @@ mod tests {
                     &mut attitude,
                     props,
                     Surface {
+                        time: 0.,
+                        dt: 0.,
                         loss: &mut loss,
                         pulses: &mut [],
                         gear: Gear::Deployed,
@@ -957,6 +1119,8 @@ mod tests {
             &mut attitude,
             props,
             Surface {
+                time: 0.,
+                dt: 0.,
                 loss: &mut loss,
                 pulses: &mut [],
                 gear: Gear::Deployed,
@@ -978,6 +1142,8 @@ mod tests {
             &mut attitude,
             props,
             Surface {
+                time: 0.,
+                dt: 0.,
                 loss: &mut loss,
                 pulses: &mut [],
                 gear: Gear::Deployed,

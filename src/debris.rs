@@ -598,6 +598,8 @@ impl Debris {
             &mut self.attitude,
             self.props,
             contact::Surface {
+                time: arc.time,
+                dt,
                 loss: &mut self.loss,
                 gear: self.gear,
                 field,
