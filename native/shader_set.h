@@ -1,0 +1,169 @@
+#ifdef KLONE_DEV_SHADERS
+#import "bindings.h"
+#endif
+
+// One generation of the Metal pipelines and all the textures produced
+// from their code. The upload ring, model, font and draw targets have
+// independent lifetimes and stay with the renderer.
+@interface ShaderSet : NSObject {
+@public
+    id<MTLRenderPipelineState> _pipelines[9];
+    id<MTLComputePipelineState> _sky;
+#ifdef KLONE_DEV_SHADERS
+    NSMutableDictionary *_layout;
+    NSDictionary *_expected;
+#endif
+    id<MTLTexture> _trees, _ground, _air, _noise, _weather;
+}
+-(BOOL)build:(NSString*)code device:(id<MTLDevice>)device queue:(id<MTLCommandQueue>)queue
+    samples:(NSUInteger)samples;
+@end
+
+@implementation ShaderSet
+#ifdef KLONE_DEV_SHADERS
+-(BOOL)bindings:(NSArray<id<MTLBinding>>*)bindings forFunction:(NSString*)name {
+    NSDictionary *layout=bindingLayout(bindings);
+    if(!layout || (_expected && ![layout isEqual:_expected[name]])){
+        NSLog(@"Incompatible bindings in %@",name);
+        return NO;
+    }
+    _layout[name]=layout;
+    return YES;
+}
+#endif
+
+-(id<MTLComputePipelineState>)kernel:(NSString*)name device:(id<MTLDevice>)device library:(id<MTLLibrary>)library {
+    id<MTLFunction> fn=[library newFunctionWithName:name];
+    if(!fn || fn.functionType!=MTLFunctionTypeKernel){
+        NSLog(@"Missing kernel %@",name);
+        return nil;
+    }
+    NSError *err=nil;
+#ifdef KLONE_DEV_SHADERS
+    MTLComputePipelineReflection *reflection=nil;
+    id<MTLComputePipelineState> state=[device newComputePipelineStateWithFunction:fn options:Reflection
+                                                      reflection:&reflection error:&err];
+    if(state && ![self bindings:reflection.bindings forFunction:name])return nil;
+#else
+    id<MTLComputePipelineState> state=[device newComputePipelineStateWithFunction:fn error:&err];
+#endif
+    if(!state || state.maxTotalThreadsPerThreadgroup<64){
+        NSLog(@"Metal kernel %@ failed: %@",name,err);
+        return nil;
+    }
+    return state;
+}
+
+-(BOOL)build:(NSString*)code device:(id<MTLDevice>)device queue:(id<MTLCommandQueue>)queue
+    samples:(NSUInteger)samples {
+    NSError *err=nil;
+#ifdef KLONE_DEV_SHADERS
+    _layout=[NSMutableDictionary dictionary];
+#endif
+    id<MTLLibrary> library=[device newLibraryWithSource:code options:nil error:&err];
+    if(!library){NSLog(@"Metal shader error: %@",err);return NO;}
+    id<MTLComputePipelineState> bake=[self kernel:@"bakeAir" device:device library:library];
+    id<MTLComputePipelineState> clouds=[self kernel:@"bakeClouds" device:device library:library];
+    id<MTLComputePipelineState> ground=[self kernel:@"bakeGround" device:device library:library];
+    id<MTLComputePipelineState> weather=[self kernel:@"bakeWeather" device:device library:library];
+    _sky=[self kernel:@"skyView" device:device library:library];
+    _air=skyTexture(device,MTLPixelFormatR16Float,256,128);
+    MTLTextureDescriptor *volume=[MTLTextureDescriptor new];
+    volume.textureType=MTLTextureType3D;
+    volume.pixelFormat=MTLPixelFormatRG8Unorm;
+    volume.width=volume.height=volume.depth=96;
+    volume.mipmapLevelCount=7;
+    volume.storageMode=MTLStorageModePrivate;
+    volume.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    _noise=[device newTextureWithDescriptor:volume];
+    _ground=[device newTextureWithDescriptor:volume];
+    MTLTextureDescriptor *globe=[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm size:256 mipmapped:YES];
+    globe.storageMode=MTLStorageModePrivate;
+    globe.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    _weather=[device newTextureWithDescriptor:globe];
+    if(!bake||!clouds||!weather||!_sky||!_air||!_noise||!_weather)return NO;
+    // Four tree silhouettes, each rendered from eight azimuths.
+    id<MTLComputePipelineState> trees=[self kernel:@"bakeTrees" device:device library:library];
+    MTLTextureDescriptor *sheet=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                              width:512 height:384 mipmapped:YES];
+    sheet.mipmapLevelCount=4;
+    sheet.storageMode=MTLStorageModePrivate;
+    sheet.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    _trees=[device newTextureWithDescriptor:sheet];
+    if(!trees||!_trees||!ground||!_ground)return NO;
+    // At startup the draw queue also runs the bake. Replacements use a
+    // private queue that finishes the bake before returning the set.
+    id<MTLCommandBuffer> init=[queue commandBuffer];
+    id<MTLComputeCommandEncoder> enc=[init computeCommandEncoder];
+    if(!enc)return NO;
+    [enc setComputePipelineState:trees];
+    [enc setTexture:_trees atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(_trees.width,_trees.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    [enc setComputePipelineState:bake];
+    [enc setTexture:_air atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(_air.width,_air.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    [enc setComputePipelineState:clouds];
+    [enc setTexture:_noise atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(_noise.width,_noise.height,_noise.depth) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
+    [enc setComputePipelineState:ground];
+    [enc setTexture:_ground atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(_ground.width,_ground.height,_ground.depth) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
+    [enc setComputePipelineState:weather];
+    [enc setTexture:_weather atIndex:0];
+    [enc dispatchThreads:MTLSizeMake(_weather.width,_weather.height,6) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
+    [enc endEncoding];
+    id<MTLBlitCommandEncoder> mips=[init blitCommandEncoder];
+    if(!mips)return NO;
+    [mips generateMipmapsForTexture:_trees];
+    [mips generateMipmapsForTexture:_noise];
+    [mips generateMipmapsForTexture:_ground];
+    [mips generateMipmapsForTexture:_weather];
+    [mips endEncoding];
+    [init commit];
+    NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav",@"terrain",@"tree",@"billboard",@"course"];
+    for(NSUInteger j=0;j<prefix.count;j++){
+        MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
+        NSString *vertex=j==8?@"vehicle":prefix[j];
+        pd.vertexFunction=[library newFunctionWithName:[vertex stringByAppendingString:@"Vertex"]];
+        pd.fragmentFunction=[library newFunctionWithName:[prefix[j] stringByAppendingString:@"Fragment"]];
+        if(pd.vertexFunction.functionType!=MTLFunctionTypeVertex ||
+           pd.fragmentFunction.functionType!=MTLFunctionTypeFragment){
+            NSLog(@"Missing Metal pipeline function for %@",prefix[j]);
+            return NO;
+        }
+        pd.rasterSampleCount=samples;
+        pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
+        MTLRenderPipelineColorAttachmentDescriptor *color=pd.colorAttachments[0];
+        color.pixelFormat=MTLPixelFormatBGRA8Unorm;
+        color.blendingEnabled=(j>0 && j<5) || (j==7 && samples==1);
+        // Tree opacity controls sample coverage. Covered samples belong
+        // to the opaque scene, including when resolving to a PNG.
+        pd.alphaToCoverageEnabled=j==7 && samples>1;
+        pd.alphaToOneEnabled=pd.alphaToCoverageEnabled;
+        color.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;
+        color.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+        color.sourceAlphaBlendFactor=MTLBlendFactorOne;
+        color.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
+#ifdef KLONE_DEV_SHADERS
+        MTLRenderPipelineReflection *reflection=nil;
+        _pipelines[j]=[device newRenderPipelineStateWithDescriptor:pd options:Reflection
+                                               reflection:&reflection error:&err];
+        if(_pipelines[j] && (![self bindings:reflection.vertexBindings forFunction:pd.vertexFunction.name] ||
+           ![self bindings:reflection.fragmentBindings forFunction:pd.fragmentFunction.name]))return NO;
+#else
+        _pipelines[j]=[device newRenderPipelineStateWithDescriptor:pd error:&err];
+#endif
+        if(!_pipelines[j]){NSLog(@"Metal pipeline error: %@",err);return NO;}
+    }
+#ifdef KLONE_DEV_SHADERS
+    if(_expected){
+        // A replacement bakes on its own queue. Only the compiler thread
+        // waits, and no partially written textures can become resident.
+        [init waitUntilCompleted];
+        if(init.status!=MTLCommandBufferStatusCompleted || ![_layout isEqual:_expected])return NO;
+        _expected=nil;
+    }
+#endif
+    return YES;
+}
+@end

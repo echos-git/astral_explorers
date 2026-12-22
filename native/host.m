@@ -293,13 +293,7 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     return [device newTextureWithDescriptor:d];
 }
 
-static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLibrary> library,NSString *name){
-    id<MTLFunction> fn=[library newFunctionWithName:name];
-    NSError *err=nil;
-    id<MTLComputePipelineState> state=fn?[device newComputePipelineStateWithFunction:fn error:&err]:nil;
-    if(!state)NSLog(@"Metal kernel %@ failed: %@",name,err);
-    return state;
-}
+#import "shader_set.h"
 
 @interface Renderer : NSObject <MTKViewDelegate, NSWindowDelegate, NSApplicationDelegate> {
 @public Input input;
@@ -307,11 +301,9 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     float _adv[384];
     id<MTLDevice> _device;
     id<MTLCommandQueue> _queue;
-    id<MTLRenderPipelineState> _pipelines[9];
+    ShaderSet *_shaders;
     id<MTLBuffer> _grid;
-    id<MTLTexture> _trees, _ground;
-    id<MTLComputePipelineState> _sky;
-    id<MTLTexture> _air, _noise, _weather, _skyView, _surfaceLight, _skyCloud;
+    id<MTLTexture> _skyView, _surfaceLight, _skyCloud;
     id<MTLCommandBuffer> _skyWriter;
     float _skyScene[92];
     BOOL _hasSky, _forceSky;
@@ -329,75 +321,28 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     Callback _callback;
     void *_context;
     BOOL _drawing;
+#ifdef KLONE_DEV_SHADERS
+    NSString *_shaderDirectory;
+    ShaderSet *_pending;
+    NSUInteger _request, _generation;
+    BOOL _building;
+#endif
 }
 @property(nonatomic,assign) BOOL failed;
 -(BOOL)setup:(id<MTLDevice>)device shader:(NSString*)code cb:(Callback)cb host:(void*)host samples:(NSUInteger)samples;
 -(BOOL)capture:(NSString*)path surface:(Surface)surface repetitions:(NSUInteger)repetitions;
 @end
+#ifdef KLONE_DEV_SHADERS
+#import "reload.h"
+#endif
+
 @implementation Renderer
 -(BOOL)setup:(id<MTLDevice>)device shader:(NSString*)code cb:(Callback)cb host:(void*)host samples:(NSUInteger)samples{
     _context=host;_callback=cb;_device=device;_samples=samples;
     _queue=[device newCommandQueue];
-    NSError *err=nil;
-    id<MTLLibrary> library=[device newLibraryWithSource:code options:nil error:&err];
-    if(!library){NSLog(@"Metal shader error: %@",err);return NO;}
-    id<MTLComputePipelineState> bake=computePipeline(device,library,@"bakeAir");
-    id<MTLComputePipelineState> clouds=computePipeline(device,library,@"bakeClouds");
-    id<MTLComputePipelineState> ground=computePipeline(device,library,@"bakeGround");
-    id<MTLComputePipelineState> weather=computePipeline(device,library,@"bakeWeather");
-    _sky=computePipeline(device,library,@"skyView");
-    _air=skyTexture(device,MTLPixelFormatR16Float,256,128);
-    MTLTextureDescriptor *volume=[MTLTextureDescriptor new];
-    volume.textureType=MTLTextureType3D;
-    volume.pixelFormat=MTLPixelFormatRG8Unorm;
-    volume.width=volume.height=volume.depth=96;
-    volume.mipmapLevelCount=7;
-    volume.storageMode=MTLStorageModePrivate;
-    volume.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
-    _noise=[device newTextureWithDescriptor:volume];
-    _ground=[device newTextureWithDescriptor:volume];
-    MTLTextureDescriptor *globe=[MTLTextureDescriptor textureCubeDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm size:256 mipmapped:YES];
-    globe.storageMode=MTLStorageModePrivate;
-    globe.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
-    _weather=[device newTextureWithDescriptor:globe];
-    if(!bake||!clouds||!weather||!_sky||!_air||!_noise||!_weather)return NO;
-    // Four tree silhouettes, each rendered from eight azimuths.
-    id<MTLComputePipelineState> trees=computePipeline(device,library,@"bakeTrees");
-    MTLTextureDescriptor *sheet=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                              width:512 height:384 mipmapped:YES];
-    sheet.mipmapLevelCount=4;
-    sheet.storageMode=MTLStorageModePrivate;
-    sheet.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
-    _trees=[device newTextureWithDescriptor:sheet];
-    if(!trees||!_trees||!ground||!_ground)return NO;
-    // Bake once on the same queue as the draws. Metal tracks the dependency.
-    id<MTLCommandBuffer> init=[_queue commandBuffer];
-    id<MTLComputeCommandEncoder> enc=[init computeCommandEncoder];
-    if(!enc)return NO;
-    [enc setComputePipelineState:trees];
-    [enc setTexture:_trees atIndex:0];
-    [enc dispatchThreads:MTLSizeMake(_trees.width,_trees.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
-    [enc setComputePipelineState:bake];
-    [enc setTexture:_air atIndex:0];
-    [enc dispatchThreads:MTLSizeMake(_air.width,_air.height,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
-    [enc setComputePipelineState:clouds];
-    [enc setTexture:_noise atIndex:0];
-    [enc dispatchThreads:MTLSizeMake(_noise.width,_noise.height,_noise.depth) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
-    [enc setComputePipelineState:ground];
-    [enc setTexture:_ground atIndex:0];
-    [enc dispatchThreads:MTLSizeMake(_ground.width,_ground.height,_ground.depth) threadsPerThreadgroup:MTLSizeMake(4,4,4)];
-    [enc setComputePipelineState:weather];
-    [enc setTexture:_weather atIndex:0];
-    [enc dispatchThreads:MTLSizeMake(_weather.width,_weather.height,6) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
-    [enc endEncoding];
-    id<MTLBlitCommandEncoder> mips=[init blitCommandEncoder];
-    if(!mips)return NO;
-    [mips generateMipmapsForTexture:_trees];
-    [mips generateMipmapsForTexture:_noise];
-    [mips generateMipmapsForTexture:_ground];
-    [mips generateMipmapsForTexture:_weather];
-    [mips endEncoding];
-    [init commit];
+    _shaders=[ShaderSet new];
+    if(!_queue || ![_shaders build:code device:device queue:_queue samples:samples])return NO;
+    for(int j=0;j<3;j++)_slots[j]=dispatch_semaphore_create(1);
     // One 9 x 9 vertex grid per instance, shared by both bodies and every LOD.
     uint16_t grid[8*8*6];
     for(int y=0;y<8;y++)for(int x=0;x<8;x++){
@@ -407,29 +352,6 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     }
     _grid=[device newBufferWithBytes:grid length:sizeof(grid) options:MTLResourceStorageModeShared];
     if(!_grid)return NO;
-    NSArray *prefix=@[@"bg",@"shape",@"font",@"vehicle",@"nav",@"terrain",@"tree",@"billboard",@"course"];
-    for(NSUInteger j=0;j<prefix.count;j++){
-        MTLRenderPipelineDescriptor *pd=[MTLRenderPipelineDescriptor new];
-        NSString *vertex=j==8?@"vehicle":prefix[j];
-        pd.vertexFunction=[library newFunctionWithName:[vertex stringByAppendingString:@"Vertex"]];
-        pd.fragmentFunction=[library newFunctionWithName:[prefix[j] stringByAppendingString:@"Fragment"]];
-        pd.rasterSampleCount=_samples;
-        pd.depthAttachmentPixelFormat=MTLPixelFormatDepth32Float;
-        MTLRenderPipelineColorAttachmentDescriptor *color=pd.colorAttachments[0];
-        color.pixelFormat=MTLPixelFormatBGRA8Unorm;
-        color.blendingEnabled=(j>0 && j<5) || (j==7 && _samples==1);
-        // Tree opacity controls sample coverage. Covered samples belong
-        // to the opaque scene, including when resolving to a PNG.
-        pd.alphaToCoverageEnabled=j==7 && _samples>1;
-        pd.alphaToOneEnabled=pd.alphaToCoverageEnabled;
-        color.sourceRGBBlendFactor=MTLBlendFactorSourceAlpha;
-        color.destinationRGBBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
-        color.sourceAlphaBlendFactor=MTLBlendFactorOne;
-        color.destinationAlphaBlendFactor=MTLBlendFactorOneMinusSourceAlpha;
-        _pipelines[j]=[device newRenderPipelineStateWithDescriptor:pd error:&err];
-        if(!_pipelines[j]){NSLog(@"Metal pipeline error: %@",err);return NO;}
-        if(j<3)_slots[j]=dispatch_semaphore_create(1);
-    }
     MTLDepthStencilDescriptor *depth=[MTLDepthStencilDescriptor new];
     depth.depthCompareFunction=MTLCompareFunctionGreater;
     depth.depthWriteEnabled=YES;
@@ -476,13 +398,13 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     }
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
     if(!enc)return NO;
-    [enc setComputePipelineState:_sky];
+    [enc setComputePipelineState:_shaders->_sky];
     [enc setBytes:p->scene length:sizeof(p->scene) atIndex:0];
-    [enc setTexture:_air atIndex:0];
+    [enc setTexture:_shaders->_air atIndex:0];
     [enc setTexture:_skyView atIndex:1];
-    [enc setTexture:_noise atIndex:2];
+    [enc setTexture:_shaders->_noise atIndex:2];
     [enc setTexture:_surfaceLight atIndex:3];
-    [enc setTexture:_weather atIndex:4];
+    [enc setTexture:_shaders->_weather atIndex:4];
     [enc setTexture:_skyCloud atIndex:5];
     [enc dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     [enc endEncoding];
@@ -495,6 +417,9 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
 // handles. Ordinary capture and recording always wait before reading pixels.
 -(BOOL)render:(MTLRenderPassDescriptor*)pass drawable:(id<CAMetalDrawable>)drawable
        queued:(id<MTLCommandBuffer>*)queued {
+#ifdef KLONE_DEV_SHADERS
+    [self publishShaders];
+#endif
     Packet p={0};
     FrameProfile *profile=_profile;
     FrameSample *sample=NULL;
@@ -580,36 +505,36 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     id<MTLRenderCommandEncoder> enc=[cmd renderCommandEncoderWithDescriptor:pass];
     if(!enc){dispatch_semaphore_signal(available);return NO;}
     [enc setFragmentBytes:p.scene length:sizeof(p.scene) atIndex:0];
-    [enc setFragmentTexture:outside?_skyView:_air atIndex:0];
-    [enc setFragmentTexture:outside?_surfaceLight:_air atIndex:1];
-    [enc setFragmentTexture:outside?_skyCloud:_air atIndex:4];
+    [enc setFragmentTexture:outside?_skyView:_shaders->_air atIndex:0];
+    [enc setFragmentTexture:outside?_surfaceLight:_shaders->_air atIndex:1];
+    [enc setFragmentTexture:outside?_skyCloud:_shaders->_air atIndex:4];
     if(p.patchCount){
-        [enc setRenderPipelineState:_pipelines[5]];
-        [enc setFragmentTexture:_noise atIndex:2];
-        [enc setFragmentTexture:_ground atIndex:3];
+        [enc setRenderPipelineState:_shaders->_pipelines[5]];
+        [enc setFragmentTexture:_shaders->_noise atIndex:2];
+        [enc setFragmentTexture:_shaders->_ground atIndex:3];
         [enc setDepthStencilState:_depth];
         [enc setVertexBuffer:buf offset:terrainOffset atIndex:0];
         [enc setVertexBytes:p.scene length:sizeof(p.scene) atIndex:2];
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:8*8*6 indexType:MTLIndexTypeUInt16
                        indexBuffer:_grid indexBufferOffset:0 instanceCount:p.patchCount];
         if(p.treeCount){
-            [enc setRenderPipelineState:_pipelines[6]];
+            [enc setRenderPipelineState:_shaders->_pipelines[6]];
             [enc setVertexBuffer:buf offset:treeOffset atIndex:0];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:144 instanceCount:p.treeCount];
         }
         if(p.spriteCount){
-            [enc setRenderPipelineState:_pipelines[7]];
-            [enc setFragmentTexture:_trees atIndex:3];
+            [enc setRenderPipelineState:_shaders->_pipelines[7]];
+            [enc setFragmentTexture:_shaders->_trees atIndex:3];
             [enc setVertexBuffer:buf offset:spriteOffset atIndex:0];
             [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:6 instanceCount:p.spriteCount];
         }
     }
     // Reversed depth leaves zero only where the sky is still visible.
     [enc setDepthStencilState:_background];
-    [enc setRenderPipelineState:_pipelines[0]];
+    [enc setRenderPipelineState:_shaders->_pipelines[0]];
     [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
     if(showModel){
-        [enc setRenderPipelineState:_pipelines[3]];
+        [enc setRenderPipelineState:_shaders->_pipelines[3]];
         [enc setDepthStencilState:_depth];
         [enc setVertexBuffer:_model offset:0 atIndex:0];
         // Eight floats per slot plus one optional 32-byte leg pose. Copied
@@ -627,10 +552,10 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
                            indexBuffer:_indices indexBufferOffset:0];
         }
         if(hull<p.activeCount){
-            [enc setRenderPipelineState:_pipelines[8]];
+            [enc setRenderPipelineState:_shaders->_pipelines[8]];
             [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:p.activeCount-hull indexType:MTLIndexTypeUInt32
                            indexBuffer:_indices indexBufferOffset:sizeof(uint32_t)*hull];
-            [enc setRenderPipelineState:_pipelines[3]];
+            [enc setRenderPipelineState:_shaders->_pipelines[3]];
         }
         // setVertexBytes copies each pose immediately. Keep the original
         // camera uniforms intact for the navball and subsequent passes.
@@ -656,19 +581,19 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     // Draw the navball and HUD over the world without changing its depth.
     [enc setDepthStencilState:_overlay];
     if(p.scene[82]>0){
-        [enc setRenderPipelineState:_pipelines[4]];
+        [enc setRenderPipelineState:_shaders->_pipelines[4]];
         [enc setVertexBytes:p.scene length:sizeof(p.scene) atIndex:2];
         [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
     }
     float size[2]={input.w,input.h};
     [enc setVertexBytes:size length:sizeof(size) atIndex:1];
     if(p.shapeCount){
-        [enc setRenderPipelineState:_pipelines[1]];
+        [enc setRenderPipelineState:_shaders->_pipelines[1]];
         [enc setVertexBuffer:buf offset:0 atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:p.shapeCount];
     }
     if(p.letterCount){
-        [enc setRenderPipelineState:_pipelines[2]];
+        [enc setRenderPipelineState:_shaders->_pipelines[2]];
         [enc setVertexBuffer:buf offset:split atIndex:0];
         [enc setFragmentTexture:_atlas atIndex:0];
         [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:p.letterCount];
@@ -695,7 +620,15 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         else [cmd presentDrawable:drawable];
     }
     // No context, input or Rust memory escapes this callback.
+#ifdef KLONE_DEV_SHADERS
+    ShaderSet *submitted=_shaders;
+#endif
     [cmd addCompletedHandler:^(id<MTLCommandBuffer> done){
+#ifdef KLONE_DEV_SHADERS
+        // Keep the entire generation alive through its last use, even
+        // if a replacement is published while this draw is queued.
+        (void)submitted;
+#endif
         dispatch_semaphore_signal(available);
         if(done.error)NSLog(@"Metal submission error: %@",done.error);
     }];
@@ -903,6 +836,17 @@ bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint3
         NSMenu *menu=[NSMenu new];
         NSMenuItem *appItem=[NSMenuItem new];[menu addItem:appItem];
         NSMenu *submenu=[NSMenu new];
+#ifdef KLONE_DEV_SHADERS
+        NSString *root=NSProcessInfo.processInfo.environment[@"KLONE_SHADER_DIR"];
+        if(!profile && root.length){
+            renderer->_shaderDirectory=root;
+            NSMenuItem *reload=[submenu addItemWithTitle:@"Reload Shaders"
+                    action:@selector(reloadShaders:) keyEquivalent:@"r"];
+            reload.target=renderer;
+            reload.keyEquivalentModifierMask=NSEventModifierFlagCommand|NSEventModifierFlagOption;
+            [submenu addItem:NSMenuItem.separatorItem];
+        }
+#endif
         [submenu addItemWithTitle:@"Quit Klone" action:@selector(terminate:) keyEquivalent:@"q"];
         appItem.submenu=submenu;app.mainMenu=menu;
         NSRect bounds=NSScreen.mainScreen.visibleFrame;
@@ -980,6 +924,10 @@ bool kl_run(void *ctx,Callback callback,const char *title,Surface *surface,uint3
         view.continuous=NO;
         renderer->_continuousView=nil;
         view.paused=YES;view.delegate=nil;view.controls=NULL;window.delegate=nil;app.delegate=nil;
+#ifdef KLONE_DEV_SHADERS
+        renderer->_shaderDirectory=nil;
+        renderer->_pending=nil;
+#endif
         [window orderOut:nil];
         return !renderer.failed && (!profile || [profile report]);
     }

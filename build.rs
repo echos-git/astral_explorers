@@ -15,9 +15,17 @@ fn main() {
     {
         return;
     }
-    println!("cargo:rerun-if-changed=native/host.m");
+    for file in ["host.m", "shader_set.h", "bindings.h", "reload.h"] {
+        println!("cargo:rerun-if-changed=native/{file}");
+    }
     let obj = out.join("host.o");
-    let ok = Command::new("clang")
+    let mut clang = Command::new("clang");
+    if env::var_os("CARGO_FEATURE_DEV_SHADERS").is_some()
+        && env::var("PROFILE").as_deref() == Ok("debug")
+    {
+        clang.arg("-DKLONE_DEV_SHADERS");
+    }
+    let ok = clang
         .args([
             "-O3",
             "-fobjc-arc",

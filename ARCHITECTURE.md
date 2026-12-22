@@ -5,7 +5,7 @@
 
 The current **Rust** MVP targets one launch vehicle and a landing on Lune. The assembly bay feeds a headless simulation with simplified drag and stress. The macOS client uses Metal. The next expansion starts with contact between the vehicle and released hardware, followed by full intracraft physics, aerodynamic loads and heating. Multiplayer and Vulkan remain outside the initial mission. See [the playable route](README.md) for current scope.
 
-The remaining sections describe the expanded prototype design. Its intercept index, coupled structural solver, full graphics architecture, hot reload and networking are future work.
+The remaining sections describe the expanded prototype design. The implementation includes an intercept index, coupled contact response and development-time Metal replacement. The full fleet workload, physical rebakes and networking remain future work.
 
 The first complete prototype targets **60 fps at the MacBook Pro panel's full 3456 × 2234 resolution** while a large craft is active. The reference Mac reports an M3 Max. The [frame benchmark](benchmarks/frame/README.md) measures a subset of the target workload.
 
@@ -114,6 +114,8 @@ Extract one immutable frame description with resource IDs, local transforms, ins
 2. Stream cube-sphere terrain patches by projected geometric error with shared edge samples and stitched or morphed boundaries. Retain a coarser resident parent until children are complete. The CPU's planet-fixed height function, bounded hierarchy and sparse edit history own physical shape. A visual parent tile cannot stand in for missing contact data.
 3. Establish an analytic horizon, original star field, sun and eclipse geometry, a single-scattering reference and controlled exposure. Add atmosphere-profile transmittance and multiple-scattering tables, then view-dependent sky and aerial perspective. Refine near the limb only if measured error warrants it. Stabilize exposure separately from sky radiance. Invalidate history on cuts, major profile edits and discontinuous viewpoint changes.
 4. Compare direct instancing with Metal indirect command buffers only after measuring submission cost. A full command buffer must trigger complete fallback. Count stale commands, missing objects, update bytes and GPU waits. Preserve full-resolution scene and output for the acceptance run. Reduced-resolution scattering tables are allowed. Upscaling a smaller main scene is a separate quality setting.
+
+In a [development build](README.md#edit-metal-shaders-during-play), a [replacement](native/reload.h) compiles on a separate queue with a fresh set of pipelines and procedural textures. The active shader binding layout and small draw probes define the acceptance checks. The main thread coalesces requests, rejects stale completions and installs the most recent successful request at frame start. Each submission retains the exact set it used through GPU completion. A release build omits the reload path.
 
 The gameplay UI has three views. The builder previews welds, moving clearances, stage groups and load paths. Flight shows requested versus delivered control, attitude, thermal warnings, structural strain and the cause of any warp limit. The map marks current and predicted patches, burns and closest approaches. Selecting an intercept shows whether it is a forecast, a possible contact needing refinement or a committed event. Use original assets and layouts throughout.
 

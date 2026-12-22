@@ -142,7 +142,10 @@ fn validate_draw(bytes: &[u8]) {
 }
 
 fn metal_helper(name: &str, extra_shader: &str) -> (Command, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("klone-t08-{name}-{}", std::process::id()));
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("klone-t08-{name}-{}-{id}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let program = dir.join("check");
     let shader = dir.join("shader.metal");
@@ -150,7 +153,7 @@ fn metal_helper(name: &str, extra_shader: &str) -> (Command, PathBuf) {
     let mut compiler = Command::new("clang");
     compiler.args(["-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc"]);
     compiler.args(["-framework", "Foundation", "-framework", "Metal"]);
-    if matches!(name, "turnover" | "lunar" | "window") {
+    if matches!(name, "turnover" | "lunar" | "window" | "reload") {
         // This fixture also compiles the AppKit host and its callbacks.
         compiler.args(["-fblocks", "-Wno-unused-parameter"]);
         for framework in [
@@ -269,6 +272,34 @@ fn t08_metal_centimeter_motion_near_lune() {
     fs::remove_dir_all(dir).unwrap();
     assert!(status.success(), "Metal lunar helper exited with {status}");
     written.unwrap();
+}
+
+fn reload_shaders(mode: &str) {
+    let (mut helper, dir) = metal_helper("reload", "");
+    // Edit a private copy. The sources in the checkout remain untouched.
+    let root = dir.join("shaders");
+    fs::create_dir(&root).unwrap();
+    for file in fs::read_dir("native").unwrap() {
+        let file = file.unwrap();
+        if file.path().extension().is_some_and(|ext| ext == "metal") {
+            fs::copy(file.path(), root.join(file.file_name())).unwrap();
+        }
+    }
+    let status = helper.arg(root).arg(mode).status().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(status.success(), "Metal reload helper exited with {status}");
+}
+
+#[test]
+#[ignore = "needs a Metal device and the macOS SDK"]
+fn t08_metal_shader_replacement() {
+    reload_shaders("faults");
+}
+
+#[test]
+#[ignore = "Metal shader exercise with 100 clean reference processes"]
+fn t09_shader_replacement_stress() {
+    reload_shaders("repeat");
 }
 
 #[test]

@@ -519,3 +519,63 @@ new frame took 83.169 ms on this map. Callback time was 80.162 ms
 including 11.674 ms of main thread CPU time. The remaining delay can
 include the coast worker and scheduling. The idle map did not start
 a worker. Its 95% interval still admits a 1% increase in p99 frame time.
+
+## Live shader replacement
+
+The [development menu](../../README.md#edit-metal-shaders-during-play)
+builds a new Metal library, nine draw pipelines, the sky compute pipeline
+and five procedural textures. The new textures contain optical depth,
+cloud noise, ground noise, weather and tree silhouettes. The compiler
+uses a private command queue. It waits for the bake, checks an actual HUD
+color and reversed-depth vehicle projection, then rereads all sources to
+detect changes during the build. It compares argument types, names,
+slots, access, sizes, alignment, field offsets and texture shapes against
+the embedded shader's reflection. Current bridge structs are flat.
+Adding nested layouts or changing a binding requires a rebuild.
+
+The main queue accepts only the last request and publishes it before
+drawing. A later request invalidates any unpublished candidate, even if
+that later build fails. The [test helper](reload.m) modifies private copies
+of the Metal sources. The Metal API validation run covers both 1× and
+4× MSAA, draws during compilation, coalescing, three old draws held on
+a shared event, release after the final completion, a shader-only edit
+and a visible optical texture change. It rejects nine edits per sample
+count including a missing entry point, a compilation error, swapped
+same-size fields, stride and binding changes, a metre-to-millimetre
+error and a wrong HUD color. Both the last good pixels and the successful
+return to the embedded sources are checked.
+
+```sh
+export RUSTC_WRAPPER=
+MTL_DEBUG_LAYER=1 cargo test --release --frozen --bin klone t08_metal_shader_replacement -- --ignored --nocapture
+cargo test --release --frozen --bin klone t09_shader_replacement_stress -- --ignored --nocapture
+KLONE_REUSE_SHADERS=1 cargo test --release --frozen --bin klone t09_shader_replacement_stress -- --ignored --nocapture
+cargo build --release --frozen --features dev-shaders --bin klone
+! strings "${CARGO_TARGET_DIR:-target}/release/klone" | grep -E 'KLONE_SHADER_DIR|reloadShaders:|publishShaders|buildRequestedShaders'
+```
+
+The [stress check](reload_trials.h) alternates the first renderer to see
+the edit between a live renderer and a new process. Each row requires
+the 192 × 96 resolved BGRA image and all 32,768 optical texels to agree,
+the output to change and the previous shader set to be released. The
+new process loads the same fixed scene without sharing native objects.
+Times run from the reload request or child launch through draw and
+readback. Publication measures the main-thread install alone. The
+helper uses an already built native executable. These times exclude
+building or signing the application and do not qualify a physics swap.
+
+M3 Max, 36 GiB, macOS 27.2.1 (26B131), 4× MSAA, API validation off for
+timing. All 200 replacements agreed with fresh processes. Times in ms
+include the initial compilations.
+
+| Changes | Live p50 / p95 / p99 | Fresh p50 / p95 / p99 | Publish p99 / max | Resident MB, first → last |
+|---|---:|---:|---:|---:|
+| [100 distinct source edits](reload-trials.csv) | 1226.81 / 1275.92 / 1291.37 | 1367.63 / 1450.18 / 1563.61 | 1.485 / 2.365 | 29.21 → 56.74 |
+| [100 changes alternating two edits](reload-reuse.csv) | 12.68 / 20.78 / 1213.30 | 148.99 / 165.52 / 1357.52 | 0.387 / 0.397 | 29.36 → 26.07 |
+
+The first two alternating changes each took over a second. The next
+98 took at most 21.46 ms live. In both tests Metal reported 17.33 MB
+allocated at the end, unchanged since the second edit. Resident memory
+grew across unique edits despite verified set retirement. The two-source
+control peaked at 30.13 MB. The measurements do not establish a bound
+for continued editing or identify the owner of the extra memory.

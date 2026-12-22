@@ -259,6 +259,22 @@ The [restart check](benchmarks/restart/README.md) also runs under `make headless
 
 The [mission replay](benchmarks/mission/README.md) checks a guided landing, formation flight, two impacts and an avoidance burn. Run `cargo run --frozen --release --no-default-features --example mission_replay -- target/mission` to record and replay all five cases across four display schedules and one to eight workers. Add `--cpu` on macOS to write per-tick elapsed and thread CPU times.
 
+## Edit Metal shaders during play
+
+From the repository root, start a development build with
+`KLONE_SHADER_DIR="$PWD/native" cargo run --frozen --features dev-shaders`.
+Save your changes to the Metal sources, then press **Command–Option–R**
+or choose **Reload Shaders** in the application menu. The window subtitle
+reports progress. Failed builds leave the current view in place and
+write details to the terminal. Fix the source and reload again.
+
+The renderer builds the complete shader set and the five procedural
+textures in the background. A new set takes effect at a frame boundary.
+After an edit, the development renderer refreshes the sky every frame
+because the edited code can read new inputs. Use the normal release
+build for frame timings. See the [reload checks](benchmarks/frame/README.md#live-shader-replacement)
+for binding restrictions, memory measurements and test coverage.
+
 ## Add a part
 
 Add a `[[parts]]` record in [content/parts.toml](content/parts.toml) and run `cargo build`. This short tank can mount on a wall, hold fuel and accept stack attachments.
