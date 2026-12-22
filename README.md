@@ -207,6 +207,14 @@ For a 3D snapshot of the suspension course, run `cargo run -- --capture target/r
 
 Run `cargo run --release -- --mission` to fly without a window. To render a single Metal frame, use `target/release/klone --capture target/transfer.png map 1500` after a release build. For a fast atmospheric return use `target/release/klone --capture target/entry.png entry 52`. This starts a single Aster at 65 km over Vale with 3,600 m/s eastward and 1,250 m/s downward airspeed. The [architecture](ARCHITECTURE.md), [coordinates](design/coordinates.md), [simulation rules](design/simulation.md), [validation plan](design/validation.md) and [work plan](WORK_PLAN.md) describe longer-term targets.
 
+## Run the offline simulation check
+
+`make headless` runs the library tests and flies [Kestrel](examples/headless.rs) from Vale to Lune in both debug and release builds. The pilot starts on the pad and receives 60 steps per second at 1×. The check requires touchdown below 2 m/s with fuel remaining and identical stage, primary and landing reports from both profiles.
+
+Use Rust and Cargo 1.95.0 with the dependencies from `Cargo.lock` already cached. On a new machine, run `cargo fetch --locked` while connected. The [Makefile](Makefile) checks the exact installed tool versions before running Cargo with `--frozen --no-default-features`. This skips the desktop executable, Objective-C host and graphics frameworks. The regular app build keeps its default features.
+
+Read `target/headless/manifest.txt` for the source revision, toolchain, input checksums and mission results. Use `CARGO_TARGET_DIR=target/fresh make headless` with an empty directory for a clean build. To run only the scene, use `cargo run --frozen --no-default-features --release --example headless`.
+
 ## Add a part
 
 Add a `[[parts]]` record in [content/parts.toml](content/parts.toml) and run `cargo build`. This short tank can mount on a wall, hold fuel and accept stack attachments.

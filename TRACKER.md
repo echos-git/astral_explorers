@@ -8,8 +8,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 1. **14, 20, 21** · Check alternating loads on nearby faces, plastic work at fixed displacement and simultaneous separation.
 2. **Active · 01, 10** · Preserve 1 µs epoch differences near 10¹² s, verify translated frames and round-trip stale commands.
-3. **Active · 00** · Pin the Rust build and run a clean headless scene offline.
-4. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
+3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
 **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
 
@@ -17,7 +16,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 | ID | State | Present evidence and next gap |
 |---|---|---|
-| 00 | Partial | Cargo, headless `--mission`, tests and Metal app. Pin toolchain and record run manifest. |
+| 00 | Verified | The [offline build](README.md#run-the-offline-simulation-check) checks Rust and Cargo 1.95.0, runs library tests, compares debug and release [missions](examples/headless.rs) and writes a run manifest. The desktop feature is off for this check. |
 | 01 | Active | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. [Integer epochs and rational tick deadlines](src/epoch.rs) pass rollover and long-offset checks. Typed frames, stale commands and T01a are in progress. |
 | 02 | Partial | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. Add serialized flight checkpoints, transaction and replay checks T09. |
 | 03 | Open | Checkpoint supervisor and exact restart T09. |
@@ -47,6 +46,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **00 · Offline Kestrel.** `CARGO_TARGET_DIR=target/check-headless-00 make headless` from an empty target with the locked dependencies cached passed 199 library tests. Both profiles produced identical reports, landing on Lune at tick 1,289,236 at 1.502735 m/s with 48.0162% fuel. Previously macOS always compiled the native host. `otool -L target/check-headless-00/{debug,release}/examples/headless` now lists only libSystem and `find target/check-headless-00 -name host.o` found nothing. The version check applies to the offline recipe. It leaves the user's rustup default alone.
 
 - **01 · Integer tick deadlines.** `cargo test --locked --lib t01_epoch` round-trips instants 1 µs apart across a second boundary near ±10¹² s and rejects invalid fractions and overflow. At 60, 120 and 144 Hz, even tick 120,000,000,000,001 stays within half a nanosecond of its rational deadline. `cargo test --locked --bin klone physics_worker` passed three checks with the new integer deadlines. Coast queries and local frame conversions remain.
 

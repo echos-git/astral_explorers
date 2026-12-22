@@ -1,9 +1,34 @@
 APP := target/Klone Space Program.app
+RUST_PIN := 1.95.0
+HEADLESS := --frozen --no-default-features
+REPORT := $(or $(CARGO_TARGET_DIR),target)/headless
 
-.PHONY: app
+.PHONY: app headless
 app:
 	cargo build --release --locked
 	mkdir -p "$(APP)/Contents/MacOS"
 	install -m 644 native/Info.plist "$(APP)/Contents/Info.plist"
 	install -m 755 target/release/klone "$(APP)/Contents/MacOS/klone"
 	codesign --force --sign - "$(APP)"
+
+# Verify the installed release without asking rustup to download a toolchain.
+headless: export RUSTC := rustc
+headless: export RUSTC_WRAPPER :=
+headless:
+	@for tool in rustc cargo; do \
+		test "$$($$tool -V | cut -d ' ' -f2)" = "$(RUST_PIN)" || \
+		{ echo "headless requires $$tool $(RUST_PIN)" >&2; exit 1; }; \
+	done
+	cargo test $(HEADLESS) --lib
+	mkdir -p "$(REPORT)"
+	cargo run $(HEADLESS) --example headless > "$(REPORT)/debug.txt"
+	cargo run $(HEADLESS) --example headless --release > "$(REPORT)/release.txt"
+	cmp "$(REPORT)/debug.txt" "$(REPORT)/release.txt"
+	@set -e; { \
+		echo "source=$$(git --no-optional-locks describe --always --dirty --abbrev=40 2>/dev/null || echo archive)"; \
+		rustc -vV; cargo -V; \
+		echo "profiles=dev,release flags=$(HEADLESS)"; \
+		cksum Cargo.lock Cargo.toml content/parts.toml examples/headless.rs; \
+		cat "$(REPORT)/release.txt"; \
+	} > "$(REPORT)/manifest.txt"
+	cat "$(REPORT)/manifest.txt"

@@ -1,8 +1,15 @@
+[workspace]
+resolver = "3"
+
 [package]
 name = "klone-space-program"
 version = "0.1.0"
 edition = "2024"
 publish = false
+
+[features]
+default = ["desktop"]
+desktop = []
 
 [build-dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -15,6 +22,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "klone"
 path = "src/main.rs"
+required-features = ["desktop"]
 
 [profile.release]
 lto = "thin"

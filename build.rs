@@ -10,10 +10,12 @@ fn main() {
     parts::compile("content/parts.toml", &out.join("parts.rs"))
         .unwrap_or_else(|err| panic!("content/parts.toml: {err}"));
 
-    println!("cargo:rerun-if-changed=native/host.m");
-    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+    if env::var_os("CARGO_FEATURE_DESKTOP").is_none()
+        || env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos")
+    {
         return;
     }
+    println!("cargo:rerun-if-changed=native/host.m");
     let obj = out.join("host.o");
     let ok = Command::new("clang")
         .args([
