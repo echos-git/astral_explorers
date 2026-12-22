@@ -63,7 +63,7 @@ impl Flight {
         }
         self.throttle = 0.;
         // Additional ignition or empty rows can share a spent supply.
-        while self.stages.last().unwrap().fuel <= 0. {
+        while self.stages.last().unwrap().fuel <= 0. || self.routing.spent(self.stages.len() - 1) {
             if !self.separate() {
                 self.autopilot = false;
                 return;
@@ -76,6 +76,7 @@ impl Flight {
             self.autopilot = false;
             return;
         }
+        let solid = stage.solid_vertical / mass;
         let limit = available.min(46.); // Leave headroom under the structural load limit.
         let acceleration = match self.body {
             Body::Vale => self.departure(mass, limit),
@@ -88,7 +89,12 @@ impl Flight {
             // ascent keeps thrust while pitching over against air loads.
             let alignment = self.direction().dot(acceleration) / demand;
             if matches!(self.guide.phase, Phase::Ascent) || alignment > 0.998 {
-                self.throttle = demand.min(limit) / available;
+                // Lit solids cannot be throttled. Command only the portion
+                // of the requested acceleration left for liquid motors.
+                if available > solid {
+                    self.throttle =
+                        ((demand.min(limit) - solid) / (available - solid)).clamp(0., 1.);
+                }
             }
         }
     }

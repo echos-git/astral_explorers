@@ -11,12 +11,12 @@ use std::f64::consts::PI;
 const EQUILIBRIUM: f64 = 288.;
 const EMISSIVITY_SIGMA: f64 = 0.8 * 5.670_374_419e-8;
 const HEAT_FRACTION: f64 = 0.08;
+const PROPELLANT_HEAT: f64 = 1_500.; // J/(kg K)
 
 #[derive(Debug)]
 struct Store {
     id: usize,
-    fixed: f64,    // J/K including any reserved propellant
-    variable: f64, // J/K at full active supply
+    dry_capacity: f64, // J/K
     area: f64,
     limit: f64,
 }
@@ -26,7 +26,6 @@ struct Network {
     stores: Vec<Store>,
     // One undirected connection per surviving physical attachment, W/K.
     links: Vec<(usize, usize, f64)>,
-    full_fuel: f64,
 }
 
 #[derive(Debug)]
@@ -42,7 +41,6 @@ impl Thermal {
         let mut stacks = Vec::with_capacity(report.groups.len());
         for (row, group) in report.groups.iter().enumerate() {
             let parts = &group.instances;
-            let supply = &report.groups[group.stage.feed].parts;
             // The central root always has pad ordinal zero. The other
             // ordinals distinguish even identical copies in a radial ring.
             let mut ids = [0; MAX_PARTS];
@@ -59,8 +57,6 @@ impl Thermal {
             let mut stores = Vec::with_capacity(parts.len());
             for (i, v) in parts.iter().enumerate() {
                 let spec = v.part.spec();
-                let fuel = spec.fuel * 1_500.;
-                let variable = if supply.contains(&v.index) { fuel } else { 0. };
                 let width = f64::from(spec.width);
                 let top = i == 0 || parts[i - 1].column != v.column;
                 let ends = u8::from(top) + u8::from(v.exposed);
@@ -73,17 +69,12 @@ impl Thermal {
                 };
                 stores.push(Store {
                     id: ids[i],
-                    fixed: spec.dry * 850. + fuel - variable,
-                    variable,
+                    dry_capacity: spec.dry * 850.,
                     area,
                     limit,
                 });
             }
-            stacks.push(Network {
-                stores,
-                links,
-                full_fuel: group.stage.fuel,
-            });
+            stacks.push(Network { stores, links });
         }
         Self {
             stacks,
@@ -118,7 +109,6 @@ impl Thermal {
         let row = stages.len() - 1;
         let stack = &self.stacks[row];
         debug_assert!(drag_power.is_empty() || drag_power.len() >= stack.stores.len());
-        let fill = stages[row].fuel_fraction(stack.full_fuel);
         let convection = 18. * (density / 1.225).sqrt();
         let mut remaining = dt;
         while remaining > 0. {
@@ -137,7 +127,7 @@ impl Thermal {
             let mut peak = EQUILIBRIUM;
             for (i, p) in stack.stores.iter().enumerate() {
                 let t = self.temperature[p.id];
-                let capacity = p.fixed + p.variable * fill;
+                let capacity = p.dry_capacity + stages[row].loads[i] * PROPELLANT_HEAT;
                 let source = drag_power.get(i).copied().unwrap_or(0.).max(0.) * HEAT_FRACTION;
                 // Factor T⁴ − T₀⁴. Treat the final temperature difference
                 // implicitly so cooling alone cannot cross equilibrium.
@@ -179,9 +169,11 @@ mod tests {
         let mut stages = report.stages().unwrap();
         let mut heat = Thermal::new(&report, &Structure::new(&craft, &report));
         for p in heat.stacks.iter_mut().flat_map(|s| &mut s.stores) {
-            p.fixed = 200_000.;
-            p.variable = 0.;
+            p.dry_capacity = 200_000.;
             p.area = 0.;
+        }
+        for stage in &mut stages {
+            stage.loads.fill(0.);
         }
         heat.temperature[0] = 400.;
         heat.temperature[1] = 300.;
@@ -197,6 +189,29 @@ mod tests {
         heat.advance(&stages, 0., &[], 10.);
         assert_eq!(heat.hottest(&stages), a);
         assert_eq!(heat.temperature[1], b);
+    }
+
+    #[test]
+    fn heat_capacity_tracks_each_copy_even_in_the_same_ring() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Core, 0).unwrap();
+        craft.attach(Part::Tank, 0, 0, 0, 2).unwrap();
+        let report = craft.check();
+        let mut stages = report.stages().unwrap();
+        let mut heat = Thermal::new(&report, &Structure::new(&craft, &report));
+        // The first step starts isothermal. Suppress cooling to isolate
+        // the effect of two different fills given the same heat input.
+        for p in &mut heat.stacks[0].stores {
+            p.area = 0.;
+        }
+        stages[0].loads[1] = 0.;
+        stages[0].loads[2] = 500.;
+        heat.advance(&stages, 0., &[0., 1e6, 1e6], 1.);
+        let dry = Part::Tank.spec().dry * 850.;
+        for (i, capacity) in [(1, dry), (2, dry + 750_000.)] {
+            let joules = (heat.temperature[i] - EQUILIBRIUM) * capacity;
+            assert!((joules - 80_000.).abs() < 1e-6);
+        }
     }
 
     #[test]

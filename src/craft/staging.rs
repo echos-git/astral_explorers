@@ -1,7 +1,7 @@
 //! Rows are activation events. Part ownership is a separate question:
 //! an ignition can change thrust without shedding any hardware or fuel.
+use super::routing::Routing;
 use super::*;
-use crate::flight::Vec3;
 
 impl Craft {
     /// Row zero fires last. Infer rows from attachment points for an untouched
@@ -84,6 +84,7 @@ impl Craft {
         }
 
         let geometry = self.layout();
+        report.routing = Routing::new(self, &geometry, &layer, &event);
         let n = rows.len();
         report.groups.reserve(n);
         // If the first activation includes a cut, the pad still needs the
@@ -92,7 +93,6 @@ impl Craft {
         for (row, actions) in rows.into_iter().chain(pad).enumerate() {
             let mut parts = Vec::new();
             let mut count = 0;
-            let mut supply = 0.;
             let mut stack_cut = false;
             for (i, &at) in layer.iter().enumerate().take(self.logical_len()) {
                 if at == row {
@@ -102,15 +102,11 @@ impl Craft {
             }
             let tail = layer[..self.stack.len()].partition_point(|&at| at <= row) - 1;
             let mut instances = Vec::with_capacity(geometry.len());
-            let mut thrust = 0.;
-            let mut flow = 0.;
-            let mut axis = Vec3::ZERO;
             for mut v in geometry.iter().copied().filter(|v| layer[v.index] <= row) {
                 let s = v.part.spec();
                 if layer[v.index] == row {
                     count += 1;
-                    report.mass += s.dry + s.fuel;
-                    supply += s.fuel;
+                    report.mass += s.dry + self.config(v.index).unwrap().mass(v.part);
                     let (top, bottom) = v.depth_bounds();
                     report.size.axial = report.size.axial.max(bottom);
                     report.size.overhang = report.size.overhang.max(-top);
@@ -118,37 +114,15 @@ impl Craft {
                 if v.column == 0 {
                     v.exposed = v.index == tail;
                 }
-                v.firing = v.exposed && s.thrust > 0. && event[v.index] >= row;
-                if v.firing {
-                    thrust += s.thrust;
-                    flow += s.thrust / s.isp;
-                    let [x, y, z] = v.direction([0., 1., 0.]);
-                    axis = axis + Vec3::new(f64::from(x), f64::from(y), f64::from(z)) * s.thrust;
-                }
                 instances.push(v);
             }
-            // Burn the next jettisonable supply first. Ignition-only rows,
-            // empty rows and empty rails keep using the same physical tanks.
-            let (feed, fuel) = if !stack_cut && supply == 0. {
-                let prior = report.groups.last().unwrap().stage;
-                (prior.feed, prior.fuel)
-            } else {
-                (row, supply)
-            };
-            let stage = Stage {
-                feed,
-                radial: !stack_cut && count > 0,
-                cut_throttle: !self.custom_staging() && stack_cut,
-                dry: report.mass - fuel,
-                fuel,
-                thrust,
-                isp: if flow > 0. { thrust / flow } else { 0. },
-                axis: if thrust > 0. {
-                    axis * thrust.recip()
-                } else {
-                    Vec3::ZERO
-                },
-            };
+            let mut stage =
+                Stage::new(!stack_cut && count > 0, !self.custom_staging() && stack_cut);
+            report.routing.update(row, &mut stage);
+            stage.capacity = stage.fuel;
+            for (v, output) in instances.iter_mut().zip(stage.outputs) {
+                v.firing = output > 0.;
+            }
             let group = Group {
                 actions,
                 size: report.size,
@@ -166,24 +140,11 @@ impl Craft {
             }
         }
 
-        // Estimate a full burn on the first powered row using each supply.
-        // The player can advance early and carry its unburned fuel forward.
-        let mut spent = None;
-        for group in report.groups.iter_mut().rev() {
-            group.dv = group.stage.delta_v(&mut spent);
-            report.dv += group.dv;
+        for (group, dv) in report.groups.iter_mut().zip(report.routing.forecast(n)) {
+            group.dv = dv;
+            report.dv += dv;
         }
         report
-    }
-}
-
-impl Stage {
-    pub(crate) fn delta_v(&self, spent: &mut Option<usize>) -> f64 {
-        if self.thrust == 0. || *spent == Some(self.feed) {
-            return 0.;
-        }
-        *spent = Some(self.feed);
-        self.isp * self.axis.len() * G0 * (self.fuel / self.dry).ln_1p()
     }
 }
 
@@ -225,24 +186,25 @@ mod tests {
         assert_eq!(f.mass(), 35_820.);
         f.launch();
         assert_eq!(f.stages()[2].thrust, 880_000.);
-        f.step(1.);
-        assert!(f.stages()[2].fuel < 9_000.);
-        f.step(33.);
-        assert_eq!(f.fuel_fraction(), 0.);
-        assert_eq!(f.mass(), 26_820.);
+        let core = |t: f64| 14500. - t * 360000. / (335. * G0);
+        let motor = |t: f64| 4500. - t * 130000. / (335. * G0);
+        f.step(34.);
+        for slot in [3, 5, 7, 9] {
+            assert!((f.propellants(slot).unwrap()[2] - motor(34.)).abs() < 1e-8);
+        }
+        assert!((f.mass() - (3320. + core(34.) + 4. * motor(34.))).abs() < 1e-7);
         assert!(f.stage());
         assert_eq!(f.throttle, 1.);
-        assert_eq!(f.mass(), 25_930.);
-        assert_eq!(f.stages()[1].fuel, 9_000.);
+        assert!((f.mass() - (2430. + core(34.) + 2. * motor(34.))).abs() < 1e-7);
         assert_eq!(f.stages()[1].thrust, 620_000.);
-        f.step(1.);
-        assert!(f.stages()[1].fuel < 9_000.);
-        f.step(47.);
-        assert_eq!(f.fuel_fraction(), 0.);
+        f.step(48.);
+        for slot in [3, 5] {
+            assert!((f.propellants(slot).unwrap()[2] - motor(82.)).abs() < 1e-8);
+        }
         assert!(f.stage());
         assert_eq!(f.throttle, 1.);
-        assert_eq!(f.mass(), 16_040.);
-        assert_eq!(f.stages()[0].fuel, 14_500.);
+        assert!((f.mass() - (1540. + core(82.))).abs() < 1e-7);
+        assert!((f.stages()[0].fuel - core(82.)).abs() < 1e-7);
         assert_eq!(f.stages()[0].thrust, 360_000.);
     }
 
@@ -258,17 +220,24 @@ mod tests {
             .unwrap();
         let report = craft.check();
         assert_eq!(craft.stage_rows(), [vec![3, 4], vec![8], vec![], vec![7]]);
+        assert_eq!(report.groups[2].dv, 0.);
+        assert_eq!(report.groups[3].stage.fuel, 14500.);
+        assert_eq!(report.groups[1].stage.fuel, 23500.);
         assert!((report.dv - demo.check().dv).abs() < 1e-9);
         let mut f = Flight::try_new(&craft).unwrap();
         f.launch();
         f.step(1.);
-        let before = (f.mass(), f.fuel_fraction(), f.delta_v());
-        assert!(before.1 < 1.);
+        let before = (f.mass(), f.propellants(6), f.propellants(8), f.delta_v());
+        assert!(f.fuel_fraction() < 1.);
         for thrust in [360_000., 620_000.] {
             assert!(f.stage());
             assert_eq!(f.stages().last().unwrap().thrust, thrust);
             assert_eq!(f.throttle, 1.);
-            assert_eq!(before, (f.mass(), f.fuel_fraction(), f.delta_v()));
+            assert_eq!(
+                (before.0, before.1, before.2),
+                (f.mass(), f.propellants(6), f.propellants(8))
+            );
+            assert!((f.delta_v() - before.3).abs() < 1e-8);
         }
         assert!(f.stage());
         assert_eq!(f.mass(), 4_000.);

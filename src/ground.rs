@@ -91,10 +91,11 @@ impl Ground {
     pub fn new(report: &Report, structure: &Structure) -> Self {
         let pad = report.pad.as_ref().map(|g| {
             let mut first = Vec3::ZERO;
-            for p in &g.instances {
+            for (i, p) in g.instances.iter().enumerate() {
                 let spec = p.part.spec();
                 let [x, y, z] = p.center();
-                first = first + Vec3::new(x.into(), y.into(), z.into()) * (spec.dry + spec.fuel);
+                first =
+                    first + Vec3::new(x.into(), y.into(), z.into()) * (spec.dry + g.stage.loads[i]);
             }
             (Hull::new(g), first * report.mass.recip())
         });
@@ -390,6 +391,8 @@ impl Flight {
             for (row, stage) in self.stages.iter_mut().enumerate() {
                 let hull = &mut self.ground.hulls[row];
                 if hull.apply_damage(&self.ground.loss) {
+                    self.routing.apply_damage(row, &hull.damage);
+                    self.routing.update(row, stage);
                     self.airframe.apply_damage(row, stage, &hull.damage);
                 }
             }

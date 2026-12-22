@@ -1,4 +1,4 @@
-//! Stage-specific mass moments and drag faces, baked once on launch.
+//! Baked part geometry with live per-instance mass and thrust.
 //! Positions are in body axes (+Y toward the nose), measured from the tip.
 use crate::{
     craft::{MAX_PARTS, Part, Report},
@@ -44,34 +44,9 @@ pub struct Flow {
     pub fins: Vec3,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-struct Moments {
-    mass: f64,
-    first: Vec3,
-    diagonal: Vec3,
-}
 // Diagonal of the parallel-axis tensor per unit mass.
 fn shift(Vec3 { x, y, z }: Vec3) -> Vec3 {
     Vec3::new(y * y + z * z, x * x + z * z, x * x + y * y)
-}
-
-impl Moments {
-    // Cylindrical part plus parallel-axis term, all about the same origin.
-    fn cylinder(&mut self, center: Vec3, axis: Vec3, radius: f64, height: f64, mass: f64) {
-        let transverse = radius * radius / 4. + height * height / 12.;
-        let axial = radius * radius / 2.;
-        let own = Vec3::new(axial, axial, axial) + shift(axis) * (transverse - axial);
-        self.mass += mass;
-        self.first = self.first + center * mass;
-        self.diagonal = self.diagonal + (own + shift(center)) * mass;
-    }
-    fn plus(self, other: Self, fraction: f64) -> Self {
-        Self {
-            mass: self.mass + other.mass * fraction,
-            first: self.first + other.first * fraction,
-            diagonal: self.diagonal + other.diagonal * fraction,
-        }
-    }
 }
 
 #[derive(Debug)]
@@ -80,9 +55,6 @@ struct Stack {
     thrust_moment: Vec3,
     thrust_axis: Vec3,
     has_gear: bool,
-    // Upper stages remain full while this stage drains proportionally.
-    fixed: Moments,
-    fuel: Moments,
     fins: Option<Fins>,
 }
 
@@ -90,12 +62,14 @@ struct Stack {
 struct Site {
     center: Vec3,
     axis: Vec3,
+    dry: f64,
+    // Inertia per kg about the tip, including the parallel-axis term.
+    diagonal: Vec3,
     // Effective areas (Cd * m²) of the three flow orientations.
     fore: f64,
     aft: f64,
     side: f64,
     gear: bool,
-    engine: Option<Part>,
     thrust_share: f64,
 }
 
@@ -124,17 +98,15 @@ impl Airframe {
     /// same column shield one another, including across a stack decoupler.
     pub fn new(report: &Report) -> Self {
         use Part::*;
-        let mut stacks = Vec::with_capacity(report.groups.len());
-        for group in &report.groups {
+        let mut frame = Self {
+            stacks: Vec::with_capacity(report.groups.len()),
+        };
+        for (row, group) in report.groups.iter().enumerate() {
             let mut sites = Vec::<Site>::with_capacity(group.instances.len());
             // Column numbers are assigned once for the full vehicle. A cut
             // may leave gaps, but no column can lack a part before launch.
             let mut previous: [Option<(usize, f64, Vec3)>; MAX_PARTS] = [None; MAX_PARTS];
-            let mut fixed = Moments::default();
-            let mut fuel = Moments::default();
             let mut fins = None;
-            let mut thrust_moment = Vec3::ZERO;
-            let supply = &report.groups[group.stage.feed].parts;
             for (i, instance) in group.instances.iter().enumerate() {
                 let part = instance.part;
                 let spec = part.spec();
@@ -143,15 +115,9 @@ impl Airframe {
                 let pose = instance.transform();
                 let p = vector(pose.center());
                 let axis = vector(pose.direction([0., 1., 0.]));
-                if spec.fuel > 0. && supply.contains(&instance.index) {
-                    fixed.cylinder(p, axis, radius, height, spec.dry);
-                    fuel.cylinder(p, axis, radius, height, spec.fuel);
-                } else {
-                    fixed.cylinder(p, axis, radius, height, spec.dry + spec.fuel);
-                }
-                if instance.firing {
-                    thrust_moment = thrust_moment + p.cross(axis) * spec.thrust;
-                }
+                let transverse = radius * radius / 4. + height * height / 12.;
+                let axial = radius * radius / 2.;
+                let own = Vec3::new(axial, axial, axial) + shift(axis) * (transverse - axial);
 
                 let disk = PI * radius * radius;
                 let bottom = p - axis * (height * 0.5);
@@ -176,16 +142,13 @@ impl Airframe {
                 sites.push(Site {
                     center: p,
                     axis,
+                    dry: spec.dry,
+                    diagonal: own + shift(p),
                     fore: (disk - covered) * face_cd,
                     aft: 0.73 * disk,
                     side: side_cd * height * radius * 2.,
                     gear: part == Gear,
-                    engine: instance.firing.then_some(part),
-                    thrust_share: if instance.firing {
-                        spec.thrust / group.stage.thrust
-                    } else {
-                        0.
-                    },
+                    thrust_share: 0.,
                 });
                 if part == Main && instance.column == 0 && instance.exposed {
                     fins = Some(Fins {
@@ -199,73 +162,73 @@ impl Airframe {
                     });
                 }
             }
-            if group.stage.thrust > 0. {
-                thrust_moment = thrust_moment * group.stage.thrust.recip();
-            }
-            stacks.push(Stack {
+            frame.stacks.push(Stack {
                 sites,
-                thrust_moment,
-                thrust_axis: group.stage.axis,
-                fixed,
-                fuel,
+                thrust_moment: Vec3::ZERO,
+                thrust_axis: Vec3::ZERO,
                 fins,
                 has_gear: group.instances.iter().any(|p| p.part == Gear),
             });
+            frame.set_outputs(row, &group.stage.outputs);
         }
-        Self { stacks }
+        frame
     }
 
     pub fn properties(&self, stages: &[Stage]) -> Properties {
         let stack = stages.len() - 1;
-        let current = &self.stacks[stack];
-        let fraction = stages[stack].fuel_fraction(current.fuel.mass);
-        let m = current.fixed.plus(current.fuel, fraction);
-        let center = m.first * m.mass.recip();
-        let inertia = m.diagonal - shift(center) * m.mass;
+        let mut mass = 0.;
+        let mut first = Vec3::ZERO;
+        let mut diagonal = Vec3::ZERO;
+        for (site, &load) in self.stacks[stack].sites.iter().zip(&stages[stack].loads) {
+            let kg = site.dry + load;
+            mass += kg;
+            first = first + site.center * kg;
+            diagonal = diagonal + site.diagonal * kg;
+        }
+        let center = first * mass.recip();
+        let inertia = diagonal - shift(center) * mass;
         Properties {
-            mass: m.mass,
+            mass,
             inertia,
             center,
             stack,
         }
     }
 
-    /// Re-bake only on damage changes. A disabled nozzle contributes
-    /// neither propellant flow nor a share of steering or thrust loads.
+    /// Engine damage is already reflected in the routed outputs.
     pub fn apply_damage(&mut self, row: usize, stage: &mut Stage, damage: &[u8]) {
         let stack = &mut self.stacks[row];
         debug_assert_eq!(stack.sites.len(), damage.len());
-        let mut thrust = 0.;
-        let mut flow = 0.;
-        let mut axis = Vec3::ZERO;
-        let mut moment = Vec3::ZERO;
         stack.has_gear = false;
         for (site, &loss) in stack.sites.iter_mut().zip(damage) {
             site.gear &= loss < 100;
             stack.has_gear |= site.gear;
-            if let Some(engine) = site.engine {
-                let spec = engine.spec();
-                let output = spec.thrust * (1. - f64::from(loss) * 0.01);
-                site.thrust_share = output;
-                thrust += output;
-                flow += output / spec.isp;
+        }
+        self.set_outputs(row, &stage.outputs);
+    }
+
+    /// Actual nozzle forces, in the same physical order as the stage's loads.
+    /// Keep moments per newton so a partial integration step can scale the
+    /// bulk and member forces together without changing their distribution.
+    pub fn set_outputs(&mut self, row: usize, outputs: &[f64; MAX_PARTS]) {
+        let stack = &mut self.stacks[row];
+        let thrust: f64 = outputs[..stack.sites.len()].iter().sum();
+        let scale = if thrust > 0. { thrust.recip() } else { 0. };
+        let mut axis = Vec3::ZERO;
+        let mut moment = Vec3::ZERO;
+        for (site, &output) in stack.sites.iter_mut().zip(outputs) {
+            site.thrust_share = output * scale;
+            if output > 0. {
                 axis = axis + site.axis * output;
                 moment = moment + site.center.cross(site.axis) * output;
             }
         }
-        let scale = if thrust > 0. { thrust.recip() } else { 0. };
-        for site in &mut stack.sites {
-            site.thrust_share *= scale;
-        }
-        stage.thrust = thrust;
-        stage.isp = if flow > 0. { thrust / flow } else { 0. };
-        stage.axis = axis * scale;
-        stack.thrust_axis = stage.axis;
+        stack.thrust_axis = axis * scale;
         stack.thrust_moment = moment * scale;
     }
 
     /// Transport the combined engine moment from the model origin to the
-    /// current center of mass. All active nozzles share one throttle.
+    /// current center of mass.
     pub fn thrust_torque(&self, props: Properties, force: f64) -> Vec3 {
         let stack = &self.stacks[props.stack];
         (stack.thrust_moment - props.center.cross(stack.thrust_axis)) * force
@@ -404,6 +367,68 @@ mod tests {
     }
 
     #[test]
+    fn individual_tank_fill_and_motor_output_move_the_thrust_line() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Core, 0).unwrap();
+        craft.insert(Part::Main, 1).unwrap();
+        craft.attach(Part::Booster, 0, 90, 0, 2).unwrap();
+        let mut report = craft.check();
+        let mut stages = report.stages().unwrap();
+        let mut frame = Airframe::new(&report);
+        let full = frame.properties(&stages);
+        let booster = vector(report.groups[0].instances[2].center());
+        // Damage only the second motor of a mirrored pair. At zero throttle
+        // the surviving solid booster should be the only one consuming fuel.
+        let damage = [0, 0, 0, 100];
+        report.routing.apply_damage(0, &damage);
+        let pulse = report.routing.pulse(0, 0.);
+        assert_eq!(pulse.thrust, Part::Booster.spec().thrust);
+        let removed = 1_000.;
+        report.routing.consume(&pulse, removed / pulse.flow);
+        report.routing.update(0, &mut stages[0]);
+        frame.apply_damage(0, &mut stages[0], &damage);
+        let p = frame.properties(&stages);
+        assert!((p.mass - (full.mass - removed)).abs() < 1e-8);
+        let expected = (full.center * full.mass - booster * removed) * p.mass.recip();
+        assert!((p.center - expected).len() < 1e-9);
+        let radius = f64::from(Part::Booster.spec().width) * 0.5;
+        let spin = full.inertia.y + full.mass * shift(full.center).y
+            - removed * (shift(booster).y + radius * radius * 0.5)
+            - p.mass * shift(expected).y;
+        assert!((p.inertia.y - spin).abs() < 1e-8);
+
+        // Only one booster is delivering thrust. The other copy and the
+        // throttled-down central engine receive no steering couple.
+        frame.set_outputs(0, &pulse.outputs);
+        let thrust = Vec3::Y * pulse.thrust;
+        let torque = (booster - p.center).cross(thrust);
+        assert!((frame.thrust_torque(p, pulse.thrust) - torque).len() < 1e-8);
+        let mut members = [Loads::default(); 4];
+        frame.drive(p, &mut members, pulse.thrust, Vec3::ZERO, Vec3::X);
+        for (i, member) in members.iter().enumerate() {
+            assert!((member.force - Vec3::Y * pulse.outputs[i]).len() < 1e-8);
+            assert_eq!(member.torque, if i == 2 { Vec3::X } else { Vec3::ZERO });
+        }
+        // A partially throttled main motor now gets one fifth of the available
+        // engine steering. Its centerline thrust still has a moment about
+        // the shifted center of mass.
+        let throttle = 0.25 * pulse.thrust / Part::Main.spec().thrust;
+        let mixed = report.routing.pulse(0, throttle);
+        frame.set_outputs(0, &mixed.outputs);
+        members.fill(Loads::default());
+        frame.drive(p, &mut members, mixed.thrust, Vec3::ZERO, Vec3::Z * 5.);
+        let main = vector(report.groups[0].instances[1].center());
+        let combined = torque + (main - p.center).cross(thrust * 0.25);
+        assert!((frame.thrust_torque(p, mixed.thrust) - combined).len() < 1e-8);
+        assert!((members[1].force.y - 0.25 * pulse.thrust).abs() < 1e-8);
+        assert!((members[2].force.y - pulse.thrust).abs() < 1e-8);
+        assert!((members[1].torque.z - 1.).abs() < 1e-10);
+        assert!((members[2].torque.z - 4.).abs() < 1e-10);
+        frame.set_outputs(0, &[0.; MAX_PARTS]);
+        assert_eq!(frame.thrust_torque(p, 1.), Vec3::ZERO);
+    }
+
+    #[test]
     fn radial_mass_thrust_and_drag_follow_fuel_and_release() {
         let mut core = Craft::empty();
         core.insert(Part::Core, 0).unwrap();
@@ -441,7 +466,14 @@ mod tests {
             assert!((drag(&a, p) - expected).abs() < 1e-6);
             assert!(a.has_fins(p));
             assert_eq!(a.thrust_torque(p, 0.), Vec3::ZERO);
-            stages.last_mut().unwrap().fuel = 0.;
+            // Exhaust only the boosters. Main tank fuel stays aboard.
+            let group = report.groups.last().unwrap();
+            let stage = stages.last_mut().unwrap();
+            for (part, load) in group.instances.iter().zip(&mut stage.loads) {
+                if part.part == Part::Booster {
+                    *load = 0.;
+                }
+            }
             let empty = a.properties(&stages);
             if count == 1 {
                 assert!(p.center.x > empty.center.x && empty.center.x > 0.);

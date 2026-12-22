@@ -556,21 +556,15 @@ impl Mission {
         let f = &self.sim;
         let count = f.stages().len();
         let base = g.h - 94.;
-        let dv = f.delta_v();
+        let remaining = f.stage_delta_v();
+        let dv: f64 = remaining.iter().sum();
         for (i, stage) in f.stages().iter().rev().take(3).enumerate() {
             let y = base - 76. * (i + 1) as f32;
             let index = count - i - 1;
             let active = i == 0;
             let group = &editor.report.groups[index];
             let amount = stage.fuel_fraction(group.stage.fuel) as f32;
-            let stage_dv = if active {
-                dv - editor.report.groups[..index]
-                    .iter()
-                    .map(|s| s.dv)
-                    .sum::<f64>()
-            } else {
-                group.dv
-            };
+            let stage_dv = remaining[index];
             panel(g, rect(-9., y, 177., 75.));
             well(g, rect(4., y + 5., 33., 65.));
             bevel(

@@ -25,24 +25,20 @@ fn vector([x, y, z]: [f32; 3]) -> Vec3 {
 struct Member {
     center: Vec3,
     axis: Vec3,
-    fixed: f64,
-    fuel: f64,
+    dry: f64,
     transverse: f64,
     anisotropy: f64,
 }
 
 impl Member {
-    fn bake(v: Instance, draining: bool) -> Self {
+    fn bake(v: Instance) -> Self {
         let spec = v.part.spec();
         let radius = f64::from(spec.width) * 0.5;
         let transverse = radius * radius / 4. + f64::from(spec.height).powi(2) / 12.;
-        let fuel = if draining { spec.fuel } else { 0. };
-        let pose = v;
         Self {
-            center: vector(pose.center()),
-            axis: vector(pose.direction([0., 1., 0.])).normalized(),
-            fixed: spec.dry + spec.fuel - fuel,
-            fuel,
+            center: vector(v.center()),
+            axis: vector(v.direction([0., 1., 0.])).normalized(),
+            dry: spec.dry,
             transverse,
             anisotropy: radius * radius / 2. - transverse,
         }
@@ -56,7 +52,7 @@ impl Member {
 
 const AXES: [Vec3; 3] = [Vec3::X, Vec3::Y, Vec3::Z];
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 struct Moments {
     mass: f64,
     first: Vec3,
@@ -187,32 +183,34 @@ fn joints(craft: &Craft, parts: &[Instance]) -> Vec<Joint> {
 struct Stack {
     members: Vec<Member>,
     joints: Vec<Joint>,
-    fixed: Moments,
-    fuel: Moments,
+    dry: Moments,
 }
 
 impl Stack {
     fn bake(members: Vec<Member>, joints: Vec<Joint>) -> Self {
-        let mut fixed = Moments::default();
-        let mut fuel = Moments::default();
+        let mut dry = Moments::default();
         for p in &members {
-            fixed.add(p, p.fixed);
-            fuel.add(p, p.fuel);
+            dry.add(p, p.dry);
         }
         Self {
             members,
             joints,
-            fixed,
-            fuel,
+            dry,
         }
     }
 
     // Subtract the free rigid acceleration from each applied wrench.
     // Keeping products of inertia here is important for an offset load:
     // the residuals must sum to zero in both force and moment.
-    fn balance(&self, fill: f64, omega: Vec3, loads: &mut [Loads]) {
-        let mass = self.fixed.mass + fill * self.fuel.mass;
-        let center = (self.fixed.first + self.fuel.first * fill) * mass.recip();
+    fn balance(&self, propellant: &[f64; MAX_PARTS], omega: Vec3, loads: &mut [Loads]) {
+        let mut moments = self.dry;
+        for (p, &kg) in self.members.iter().zip(propellant) {
+            if kg > 0. {
+                moments.add(p, kg);
+            }
+        }
+        let mass = moments.mass;
+        let center = moments.first * mass.recip();
         let mut force = Vec3::ZERO;
         let mut torque = Vec3::ZERO;
         for (p, load) in self.members.iter().zip(loads.iter()) {
@@ -221,8 +219,7 @@ impl Stack {
         }
         let acceleration = force * mass.recip();
         let [x, y, z] = std::array::from_fn(|i| {
-            self.fixed.columns[i] + self.fuel.columns[i] * fill
-                - center.cross(AXES[i].cross(center)) * mass
+            moments.columns[i] - center.cross(AXES[i].cross(center)) * mass
         });
         // Euler's equation in the vehicle frame. The three reciprocal
         // basis vectors solve I alpha = torque - omega x I omega.
@@ -231,9 +228,9 @@ impl Stack {
         let det = x.dot(yz);
         debug_assert!(det > 0.);
         let alpha = Vec3::new(rhs.dot(yz), rhs.dot(z.cross(x)), rhs.dot(x.cross(y))) * det.recip();
-        for (p, load) in self.members.iter().zip(loads) {
+        for ((p, load), &kg) in self.members.iter().zip(loads).zip(propellant) {
             let r = p.center - center;
-            let m = p.fixed + p.fuel * fill;
+            let m = p.dry + kg;
             let a = acceleration + alpha.cross(r) + omega.cross(omega.cross(r));
             load.force = load.force - a * m;
             load.torque = load.torque - (p.inertia(alpha) + omega.cross(p.inertia(omega))) * m;
@@ -255,7 +252,6 @@ impl Structure {
             .groups
             .iter()
             .map(|group| {
-                let supply = &report.groups[group.stage.feed].parts;
                 let mut slots = [None; MAX_PARTS];
                 let mut members = Vec::with_capacity(group.instances.len());
                 for (id, p) in pad.iter().enumerate() {
@@ -264,7 +260,7 @@ impl Structure {
                         && (p.index, p.column) == (v.index, v.column)
                     {
                         slots[id] = Some(members.len());
-                        members.push(Member::bake(*v, supply.contains(&v.index)));
+                        members.push(Member::bake(*v));
                     }
                 }
                 assert_eq!(members.len(), group.instances.len());
@@ -309,8 +305,7 @@ impl Structure {
         let row = stages.len() - 1;
         let stack = &self.stacks[row];
         let loads = &mut loads[..stack.members.len()];
-        let fill = stages[row].fuel_fraction(stack.fuel.mass);
-        stack.balance(fill, omega, loads);
+        stack.balance(&stages[row].loads, omega, loads);
         let mut peak = 0.;
         let mut stress = Stress::default();
         for j in &stack.joints {
@@ -374,17 +369,21 @@ mod tests {
         // T03 two-mass reference, a 1 kg pod atop a 1 kg + 2 kg tank.
         let stack = frame.stacks.pop().unwrap();
         let mut parts = stack.members;
-        parts[0].fixed = 1.;
-        parts[0].fuel = 0.;
-        parts[1].fixed = 1.;
-        parts[1].fuel = 2.;
+        parts[0].dry = 1.;
+        parts[1].dry = 1.;
         let spacing = parts[0].center.y - parts[1].center.y;
         frame.stacks.push(Stack::bake(parts, stack.joints));
-        for (fuel, reaction) in [(2., 12.), (1., 32. / 3.), (0., 8.)] {
-            stages[0].fuel = fuel;
+        for (upper, lower, reaction) in [
+            (0., 2., 12.),
+            (0., 1., 32. / 3.),
+            (0., 0., 8.),
+            (2., 0., 4.),
+        ] {
+            stages[0].loads[0] = upper;
+            stages[0].loads[1] = lower;
             let mut loads = [Loads::default(); 2];
-            loads[0].force = Vec3::X * 4.;
-            loads[1].force = Vec3::X * (4. * (1. + fuel));
+            loads[0].force = Vec3::X * (4. * (1. + upper));
+            loads[1].force = Vec3::X * (4. * (1. + lower));
             frame.update(&stages, Vec3::ZERO, &mut loads, 0.1);
             assert!(loads[1].force.len() < 1e-9 && loads[1].torque.len() < 1e-9);
             loads.fill(Loads::default());
@@ -393,7 +392,7 @@ mod tests {
             assert!((loads[1].force.y + reaction).abs() < 1e-9);
             loads.fill(Loads::default());
             frame.update(&stages, Vec3::Z * 2., &mut loads, 0.1);
-            let tension = 4. * spacing * (1. + fuel) / (2. + fuel);
+            let tension = 4. * spacing * (1. + upper) * (1. + lower) / (2. + upper + lower);
             assert!((loads[1].force.y + tension).abs() < 1e-9);
         }
     }

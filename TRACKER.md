@@ -25,12 +25,12 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 10 | Partial | Epoch coasts and moving primaries in [flight](src/flight.rs). Lunar projection uses an inert coast fixture. Independent accuracy and cutoff fixtures T01 remain. |
 | 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
-| 13 | Active | [Explicit stage actions](src/craft/staging.rs) and separate radial releases with shared fuel. Add independent weld and resource edges T03–04. |
+| 13 | Active | [Explicit stage actions](src/craft/staging.rs) and [per-part propellant routing](src/craft/routing.rs) with separate radial releases. Complete general weld and resource graphs T03–04. |
 | 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts. Full frame, permanent deformation and transient oracle T03 remain. |
 | 15 | Partial | Rotating surface velocity and angular support on both bodies. Terrain, ridges and revision checks T07 remain. |
 | 20 | Partial | [Profile and foot contact](src/contact.rs), friction and [event timing](src/ground.rs). Grazing refinement, localized impact wear, collapsed legs and crushed nozzles. Certified sweeps, convex pairs, persistent manifolds and mechanisms T05 remain. |
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware across cuts. Verify simultaneous loaded cuts and fragment accounting T04. |
-| 22 | Active | Per-site drag, fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
+| 22 | Active | Per-site drag, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Active | [Local camera](src/spatial.rs), Metal geometry, per-instance impact wear and perspective map. Working on camera follow, zoom, staging and orbit rendering. Terrain patches, timing and T08 remain. |
 | 31 | Active | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
@@ -97,3 +97,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **32 · Flight events and burns.** `cargo test --bin klone trajectory::` passed both tests. The flight deck refreshes the map's forecast without visiting the map, rolls a node countdown into elapsed time, and matches the map's lunar impact time. Rendering does not change mass, time, state vectors or coast epoch. Metal captures with `--capture target/trajectory-orbit.png flight 540 --node 980 72 25 4`, `flight 115` and `flight 1500` show a burn estimate, a negative periapsis with no passage, and separate entry and impact times. Estimated burn length assumes steady full thrust and does not track execution or model staging.
 
 - **13, 31 · Propellant settings.** `cargo test --lib craft::config` passes both cases. Side boosters start solid, decouplers start closed and customized parts retain settings through parking, saving and reattachment. Routing and editor controls remain in progress.
+
+- **13, 22, 31 · Shared fuel routing.** `cargo test --lib craft::routing` covers same-row ignition and release, independent radial feeds, mixture starvation, priorities, throttling and exact solid cutoff. `cargo run -- --mission` landed on Lune at 1.50 m/s with 47.9% fuel. Manual staging can depart from the full-power estimate. General plumbing and full T03, T04 and T06 checks remain.

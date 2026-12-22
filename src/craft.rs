@@ -5,6 +5,7 @@ mod assembly;
 mod config;
 pub use config::Config;
 mod floating;
+pub(crate) mod routing;
 mod save;
 mod sequence;
 mod staging;
@@ -312,6 +313,7 @@ pub struct Group {
 }
 #[derive(Default)]
 pub struct Report {
+    pub(crate) routing: routing::Routing,
     pub pad: Option<Group>,
     pub groups: Vec<Group>,
     pub mass: f64,

@@ -14,7 +14,11 @@ mod rotation;
 pub use crate::craft::structure::Stress;
 use crate::{
     airframe::Airframe,
-    craft::{Craft, MAX_PARTS, structure::Structure},
+    craft::{
+        Craft, MAX_PARTS,
+        routing::{Pulse, Routing},
+        structure::Structure,
+    },
 };
 pub use prediction::{Apsides, Forecast, Maneuver, NodeState, Patch, Sample};
 use rotation::{Air, Attitude};
@@ -177,11 +181,18 @@ pub enum Gear {
 pub struct Stage {
     /// The following activation drops a radial group, leaving the core.
     pub radial: bool,
-    /// Mass carried at burnout, including fuel reserved for later supplies.
+    /// Hardware and resources unavailable to the current engines.
     pub dry: f64,
-    /// Available propellant. Several ignition events can share one supply.
+    /// Burnable fuel plus corresponding oxidizer and active solid charges.
     pub fuel: f64,
-    pub(crate) feed: usize,
+    pub(crate) capacity: f64,
+    // Physical slots in Group.instances order. Each symmetry copy has
+    // its own inventory, thrust rating and potential impact damage.
+    pub(crate) loads: [f64; MAX_PARTS],
+    pub(crate) outputs: [f64; MAX_PARTS],
+    pub(crate) solid_mask: u64,
+    pub(crate) solid_thrust: f64,
+    pub(crate) solid_vertical: f64,
     pub(crate) cut_throttle: bool,
     /// Resultant in vehicle axes per newton of rated engine thrust.
     pub(crate) axis: Vec3,
@@ -189,6 +200,36 @@ pub struct Stage {
     pub isp: f64,
 }
 impl Stage {
+    pub(crate) fn new(radial: bool, cut_throttle: bool) -> Self {
+        Self {
+            radial,
+            cut_throttle,
+            loads: [0.; MAX_PARTS],
+            outputs: [0.; MAX_PARTS],
+            solid_mask: 0,
+            dry: 0.,
+            fuel: 0.,
+            capacity: 0.,
+            solid_thrust: 0.,
+            solid_vertical: 0.,
+            thrust: 0.,
+            isp: 0.,
+            axis: Vec3::ZERO,
+        }
+    }
+    pub fn propellant_mass(&self, slot: usize) -> f64 {
+        self.loads.get(slot).copied().unwrap_or_default()
+    }
+    pub fn engine_output(&self, slot: usize, throttle: f64) -> f64 {
+        self.outputs.get(slot).map_or(0., |force| {
+            force
+                * if self.solid_mask & (1 << slot) != 0 {
+                    1.
+                } else {
+                    throttle
+                }
+        })
+    }
     pub fn fuel_fraction(&self, capacity: f64) -> f64 {
         if capacity > 0. {
             self.fuel / capacity
@@ -541,7 +582,7 @@ pub struct Flight {
     structure: Structure,
     pub stress: Stress,
     pub touchdown_speed: f64,
-    stage_capacity: f64,
+    routing: Routing,
     pad_mass: f64,
     gear: Gear,
     coast: Option<Coast>,
@@ -567,7 +608,6 @@ impl Flight {
             vel: Body::Vale.surface_velocity(Vec3::Y * VALE_RADIUS),
             body: Body::Vale,
             status: Status::Pad,
-            stage_capacity: stages.last().unwrap().fuel,
             pad_mass: report.mass,
             gear: if has_gear {
                 Gear::Stowed
@@ -579,6 +619,7 @@ impl Flight {
             attitude: Attitude::new(craft.count()),
             thermal: crate::thermal::Thermal::new(&report, &structure),
             structure,
+            routing: report.routing,
             airframe,
             autopilot: false,
             reference: Reference::Auto,
@@ -622,27 +663,37 @@ impl Flight {
         let stage = self.stages.last().unwrap();
         stage.dry + stage.fuel
     }
-    pub fn delta_v(&self) -> f64 {
-        let mut spent = None;
-        self.stages
-            .iter()
-            .rev()
-            .map(|s| s.delta_v(&mut spent))
-            .sum()
+    /// Remaining ideal burns, in the same order as the VAB rows.
+    pub fn stage_delta_v(&self) -> Vec<f64> {
+        self.routing.forecast(self.stages.len())
     }
-    fn set_fuel(stages: &mut [Stage], fuel: f64) {
-        // One physical supply may span several events. Mirror its remaining
-        // balance on all those rows, including the future instrument bars.
-        let feed = stages.last().unwrap().feed;
-        for stage in &mut stages[feed..] {
-            stage.fuel = fuel;
+    pub fn delta_v(&self) -> f64 {
+        self.stage_delta_v().iter().sum()
+    }
+    /// Kilograms of liquid fuel, oxidizer and solid propellant in the
+    /// active group's physical slot. A cut never moves fuel between tanks.
+    pub fn propellants(&self, slot: usize) -> Option<[f64; 3]> {
+        self.routing.amounts(self.stages.len() - 1, slot)
+    }
+    fn consume(&mut self, burn: &Pulse, elapsed: f64) {
+        if burn.flow <= 0. {
+            return;
+        }
+        // An absolute cutoff epoch may round down, especially after a long
+        // coast. Debit the exact final interval once we reach that epoch.
+        let dt = if self.time + elapsed >= self.time + burn.duration {
+            burn.duration
+        } else {
+            elapsed
+        };
+        self.routing.consume(burn, dt);
+        for (row, stage) in self.stages.iter_mut().enumerate() {
+            self.routing.update(row, stage);
         }
     }
     pub fn fuel_fraction(&self) -> f64 {
-        self.stages
-            .last()
-            .unwrap()
-            .fuel_fraction(self.stage_capacity)
+        let stage = self.stages.last().unwrap();
+        stage.fuel_fraction(stage.capacity)
     }
     fn arc(&self) -> Arc {
         Arc::new(self.body, self.time, self.pos, self.vel, self.coast)
@@ -837,10 +888,6 @@ impl Flight {
         }
         self.attitude.retain_rate(before.inertia, after.inertia);
         self.attitude.fins = Vec3::ZERO;
-        let next = self.stages.last().unwrap();
-        if next.feed != released.feed {
-            self.stage_capacity = next.fuel;
-        }
         if released.cut_throttle {
             self.throttle = 0.;
         }
@@ -913,7 +960,8 @@ impl Flight {
         }
     }
     fn thrust(&self) -> f64 {
-        self.stages.last().unwrap().available_thrust() * self.throttle
+        let s = self.stages.last().unwrap();
+        s.solid_thrust + (s.thrust - s.solid_thrust) * self.throttle
     }
     /// The pad can support an ignited vehicle until the engines lift its
     /// weight. An inert stack stays fixed in the rotating surface frame.
@@ -928,17 +976,13 @@ impl Flight {
             Status::Crashed => false,
         }
     }
-    fn rest_on_pad(&mut self, target: f64, flow: f64) {
-        let until = if flow > 0. {
-            target.min(self.time + CONTROL_DT)
+    fn rest_on_pad(&mut self, target: f64, pulse: &Pulse) {
+        let until = if pulse.flow > 0. {
+            target.min(self.time + CONTROL_DT.min(pulse.duration))
         } else {
             target
         };
-        let fuel = self.stages.last().unwrap().fuel;
-        Self::set_fuel(
-            &mut self.stages,
-            (fuel - flow * (until - self.time)).max(0.),
-        );
+        self.consume(pulse, until - self.time);
         self.time = until;
         self.seat_on_pad();
     }
@@ -962,21 +1006,18 @@ impl Flight {
             } else {
                 self.stabilize();
             }
-            let force = self.thrust();
+            let row = self.stages.len() - 1;
+            let pulse = self.routing.pulse(row, self.throttle);
+            let force = pulse.thrust;
             let mass = self.mass();
-            let stage = self.stages.last().unwrap();
-            let flow = if force > 0. {
-                force / (stage.isp * G0)
-            } else {
-                0.
-            };
             if self.grounded()
-                && force * stage.axis.y
+                && force * pulse.axis.y
                     <= mass * (VALE_G - Body::Vale.angular_speed().powi(2) * VALE_RADIUS)
             {
-                self.rest_on_pad(target, flow);
+                self.rest_on_pad(target, &pulse);
                 continue;
             }
+            self.airframe.set_outputs(row, &pulse.outputs);
             let props = self.airframe.properties(&self.stages);
             if self.ground.on_pad() {
                 if self.grounded() {
@@ -987,18 +1028,13 @@ impl Flight {
             let assisted = self.sas();
             let control = self.attitude.controls(props.inertia, force, assisted);
             let burn = Burn {
-                direction: self.attitude.basis.world(stage.axis),
+                direction: self.attitude.basis.world(pulse.axis),
                 force,
                 mass,
-                flow,
+                flow: pulse.flow,
                 air: self.attitude.air(&self.airframe, props, self.gear),
             };
-            let fuel = self.stages.last().unwrap().fuel;
-            let until_empty = if burn.flow > 0. {
-                fuel / burn.flow
-            } else {
-                f64::INFINITY
-            };
+            let until_empty = pulse.duration;
             let mut arc = self.arc();
             let old = arc;
             let torque = self
@@ -1050,25 +1086,25 @@ impl Flight {
                     ..Stress::default()
                 };
             }
-            let left = (fuel - burn.flow * elapsed).max(0.);
-            let empty = left <= 1e-8;
-            Self::set_fuel(&mut self.stages, if empty { 0. } else { left });
+            let (direction, flow) = (burn.direction, burn.flow);
+            self.consume(&pulse, elapsed);
+            let empty = self.stages.last().unwrap().fuel <= 0.;
             // Depleted tanks stop delivering thrust immediately. Keep the
             // pilot's setting for a continuing core or a custom sequence.
             if empty && (self.stages.len() == 1 || self.stages.last().unwrap().cut_throttle) {
                 self.throttle = 0.;
             }
             if elapsed == 0. && boundary.is_none() {
-                if empty && burn.flow > 0. {
+                if flow > 0. {
                     continue;
                 }
                 return;
             }
-            self.load_g = (burn.direction * force
+            self.load_g = (direction * force
                 + self.attitude.aero_force
                 + self.attitude.basis.world(reaction))
             .len()
-                / (burn.mass * G0);
+                / (mass * G0);
             self.attitude.integrate(torque, props.inertia, elapsed);
             if force > 0. {
                 // The fuel removed at this step carries its local velocity.
@@ -1167,6 +1203,11 @@ mod tests {
     fn reference() -> Flight {
         Flight::try_new(&Craft::default()).unwrap()
     }
+    fn throttleable() -> Flight {
+        let mut c = Craft::default();
+        c.set_config(8, crate::craft::Config::default()).unwrap();
+        Flight::try_new(&c).unwrap()
+    }
     #[test]
     fn radial_release_preserves_the_live_core_before_a_stack_cut() {
         use crate::craft::{Part, Placement, Source};
@@ -1182,12 +1223,13 @@ mod tests {
         f.launch();
         f.set_throttle(0.8);
         f.step(1.);
-        assert!(f.stages()[2].fuel < 9000.);
-        assert_eq!(f.stages()[1].fuel, 14500.);
+        let remaining = 14500. - 288000. / (335. * G0);
+        assert_eq!(f.thrust(), 548000.);
+        assert!((f.stages()[1].fuel - remaining).abs() < 1e-8);
         assert!(f.stage());
         assert_eq!(f.throttle, 0.8);
-        assert_eq!(f.mass(), 20200.);
-        assert_eq!(f.stages()[1].fuel, 14500.);
+        assert!((f.mass() - (5700. + remaining)).abs() < 1e-8);
+        assert!((f.stages()[1].fuel - remaining).abs() < 1e-8);
         assert_eq!(f.thrust(), 288000.);
         f.step(1.);
         assert!(f.stages()[1].fuel < 14500.);
@@ -1220,7 +1262,7 @@ mod tests {
     }
     #[test]
     fn manual_cut_restart_and_stage() {
-        let mut f = reference();
+        let mut f = throttleable();
         f.steer(0.12, 0.08, 0.05);
         f.launch();
         f.step(5.);
@@ -1240,7 +1282,7 @@ mod tests {
     }
     #[test]
     fn torque_free_spin_and_damped_recovery() {
-        let mut f = reference();
+        let mut f = throttleable();
         f.launch();
         f.set_throttle(0.);
         f.pos = Vec3::Y * 700_000.;
@@ -1281,7 +1323,7 @@ mod tests {
 
     #[test]
     fn circular_coast_is_epoch_based() {
-        let mut f = reference();
+        let mut f = throttleable();
         let r = 700_000.;
         let axis = Vec3::new(0.8, 0., 0.6);
         f.launch();
@@ -1302,7 +1344,7 @@ mod tests {
     }
     #[test]
     fn apsides_stay_fixed_across_forecast_refreshes() {
-        let mut f = reference();
+        let mut f = throttleable();
         f.launch();
         f.set_throttle(0.);
         let a: f64 = 700_000.;

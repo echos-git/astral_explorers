@@ -19,9 +19,10 @@ fn mass_center(report: &Report) -> Option<Vec3> {
         return None;
     }
     let mut sum = Vec3::ZERO;
-    for part in report.instances() {
+    let group = report.pad.as_ref().or_else(|| report.groups.last())?;
+    for (slot, part) in group.instances.iter().enumerate() {
         let spec = part.part.spec();
-        sum = sum + vector(part.center()) * (spec.dry + spec.fuel);
+        sum = sum + vector(part.center()) * (spec.dry + group.stage.propellant_mass(slot));
     }
     Some(sum * report.mass.recip())
 }
@@ -33,8 +34,8 @@ fn thrust_line(report: &Report) -> Option<(Vec3, Vec3)> {
     if group.stage.available_thrust() <= 0. {
         return None;
     }
-    for part in group.instances.iter().filter(|p| p.firing) {
-        let force = part.part.spec().thrust;
+    for (slot, part) in group.instances.iter().enumerate() {
+        let force = group.stage.engine_output(slot, 1.);
         center = center + vector(part.center()) * force;
         direction = direction + vector(part.direction([0., 1., 0.])) * force;
     }
@@ -157,6 +158,20 @@ mod tests {
         let (center, axis) = thrust_line(&report).unwrap();
         assert!((center.x - 1.).abs() < 1e-7);
         assert!((axis + Vec3::X).len() < 1e-6);
+        let mut drained = c.clone();
+        drained
+            .set_config(
+                0,
+                klone::craft::Config {
+                    fuel: 0,
+                    oxidizer: 0,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let empty = drained.check();
+        assert!((mass_center(&empty).unwrap().x - 800. / 1540.).abs() < 1e-7);
+        assert!(thrust_line(&empty).is_none());
         let (copy, _) = c.duplicated(0, [100, 350, 500]).unwrap();
         assert_eq!(mass_center(&copy.check()), Some(p));
         assert!(thrust_line(&copy.insert_stage(1).unwrap().check()).is_none());
