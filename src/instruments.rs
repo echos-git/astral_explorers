@@ -5,6 +5,7 @@ use crate::draw::*;
 #[cfg(test)]
 use crate::editor::Editor;
 use astral_explorers::flight::{self, Body, Gear, Hold, Reference, Status};
+use direction::radial;
 use std::f32::consts::PI;
 #[path = "instruments/forces.rs"]
 mod forces;
@@ -72,7 +73,6 @@ const LAMP: Color = 0x58ed9cff;
 const AMBER: Color = 0xffb844ff;
 const METAL: Color = 0x54697bff;
 const NIGHT: Color = 0x0c141bff;
-const GLOW: Color = 0xc8ff48ff;
 const SILVER: Color = 0xd1dee7ff;
 const SLATE: Color = 0x233441ff;
 pub(super) const HELP: Rect = rect(14., 118., 302., 532.);
@@ -106,11 +106,6 @@ impl Instruments {
     }
 }
 
-fn radial(x: f32, y: f32, r: f32, ang: f32) -> (f32, f32) {
-    let (s, c) = ang.sin_cos();
-    (x + r * c, y + r * s)
-}
-
 fn maneuver_marker(g: &mut Canvas, center: (f32, f32), r: f32, direction: flight::Vec3) {
     let (x, y) = center;
     let (dx, dy) = (direction.x as f32, -direction.y as f32);
@@ -129,7 +124,7 @@ fn maneuver_marker(g: &mut Canvas, center: (f32, f32), r: f32, direction: flight
         let k = (r - 12.).min(r * length) / length.max(1e-6);
         let (x, y) = (x + k * dx, y + k * dy);
         for (c, w) in [(NIGHT, 4.8), (BLUE, 2.2)] {
-            sas::symbol(g, x, y, 12., Hold::Maneuver, c, w);
+            direction::symbol(g, x, y, 12., Hold::Maneuver, c, w);
         }
     }
 }
@@ -660,7 +655,7 @@ impl Mission {
         let bearing = f
             .target()
             .map(|_| (Hold::Target, Hold::AntiTarget, target::VIOLET));
-        for (positive, negative, color) in sas::AXES.into_iter().chain(bearing) {
+        for (positive, negative, color) in direction::AXES.into_iter().chain(bearing) {
             if !matches!(positive, Hold::Prograde | Hold::Target)
                 && ![positive, negative].contains(&f.hold())
             {
@@ -678,8 +673,8 @@ impl Mission {
             let size = if positive == Hold::Target { 19. } else { 13. };
             let k = (r + 1.).min((r + 5. - size) / vx.hypot(vy));
             let (mx, my) = (x + vx * k, y - vy * k);
-            sas::symbol(g, mx, my, size, mode, 0x10151aff, 4.);
-            sas::symbol(g, mx, my, size, mode, color, 2.);
+            direction::symbol(g, mx, my, size, mode, 0x10151aff, 4.);
+            direction::symbol(g, mx, my, size, mode, color, 2.);
         }
         if let Some(dv) = self.burn_vector {
             let v = dv.normalized();

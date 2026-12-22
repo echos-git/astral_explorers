@@ -8,7 +8,12 @@ use crate::draw::*;
 use astral_explorers::flight::Maneuver;
 
 pub(super) const PANEL: Rect = rect(12., 102., 228., 386.);
-const COLORS: [Color; 4] = [0xb0ed62ff, 0xf592e0ff, 0x62caffff, GOLD];
+const COLORS: [Color; 4] = [
+    direction::AXES[0].2,
+    direction::AXES[1].2,
+    direction::AXES[2].2,
+    GOLD,
+];
 const LABELS: [&str; 4] = ["PROGRADE", "NORMAL", "RADIAL OUT", "BURN TIME"];
 const TIME: usize = 3;
 const STEPS: [f64; 4] = [0.1, 1., 10., 100.];
@@ -74,53 +79,17 @@ fn value(node: &mut Maneuver, axis: usize) -> &mut f64 {
     }
 }
 
-// The same glyphs identify the positive handles and their numeric rows.
-fn symbol(g: &mut Canvas, (x, y): Point, axis: usize, sign: f32, c: Color) {
-    match axis {
-        0 => {
-            g.ring(x, y, 5.3, 1.7, c);
-            for d in [-1., 1.] {
-                g.line((x + 5. * d, y), (x + 9. * d, y), 1.6, c);
-            }
-            g.line((x, y - 5. * sign), (x, y - 9. * sign), 1.6, c);
-            if sign > 0. {
-                g.circle(x, y, 1.7, c);
-            } else {
-                for d in [-1., 1.] {
-                    g.line((x - 3., y + 3. * d), (x + 3., y - 3. * d), 1.5, c);
-                }
-            }
-        }
-        1 => {
-            let base = y + 5. * sign;
-            g.line((x - 7., base), (x + 7., base), 2., c);
-            for d in [-1., 1.] {
-                g.line((x + 7. * d, base), (x, y - 7. * sign), 2., c);
-            }
-            g.circle(x, y + sign, 1.5, c);
-        }
-        2 => {
-            g.ring(x, y, 3., 1.5, c);
-            for d in [-1., 1.] {
-                for e in [-1., 1.] {
-                    g.line(
-                        (x + d * (6. + sign * 2.), y),
-                        (x + d * (6. - sign * 2.), y + e * 5.),
-                        1.8,
-                        c,
-                    );
-                }
-            }
-        }
-        _ => {
-            g.ring(x, y, 6.3, 1.5, c);
-            g.line((x, y - 4.), (x, y), 1.5, c);
-            g.line((x, y), (x + 3., y + 2.), 1.5, c);
-        }
+fn row_symbol(g: &mut Canvas, (x, y): Point, axis: usize, c: Color) {
+    if axis == TIME {
+        g.ring(x, y, 6.3, 1.5, c);
+        g.line((x, y - 4.), (x, y), 1.5, c);
+        g.line((x, y), (x + 3., y + 2.), 1.5, c);
+    } else {
+        direction::symbol(g, x, y, 9., direction::AXES[axis].0, c, 1.6);
     }
 }
 
-fn clear_of_hud(g: &Canvas, (x, y): Point) -> bool {
+pub(super) fn clear_of_hud(g: &Canvas, (x, y): Point) -> bool {
     !(x > g.w - 220.
         || y < 18.
         || y < 95. && (x < 276. || (x - g.w * 0.5).abs() < 185.)
@@ -132,19 +101,29 @@ fn clear_of_hud(g: &Canvas, (x, y): Point) -> bool {
 
 pub(super) fn draw_hub(g: &mut Canvas, marker: &Marker<'_>, number: usize, obscured: bool) {
     let hub = marker.hub;
-    hub.draw(
-        marker.map,
-        g,
-        if !obscured && hub.contains((g.mx, g.my), 2.) {
-            WHITE
-        } else {
-            PLAN
-        },
+    let (x, y) = hub.p;
+    let hot = !obscured && hub.contains((g.mx, g.my), 2.);
+    g.circle(x, y, hub.r + 1.4, DARK);
+    g.ring(x, y, hub.r - 1.8, 3.7, if hot { WHITE } else { 0x617685ff });
+    g.arc(
+        hub.p,
+        hub.r - 0.8,
+        3.4,
+        5.8,
+        1.35,
+        if hot { PLAN } else { 0xa0b3bfff },
     );
     // The text pass runs last, so suppress the number under a foreground cap.
     if !obscured {
-        let size = (hub.r * 1.32).min(12.);
-        g.center(hub.p.0, hub.p.1 - size * 0.64, size, DARK, MONO, number);
+        let size = (hub.r * 1.1).min(14.);
+        g.center(
+            hub.p.0,
+            hub.p.1 - size * 0.64,
+            size,
+            if hot { WHITE } else { PLAN },
+            MONO,
+            number,
+        );
     }
 }
 
@@ -156,21 +135,38 @@ struct Handle {
 }
 
 impl Handle {
-    fn draw(&self, g: &mut Canvas, marker: &Marker<'_>, hot: Option<(usize, f32)>) {
+    fn draw(&self, g: &mut Canvas, hot: Option<(usize, f32)>) {
         if !self.shown {
             return;
         }
-        let ball = self.ball;
-        let mut color = COLORS[self.axis];
-        if hot == Some((self.axis, self.sign)) {
-            g.ring(ball.p.0, ball.p.1, ball.r + 1., 1.5, WHITE);
-            color = mix(color, WHITE, 0.45);
+        let (x, y) = self.ball.p;
+        let r = self.ball.r;
+        let (positive, negative, color) = direction::AXES[self.axis];
+        let mode = if self.sign > 0. { positive } else { negative };
+        let active = hot == Some((self.axis, self.sign));
+        // Dark backing keeps the open symbols legible against sunlit terrain.
+        g.circle(
+            x,
+            y,
+            r + 1.,
+            if active {
+                mix(DARK, color, 0.18)
+            } else {
+                alpha(DARK, 214)
+            },
+        );
+        if active {
+            g.ring(x, y, r + 2., 1.3, color);
         }
-        ball.draw(marker.map, g, color);
-        let tr = g.tr;
-        g.tr = Transform::new(ball.p.0, ball.p.1, 0., ball.r / 12.);
-        symbol(g, (0., 0.), self.axis, self.sign, DARK);
-        g.tr = tr;
+        direction::symbol(
+            g,
+            x,
+            y,
+            r * 0.91,
+            mode,
+            if active { WHITE } else { color },
+            r * 0.15,
+        );
     }
 
     fn drag_direction(&self, hub: Ball) -> Point {
@@ -207,7 +203,9 @@ impl Controls {
         let cursor = (g.mx, g.my);
         let held = self.drag.and_then(|d| match d.grip {
             Grip::Handle { sign, .. } if g.i.down && !g.i.released => {
-                Some((d.axis, sign, TRAVEL * (sign * d.pixels(g) / TRAVEL).tanh()))
+                let pull = sign * d.pixels(g);
+                let limit = if pull < 0. { 32. } else { TRAVEL };
+                Some((d.axis, sign, limit * (pull / limit).tanh()))
             }
             _ => None,
         });
@@ -250,20 +248,21 @@ impl Controls {
             .or_else(|| hot.map(|h| (h.axis, h.sign)));
         for h in &caps {
             if h.shown {
-                marker.shaft(g, h.ball, COLORS[h.axis]);
+                let active = self.handle_hot == Some((h.axis, h.sign));
+                marker.shaft(g, h.ball, if active { COLORS[h.axis] } else { 0x8496a1ff });
             }
         }
         let split = caps.partition_point(|h| h.ball.depth() >= hub.depth());
         let (back, front) = caps.split_at(split);
         for h in back {
-            h.draw(g, marker, self.handle_hot);
+            h.draw(g, self.handle_hot);
         }
         let obscured = front
             .iter()
             .any(|h| h.shown && h.ball.contains(hub.p, hub.r * 0.58));
         draw_hub(g, marker, number, obscured);
         for h in front {
-            h.draw(g, marker, self.handle_hot);
+            h.draw(g, self.handle_hot);
         }
 
         if let Some(h) = hot {
@@ -370,7 +369,7 @@ impl Controls {
             let handle = self.handle_hot.filter(|(i, _)| *i == axis);
             let hot =
                 handle.is_some() || g.over(value_rect) || self.drag.is_some_and(|d| d.axis == axis);
-            symbol(g, (x + 15., top + 9.), axis, 1., color);
+            row_symbol(g, (x + 15., top + 9.), axis, color);
             g.txt(x + 34., top + 2., 11., color, BOLD, LABELS[axis]);
             if let (Some(speed), Some(_)) = (rate, handle) {
                 g.right(

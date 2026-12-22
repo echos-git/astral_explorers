@@ -1,6 +1,8 @@
 //! Coordinates are logical points, positive Y down. Color is straight RGBA.
 #[path = "bearing.rs"]
 pub mod bearing;
+#[path = "direction.rs"]
+pub mod direction;
 #[path = "handle.rs"]
 pub mod handle;
 #[path = "load_path.rs"]

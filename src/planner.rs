@@ -195,8 +195,8 @@ impl Planner {
             if g.over(r) {
                 return true;
             }
-        } else {
-            marker.reserve(tags);
+        } else if marker.reserve(tags, g) {
+            return true;
         }
         marker.hub.contains((g.mx, g.my), 3.)
     }
