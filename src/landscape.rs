@@ -311,19 +311,7 @@ impl Observer<'_> {
         // the same reference surface at every level, even at a face seam.
         let n = cube.normalized();
         let distance = (n - self.lod_eye).len();
-        // The apparent area of a patch contracts at a shallow angle.
-        // Use the square root for a linear span, keeping a lower bound
-        // for silhouettes. Limit its gradient to preserve edge morphs.
-        let area = (distance / self.altitude).clamp(1., 6.25);
-        let mut lod = distance * (self.projection * area.sqrt()).min(0.65);
-        if self.body == Body::Vale {
-            // A ridge seen edge-on still spans its full width across the
-            // skyline. Limit the grazing penalty to 25% plus 32 m per
-            // cell, retaining the cheaper area estimate for fine detail.
-            let ridge =
-                1.25 * distance * self.projection + SPLIT * N as f64 * 32. / Body::Vale.radius();
-            lod = lod.min(ridge);
-        }
+        let mut lod = self.radial_lod(distance);
         if self.min_facing < 1. {
             // Keep the map lens's projected-area bound at the curved limb.
             let facing = (n.dot(self.lod_eye) - 1.) / distance;
@@ -337,6 +325,23 @@ impl Observer<'_> {
         } else {
             lod
         }
+    }
+
+    fn radial_lod(&self, distance: f64) -> f64 {
+        // The apparent area of a patch contracts at a shallow angle.
+        // Use the square root for a linear span, keeping a lower bound
+        // for silhouettes. Limit its gradient to preserve edge morphs.
+        let area = (distance / self.altitude).clamp(1., 6.25);
+        let mut lod = distance * (self.projection * area.sqrt()).min(0.65);
+        if self.body == Body::Vale {
+            // A ridge seen edge-on still spans its full width across the
+            // skyline. Limit the grazing penalty to 25% plus 32 m per
+            // cell, retaining the cheaper area estimate for fine detail.
+            let ridge =
+                1.25 * distance * self.projection + SPLIT * N as f64 * 32. / Body::Vale.radius();
+            lod = lod.min(ridge);
+        }
+        lod
     }
 
     fn visible(&self, delta: Vec3, bound: f64) -> bool {
@@ -454,18 +459,40 @@ impl Observer<'_> {
         let patch = &cache[&tile];
         let offset = tile.offset();
         let parent = (tile.level > 0).then(|| &cache[&tile.parent()]);
+        // The distance varies by at most sqrt(1/2) tile widths from
+        // the centre. At a split the parent is still full resolution
+        // (2.65 + .71), its children fully collapsed (2*(2.65 - .71)).
+        let morph = |lod: f64| (lod / size - 3.36) / 0.52;
+
+        // Normalizing the cube face cannot increase distances. When
+        // Vale's LOD depends only on range, test both ends of the range
+        // once and only evaluate individual vertices in transition tiles.
+        let mut uniform = None;
+        if self.body == Body::Vale && self.min_facing >= 1. && parent.is_some() {
+            let center = (tile.cube(0.5, 0.5).normalized() - self.lod_eye).len();
+            let radius = size * std::f64::consts::FRAC_1_SQRT_2;
+            if morph(self.radial_lod(center + radius)) <= 0. {
+                uniform = Some(0.);
+            } else if morph(self.radial_lod((center - radius).max(0.))) >= 1. {
+                uniform = Some(1.);
+            }
+        }
         let view = |v: Vec3| self.axes.map(|axis| v.dot(axis) as f32);
         out.reserve(COUNT);
         for (i, &point) in patch.points.iter().enumerate() {
             let mut p = point;
             if let Some(parent) = parent {
                 let (x, y) = (i % ROW, i / ROW);
-                let cube = tile.cube(x as f64 / N as f64, y as f64 / N as f64);
-                // The distance varies by at most sqrt(1/2) tile widths from
-                // the centre. At a split the parent is still full resolution
-                // (2.65 + .71), its children fully collapsed (2*(2.65 - .71)).
+                let per_vertex = || {
+                    let cube = tile.cube(x as f64 / N as f64, y as f64 / N as f64);
+                    morph(self.lod(cube))
+                };
+                let t = uniform.unwrap_or_else(per_vertex);
+                #[cfg(test)]
+                if uniform.is_some() {
+                    assert_eq!(t, per_vertex().clamp(0., 1.));
+                }
                 // Odd edge vertices snap onto the same coarse endpoint.
-                let t = (self.lod(cube) / size - 3.36) / 0.52;
                 if t > 0. {
                     p = point.blend(parent.points[offset + (y / 2) * ROW + x / 2], t);
                 }
