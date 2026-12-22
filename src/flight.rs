@@ -20,7 +20,7 @@ pub use intercraft::Collision;
 mod prediction;
 #[path = "rotation.rs"]
 mod rotation;
-pub use crate::craft::structure::{Deflection, PartPose, Stress};
+pub use crate::craft::structure::{AttachmentLoad, Deflection, PartPose, Stress};
 use crate::{
     airframe::Airframe,
     craft::{
@@ -783,14 +783,21 @@ impl Flight {
         &self.layout.groups[row]
     }
 
-    /// Small motion relative to the rigid vehicle pose, by physical slot.
-    pub fn deflection(&self, slot: usize) -> Option<Deflection> {
-        let row = if self.status == Status::Pad && self.layout.pad.is_some() {
+    fn physical_row(&self) -> usize {
+        if self.status == Status::Pad && self.layout.pad.is_some() {
             self.stages.len()
         } else {
             self.stages.len() - 1
-        };
-        self.structure.deflection(row, slot)
+        }
+    }
+
+    /// Small motion relative to the rigid vehicle pose, by physical slot.
+    pub fn deflection(&self, slot: usize) -> Option<Deflection> {
+        self.structure.deflection(self.physical_row(), slot)
+    }
+
+    pub fn attachment_loads(&self) -> impl ExactSizeIterator<Item = AttachmentLoad> + '_ {
+        self.structure.reactions(self.physical_row())
     }
 
     pub fn stages(&self) -> &[Stage] {

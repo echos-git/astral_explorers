@@ -126,7 +126,7 @@ fn all_six_reactions_balance_on_every_cube_after_redundant_cuts() {
         let mut net = applied;
         stack.balance(&stages[0].loads, spin, &mut net);
         let mut energy = 0.;
-        for j in &stack.joints {
+        for (j, reported) in stack.joints.iter().zip(frame.reactions(0)) {
             let arm = |i: usize| j.socket - stack.members[i].center;
             let motion = |i: usize| frame.pose[i].shifted(arm(i));
             let stretch = motion(j.child) - motion(j.parent) - j.rest(&frame.history[j.id]);
@@ -134,6 +134,9 @@ fn all_six_reactions_balance_on_every_cube_after_redundant_cuts() {
             // reactions and the complementary-energy factorization.
             let force = stretch.translation * 200_000.;
             let torque = stretch.rotation * 2_000.;
+            let sign = if j.reversed { -1. } else { 1. };
+            assert!((reported.force - force * sign).len() < 1e-8);
+            assert!((reported.torque - torque * sign).len() < 1e-8);
             energy += 0.5 * (stretch.translation.dot(force) + stretch.rotation.dot(torque));
             for (i, sign) in [(j.child, -1.), (j.parent, 1.)] {
                 net[i].force = net[i].force + force * sign;
@@ -147,6 +150,23 @@ fn all_six_reactions_balance_on_every_cube_after_redundant_cuts() {
                 n.force.len() < 1e-8 && n.torque.len() < 1e-8,
                 "{cut:?}: {n:?}"
             );
+        }
+        // Rebuild from the opposite edge order. Socket signs, loads
+        // and displacements must be independent of the traversal.
+        let mut reversed = frame.clone();
+        let other = &mut std::sync::Arc::make_mut(&mut reversed.stacks)[0];
+        other.joints.reverse();
+        other.reconnect();
+        let mut loads = applied;
+        reversed.update(&stages, spin, &mut loads, 0.1);
+        for (a, b) in frame.pose.iter().zip(&reversed.pose) {
+            assert!((a.translation - b.translation).len() < 1e-10);
+            assert!((a.rotation - b.rotation).len() < 1e-10);
+        }
+        for a in frame.reactions(0) {
+            let b = reversed.reactions(0).find(|b| a.slots == b.slots).unwrap();
+            assert!((a.force - b.force).len() < 1e-8);
+            assert!((a.torque - b.torque).len() < 1e-8);
         }
     }
 }

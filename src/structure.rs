@@ -19,6 +19,29 @@ pub use frame::{Deflection, PartPose};
 /// E-folding time of a localized contact impulse in the gameplay shell.
 pub(crate) const PULSE_TIME: f64 = 0.025;
 
+/// Instantaneous elastic load across one intact connection in body
+/// axes. Force and couple act on slots[0] at the common socket, and
+/// their negatives act on slots[1]. Slots refer to the current body.
+#[derive(Debug, Clone, Copy)]
+pub struct AttachmentLoad {
+    pub slots: [usize; 2],
+    pub weld: bool,
+    /// Design-space position in meters, relative to the stack tip.
+    pub socket: Vec3,
+    pub normal: Vec3,
+    pub force: Vec3,
+    pub torque: Vec3,
+    pub fitting_ratio: f64,
+    pub wall_ratio: f64,
+    pub damage: f64,
+}
+
+impl AttachmentLoad {
+    pub fn utilization(self) -> f64 {
+        self.fitting_ratio.max(self.wall_ratio)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stress {
     /// Largest combined section load, relative to first yield.
@@ -499,6 +522,37 @@ reuse_clone!(Structure {
 impl Structure {
     pub(crate) fn poses(&self) -> &[Deflection] {
         &self.pose
+    }
+
+    /// Recover wrenches lazily from compatible strains. This also works
+    /// for a transient or a freshly cut branch. No extra load array needs
+    /// to be solved, stored or copied to snapshots for display.
+    pub fn reactions(&self, row: usize) -> impl ExactSizeIterator<Item = AttachmentLoad> + '_ {
+        let stack = &self.stacks[row];
+        stack.joints.iter().zip(&stack.springs).map(|(j, spring)| {
+            // Use the original orientation even after the tree reroots.
+            let slots = if j.reversed {
+                [j.child, j.parent]
+            } else {
+                [j.parent, j.child]
+            };
+            let [a, b] = slots.map(|i| {
+                let m = &stack.members[i];
+                self.pose[m.id].shifted(j.socket - m.center)
+            });
+            let load = spring.k.load(b - a - self.history[j.id].rest());
+            AttachmentLoad {
+                slots,
+                weld: j.id >= self.pose.len(),
+                socket: j.socket,
+                normal: j.normal,
+                force: load.force,
+                torque: load.torque,
+                fitting_ratio: j.ratio_squared(load).sqrt(),
+                wall_ratio: j.wall_ratio_squared(load, &stack.members).sqrt(),
+                damage: self.damage[j.id],
+            }
+        })
     }
 
     pub fn deflection(&self, row: usize, slot: usize) -> Option<Deflection> {
@@ -1104,6 +1158,9 @@ mod tests {
             loads[0].force = Vec3::Y * 16.;
             frame.update(&stages, Vec3::ZERO, &mut loads, 0.1);
             assert!((loads[1].force.y + reaction).abs() < 1e-9);
+            let reported = frame.reactions(0).next().unwrap();
+            assert!((reported.force.y + reaction).abs() < 1e-9);
+            assert!(reported.torque.len() < 1e-9);
             loads.fill(Loads::default());
             let spin = frame.update(&stages, Vec3::Z * 2., &mut loads, 0.1);
             let radius = spacing * (1. + lower) / (2. + upper + lower);

@@ -312,6 +312,9 @@ impl Debris {
     pub fn stress(&self) -> Option<Stress> {
         self.frame.as_ref().map(|f| f.stress)
     }
+    pub fn attachment_loads(&self) -> impl Iterator<Item = AttachmentLoad> + '_ {
+        self.frame.iter().flat_map(|f| f.structure.reactions(0))
+    }
     pub fn gear(&self) -> Gear {
         self.gear
     }
