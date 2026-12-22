@@ -475,6 +475,7 @@ pub(crate) struct Disk {
     pub normal: Vec3,
     pub radius: f64,
     pub gap: f64,
+    pub slope: Vec3,
     along: Vec3,
 }
 
@@ -523,6 +524,7 @@ pub(crate) fn cap_disk(a: Path, b: Path, h: Touch) -> Option<Disk> {
         normal: n,
         radius: r,
         gap: gap.dot(n),
+        slope: (na + nb) * na.dot(n).recip(),
         along,
     })
 }

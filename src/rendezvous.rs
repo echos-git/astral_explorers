@@ -228,6 +228,39 @@ mod tests {
         assert!((a.dissipated - b.dissipated).abs() < 0.005 * b.dissipated);
     }
 
+    #[test]
+    fn t04_offset_contact_with_stabilization() {
+        let ship = Craft::decode(&format!("KSP6 0 Aa{}Da", "Ba".repeat(62))).unwrap();
+        let target = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let mut scene = Flight::try_new(&ship).unwrap();
+        scene.rendezvous_test(&target, Approach::Closing).unwrap();
+        // Over the full approach the caps drift a quarter metre apart.
+        // The resulting moment calls for wheel torque during compression.
+        scene.vel.x -= 0.5;
+        scene.time_warp_to(100., 10.);
+        assert!(scene.sas() && scene.compression.is_some());
+        assert!((scene.debris[0].pos.y - scene.pos.y).abs() > 0.2);
+        let run = |n| {
+            let mut f = scene.clone();
+            for i in 1..=3 * n {
+                f.step_to(scene.time + i as f64 * (CONTROL_DT / n as f64));
+                assert!(!f.encounters.limited && f.encounters.refinements < 8);
+            }
+            assert!(f.compression.is_none() && f.relative_motion().unwrap().closing < 0.);
+            assert_eq!(f.collision_count, 1);
+            let hit = f.last_collision.unwrap();
+            assert_eq!(hit.time, scene.time);
+            (hit, f.angular_momentum(), f.debris[0].angular_momentum())
+        };
+        let (a, pilot, other) = run(1);
+        let (b, x, y) = run(256);
+        assert!(a.impulse.y.abs() > 1.);
+        assert!((a.impulse - b.impulse).len() < 0.001 * b.impulse.len());
+        assert!((a.dissipated - b.dissipated).abs() < 0.005 * b.dissipated);
+        assert!((pilot - x).len() < 0.01 * x.len());
+        assert!((other - y).len() < 0.01 * y.len());
+    }
+
     // Compare momentum changes to an unopposed copy on the same orbit.
     // A small partial step has both a load and remaining closing velocity.
     // Neither an input nor a stage cut may apply that impulse again.

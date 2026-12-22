@@ -715,17 +715,18 @@ impl Structure {
         mass.acceleration(unit).work(unit)
     }
 
-    /// Normal compliance seen from a moving surface, including rigid
+    /// Compliance seen from a moving surface, including rigid
     /// translation and angular motion. Input v holds only vibration.
     /// The caller adds the relative drift of the two moving frames.
     #[inline(never)]
-    pub(crate) fn surface_response(
+    pub(crate) fn surface_response<const N: usize>(
         &self,
         row: usize,
         fuel: &[f64; MAX_PARTS],
-        port: bridge::Port,
+        ports: [bridge::Port; N],
         h: f64,
-    ) -> Option<bridge::Mobility<1>> {
+        wheel: Vec3,
+    ) -> Option<bridge::Mobility<N>> {
         let stack = &self.stacks[row];
         let n = stack.members.len();
         let mut masses = [Mass::default(); MAX_PARTS];
@@ -745,6 +746,8 @@ impl Structure {
             damping: DAMPING,
             patch: &stack.walls.rows,
         };
-        step.mobility(h, [port], &x, &v, &[Loads::default(); MAX_PARTS])
+        let mut loads = [Loads::default(); MAX_PARTS];
+        loads[0].torque = wheel;
+        step.mobility(h, ports, &x, &v, &loads)
     }
 }

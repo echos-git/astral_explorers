@@ -168,6 +168,58 @@ impl<const N: usize> Mobility<N> {
     }
 }
 
+impl Mobility<2> {
+    /// Normal pressure and a dissipative tangent along the slip. For
+    /// each candidate N, eliminate the viscous response S = -c Δt / h,
+    /// where Δt includes the acceleration from BOTH forces. Truncate it
+    /// to the Coulomb interval. Feed its derivative into the normal
+    /// solve, including the change of limit at sliding contact.
+    pub(crate) fn friction(
+        self,
+        other: Self,
+        pad: Pad,
+        lateral: f64,
+        grip: f64,
+    ) -> Option<(Pressure, f64)> {
+        let d = |i: usize, j: usize| self.per_newton[i][j] + other.per_newton[i][j];
+        let x = pad.gap + pad.drift + self.free[0] + other.free[0];
+        let y = lateral + self.free[1] + other.free[1];
+        // Twice the normal relaxation time limits tangential reversal
+        // under the longest of the pressure steps.
+        let inv = (d(1, 1) + 2. / pad.damping_rate).recip();
+        let mut n = 0.;
+        for _ in 0..12 {
+            let slip = y + d(1, 0) * n;
+            let unconstrained = -slip * inv;
+            let bound = grip * n;
+            let (s, ds) = if unconstrained.abs() > bound {
+                let slope = grip.copysign(unconstrained);
+                (slope * n, slope)
+            } else {
+                (unconstrained, -d(1, 0) * inv)
+            };
+            let end = x + d(0, 0) * n + d(0, 1) * s;
+            let (mut pressure, tangent) = pad.pressure(end);
+            let residual = pressure.force - n;
+            if residual.abs() <= 1e-13 * pad.stiffness {
+                let work = -s * (slip + d(1, 1) * s);
+                if work < 0. || !work.is_finite() {
+                    return None;
+                }
+                pressure.loss += work;
+                pressure.force = n;
+                return Some((pressure, s));
+            }
+            let slope = 1. + tangent * (d(0, 0) + d(0, 1) * ds);
+            if !slope.is_finite() || slope < 1. {
+                return None;
+            }
+            n = (n + residual / slope).max(0.);
+        }
+        None
+    }
+}
+
 #[cfg(test)]
 // With two 2 kg bodies the reduced mass is 1 kg. During compression
 // x(t) = t exp(−ωt). At 1/ω the velocity vanishes, then the spring

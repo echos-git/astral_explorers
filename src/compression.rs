@@ -10,15 +10,14 @@ pub(in crate::flight) struct ContactLoad {
     port: Port,
     arm: Vec3,
     force: Vec3,
-    newtons: f64,
 }
 
 impl ContactLoad {
     pub(in crate::flight) fn apply(&self, attitude: &mut Attitude, burn: &mut Burn<'_>) -> Vec3 {
-        let load = self.port.load(self.newtons);
+        let force = attitude.basis.local(self.force);
         let part = &mut attitude.parts[self.port.slot];
-        part.force = part.force + load.force;
-        part.torque = part.torque + load.torque;
+        part.force = part.force + force;
+        part.torque = part.torque + self.port.arm.cross(force);
         let total = burn.direction * burn.force + self.force;
         burn.force = total.len();
         if burn.force > 0. {
@@ -43,22 +42,68 @@ pub(in crate::flight) struct Compression {
     topology: u64,
     stiffness: f64,
     damper: f64,
-    slip_limit: f64,
+    step_limit: f64,
+    offset_rate: Vec3,
+    cruise_step: f64,
     // Energy still compressed between the two skins. On a handoff
     // that removes this spring it must leave with the contact.
     pub(super) stored: f64,
 }
 
+// Treat the disk as parallel elastic fibres. With uniform pressure
+// density per metre of compression, depth at a point is (x+z*q)₊,
+// q in [-1,1] along the tilt toward the closing rim. Its first two
+// moments determine both the line of action and the stored energy.
+// Use a single force at that line in the structural solves.
+impl encounter::Disk {
+    // Return the shared arm, signed RMS compression (negative inside),
+    // and its derivative w.r.t. translation along the common normal.
+    fn pressure_center(&self) -> (Vec3, f64, f64) {
+        let x = -self.gap;
+        let z = self.radius * self.slope.len();
+        if z <= 1e-12 || x <= -z {
+            return (self.arm, self.gap - z, 1.);
+        }
+        let (mean, moment) = if x >= z {
+            // Full disk. The mean of q² is 1/4.
+            (x, 0.25 * z)
+        } else {
+            // Integrate 1, q, q² against 2 sqrt(1-q²) / π over the
+            // compressed circular segment [-x/z, 1].
+            let t = x / z;
+            let s = (1. - t * t).sqrt();
+            let arc = (-t).acos();
+            let inv = std::f64::consts::FRAC_1_PI;
+            let a = inv * (arc + t * s);
+            let b = (2. / 3.) * inv * s * s * s;
+            let c = 0.25 * inv * (arc - t * (1. - 2. * t * t) * s);
+            (x * a + z * b, x * b + z * c)
+        };
+        let square = x * mean + z * moment;
+        if square <= 1e-24 || mean <= 1e-12 {
+            return (self.arm, 0., 1.);
+        }
+        let depth = square.sqrt();
+        let offset = self.radius * self.radius * (moment / mean).clamp(0., 1.) / z;
+        (self.arm - self.slope * offset, -depth, mean / depth)
+    }
+}
+
 struct Face {
     gap: f64,
+    scale: f64,
+    offset: Vec3,
     normal: Vec3,
     arms: [Vec3; 2],
     ports: [Port; 2],
     drift: f64,
+    lateral: Vec3,
+    slip: Vec3,
+    wheel: Vec3,
 }
 
 impl Compression {
-    fn face(&self, world: &Flight) -> Option<Face> {
+    fn face(&self, world: &Flight, h: f64) -> Option<Face> {
         if world.debris.len() != 1 || world.topology != self.topology {
             return None;
         }
@@ -78,7 +123,18 @@ impl Compression {
             },
         )?;
         let n = disk.normal;
-        let arms = [disk.arm, disk.arm - (b.pos - a.pos)];
+        let (center, gap, scale) = disk.pressure_center();
+        // Use the last accepted migration rate to apply the mean
+        // pressure near mid-step. Never extrapolate beyond the rim.
+        let offset = center - disk.arm;
+        let shift = self.offset_rate * (0.5 * h);
+        let midpoint = offset + (shift - n * shift.dot(n));
+        let arm = if midpoint.dot(midpoint) < disk.radius * disk.radius {
+            disk.arm + midpoint
+        } else {
+            center
+        };
+        let arms = [arm, arm - (b.pos - a.pos)];
         if disk.radius < 0.05 || disk.gap < -0.015 || n.dot(self.normal) < 0.99999 {
             return None;
         }
@@ -93,9 +149,7 @@ impl Compression {
         });
         let relative = b.vel - a.vel + b.spin.cross(arms[1]) - a.spin.cross(arms[0]);
         let drift = relative.dot(n);
-        if (relative - n * drift).len() > self.slip_limit {
-            return None;
-        }
+        let lateral = relative - n * drift;
         // Every other shape must be safely behind this common plane at
         // both ends of the substep. The moving frame may include a jet
         // ring or unpowered engines. Never silently omit a second support.
@@ -121,12 +175,19 @@ impl Compression {
                 }
             }
         }
+        let moving = relative + b.internal(y, arms[1]) - a.internal(x, arms[0]);
+        let slip = moving - n * moving.dot(n);
         Some(Face {
-            gap: disk.gap,
+            gap,
+            scale,
+            offset,
             normal: n,
             arms,
             ports,
             drift,
+            lateral,
+            slip,
+            wheel: world.attitude.free_wheel(a.props.inertia, world.sas()),
         })
     }
 
@@ -135,6 +196,8 @@ impl Compression {
             && world.debris.len() == 1
             && world.main_thrust() == 0.
             && !world.autopilot
+            && !world.reaction.busy()
+            && world.hold == Hold::Inertial
             && !world.ground.transmitting
             && world.debris[0].body == world.body
             && world.collider(1).thrust == 0.
@@ -169,20 +232,21 @@ impl Workspace {
             topology: world.topology,
             stiffness: reduced * OMEGA * OMEGA,
             damper: 8. * reduced * OMEGA,
-            slip_limit: 0.02,
+            step_limit: CONTROL_DT / 20.,
+            offset_rate: Vec3::ZERO,
+            cruise_step: CONTROL_DT / 20.,
             stored: 0.,
         };
-        if !pulse.eligible(world)
-            || world.reaction.busy()
-            || world.attitude.axes != Vec3::ZERO
-            || world.hold != Hold::Inertial
-        {
+        if !pulse.eligible(world) || world.attitude.axes != Vec3::ZERO {
             return false;
         }
-        let Some(face) = pulse.face(world) else {
+        let Some(face) = pulse.face(world, 0.) else {
             return false;
         };
-        if face.gap.abs() > 1e-6 || face.drift >= -0.25 {
+        // A displaced contact patch can set both vehicles spinning.
+        // Only gate the initial approach by slip. During compression
+        // the disk's overlap, tilt and clearance bound the motion.
+        if face.gap.abs() > 1e-6 || face.drift >= -0.25 || face.slip.len() > 0.02 {
             return false;
         }
         // The whole-vehicle damping scale can reverse the light
@@ -199,10 +263,9 @@ impl Workspace {
             return false;
         };
         pulse.damper = pulse.damper.min(MAX_LOCAL_RATE / (a_inv + b_inv));
-        // Once loaded, allow the slight spin from a displaced centre
-        // of pressure. Bound lateral speed by 5% of the initial approach
-        // while still testing actual disk overlap and tilt at every step.
-        pulse.slip_limit = pulse.slip_limit.max(0.05 * closing);
+        // Bound lateral travel per step on offset approaches. The
+        // normal and tangential moments can nearly cancel here.
+        pulse.cruise_step = (0.000005 / face.slip.len()).min(CONTROL_DT / 20.);
         let event = Collision {
             time: world.time,
             bodies: c.ids,
@@ -233,6 +296,7 @@ impl Workspace {
 
 struct Plan {
     loads: [ContactLoad; 2],
+    normal_force: f64,
     end: f64,
     loss: f64,
 }
@@ -240,28 +304,52 @@ struct Plan {
 impl Compression {
     fn plan(&self, world: &Flight, face: &Face, h: f64) -> Option<Plan> {
         let row = world.physical_row();
-        let left =
-            world
-                .structure
-                .surface_response(row, &world.stages[row].loads, face.ports[0], h)?;
-        let right = world.debris[0].surface_response(face.ports[1], h)?;
+        let fuel = &world.stages[row].loads;
+        // Linearize the depth about this face. A metre at its pressure
+        // centre changes the RMS depth by 'scale' metres. Transform
+        // stiffness and damping with the square to preserve work.
+        let weight = face.scale * face.scale;
         let pad = Pad {
-            gap: face.gap,
+            gap: face.gap / face.scale,
             drift: face.drift * h,
-            stiffness: self.stiffness,
-            damping_rate: self.damper / h,
-            rise: 0.0005,
+            stiffness: self.stiffness * weight,
+            damping_rate: self.damper * weight / h,
+            rise: 0.0005 / face.scale,
         };
-        let [pressure] = left.couple(right, [pad])?;
-        let force = face.normal * pressure.force;
+        let pilot = &world.structure;
+        let other = &world.debris[0];
+        let speed = face.slip.len();
+        let [a, b] = face.ports;
+        let (pressure, slide) = if speed < 1e-7 {
+            let left = pilot.surface_response(row, fuel, [a], h, face.wheel)?;
+            let right = other.surface_response([b], h)?;
+            let [pressure] = left.couple(right, [pad])?;
+            (pressure, Vec3::ZERO)
+        } else {
+            let axis = face.slip * speed.recip();
+            let ta = Port {
+                axis: world.attitude.basis.local(axis * -1.),
+                ..a
+            };
+            let tb = Port {
+                axis: other.collider().basis.local(axis),
+                ..b
+            };
+            let left = pilot.surface_response(row, fuel, [a, ta], h, face.wheel)?;
+            let right = other.surface_response([b, tb], h)?;
+            let (pressure, shear) =
+                left.friction(right, pad, h * face.lateral.dot(axis), HARDWARE.grip)?;
+            (pressure, axis * shear)
+        };
+        let force = face.normal * pressure.force + slide;
         Some(Plan {
             loads: std::array::from_fn(|i| ContactLoad {
                 port: face.ports[i],
                 arm: face.arms[i],
                 force: if i == 0 { force * -1. } else { force },
-                newtons: pressure.force,
             }),
-            end: pressure.end,
+            normal_force: pressure.force,
+            end: pressure.end * face.scale,
             loss: pressure.loss,
         })
     }
@@ -274,9 +362,6 @@ impl Workspace {
         if !pulse.eligible(world) {
             return false;
         }
-        let Some(face) = pulse.face(world) else {
-            return false;
-        };
         // Resolve the force rise on the surface masses first. After
         // two and twelve local damping times the bonded members dominate.
         // The final interval still fits one 960 Hz material step. Every
@@ -287,8 +372,9 @@ impl Workspace {
         } else if age < 12. / MAX_LOCAL_RATE {
             CONTROL_DT / 56.
         } else {
-            CONTROL_DT / 20.
+            pulse.cruise_step
         };
+        let step = step.min(pulse.step_limit);
         // Absorb round-off at a command boundary without adding a
         // vanishing step or exceeding the structural integration limit.
         let slop = (128. * f64::EPSILON * target.abs().max(1.)).min(step * 0.01);
@@ -302,6 +388,9 @@ impl Workspace {
             if h <= 0. {
                 return false;
             }
+            let Some(face) = pulse.face(world, h) else {
+                return false;
+            };
             let Some(plan) = pulse.plan(world, &face, h) else {
                 return false;
             };
@@ -316,14 +405,22 @@ impl Workspace {
                 && trial.body == world.body
                 && trial.debris[0].body == world.body
                 && trial.status == world.status;
-            let Some(after) = pulse.face(&trial).filter(|_| accepted) else {
+            let Some(after) = pulse.face(&trial, 0.).filter(|_| accepted) else {
                 self.trial = Some(trial);
                 return false;
             };
-            if (after.gap - plan.end).abs() > 2e-7 {
+            // The contact area can shrink rapidly as a tilted rim
+            // unloads. This linearization has a quadratic local gap
+            // error. Reuse its estimate on the next step, including
+            // when a controller deadline truncated the current one.
+            let error = (after.gap.min(0.) - plan.end.min(0.)).abs();
+            let tolerance = 2e-7;
+            let ratio = 0.8 * (tolerance / error).sqrt();
+            let next = (h * ratio.max(0.15)).min(2. * step);
+            if error > tolerance {
                 self.trial = Some(trial);
                 self.stats.refinements += 1;
-                end = world.time + 0.5 * h;
+                end = world.time + next;
                 continue;
             };
             let hit = trial.last_collision.as_mut().unwrap();
@@ -339,6 +436,8 @@ impl Workspace {
                 );
             if after.gap < 0. || (after.gap < 1e-6 && after.drift < 0.) {
                 trial.compression = Some(Compression {
+                    step_limit: next,
+                    offset_rate: (after.offset - face.offset) * h.recip(),
                     stored: 0.5 * pulse.stiffness * after.gap.min(0.).powi(2),
                     ..pulse
                 });
@@ -346,8 +445,7 @@ impl Workspace {
             std::mem::swap(world, trial.as_mut());
             self.trial = Some(trial);
             self.stats.coupled_steps += 1;
-            self.stats.coupled_peak_force =
-                self.stats.coupled_peak_force.max(plan.loads[1].newtons);
+            self.stats.coupled_peak_force = self.stats.coupled_peak_force.max(plan.normal_force);
             self.stats.coupled_peak_ratio = self
                 .stats
                 .coupled_peak_ratio

@@ -50,6 +50,13 @@ fn authority(force: f64) -> Vec3 {
 fn clamp(v: Vec3) -> Vec3 {
     Vec3::new(v.x.clamp(-1., 1.), v.y.clamp(-1., 1.), v.z.clamp(-1., 1.))
 }
+fn limited(v: Vec3, cap: Vec3) -> Vec3 {
+    Vec3::new(
+        v.x.clamp(-cap.x, cap.x),
+        v.y.clamp(-cap.y, cap.y),
+        v.z.clamp(-cap.z, cap.z),
+    )
+}
 
 #[derive(Debug)]
 pub(super) struct Attitude {
@@ -252,7 +259,24 @@ impl Attitude {
         } else {
             self.axes * 0.95
         };
+        Self::rate_torque(i, omega, desired)
+    }
+    fn rate_torque(i: Inertia, omega: Vec3, desired: Vec3) -> Vec3 {
         i.body.apply((desired - omega) * 11.) + omega.cross(i.body.apply(omega))
+    }
+    /// Preview the command part's torque during an unpowered inertial
+    /// hold in vacuum. The contact solve must include this as a free
+    /// load, without advancing controls or applying a second impulse.
+    pub fn free_wheel(&self, i: Inertia, assisted: bool) -> Vec3 {
+        let cap = authority(0.);
+        if !assisted {
+            return diag(self.axes, cap);
+        }
+        let omega = self.omega(i);
+        if self.axes == Vec3::ZERO && omega.dot(omega) < 1e-24 {
+            return Vec3::ZERO;
+        }
+        limited(Self::rate_torque(i, omega, self.axes * 0.95), cap)
     }
     pub fn torque(
         &mut self,
@@ -307,12 +331,7 @@ impl Attitude {
         let motors = if assisted {
             // Counter aerodynamic and off-axis thrust moments within the
             // same actuator budget as manual steering.
-            let v = control - external;
-            Vec3::new(
-                v.x.clamp(-cap.x, cap.x),
-                v.y.clamp(-cap.y, cap.y),
-                v.z.clamp(-cap.z, cap.z),
-            )
+            limited(control - external, cap)
         } else {
             control
         };

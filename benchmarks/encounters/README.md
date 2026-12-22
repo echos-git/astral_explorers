@@ -123,3 +123,11 @@ Use two local damping times of fine sampling, followed by an intermediate interv
 | 64 + 64 | 1,110 | 365 | 5.117 | 3.167 |
 
 The maximum single tick in this run was 3.246 ms. These are local CPU measurements of an isolated head-on encounter. Keep the separate crash sweep for oblique, ground and multiple contacts.
+
+### Off-centre compression and sliding
+
+Run `cargo test --locked --lib t04_offset_contact_with_stabilization` for the full 24 m approach at 0.5 m/s between 64 and three parts with stabilization active. At first touch the centres are displaced 0.244 m sideways. Compare the next 50 ms at 60 Hz and 15,360 Hz. Both runs must open after a single impact, with matching impulse, loss and spin. An earlier handoff to the general solver gave 2,120 and 1,605 N·s respectively. With the moving pressure centre the two runs gave 2,535.96 and 2,535.92 N·s and lost 430.35 and 430.43 J. The smaller body retained 10.77 and 10.86 kg·m²/s about its centre.
+
+The force acts at the centroid of compression on the inscribed disk. A fully loaded disk has mean squared radius along one axis of R²/4. As the rim lifts, integrate only the remaining circular segment. Linearize about the current depth, carry the wheel torque through the free response and solve the normal and sliding loads together. The tangential force is a viscous approximation along the current slip with a Coulomb limit. Roll resistance and static locking are outside this approximation.
+
+Repeating the 18 approaches with the same local CPU timing gave maximum absolute differences of 0.345% for peak force, 0.555% for peak utilization, 0.155% for impulse and 0.230% for loss. The slowest median tick was 3.965 ms and the slowest single tick 4.188 ms. In the separate 168 crash replays the completion times, debris counts, impact counts and maximum trial counts matched the earlier run. Five release-time cases and three scaling cases had individual ticks above 5 ms. The worst was 11.266 ms. None stalled.

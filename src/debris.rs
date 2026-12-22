@@ -601,18 +601,18 @@ impl Debris {
         Some(frame.structure.surface_inverse_mass(0, fuel, port))
     }
 
-    pub(super) fn surface_response(
+    pub(super) fn surface_response<const N: usize>(
         &self,
-        port: crate::craft::structure::Port,
+        ports: [crate::craft::structure::Port; N],
         h: f64,
-    ) -> Option<crate::craft::structure::Mobility<1>> {
+    ) -> Option<crate::craft::structure::Mobility<N>> {
         let frame = self.frame.as_ref()?;
         if frame.transmitting {
             return None;
         }
         frame
             .structure
-            .surface_response(0, &inventory(&self.feed).loads, port, h)
+            .surface_response(0, &inventory(&self.feed).loads, ports, h, Vec3::ZERO)
     }
 
     pub(super) fn step_loaded(
