@@ -265,9 +265,12 @@ impl Mission {
             View::Pilot => {
                 g.scene(1, viewport, time);
                 self.chart.dismiss_node_controls();
+                if self.sim.status == Status::Flying && !self.sim.grounded() {
+                    self.chart.refresh(&self.sim);
+                }
                 let area = rect(0., 77., g.w, g.h - 330.);
                 let cycle = g.hit(b'V') || g.clicked(instruments::camera_key(g.w));
-                let controls = rect(190., 80., g.w - 380., g.h - 330.);
+                let controls = rect(260., 99., g.w - 524., g.h - 352.);
                 self.camera.update(g, controls, cycle);
                 spatial::pilot(g, area, &mut self.camera, group, &self.sim);
             }

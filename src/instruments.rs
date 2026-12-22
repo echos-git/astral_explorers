@@ -5,6 +5,8 @@ use klone::flight::{self, Body, Gear, Hold, Reference, Status};
 use std::f32::consts::PI;
 #[path = "instruments/skin.rs"]
 mod skin;
+#[path = "instruments/trajectory.rs"]
+mod trajectory;
 use skin::{key, lamp, panel, screw, well};
 
 const MINT: Color = 0xa8ffd0ff;
@@ -354,43 +356,18 @@ impl Mission {
                 }
             }
         }
-        if let Some((time, dv)) = self.chart.target()
+        if let Some((_, dv)) = self.chart.target()
             && f.status == Status::Flying
+            && !f.grounded()
+            && dv.len() > 1e-6
         {
-            if dv.len() > 1e-6 {
-                let v = dv.normalized();
-                maneuver_marker(
-                    g,
-                    (x, y),
-                    r,
-                    flight::Vec3::new(v.dot(right), v.dot(top), v.dot(forward)),
-                );
-            }
-            if self.view == View::Pilot {
-                let t = (time - f.time).abs().ceil() as u64;
-                let sign = if time >= f.time { '-' } else { '+' };
-                let n = rect(x + 242., y - 76., 166., 84.);
-                panel(g, n);
-                lamp(g, n.x + 16., n.y + 15., BLUE);
-                g.txt(n.x + 29., n.y + 8., 11., WHITE, BOLD, "MANEUVER");
-                well(g, rect(n.x + 8., n.y + 27., n.w - 16., 49.));
-                g.right(
-                    n.right() - 16.,
-                    n.y + 30.,
-                    15.,
-                    BLUE,
-                    MONO,
-                    format_args!("T{sign} {:02}:{:02}:{:02}", t / 3600, t / 60 % 60, t % 60),
-                );
-                g.right(
-                    n.right() - 16.,
-                    n.y + 52.,
-                    15.,
-                    WHITE,
-                    MONO,
-                    format_args!("{:.1} m/s", dv.len()),
-                );
-            }
+            let v = dv.normalized();
+            maneuver_marker(
+                g,
+                (x, y),
+                r,
+                flight::Vec3::new(v.dot(right), v.dot(top), v.dot(forward)),
+            );
         }
         // Fixed boresight.
         for (color, w) in [(NIGHT, 5.), (AMBER, 2.7)] {
@@ -422,7 +399,11 @@ impl Mission {
         g.right(
             speed.right() - 12.,
             speed.y + 7.,
-            15.,
+            if velocity.len() >= 1000. && label == "SURFACE" {
+                13.
+            } else {
+                15.
+            },
             MINT,
             MONO,
             format_args!("{:.1} m/s", velocity.len()),
@@ -1117,6 +1098,9 @@ impl Mission {
     }
     pub(super) fn draw_instruments(&mut self, g: &mut Canvas, editor: &Editor) -> Action {
         let enabled = !self.paused() && matches!(self.sim.status, Status::Pad | Status::Flying);
+        if self.view == View::Pilot && self.sim.status == Status::Flying && !self.sim.grounded() {
+            self.trajectory(g);
+        }
         self.clock(g);
         self.altimeter(g);
         self.stages(

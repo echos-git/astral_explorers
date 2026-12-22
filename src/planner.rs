@@ -32,6 +32,10 @@ impl Chart {
 }
 
 impl Planner {
+    pub(crate) fn selected(&self) -> Option<(usize, Maneuver)> {
+        Some((self.selected, *self.nodes.get(self.selected)?))
+    }
+
     pub fn focus(&self) -> Option<(Vec3, Vec3, Body)> {
         let i = self.selected.checked_sub(self.first)?;
         let position = self.track.node_position(i)?;

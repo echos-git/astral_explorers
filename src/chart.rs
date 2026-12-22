@@ -91,6 +91,12 @@ impl Chart {
         self.flown.push(now);
     }
 
+    pub fn coast(&self) -> &klone::flight::Forecast {
+        &self.coast.data
+    }
+    pub fn selected_node(&self) -> Option<(usize, Maneuver)> {
+        self.planner.selected()
+    }
     pub fn target(&self) -> Option<(f64, Vec3)> {
         self.planner.target
     }
@@ -626,7 +632,7 @@ impl Chart {
         let (caption, seconds, color) = if let Some(s) = self.coast.data.impact
             && !f.grounded()
         {
-            ("IMPACT IN", Some(s.time - f.time), RED)
+            ("IMPACT IN", Some((s.time - f.time).ceil()), RED)
         } else {
             ("ORBIT PERIOD", elements.period, ORBIT)
         };
