@@ -121,7 +121,7 @@ typedef struct {
 -(void)requestFrame;
 -(void)trackSubmission:(id<MTLCommandBuffer>)command;
 @end
-enum { OptionPeriod = 134 }; // Input.hits index shared with platform.rs.
+enum { OptionPeriod = 134, OptionClick = 135 }; // Input.hits index shared with platform.rs.
 static unsigned keyIndex(NSEvent *e){
     switch(e.keyCode){
         case 123:return 128; case 124:return 129; case 126:return 130; case 125:return 131;
@@ -214,6 +214,7 @@ static unsigned keyIndex(NSEvent *e){
     _controls->x=mouse.x;_controls->y=self.bounds.size.height-mouse.y;
     _controls->down=true;_controls->pressed=true;
     // flagsChanged: may run again before the next render callback.
+    _controls->hits[OptionClick]=(e.modifierFlags&NSEventModifierFlagOption)!=0;
     _controls->pressControl=(e.modifierFlags&NSEventModifierFlagControl)!=0;
 }
 -(void)mouseUp:(NSEvent*)e{

@@ -20,8 +20,12 @@ pub(super) struct Floating {
 }
 
 impl Floating {
+    fn mounted(&self) -> bool {
+        self.root >= self.local.stack.len()
+    }
+
     fn count(&self) -> usize {
-        let n = if self.root == 0 {
+        let n = if !self.mounted() {
             self.local.count()
         } else {
             let r = &self.local.rings[0];
@@ -39,8 +43,9 @@ impl Floating {
         {
             return Err(INVALID);
         }
-        if self.root == 0 {
-            if self.copies > 1 && self.local.count() != 1 {
+        if !self.mounted() {
+            // A copied side column may extend upward from its root.
+            if self.root != 0 && self.root + 1 != self.local.stack.len() {
                 return Err(INVALID);
             }
         } else if self.local.stack.len() != 1
@@ -59,7 +64,7 @@ impl Floating {
         let [x, y, z] = self.position.map(|v| v as f32 * 0.01);
         let center = origin.depth + origin.part.spec().height * 0.5;
         // Only the branch's attachment frame is hidden, never its payload.
-        let skip = if self.root == 0 {
+        let skip = if !self.mounted() {
             0
         } else {
             1 + usize::from(self.local.rings[0].rail.is_some() && self.root != 1)
@@ -127,7 +132,7 @@ impl Craft {
 
     pub(super) fn floating_mount(&self, index: usize) -> bool {
         self.floating_slot(index)
-            .is_ok_and(|i| self.floating[i].root != 0)
+            .is_ok_and(|i| self.floating[i].mounted())
     }
 
     pub fn floating_pose(&self, index: usize) -> Option<Pose> {
@@ -200,8 +205,20 @@ impl Craft {
                 0
             }
             Side(b, i) if i != self.rings[b].anchor => {
-                local.stack.push(self.rings[b].stack[i]);
-                0
+                // Children run away from the wall joint in both directions.
+                let ring = &self.rings[b];
+                let start = if include_tail && i < ring.anchor {
+                    0
+                } else {
+                    i
+                };
+                let end = if include_tail && i > ring.anchor {
+                    ring.stack.len()
+                } else {
+                    i + 1
+                };
+                local.stack.extend_from_slice(&ring.stack[start..end]);
+                i - start
             }
             mount @ (Rail(b) | Side(b, _)) => {
                 let r = &self.rings[b];
@@ -226,8 +243,8 @@ impl Craft {
         })
     }
 
-    /// Copy a parked group, a radial mount with its payload, or the entire
-    /// column below and including a central node. The source stays in place.
+    /// Copy a parked group or every descendant of the selected attachment.
+    /// The source stays in place.
     pub fn duplicated(&self, index: usize, position: [i32; 3]) -> Edit<(Self, usize)> {
         let group = match self.floating_slot(index) {
             Ok(slot) => self.floating[slot].clone(),
@@ -295,6 +312,7 @@ impl Craft {
     ) -> Edit<(Self, usize)> {
         let mut base = self.clone();
         let f = base.floating.remove(self.floating_slot(index)?);
+        let mounted = f.mounted();
         let part = f.local.part(f.root).ok_or(INVALID)?;
         let (mut next, id) = base.placed_rotated(Source::New(part), target, ctrl, turns)?;
         next.begin_geometry_edit();
@@ -310,7 +328,7 @@ impl Craft {
         if matches!(
             target,
             Placement::Surface { .. } | Placement::Rail(_) | Placement::UnderRing(_)
-        ) && f.root != 0
+        ) && mounted
         {
             let b = match destination {
                 Rail(b) | Side(b, _) => b,
@@ -336,42 +354,49 @@ impl Craft {
             next.finish_geometry_edit();
             return Ok((next, selected));
         }
-        let mut piece = if f.root == 0 {
-            local.stack[0]
-        } else {
-            let r = &local.rings[0];
+        let (mut stack, root) = if mounted {
+            let r = local.rings.pop().ok_or(INVALID)?;
             if r.stack.len() != 1 {
                 return Err("Attach this group to a tank wall");
             }
-            r.stack[0]
+            (r.stack, r.anchor)
+        } else {
+            (local.stack, f.root)
         };
         if matches!(target, Placement::First | Placement::Node { .. }) {
+            let piece = &mut stack[root];
             piece.turn = (piece.turn + turns % 24) % 24;
         }
+        // Replace the provisional root with the complete branch. Its local
+        // index selects the clicked piece even when children extend above it.
+        let extra = stack.len() - 1;
         match destination {
             Center(i) => {
-                next.stack[i] = piece;
-                if f.root == 0 {
-                    let extra = local.stack.len() - 1;
-                    for r in &mut next.rings {
-                        if r.host > i {
-                            r.host += extra;
-                        }
-                    }
-                    next.stack
-                        .splice(i + 1..i + 1, local.stack.into_iter().skip(1));
-                    for mut r in local.rings {
-                        r.host += i;
-                        next.rings.push(r);
+                next.stack.splice(i..=i, stack);
+                for r in &mut next.rings {
+                    if r.host > i {
+                        r.host += extra;
                     }
                 }
+                for mut r in local.rings {
+                    r.host += i;
+                    next.rings.push(r);
+                }
             }
-            Side(b, i) if f.root != 0 || local.count() == 1 => next.rings[b].stack[i] = piece,
+            Side(b, i) if local.rings.is_empty() => {
+                let r = &mut next.rings[b];
+                r.stack.splice(i..=i, stack);
+                if r.anchor == i {
+                    r.anchor += root;
+                } else if r.anchor > i {
+                    r.anchor += extra;
+                }
+            }
             _ => return Err("Attach this group to a central node"),
         }
         next.validate()?;
         next.finish_geometry_edit();
-        Ok((next, id))
+        Ok((next, id + root))
     }
 
     pub(super) fn validate_floating(&self) -> Edit<()> {
@@ -428,6 +453,38 @@ mod tests {
     use super::*;
     use Placement::{Node, Surface};
     use Source::Existing;
+
+    #[test]
+    fn duplicate_follows_side_nodes_away_from_the_mount_in_both_directions() {
+        let c = Craft::decode("KSP6 0 Fa 0,0,0,2,0,2,AaBaBaBaDa")
+            .unwrap()
+            .insert_stage(0)
+            .unwrap();
+        let mut built = c.clone();
+        let tank = built.attach(Tank, 0, 90, 0, 1).unwrap();
+        for (source, target, top, head, tip) in [
+            (2, tank, true, tank + 1, Capsule),
+            (4, tank + 2, false, tank + 3, Engine),
+        ] {
+            let (copy, id) = built.duplicated(source, [0; 3]).unwrap();
+            assert_eq!(copy.floating_count(), 4);
+            let parts = copy.floating_instances(0.);
+            assert_eq!(parts.len(), 2);
+            assert_eq!(parts[0].part, Tank);
+            assert_eq!(parts[1].part, tip);
+            assert_eq!(copy.discard_floating(id).unwrap(), built);
+            let loaded = Craft::decode(&copy.encode()).unwrap();
+            let (next, selected) = loaded
+                .reattach(id, Node { index: target, top }, false, 0)
+                .unwrap();
+            assert_eq!(selected, head);
+            assert_eq!(next.part(selected), Some(Tank));
+            built = next;
+        }
+        assert_eq!(built.rings[1].stack, c.rings[0].stack);
+        assert_eq!(built.rings[1].anchor, 2);
+        assert_eq!(built.count(), c.count() + 5);
+    }
 
     #[test]
     fn duplicate_carries_the_lower_stack_and_rebases_its_mounts() {

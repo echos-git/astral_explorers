@@ -289,8 +289,13 @@ impl Editor {
             }
         }
     }
-    fn pick_up(&mut self, index: usize) {
-        match self.craft.parked(index, [0; 3], 0) {
+    fn pick_up(&mut self, index: usize, copying: bool) {
+        let draft = if copying {
+            self.craft.duplicated(index, [0; 3])
+        } else {
+            self.craft.parked(index, [0; 3], 0)
+        };
+        match draft {
             Ok((craft, id)) => {
                 if self.craft.is_mount(index) {
                     self.tools.grab_ring(self.craft.copies(index));
@@ -301,7 +306,14 @@ impl Editor {
                     index: id,
                     lift: 0.,
                 };
-                self.grip = Some(Grip::new(Source::Existing(index), Some(Box::new(lifted))));
+                // A copy, like a catalog part, has no original to delete.
+                // The lifted draft carries its settings and descendants.
+                let source = if copying {
+                    Source::New(self.craft.part(index).unwrap())
+                } else {
+                    Source::Existing(index)
+                };
+                self.grip = Some(Grip::new(source, Some(Box::new(lifted))));
             }
             Err(reason) => self.notify(reason),
         }
@@ -648,7 +660,7 @@ impl Editor {
             self.selected = hover;
             self.copy = hover.map_or(0, |index| self.closest_copy(g, &camera, index));
             if !transforming && let Some(index) = hover {
-                self.pick_up(index);
+                self.pick_up(index, g.i.hits[crate::platform::OPTION_CLICK] != 0);
             }
         }
         spatial::highlight(g, self.selected, hover);
@@ -928,6 +940,7 @@ impl Editor {
             ("RMB", "Configure / orbit"),
             ("Scroll", "Zoom"),
             ("Shift+Scroll", "Pan"),
+            ("Opt+Click", "Copy"),
             ("X", "Symmetry"),
             ("Ctrl", "Insert"),
             ("QWEASD", "Rotate"),
@@ -1285,6 +1298,42 @@ mod tests {
         assert_eq!(e.craft.part(3), Some(Split));
         assert!(e.grip.is_none());
         assert_eq!(e.undo.len(), 1);
+    }
+
+    #[test]
+    fn option_click_carries_a_copy_with_all_descendants_and_one_undo() {
+        let mut e = Editor::default();
+        let original = e.craft.clone();
+        let v = e.report.instances()[6];
+        let (mx, my) = camera(&e).socket((v.depth + v.bottom()) * 0.5);
+        let pick = |e: &mut Editor| {
+            let mut input = Input {
+                mx,
+                my,
+                pressed: true,
+                released: true,
+                ..test_input()
+            };
+            input.hits[platform::OPTION_CLICK] = 1;
+            draw(e, input);
+            let copy = e.lifted().unwrap();
+            assert_eq!(copy.craft.floating_count(), 4);
+            assert_eq!(copy.report.mass, e.report.mass);
+            assert_eq!(e.craft, original);
+            assert!(e.undo.is_empty());
+        };
+        pick(&mut e);
+        keypress(&mut e, 27, false);
+        pick(&mut e);
+        place(&mut e, (65., TOP + 90.), false, true);
+        assert!(e.grip.is_none());
+        pick(&mut e);
+        place(&mut e, (937., 315.), false, true);
+        assert_eq!(e.craft.floating_count(), 4);
+        assert_eq!(e.craft.count(), original.count());
+        assert_eq!(e.undo.len(), 1);
+        e.history(true);
+        assert_eq!(e.craft, original);
     }
 
     #[test]
