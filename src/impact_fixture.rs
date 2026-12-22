@@ -64,6 +64,27 @@ fn a_slow_sweep_can_cross_a_thin_plate_between_clear_endpoints() {
 }
 
 #[test]
+fn t05_grazing_support_follows_a_rail_and_changes_faces_at_its_corner() {
+    let plate = fixed(
+        Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.001, 1., 1.)),
+        Vec3::ZERO,
+    );
+    let pin = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.001, 0.001, 0.001));
+    for (y, speed, normal) in [(0., 4., Vec3::X * -1.), (1.0009, 0., Vec3::Y)] {
+        let mut p = fixed(pin, Vec3::new(-0.00202, y, 0.));
+        p.velocity = Vec3::new(0.02, speed, 0.);
+        let v = |_| p.velocity;
+        let Cast::Hit(hit) = first_contact(&plate, &p, CONTROL_DT, CONTROL_DT, speed == 0., v, v)
+        else {
+            panic!("lost a shallow sliding contact")
+        };
+        assert_eq!(hit.time, CONTROL_DT);
+        assert!(hit.normal.dot(normal) > 0.999);
+        assert!(hit.penetration > 0. && hit.penetration < 0.0005);
+    }
+}
+
+#[test]
 fn t05_two_impacts_in_one_step_keep_the_remaining_time() {
     let walls = [-0.01, 1.01].map(|x| {
         fixed(

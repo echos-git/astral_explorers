@@ -341,6 +341,13 @@ pub struct Path {
 }
 
 impl Path {
+    /// Signed overlap along a known unit normal. Only use this after a
+    /// static cast has established that the two convex pieces intersect.
+    pub(crate) fn overlap(self, other: Self, normal: Vec3) -> f64 {
+        let delta = self.center - other.center;
+        (delta + self.piece.support(normal) - other.piece.support(normal * -1.)).dot(normal)
+    }
+
     pub(crate) fn at(self, time: f64) -> Self {
         Self {
             center: self.center + self.velocity * time,

@@ -601,6 +601,34 @@ struct Proxy {
     radius: f64,
 }
 
+/// A sliding rim can change its nearest face at a corner. If it is
+/// still touching, use the shallower of the two separating translations
+/// when both contact speed and depth are small. A thin plate crossed
+/// completely (or touched on the opposite face) still needs its cast.
+fn slide_end(a: Path, b: Path, h: Touch, relative: Vec3, dt: f64) -> Option<Touch> {
+    let Cast::Hit(last) = encounter::sweep(a, b, 0.) else {
+        return None;
+    };
+    let align = h.normal.dot(last.normal);
+    if align > 0.95 {
+        return Some(last);
+    }
+    if align < -0.25 || relative.dot(relative) * dt * dt > 0.0005_f64.powi(2) {
+        return None;
+    }
+    let depth = a.overlap(b, h.normal);
+    let nearest = if depth < last.penetration {
+        Touch {
+            normal: h.normal,
+            penetration: depth.max(0.),
+            ..last
+        }
+    } else {
+        last
+    };
+    (nearest.penetration <= 0.0005).then_some(nearest)
+}
+
 /// A small displacement does not imply persistent support. A thin feature
 /// can enter and leave the contact band entirely within one slow step.
 /// Reserve the wider tolerance for existing, slowly closing contacts.
@@ -625,9 +653,11 @@ fn first_contact(
     // A sliding rail can cross the contact tolerance repeatedly over
     // a few micrometres of travel. Follow the same face to the endpoint.
     if relative.dot(h.normal) >= -0.025
-        && (h.time == 0. || relative.len() * h.time < 0.0005)
-        && let Cast::Hit(last) = encounter::sweep(a.at(dt), b.at(dt), 0.)
-        && h.normal.dot(last.normal) > 0.95
+        && (h.time == 0.
+            || relative.len() * h.time < 0.0005
+            || encounter::support(*a, *b, 0.00012)
+                .is_some_and(|(start, _)| start.normal.dot(h.normal) > 0.995))
+        && let Some(last) = slide_end(a.at(dt), b.at(dt), h, relative, dt)
     {
         if until < dt || (end(last).dot(last.normal) >= -1e-5 && last.penetration <= 0.00005) {
             return Cast::Clear;
@@ -1334,7 +1364,16 @@ impl Workspace {
                 self.trial = Some(trial);
             }
             world.commit_piece_cuts();
-            limit = 2.;
+            // If an event consumed a tiny fraction of a full sweep,
+            // shorten the following chord. Otherwise the same grazing
+            // feature may appear to cross thousands of times as the
+            // accelerated path peels away from that chord.
+            let advanced = world.time - start;
+            limit = if advanced < CONTROL_DT / 8. && !self.pairs.is_empty() {
+                (advanced * 4.).max((0.25 * limit).clamp(CONTROL_DT / 96., CONTROL_DT / 12.))
+            } else {
+                2.
+            };
             repeated = 0;
             if count != world.debris.len() {
                 continue;
