@@ -8,6 +8,7 @@ use map_camera::{CurvePoint, Projection};
 #[derive(Default)]
 pub(super) struct Track {
     pub data: Forecast,
+    pub revision: u64,
     pub points: Vec<Vec3>,
     centers: Vec<Vec3>,
 }
@@ -29,9 +30,11 @@ pub(super) struct Encounter {
 impl Track {
     pub fn forecast(&mut self, f: &Flight, nodes: &[Maneuver]) {
         f.forecast_into(&mut self.data, nodes);
+        self.revision = self.revision.wrapping_add(1);
         self.centers.clear();
     }
     pub fn clear(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
         self.data.samples.clear();
         self.data.patches.clear();
         self.data.nodes.clear();
@@ -95,6 +98,9 @@ impl Track {
             .position(|p| p.burns == index + 1)?;
         Some(self.centers[patch])
     }
+    pub fn position(&self, index: usize, sample: Sample) -> Vec3 {
+        self.centers[index] + sample.local()
+    }
     pub fn node_position(&self, index: usize) -> Option<Vec3> {
         let patch = self.data.patches.iter().find(|p| p.burns == index + 1)?;
         Some(self.points[patch.samples.start])
@@ -109,6 +115,7 @@ impl Track {
         terrain: &klone::terrain::Terrain,
     ) {
         t.forecast_into(&mut self.data, terrain);
+        self.revision = self.revision.wrapping_add(1);
         self.centers.clear();
     }
 

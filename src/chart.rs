@@ -5,6 +5,8 @@ mod apsis_ui;
 mod body_menu;
 #[path = "map_camera.rs"]
 mod map_camera;
+#[path = "map_pass.rs"]
+mod map_pass;
 #[path = "map_track.rs"]
 mod map_track;
 #[path = "node_controls.rs"]
@@ -62,6 +64,7 @@ pub struct Chart {
     spacing: f64,
     coast: Track,
     partner: Track,
+    passes: map_pass::Passes,
     partner_source: Option<(usize, klone::flight::Gear, Option<f64>, bool)>,
     dirty: bool,
     terrain: klone::terrain::Terrain,
@@ -81,6 +84,7 @@ impl Default for Chart {
             spacing: 10.,
             coast: Track::default(),
             partner: Track::default(),
+            passes: Default::default(),
             partner_source: None,
             dirty: true,
             terrain: Default::default(),
@@ -182,6 +186,10 @@ impl Chart {
             self.partner.layout(frame);
         }
         self.planner.track.layout(frame);
+        if f.target().is_some() {
+            self.passes
+                .update(f.time, &self.coast, &self.partner, &self.planner);
+        }
         frame.entry = self
             .planner
             .track
@@ -258,6 +266,19 @@ impl Chart {
             self.select_focus(Focus::Body(body));
         }
         self.panel(g, f, map.scale);
+        if f.target().is_some() {
+            if !map.overview() {
+                self.passes.markers(
+                    g,
+                    &map,
+                    &self.coast,
+                    &self.partner,
+                    &self.planner.track,
+                    true,
+                );
+            }
+            self.passes.panel(g, f.time);
+        }
         if let Some(menu) = self.body_menu {
             menu.draw(g);
         }
@@ -379,6 +400,16 @@ impl Chart {
         }
         let tags = &mut self.tags;
         tags.used.clear();
+        if f.target().is_some() {
+            self.passes.markers(
+                g,
+                map,
+                &self.coast,
+                &self.partner,
+                &self.planner.track,
+                false,
+            );
+        }
         if let Some(menu) = self.body_menu {
             tags.reserve(menu.bounds.inset(-4.));
         }
