@@ -63,8 +63,7 @@ fn t05_two_impacts_in_one_step_keep_the_remaining_time() {
                     let (time, impulse) = [(0.069, 20.), (0.159, -20.)][events];
                     let mut rows = [Constraint::new([0, 1], [0, 0], hit)];
                     rows[0].prepare(wall.center - body.center, &motion, ELASTIC);
-                    solve(&mut rows, &mut motion, 16);
-                    Account::settle(&mut rows, &motion, &mut accounts);
+                    solve(&mut rows, &mut motion, 16, &mut accounts);
                     assert!((t - time).abs() < 1e-6);
                     assert!((rows[0].impulse().x - impulse).abs() < 1e-8);
                     assert!(rows[0].loss < 1e-9);
@@ -106,8 +105,7 @@ fn t05_two_carts_share_one_half_joule_across_the_whole_patch() {
     for c in &rows {
         c.apply(&mut motion, c.impulse());
     }
-    solve(&mut rows, &mut motion, 16);
-    Account::settle(&mut rows, &motion, &mut Vec::new());
+    solve(&mut rows, &mut motion, 16, &mut Vec::new());
     assert_eq!(motion[0].vel, Vec3::X * 0.5);
     assert_eq!(motion[1].vel, motion[0].vel);
     assert_eq!(rows[0].push + rows[1].push, 1.);
@@ -134,9 +132,64 @@ fn t05_two_carts_share_one_half_joule_across_the_whole_patch() {
             },
         );
     }
-    solve(&mut rows, &mut motion, 48);
-    Account::settle(&mut rows, &motion, &mut Vec::new());
+    solve(&mut rows, &mut motion, 48, &mut Vec::new());
     assert!((rows[0].loss - 7.).abs() < 1e-8);
     assert_eq!(rows[1].loss, 0.5);
     assert_eq!(rows[2].loss, 0.);
+}
+
+#[test]
+fn t05_light_spacer_stays_centered_then_leaves_a_released_support() {
+    for mass in [1., 100., 10_000.] {
+        for reverse in [false, true] {
+            let mut bodies = [mover(1. / mass, 0.), mover(1., 0.), mover(1. / mass, 0.)];
+            let mut x = [0_f64; 3];
+            let mut accounts = Vec::new();
+            let mut energy = 0.;
+            let mut rms = 0.;
+            for _ in 0..300 {
+                // Two supports exert 10 N each on a 1 kg slider. Apply
+                // the external load, constrain velocities, then drift.
+                let kick = 10. * CONTROL_DT / mass;
+                bodies[0].vel.x += kick;
+                bodies[2].vel.x -= kick;
+                let mut rows = [centered(0, 1), centered(1, 2)];
+                if reverse {
+                    rows.reverse();
+                }
+                for c in &mut rows {
+                    c.prepare(Vec3::X, &bodies, HARDWARE);
+                }
+                solve(&mut rows, &mut bodies, 16, &mut accounts);
+                for (pos, b) in x.iter_mut().zip(bodies) {
+                    *pos += b.vel.x * CONTROL_DT;
+                    energy += 0.5 * b.vel.dot(b.vel) / b.inv_mass;
+                }
+                rms += bodies[1].vel.x.powi(2);
+            }
+            let phase = x.iter().map(|x| x.abs()).fold(0., f64::max);
+            let speed = (rms / 300.).sqrt();
+            eprintln!(
+                "mass {mass}: max displacement {phase:.3e} m, RMS {speed:.3e} m/s, residual {energy:.3e} J"
+            );
+            assert!(phase < 0.0002 && speed < 0.001 && energy < 1e-6);
+            // Remove the right support. An impulse can only push, never
+            // hold the slider on the released surface.
+            bodies[0].vel.x += 1. / mass;
+            bodies[2].vel.x = 2.;
+            let mut rows = [centered(0, 1), centered(1, 2)];
+            if reverse {
+                rows.reverse();
+            }
+            for c in &mut rows {
+                c.prepare(Vec3::X, &bodies, HARDWARE);
+            }
+            let (a, b) = rows.split_at_mut(1);
+            a[0].oppose(&mut b[0], 1, &mut bodies);
+            assert_eq!(rows[usize::from(!reverse)].push, 0.);
+            solve(&mut rows, &mut bodies, 16, &mut accounts);
+            assert!((bodies[1].vel.x - 1. / (mass + 1.)).abs() < 1e-8);
+            assert_eq!(bodies[2].vel.x, 2.);
+        }
+    }
 }

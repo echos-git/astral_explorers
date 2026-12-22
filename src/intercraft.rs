@@ -304,6 +304,54 @@ impl Constraint {
         self.hit.normal * self.push + self.slide
     }
 
+    /// Solve the two unilateral normal rows together for a body between
+    /// opposed supports. Alternating scalar updates converge like the
+    /// mass ratio there. Keep actual masses, angular arms and torque.
+    fn oppose(&mut self, other: &mut Self, shared: usize, motion: &mut [Motion]) {
+        if self.ids == other.ids {
+            return;
+        }
+        let local = |c: &Self| {
+            let (n, arm) = if c.ids[0] == shared {
+                (c.hit.normal * -1., c.hit.arm_a)
+            } else {
+                (c.hit.normal, c.hit.arm_b)
+            };
+            (n, arm.cross(n))
+        };
+        let (na, ta) = local(self);
+        let (nb, tb) = local(other);
+        let body = &motion[shared];
+        let cross = body.inv_mass * na.dot(nb) + ta.dot(body.inv_i.apply(tb));
+        let xx = self.normal_mass.recip();
+        let yy = other.normal_mass.recip();
+        let det = xx * yy - cross * cross;
+        if cross >= 0. || cross * cross < 0.16 * xx * yy || det < 1e-12 * xx * yy {
+            return;
+        }
+        let bx = self.rebound - self.relative(motion).dot(self.hit.normal)
+            + xx * self.push
+            + cross * other.push;
+        let by = other.rebound - other.relative(motion).dot(other.hit.normal)
+            + yy * other.push
+            + cross * self.push;
+        // Enumerate active sets, testing a zero row for separation.
+        let (x, y) = if bx <= 0. && by <= 0. {
+            (0., 0.)
+        } else if bx > 0. && by * xx <= bx * cross {
+            (bx / xx, 0.)
+        } else if by > 0. && bx * yy <= by * cross {
+            (0., by / yy)
+        } else {
+            ((bx * yy - by * cross) / det, (by * xx - bx * cross) / det)
+        };
+        self.apply(motion, self.hit.normal * (x - self.push));
+        other.apply(motion, other.hit.normal * (y - other.push));
+        self.push = x;
+        other.push = y;
+        // The next scalar pass reprojects both friction disks.
+    }
+
     fn apply(&self, motion: &mut [Motion], impulse: Vec3) {
         let [a, b] = self.ids;
         motion[a].apply(self.hit.arm_a, impulse * -1.);
@@ -376,8 +424,36 @@ impl Account {
     }
 }
 
-fn solve(rows: &mut [Constraint], motion: &mut [Motion], iterations: usize) {
-    for _ in 0..iterations {
+fn solve(
+    rows: &mut [Constraint],
+    motion: &mut [Motion],
+    iterations: usize,
+    accounts: &mut Vec<Account>,
+) {
+    for pass in 0..iterations {
+        if pass == 2 && rows.len() > 1 {
+            // Only after two full passes have failed to settle. One
+            // previous row per body keeps this extra pass linear. Reuse
+            // the accounting scratch before building connected groups.
+            accounts.clear();
+            accounts.resize_with(motion.len(), || Account {
+                parent: usize::MAX,
+                ..Default::default()
+            });
+            for i in 0..rows.len() {
+                let (previous, next) = rows.split_at_mut(i);
+                let row = &mut next[0];
+                for id in row.ids {
+                    if motion[id].inv_mass == 0. {
+                        continue;
+                    }
+                    let last = std::mem::replace(&mut accounts[id].parent, i);
+                    if let Some(other) = previous.get_mut(last) {
+                        row.oppose(other, id, motion);
+                    }
+                }
+            }
+        }
         let mut quiet = true;
         for c in rows.iter_mut() {
             quiet &= c.project(motion);
@@ -386,6 +462,7 @@ fn solve(rows: &mut [Constraint], motion: &mut [Motion], iterations: usize) {
             break;
         }
     }
+    Account::settle(rows, motion, accounts);
 }
 
 struct Proxy {
@@ -784,8 +861,12 @@ impl Workspace {
             }
         }
         let iterations = if self.contacts.len() > mutual { 48 } else { 16 };
-        solve(&mut self.contacts, &mut self.motion, iterations);
-        Account::settle(&mut self.contacts, &self.motion, &mut self.accounts);
+        solve(
+            &mut self.contacts,
+            &mut self.motion,
+            iterations,
+            &mut self.accounts,
+        );
         // All rows from one body pair are contiguous. Keep a single
         // event with the full impulse and loss. The strongest point
         // identifies the contact position and the participating parts.
