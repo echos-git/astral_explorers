@@ -13,11 +13,15 @@ use crate::{
     inertia::Tensor,
 };
 use std::ops::Range;
+#[path = "compression.rs"]
+mod compression;
+pub(super) use compression::{Compression, ContactLoad};
 #[path = "manifold.rs"]
 mod manifold;
 pub(super) use manifold::History;
 
-/// Last impulse-bearing impact. Body 0 is the pilot or its wreck. Body
+/// Latest impact. At first touch a coupled contact has no impulse yet.
+/// Body 0 is the pilot or its wreck. Body
 /// n+1 is debris[n]. Indices are stable because releases only append.
 #[derive(Clone, Copy, Debug)]
 pub struct Collision {
@@ -1141,6 +1145,7 @@ pub(super) struct Workspace {
     accounts: Vec<Account>,
     motion: Vec<Motion>,
     frames: Vec<manifold::Frame>,
+    interrupted: Option<(f64, [u32; 2])>,
 }
 
 impl std::fmt::Debug for Workspace {
@@ -1669,6 +1674,9 @@ impl Workspace {
             }
             c.prepare(delta, &self.motion, HARDWARE);
         }
+        if self.start_compression(world) {
+            return;
+        }
         // Seed a face impact uniformly. A sequential first iterate on a
         // tall stack would use most of its normal impulse at the first rim.
         let mut seeded = false;
@@ -1766,6 +1774,23 @@ impl Workspace {
                 .max_by(|x, y| x.push.total_cmp(&y.push))
             {
                 self.loaded.push(c.into());
+                // A short handoff can need several ordinary projections
+                // as the face unloads and tilts. Keep the event only while
+                // this very same pair of features carries the load on
+                // consecutive trials, even below the impact threshold.
+                if self.interrupted == Some((world.time - dt, c.features))
+                    && c.ids == [0, 1]
+                    && (dt == 0. || c.hit.penetration > 0.)
+                    && let Some(old) = &mut world.last_collision
+                    && old.bodies == c.ids
+                {
+                    for p in patch {
+                        old.dissipated += p.loss;
+                        old.impulse = old.impulse + p.impulse();
+                    }
+                    self.interrupted = Some((world.time, c.features));
+                    continue;
+                }
             }
             let Some(c) = patch
                 .iter()
@@ -1990,13 +2015,17 @@ impl Workspace {
         }
     }
 
-    fn trial(&mut self, world: &Flight, mut target: f64, warp: Option<usize>) -> Box<Flight> {
-        let mut trial = if let Some(mut trial) = self.trial.take() {
+    fn snapshot(&mut self, world: &Flight) -> Box<Flight> {
+        if let Some(mut trial) = self.trial.take() {
             trial.as_mut().clone_from(world);
             trial
         } else {
             Box::new(world.clone())
-        };
+        }
+    }
+
+    fn trial(&mut self, world: &Flight, mut target: f64, warp: Option<usize>) -> Box<Flight> {
+        let mut trial = self.snapshot(world);
         while let Some(earlier) = trial.unopposed(target, warp) {
             assert!(earlier > world.time && earlier < target);
             self.stats.refinements += 1;
@@ -2021,6 +2050,7 @@ impl Workspace {
     pub fn advance(&mut self, world: &mut Flight, target: f64, warp: Option<usize>) {
         use intercept::Screen;
         self.stats = EncounterStats::default();
+        self.interrupted = None;
         self.loaded.clear();
         let mut budget = if warp.is_some() { 4096 } else { usize::MAX };
         let mut limit = 2_f64;
@@ -2033,6 +2063,21 @@ impl Workspace {
         let mut phase = Phase::Free;
         let mut local_through = world.time;
         while world.time < target && world.status != Status::Pad {
+            if let Some(pulse) = world.compression.take() {
+                phase = Phase::Free;
+                if self.compress(world, pulse, target) {
+                    continue;
+                }
+                world.last_collision.as_mut().unwrap().dissipated += pulse.stored;
+                // Retain substep resolution for the first ordinary solve.
+                // Releasing the mode at t=0 can still close a new rim
+                // before the end of a whole tick.
+                limit = compression::STEP;
+                self.interrupted = Some((world.time, pulse.features));
+                local_through = world.time + CONTROL_DT;
+            } else if self.interrupted.is_some_and(|(t, _)| t != world.time) {
+                self.interrupted = None;
+            }
             if !world.supports.is_empty() {
                 world.wake_dependents();
             }
@@ -2188,6 +2233,7 @@ impl Workspace {
             };
             phase = next_phase;
             if phase == Phase::Free || count != world.debris.len() {
+                self.interrupted = None;
                 self.loaded.clear();
             }
             if count != world.debris.len() {

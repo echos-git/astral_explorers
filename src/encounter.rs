@@ -469,10 +469,16 @@ fn rim_patch(panel: Path, round: Path, h: Touch, reverse: bool) -> Option<([Touc
     (count > 1).then_some((out, count))
 }
 
-/// Two facing end caps can transmit moments across their common area.
-/// Inscribe a disk in their overlap and take four opposing contacts.
-/// Leave a tilted rim or an edge graze as a single witness.
-fn cap_patch(a: Path, b: Path, h: Touch) -> Option<[Touch; 4]> {
+/// Common section of two almost parallel end caps. Arm is relative to A.
+pub(crate) struct Disk {
+    pub arm: Vec3,
+    pub normal: Vec3,
+    pub radius: f64,
+    pub gap: f64,
+    along: Vec3,
+}
+
+pub(crate) fn cap_disk(a: Path, b: Path, h: Touch) -> Option<Disk> {
     let face = |path: Path, n: Vec3| {
         let p = path.piece.rotated(path.spin, h.time);
         let Form::Taper {
@@ -509,17 +515,32 @@ fn cap_patch(a: Path, b: Path, h: Touch) -> Option<[Touch; 4]> {
         n.cross(if n.x.abs() < 0.8 { Vec3::X } else { Vec3::Y })
             .normalized()
     };
-    let side = n.cross(along);
     let center = u
         + along * ((distance - rb).max(-ra) + (distance + rb).min(ra)) * 0.5
         + n * (0.5 * gap.dot(n));
+    Some(Disk {
+        arm: center,
+        normal: n,
+        radius: r,
+        gap: gap.dot(n),
+        along,
+    })
+}
+
+/// Inscribe a disk in the overlap and take four opposing contacts.
+/// Leave a tilted rim or an edge graze as a single witness.
+fn cap_patch(a: Path, b: Path, h: Touch) -> Option<[Touch; 4]> {
+    let disk = cap_disk(a, b, h)?;
+    let along = disk.along;
+    let side = disk.normal.cross(along);
+    let delta = b.center - a.center + (b.velocity - a.velocity) * h.time;
     Some([along, along * -1., side, side * -1.].map(|dir| {
-        let p = center + dir * (0.97 * r);
+        let p = disk.arm + dir * (0.97 * disk.radius);
         Touch {
-            normal: n,
+            normal: disk.normal,
             arm_a: p,
             arm_b: p - delta,
-            penetration: (-gap.dot(n)).max(0.),
+            penetration: (-disk.gap).max(0.),
             ..h
         }
     }))

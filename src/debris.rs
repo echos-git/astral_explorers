@@ -592,6 +592,29 @@ impl Debris {
     }
 
     pub(super) fn step_to(&mut self, target: f64, terrain: &Terrain) {
+        self.step_loaded(target, terrain, None);
+    }
+
+    pub(super) fn surface_response(
+        &self,
+        port: crate::craft::structure::Port,
+        h: f64,
+    ) -> Option<crate::craft::structure::Mobility<1>> {
+        let frame = self.frame.as_ref()?;
+        if frame.transmitting {
+            return None;
+        }
+        frame
+            .structure
+            .surface_response(0, &inventory(&self.feed).loads, port, h)
+    }
+
+    pub(super) fn step_loaded(
+        &mut self,
+        target: f64,
+        terrain: &Terrain,
+        contact: Option<&intercraft::ContactLoad>,
+    ) {
         if target <= self.time {
             return;
         }
@@ -604,7 +627,7 @@ impl Debris {
             let start = arc.time;
             let air = self.attitude.air(&self.airframe, self.props, self.gear);
             let force = self.feed.thrust;
-            let torque = self.attitude.torque(
+            let mut torque = self.attitude.torque(
                 air,
                 (&arc, &self.hull, terrain),
                 &self.thermal,
@@ -612,7 +635,7 @@ impl Debris {
                 force,
                 false,
             );
-            let burn = Burn {
+            let mut burn = Burn {
                 air,
                 immersed: self.attitude.immersed_force(),
                 direction: self.attitude.basis.world(self.airframe.thrust_axis(0)),
@@ -620,6 +643,9 @@ impl Debris {
                 mass: self.props.mass,
                 flow: self.feed.flow,
             };
+            if let Some(load) = contact {
+                torque = torque + load.apply(&mut self.attitude, &mut burn);
+            }
             let sweep = Sweep::new(
                 &self.hull,
                 terrain,
@@ -630,7 +656,8 @@ impl Debris {
                 Some(torque),
             );
             let old = arc;
-            let transient = self.frame.as_deref().is_some_and(Frame::transient);
+            let transient =
+                contact.is_some() || self.frame.as_deref().is_some_and(Frame::transient);
             let cap = if transient || self.gear.moving() || force > 0. || old.in_air() {
                 CONTROL_DT
             } else if target - start > 2.
@@ -674,6 +701,9 @@ impl Debris {
                     || self.attitude.momentum != Vec3::ZERO
                     || frame.stress.elastic_energy > 0.)
             {
+                if contact.is_some() {
+                    frame.transmitting = true;
+                }
                 let accepted = frame.advance(
                     &self.feed,
                     self.attitude.omega(self.props.inertia),

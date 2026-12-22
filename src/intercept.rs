@@ -27,6 +27,8 @@ pub struct EncounterStats {
     pub cache_hits: usize,
     pub invalidations: usize,
     pub trials: usize,
+    /// Accepted substeps coupling two elastic frames at a common load.
+    pub coupled_steps: usize,
     pub casts: usize,
     pub refinements: usize,
     pub warm_starts: usize,

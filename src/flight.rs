@@ -892,6 +892,7 @@ pub struct Flight {
     contacts: intercraft::Workspace,
     manifold: intercraft::History,
     supports: Vec<intercraft::SupportLink>,
+    compression: Option<intercraft::Compression>,
     pub last_collision: Option<Collision>,
     pub collision_count: u64,
     pub encounters: EncounterStats,
@@ -936,6 +937,7 @@ reuse_clone!(Flight {
     contacts,
     manifold,
     supports,
+    compression,
     last_collision,
     collision_count,
     encounters,
@@ -985,6 +987,7 @@ impl Flight {
             contacts: intercraft::Workspace::default(),
             manifold: intercraft::History::default(),
             supports: Vec::new(),
+            compression: None,
             last_collision: None,
             collision_count: 0,
             encounters: EncounterStats::default(),
@@ -1533,6 +1536,9 @@ impl Flight {
     }
 
     pub fn physics_warp_limit(&self) -> (f64, &'static str) {
+        if self.compression.is_some() {
+            return (1., "Vehicle contact");
+        }
         if self.gear.moving() {
             return (1., "Landing gear");
         }
@@ -1571,6 +1577,9 @@ impl Flight {
     }
 
     pub fn time_warp_limit(&self) -> (f64, &'static str) {
+        if self.compression.is_some() {
+            return (1., "Vehicle contact");
+        }
         if self.gear.moving() {
             return (1., "Landing gear");
         }
@@ -1728,6 +1737,15 @@ impl Flight {
     }
 
     fn advance_vehicle(&mut self, target: f64, warp_band: Option<usize>) {
+        self.advance_loaded(target, warp_band, None);
+    }
+
+    fn advance_loaded(
+        &mut self,
+        target: f64,
+        warp_band: Option<usize>,
+        contact: Option<&intercraft::ContactLoad>,
+    ) {
         let bodies = self.debris.len();
         if self.ground.stationary().is_some() {
             self.crew.advance(self.load_g, target - self.time);
@@ -1786,7 +1804,7 @@ impl Flight {
             let air = self.attitude.air(&self.airframe, props, self.gear);
             let mut arc = self.arc();
             let old = arc;
-            let torque = self.attitude.torque(
+            let mut torque = self.attitude.torque(
                 air,
                 (&old, &self.ground.hulls[row], &self.terrain),
                 &self.thermal,
@@ -1794,7 +1812,7 @@ impl Flight {
                 force,
                 assisted,
             );
-            let burn = Burn {
+            let mut burn = Burn {
                 direction: self.attitude.basis.world(axis),
                 force,
                 mass,
@@ -1802,8 +1820,12 @@ impl Flight {
                 air,
                 immersed: self.attitude.immersed_force(),
             };
+            if let Some(load) = contact {
+                torque = torque + load.apply(&mut self.attitude, &mut burn);
+            }
             let until_empty = pulse.duration;
-            let transient = self.ground.transmitting || self.structure.vibrating();
+            let transient =
+                contact.is_some() || self.ground.transmitting || self.structure.vibrating();
             let sweep = self.sweep(props, Some(torque));
             let warp_floor = warp_band
                 .map(|index| old.body.time_warp_altitudes()[index])
@@ -1907,7 +1929,7 @@ impl Flight {
                 }
                 self.crew.advance(self.stress.cabin_g, elapsed);
             }
-            let (direction, flow) = (burn.direction, burn.flow);
+            let (applied, flow) = (burn.direction * burn.force, burn.flow);
             self.consume(&pulse, elapsed);
             self.apply_failures(burned);
             if self.gear.moving() {
@@ -1928,11 +1950,9 @@ impl Flight {
                 }
                 return;
             }
-            self.load_g = (direction * force
-                + self.attitude.aero_force
-                + self.attitude.basis.world(reaction))
-            .len()
-                / (mass * G0);
+            self.load_g =
+                (applied + self.attitude.aero_force + self.attitude.basis.world(reaction)).len()
+                    / (mass * G0);
             self.attitude.integrate(torque, props.inertia, elapsed);
             if force > 0. {
                 let after = self.airframe.properties(&self.stages);

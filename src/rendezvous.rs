@@ -193,6 +193,88 @@ mod tests {
         assert!(direct.direction().dot(end.bearing) > 0.9999);
     }
 
+    // Compare momentum changes to an unopposed copy on the same orbit.
+    // A small partial step has both a load and remaining closing velocity.
+    // Neither an input nor a stage cut may apply that impulse again.
+    #[test]
+    fn t04_live_compression_and_interruption() {
+        let target = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let mut f = Flight::try_new(&target).unwrap();
+        f.rendezvous_test(&target, Approach::Closing).unwrap();
+        f.set_sas(false);
+        f.time_warp_to(60., 10.);
+        let event = f.last_collision.unwrap();
+        let instant = f.clone();
+        let t = instant.time;
+        f.step(0.00025);
+        let partial = f.last_collision.unwrap();
+        assert!(f.compression.is_some());
+        assert!(partial.impulse.x > 0. && f.relative_motion().unwrap().closing > 0.);
+        assert_eq!(partial.time, t);
+        let mut manual = f.clone();
+        manual.steer(0., 1., 0.);
+        manual.step(CONTROL_DT);
+        assert!(manual.encounters.coupled_steps > 0);
+        let mut idle = f.clone();
+        idle.step(CONTROL_DT);
+        assert!((manual.angular_momentum() - idle.angular_momentum()).len() > 0.1);
+        manual.step(CONTROL_DT);
+        assert!(manual.compression.is_none());
+        assert_eq!(manual.collision_count, 1);
+        assert!(manual.time > t + CONTROL_DT && !manual.encounters.limited);
+        let mut straight = instant.clone();
+        straight.step_to(t + 0.022);
+        f.step_to(straight.time);
+        assert_eq!(f.time, t + 0.022);
+        assert!(f.compression.is_none() && straight.compression.is_none());
+        let hit = f.last_collision.unwrap();
+        let reference = straight.last_collision.unwrap();
+        let mut free = instant;
+        free.compression = None;
+        assert!(free.unopposed(f.time, None).is_none());
+        let a = (free.vel - f.vel) * f.mass();
+        let b = (f.debris[0].vel - free.debris[0].vel) * f.debris[0].mass();
+        let reduced = (f.mass().recip() + f.debris[0].mass().recip()).recip();
+        let start = 0.5 * reduced * (free.vel - free.debris[0].vel).len().powi(2);
+        let end = 0.5 * reduced * (f.vel - f.debris[0].vel).len().powi(2);
+        eprintln!(
+            "T04 live first {} final {} (one call {}) dP {} {} loss {}/{}",
+            partial.impulse.x,
+            hit.impulse.x,
+            reference.impulse.x,
+            (a - hit.impulse).len(),
+            (b - hit.impulse).len(),
+            hit.dissipated,
+            start - end
+        );
+        assert_eq!(hit.time, event.time);
+        assert!(hit.impulse.x > partial.impulse.x);
+        assert!((hit.impulse - reference.impulse).len() < 1e-3 * reference.impulse.len());
+        assert!((a - hit.impulse).len() < 1e-4 && (b - hit.impulse).len() < 1e-4);
+        assert!((end + hit.dissipated - start).abs() < 0.001 * start);
+        assert_eq!(f.collision_count, 1);
+        assert_eq!(f.pending_work(), 0.);
+        assert_eq!(f.debris[0].pending_work(), 0.);
+        let pilot = Craft::decode("KSP6 0 AaEaBaDa").unwrap();
+        let mut cut = Flight::try_new(&pilot).unwrap();
+        cut.rendezvous_test(&target, Approach::Closing).unwrap();
+        cut.time_warp_to(60., 10.);
+        cut.step(0.00025);
+        assert!(cut.compression.is_some());
+        let before = cut.time;
+        let old = cut.last_collision.unwrap();
+        assert!(cut.stage());
+        assert!(cut.debris.len() > 1);
+        for _ in 0..4 {
+            cut.step(CONTROL_DT);
+            assert!(!cut.encounters.limited && cut.compression.is_none());
+            assert!(cut.debris.iter().all(|b| b.time == cut.time));
+        }
+        assert!(cut.time > before + 3.99 * CONTROL_DT);
+        assert_eq!(cut.collision_count, 1);
+        assert_eq!(cut.last_collision.unwrap().time, old.time);
+    }
+
     #[test]
     fn rendezvous_contacts_advance_both_frames() {
         let pilot = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
@@ -232,8 +314,17 @@ mod tests {
             let available = [f.pending_work(), f.target().unwrap().pending_work()];
             eprintln!("pulse budget {available:?} of {} J", hit.dissipated);
             assert!((available.iter().sum::<f64>() - hit.dissipated).abs() < 1e-8);
-            assert!(available[0].min(available[1]) > 0.);
-            assert!((available[0] - available[1]).abs() > 0.01 * hit.dissipated);
+            if mode == Approach::Impact {
+                assert!(available[0].min(available[1]) > 0.);
+                assert!((available[0] - available[1]).abs() > 0.01 * hit.dissipated);
+            } else {
+                assert!(f.compression.is_some());
+                assert_eq!(available, [0.; 2]);
+                assert_eq!(hit.impulse, Vec3::ZERO);
+                assert_eq!(f.time_warp_limit().0, 1.);
+                assert_eq!(f.physics_warp_limit().0, 1.);
+                assert!((f.relative_motion().unwrap().closing - hit.closing_speed).abs() < 1e-5);
+            }
             assert!((direct.time - hit.time).abs() < 1e-6);
             assert!(
                 (direct.last_collision.unwrap().closing_speed - hit.closing_speed).abs() < 1e-6
@@ -243,9 +334,23 @@ mod tests {
             assert_eq!(f.target().unwrap().time, f.time);
             assert!((hit.closing_speed - relative).abs() < 0.1);
             let at = f.target().unwrap().pos;
-            for _ in 0..120 {
+            for i in 0..120 {
                 let start = f.time;
                 f.step(CONTROL_DT);
+                if mode == Approach::Closing && i < 2 {
+                    let collision = f.last_collision.unwrap();
+                    assert!(f.encounters.coupled_steps > 0);
+                    assert!(collision.impulse.x > 0. && collision.dissipated > 0.);
+                    assert_eq!(collision.time, hit.time);
+                    if i == 0 {
+                        assert!(f.compression.is_some());
+                        assert!(f.stress.vibration_energy > 0.);
+                        assert!(f.debris[0].stress().unwrap().vibration_energy > 0.);
+                    } else {
+                        assert!(f.compression.is_none());
+                        assert!(f.relative_motion().unwrap().closing < 0.);
+                    }
+                }
                 assert!(f.time > start, "{:?} at {start} {:?}", mode, f.encounters);
                 assert!(f.debris().iter().all(|b| b.time == f.time));
             }

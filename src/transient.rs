@@ -6,7 +6,6 @@
 //! operator by two endpoint scatters per seam, without a dense 6N matrix.
 use super::{Deflection, Joint, Loads, MAX_PARTS, Member, Set, Tensor, Vec3, frame::Stiffness};
 
-#[cfg(test)]
 #[path = "bridge.rs"]
 pub(super) mod bridge;
 
@@ -704,5 +703,40 @@ impl Structure {
             self.quiet = 0.;
         }
         (stress, elapsed)
+    }
+}
+
+impl Structure {
+    /// Normal compliance seen from a moving surface, including rigid
+    /// translation and angular motion. Input v holds only vibration.
+    /// The caller adds the relative drift of the two moving frames.
+    #[inline(never)]
+    pub(crate) fn surface_response(
+        &self,
+        row: usize,
+        fuel: &[f64; MAX_PARTS],
+        port: bridge::Port,
+        h: f64,
+    ) -> Option<bridge::Mobility<1>> {
+        let stack = &self.stacks[row];
+        let n = stack.members.len();
+        let mut masses = [Mass::default(); MAX_PARTS];
+        let mut x = [Deflection::default(); MAX_PARTS];
+        let mut v = [Deflection::default(); MAX_PARTS];
+        for (slot, p) in stack.members.iter().enumerate() {
+            masses[slot] = Mass::new(p, fuel[slot]);
+            x[slot] = self.pose[p.id];
+            if !self.rates.is_empty() {
+                v[slot] = self.rates[p.id];
+            }
+        }
+        let step = Step {
+            masses: &masses[..n],
+            springs: &stack.springs,
+            history: &self.history,
+            damping: DAMPING,
+            patch: &stack.walls.rows,
+        };
+        step.mobility(h, [port], &x, &v, &[Loads::default(); MAX_PARTS])
     }
 }

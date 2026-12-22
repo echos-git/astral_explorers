@@ -15,6 +15,7 @@ mod strain_limit;
 pub use strain_limit::{Actuator, IgnitionLimit, Loss};
 #[path = "transient.rs"]
 mod transient;
+pub(crate) use transient::bridge::{Mobility, Pad, Port};
 #[path = "wall.rs"]
 mod wall;
 use super::{Craft, Instance, MAX_PARTS, Part, RAIL_DEPTH, Report};

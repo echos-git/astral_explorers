@@ -151,6 +151,7 @@ impl<const N: usize> Mobility<N> {
     }
 }
 
+#[cfg(test)]
 // With two 2 kg bodies the reduced mass is 1 kg. During compression
 // x(t) = t exp(−ωt). At 1/ω the velocity vanishes, then the spring
 // releases with a quarter of a free oscillation. Check the entire work
