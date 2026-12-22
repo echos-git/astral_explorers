@@ -42,9 +42,7 @@ impl Flight {
     pub(super) fn near_burn(&self) -> bool {
         match self.guide.phase {
             Phase::Parking => (2.0..2.18).contains(&self.lunar_lead()),
-            Phase::Transfer => {
-                self.body == Body::Lune || self.arc().gap(Boundary::Sphere) < 20_000.
-            }
+            Phase::Transfer => self.body == Body::Lune || self.arc().gap(Shell::Sphere) < 20_000.,
             Phase::Approach => self.altitude() < 130_000.,
             _ => true,
         }

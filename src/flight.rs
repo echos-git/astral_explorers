@@ -43,6 +43,7 @@ use crate::{
         routing::Pulse,
         structure::{Impact, Momentum, Structure},
     },
+    terrain::Terrain,
 };
 pub use prediction::{Apsides, Forecast, Maneuver, NodeState, Patch, Sample};
 use rotation::{Air, Attitude};
@@ -161,7 +162,7 @@ impl SurfaceRotation {
     fn velocity(self, offset: Vec3) -> Vec3 {
         offset.clockwise() * self.0
     }
-    fn spin(self) -> Vec3 {
+    pub(crate) fn spin(self) -> Vec3 {
         Vec3::new(0., 0., -self.0)
     }
     pub(crate) fn carry(self, offset: Vec3, elapsed: f64) -> Vec3 {
@@ -466,6 +467,12 @@ struct Arc {
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Boundary {
     Ground,
+    Radial(Shell),
+}
+/// Radius alone cannot locate a terrain crossing. Those queries go
+/// through the simultaneous hull and terrain sweep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Shell {
     Sphere,
     Air,
     WarpAltitude(f64),
@@ -493,21 +500,16 @@ impl Arc {
             v: self.local.v + c.v,
         }
     }
-    fn gap(self, event: Boundary) -> f64 {
+    fn gap(self, event: Shell) -> f64 {
         match event {
-            Boundary::Ground => {
-                self.local.r.len()
-                    - self.body.radius()
-                    - crate::terrain::height(self.body, self.local.r.normalized(), self.time)
-            }
-            Boundary::Sphere => match self.body {
+            Shell::Sphere => match self.body {
                 Body::Vale => (self.local.r - lune_pos(self.time)).len() - LUNE_SOI,
                 Body::Lune => LUNE_SOI - self.local.r.len(),
             },
-            Boundary::Air => self.local.r.len() - VALE_RADIUS - ATMOSPHERE,
+            Shell::Air => self.local.r.len() - VALE_RADIUS - ATMOSPHERE,
             // Commit just inside the slower band so a round trip through
             // world coordinates cannot put a lunar crossing back on the limit.
-            Boundary::WarpAltitude(altitude) => {
+            Shell::WarpAltitude(altitude) => {
                 self.local.r.len() - self.body.radius() - altitude + 1e-6
             }
         }
@@ -516,7 +518,7 @@ impl Arc {
         if self.body != Body::Vale {
             return false;
         }
-        let h = self.gap(Boundary::Air);
+        let h = self.gap(Shell::Air);
         h < -1e-6 || (h <= 1e-6 && self.local.r.dot(self.local.v) < 0.)
     }
     // Accept an absolute endpoint. Reconstructing it from a duration can
@@ -561,21 +563,17 @@ impl Arc {
         let (mut end, mut boundary) = sweep.advance(start, sample(until)?, sample)?;
         let warp_boundary = warp_floor
             .filter(|&floor| start.body != Body::Vale || floor > ATMOSPHERE)
-            .map(Boundary::WarpAltitude);
-        let boundaries = [Some(Boundary::Sphere), Some(Boundary::Air), warp_boundary];
+            .map(Shell::WarpAltitude);
+        let boundaries = [Some(Shell::Sphere), Some(Shell::Air), warp_boundary];
         for kind in boundaries.into_iter().flatten() {
-            if kind == Boundary::Air && start.body != Body::Vale {
+            if kind == Shell::Air && start.body != Body::Vale {
                 continue;
             }
-            let sign = if kind == Boundary::Air && air {
-                -1.
-            } else {
-                1.
-            };
+            let sign = if kind == Shell::Air && air { -1. } else { 1. };
             let gap = |arc: Self| sign * arc.gap(kind);
             if gap(end) >= 0. {
                 let inside = match kind {
-                    Boundary::Air | Boundary::WarpAltitude(_)
+                    Shell::Air | Shell::WarpAltitude(_)
                         if warp_floor.is_some()
                             && !air
                             && start.local.r.dot(start.local.v) < 0.
@@ -594,9 +592,9 @@ impl Arc {
                 end = inside;
             }
             end = start.crossing(end, sample, gap)?;
-            boundary = Some(kind);
+            boundary = Some(Boundary::Radial(kind));
         }
-        if boundary == Some(Boundary::Sphere) {
+        if boundary == Some(Boundary::Radial(Shell::Sphere)) {
             let state = end.world();
             let body = if start.body == Body::Vale {
                 Body::Lune
@@ -687,6 +685,7 @@ pub struct Flight {
     pub load_g: f64,
     crew: Crew,
     ground: Ground,
+    terrain: Terrain,
     thermal: crate::thermal::Thermal,
     structure: Structure,
     pub stress: Stress,
@@ -731,6 +730,7 @@ reuse_clone!(Flight {
     load_g,
     crew,
     ground,
+    terrain,
     thermal,
     structure,
     stress,
@@ -765,6 +765,7 @@ impl Flight {
         let structure = Structure::new(craft, &report);
         let mut flight = Self {
             ground: Ground::new(&report, &structure),
+            terrain: Terrain::default(),
             time: 0.,
             pos: Vec3::Y * VALE_RADIUS,
             vel: Body::Vale.surface_velocity(Vec3::Y * VALE_RADIUS),
@@ -1293,7 +1294,7 @@ impl Flight {
             return (1., "Vehicle inactive");
         }
         let arc = self.arc();
-        let h = arc.ground_bound(30_000.);
+        let h = arc.ground_bound(30_000., &self.terrain);
         if h < 30_000.
             && h < self
                 .sweep(self.airframe.properties(&self.stages), None)
@@ -1516,7 +1517,7 @@ impl Flight {
             let old = arc;
             let torque = self.attitude.torque(
                 air,
-                (&old, &self.ground.hulls[row]),
+                (&old, &self.ground.hulls[row], &self.terrain),
                 &self.thermal,
                 control,
                 force,
@@ -1689,7 +1690,7 @@ impl Flight {
                 break;
             }
             if bodies != self.debris.len()
-                || matches!(boundary, Some(Boundary::WarpAltitude(_)))
+                || matches!(boundary, Some(Boundary::Radial(Shell::WarpAltitude(_))))
                 || warp_band.is_some_and(|band| TIME_WARP_RATES[band] > self.time_warp_limit().0)
             {
                 break;
@@ -2048,7 +2049,7 @@ mod tests {
         let d = &mut staged.debris[0];
         let mass = d.mass();
         assert!(d.engine_output(2) > 0.);
-        d.step_to(d.time + CONTROL_DT);
+        d.step_to(d.time + CONTROL_DT, &f.terrain);
         assert_eq!(d.engine_output(2), 0.);
         assert!(((mass - d.mass()) / flow - powered).abs() < 1e-10);
         assert_eq!(d.part_heat(2), f.part_heat(4));
@@ -2105,7 +2106,7 @@ mod tests {
         }
         assert!(d.part_heat(3).is_none());
         assert_eq!(d.engine_output(2), 0.);
-        d.step_to(d.time + 0.5);
+        d.step_to(d.time + 0.5, &f.terrain);
         assert!(d.part_heat(0).unwrap().kelvin > old[2].kelvin);
         assert!(d.part_heat(2).unwrap().kelvin < old[4].kelvin);
         assert_eq!(d.part_heat(2).unwrap().damage, 1.);

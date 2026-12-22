@@ -219,7 +219,7 @@ impl Attitude {
     pub fn torque(
         &mut self,
         air: Air<'_>,
-        (arc, hull): (&Arc, &contact::Hull),
+        (arc, hull, terrain): (&Arc, &contact::Hull, &Terrain),
         heat: &crate::thermal::Thermal,
         control: Vec3,
         force: f64,
@@ -253,7 +253,7 @@ impl Attitude {
             self.density = 0.;
             Loads::default()
         };
-        self.water = self.immerse(*arc, hull, air.props, air.omega, &mut loads);
+        self.water = self.immerse(*arc, hull, terrain, air.props, air.omega, &mut loads);
         self.aero_force = self.basis.world(loads.force);
         let air_force = loads.force - self.water.map_or(Vec3::ZERO, |w| w.force);
         self.drag = if air_force == Vec3::ZERO {
@@ -344,7 +344,14 @@ mod tests {
         let arc = Arc::new(Body::Lune, 0., Vec3::ZERO, Vec3::ZERO, None);
         let hull = contact::Hull::new(report.instances());
         let mut torque = |force, assisted| {
-            attitude.torque(air, (&arc, &hull), &thermal, Vec3::ZERO, force, assisted)
+            attitude.torque(
+                air,
+                (&arc, &hull, &Terrain::default()),
+                &thermal,
+                Vec3::ZERO,
+                force,
+                assisted,
+            )
         };
         assert!(torque(1000., false).z > 0.);
         assert_eq!(torque(1000., true), Vec3::ZERO);

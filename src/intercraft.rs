@@ -91,6 +91,12 @@ impl Flight {
         }
     }
 
+    pub(super) fn recheck_supports(&mut self) {
+        self.contacts.index.invalidate();
+        self.manifold.clear();
+        self.wake_dependents();
+    }
+
     fn wake_dependents(&mut self) {
         let mut i = 0;
         while i < self.supports.len() {
@@ -892,6 +898,7 @@ impl Workspace {
             let ground = self.motion.len();
             view.hull.footprint(
                 arc,
+                &world.terrain,
                 view.basis,
                 view.props.center,
                 view.gear,

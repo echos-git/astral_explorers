@@ -76,9 +76,16 @@ fn cell(body: Body, p: Vec3) -> [i32; 4] {
 }
 
 #[derive(Default, Debug, Clone)]
+struct Bucket {
+    ids: Vec<u16>,
+    slope: f64,
+}
+
+#[derive(Default, Debug, Clone)]
 struct Journal {
     cuts: Vec<Cut>,
-    cells: HashMap<[i32; 4], Vec<u16>>,
+    cells: HashMap<[i32; 4], Bucket>,
+    slope: [f64; 2],
 }
 
 impl Journal {
@@ -92,10 +99,12 @@ impl Journal {
         for i in x..=u {
             for j in y..=v {
                 for k in z..=w {
-                    self.cells
-                        .entry([body, i, j, k])
-                        .or_default()
-                        .push(self.cuts.len() as u16);
+                    let cell = self.cells.entry([body, i, j, k]).or_default();
+                    cell.ids.push(self.cuts.len() as u16);
+                    // |smooth'| <= 1.5 / 0.75, |q'| <= 2 / radius.
+                    cell.slope += 4. * cut.depth / cut.radius;
+                    let bound = &mut self.slope[body as usize];
+                    *bound = bound.max(cell.slope);
                 }
             }
         }
@@ -181,16 +190,49 @@ impl Terrain {
         Ok(())
     }
 
+    /// Extra slope over this body's natural relief. The global bound
+    /// is constant-time. Check only nearby cells for the fine sweep.
+    pub(crate) fn slope(&self, body: Body) -> f64 {
+        self.0
+            .as_ref()
+            .map_or(0., |j| j.slope[usize::from(body == Body::Lune)])
+    }
+
+    pub(crate) fn local_slope(&self, body: Body, up: Vec3, reach: f64) -> f64 {
+        let Some(journal) = &self.0 else {
+            return 0.;
+        };
+        if reach > CELL {
+            return self.slope(body);
+        }
+        let p = up * body.radius();
+        let r = Vec3::new(reach, reach, reach);
+        let [id, x, y, z] = cell(body, p - r);
+        let [_, u, v, w] = cell(body, p + r);
+        let mut slope = 0_f64;
+        for i in x..=u {
+            for j in y..=v {
+                for k in z..=w {
+                    if let Some(b) = journal.cells.get(&[id, i, j, k]) {
+                        slope = slope.max(b.slope);
+                    }
+                }
+            }
+        }
+        slope
+    }
+
     pub fn sample(&self, body: Body, unit: Vec3, spacing: f64) -> Surface {
         let base = super::sample(body, unit, spacing);
         let Some(journal) = &self.0 else {
             return base;
         };
         let p = unit * body.radius();
-        let Some(ids) = journal.cells.get(&cell(body, p)) else {
+        let Some(bucket) = journal.cells.get(&cell(body, p)) else {
             return base;
         };
-        let depth: f64 = ids
+        let depth: f64 = bucket
+            .ids
             .iter()
             .map(|&i| journal.cuts[i as usize].delta(p, spacing))
             .sum();

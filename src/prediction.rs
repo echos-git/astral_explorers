@@ -50,7 +50,14 @@ pub struct Apsides {
     pub peri: Option<Sample>,
 }
 impl Apsides {
-    fn locate(&mut self, start: Arc, end: Arc, air: bool, idle: Burn<'_>) -> Option<Sample> {
+    fn locate(
+        &mut self,
+        start: Arc,
+        end: Arc,
+        air: bool,
+        idle: Burn<'_>,
+        terrain: &Terrain,
+    ) -> Option<Sample> {
         // Bracket the zero of d(|r|²)/dt, not a maximum of sampled radii.
         // At an SOI crossing both derivatives must use the outgoing primary.
         let body = start.body;
@@ -143,7 +150,7 @@ impl Apsides {
             };
             e * (signed_radius / eccentricity)
         };
-        if local.len() <= body.radius() + crate::terrain::height(body, local.normalized(), time) {
+        if local.len() <= body.radius() + terrain.height(body, local.normalized(), time) {
             return None;
         }
         // Drag may create a new conic before a second extremum. Do not
@@ -280,19 +287,19 @@ impl Arc {
         }
     }
 
-    fn preview_coast_step(self, clear: bool) -> f64 {
+    fn preview_coast_step(self, clear: bool, terrain: &Terrain) -> f64 {
         let r = self.local.r.len();
         let speed = self.local.v.len().max(1.);
         // Limit both the chord length and the gravitational deflection
         // near a slow turning point. Approach boundaries with shorter steps.
         let mut step = (0.033 * r / speed).min(0.08 * r * (r / self.body.mu()).sqrt());
-        let approach = self.gap(Boundary::Sphere) / (speed + mean_motion() * LUNE_ORBIT);
+        let approach = self.gap(Shell::Sphere) / (speed + mean_motion() * LUNE_ORBIT);
         step = step.min((0.8 * approach).max(2.));
         if !clear {
             let gap = if self.body == Body::Vale {
-                self.gap(Boundary::Air)
+                self.gap(Shell::Air)
             } else {
-                self.ground_bound(0.)
+                self.ground_bound(0., terrain)
             };
             step = step.min((0.8 * gap / speed).max(2.));
         }
@@ -351,7 +358,7 @@ impl Flight {
                 let step = if air {
                     start.preview_air_step(idle)
                 } else {
-                    start.preview_coast_step(clear)
+                    start.preview_coast_step(clear, &self.terrain)
                 };
                 let Ok(boundary) =
                     arc.advance_to(end.min(start.time + step), idle, step, &sweep, None)
@@ -363,7 +370,7 @@ impl Flight {
                     break;
                 }
                 event = boundary;
-                if let Some(point) = apsides.locate(start, arc, air, idle)
+                if let Some(point) = apsides.locate(start, arc, air, idle, &self.terrain)
                     && point.time > out.samples.last().unwrap().time
                     && point.time < arc.time
                 {
@@ -377,7 +384,10 @@ impl Flight {
                 {
                     out.samples.push(Sample::from_arc(arc, start.body));
                 }
-                if matches!(event, Some(Boundary::Ground | Boundary::Sphere)) {
+                if matches!(
+                    event,
+                    Some(Boundary::Ground | Boundary::Radial(Shell::Sphere))
+                ) {
                     break;
                 }
             }
@@ -393,7 +403,7 @@ impl Flight {
             if steps == 0 {
                 break;
             }
-            if event == Some(Boundary::Sphere) {
+            if event == Some(Boundary::Radial(Shell::Sphere)) {
                 crossings += 1;
                 if crossings >= 4 {
                     break;

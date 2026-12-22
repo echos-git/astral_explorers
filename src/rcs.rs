@@ -459,7 +459,7 @@ mod tests {
         f.set_rcs(false);
         let mut stage = f.debris()[0].clone();
         let before = stage.mass();
-        stage.step_to(f.time + 0.25);
+        stage.step_to(f.time + 0.25, &f.terrain);
         assert!((before - stage.mass() - 3.).abs() < 1e-7);
     }
 

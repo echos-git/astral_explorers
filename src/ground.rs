@@ -209,29 +209,35 @@ fn terrain_slope(body: Body) -> f64 {
 impl Arc {
     // A distance bound suffices outside the highest terrain shell. Inside,
     // query the immutable body-fixed terrain at the actual epoch of the arc.
-    pub(super) fn ground_bound(self, range: f64) -> f64 {
+    fn elevation_gap(self, terrain: &Terrain) -> f64 {
+        self.local.r.len()
+            - self.body.radius()
+            - terrain.height(self.body, self.local.r.normalized(), self.time)
+    }
+
+    pub(super) fn ground_bound(self, range: f64, terrain: &Terrain) -> f64 {
         let low = self.local.r.len() - self.body.radius() - crate::terrain::MAX_HEIGHT;
         if low > range {
             low
         } else {
-            self.gap(Boundary::Ground)
+            self.elevation_gap(terrain)
         }
     }
 
-    pub(super) fn contact_patch(self, radius: f64) -> Option<GroundPatch> {
-        self.patch(contact_range(radius), true).ok()
+    pub(super) fn contact_patch(self, radius: f64, terrain: &Terrain) -> Option<GroundPatch> {
+        self.patch(contact_range(radius), true, terrain).ok()
     }
 
     // An out-of-range query returns a lower bound without sampling slopes.
     // Use the ocean for initial entry and for the map. During water
     // integration a second crossing can occur at the underlying rock.
-    fn patch(self, range: f64, solid: bool) -> Result<GroundPatch, f64> {
+    fn patch(self, range: f64, solid: bool, terrain: &Terrain) -> Result<GroundPatch, f64> {
         let altitude = self.local.r.len() - self.body.radius();
         let bound = altitude - crate::terrain::MAX_HEIGHT;
         if bound > range {
             return Err(bound);
         }
-        let surface = crate::terrain::surface(self.body, self.local.r.normalized(), self.time);
+        let surface = terrain.surface(self.body, self.local.r.normalized(), self.time);
         let floor = surface.floor(self.body);
         let h = altitude - if solid { floor } else { surface.height };
         if h > range {
@@ -239,13 +245,14 @@ impl Arc {
         } else if !solid && floor < surface.height {
             Ok(GroundPatch::level(self.body))
         } else {
-            Ok(GroundPatch::at(self, h))
+            Ok(GroundPatch::at(self, h, terrain))
         }
     }
 }
 
 pub(super) struct Sweep<'a> {
     hull: &'a Hull,
+    terrain: &'a Terrain,
     center: Vec3,
     attitude: &'a Attitude,
     gear: Gear,
@@ -257,6 +264,7 @@ pub(super) struct Sweep<'a> {
 impl<'a> Sweep<'a> {
     pub fn new(
         hull: &'a Hull,
+        terrain: &'a Terrain,
         center: Vec3,
         attitude: &'a Attitude,
         gear: Gear,
@@ -265,6 +273,7 @@ impl<'a> Sweep<'a> {
     ) -> Self {
         Self {
             hull,
+            terrain,
             center,
             attitude,
             gear,
@@ -286,7 +295,10 @@ impl<'a> Sweep<'a> {
         let range = contact_range(self.radius) + 1.;
         // limit() approaches the contact zone from outside in a
         // separate step. Distant conics need no terrain evaluation.
-        if dt <= 0. || (start.ground_bound(range) > range && end.ground_bound(range) > range) {
+        if dt <= 0.
+            || (start.ground_bound(range, self.terrain) > range
+                && end.ground_bound(range, self.terrain) > range)
+        {
             return Ok((end, None));
         }
         let a = self.gap(start, 0.);
@@ -337,13 +349,17 @@ impl<'a> Sweep<'a> {
         };
         let across = rate(start).max(rate(end));
         let run = across * dt;
+        let fixed = body.rotation().carry(up, -start.time);
+        let scale = 1. + 1.5 * self.radius;
+        let extra = self.terrain.local_slope(body, fixed, run + 2.);
+        envelope.rate += extra * scale * across;
         if body == Body::Vale {
-            let site = body.rotation().carry(up, -start.time) - Vec3::Y;
+            let site = fixed - Vec3::Y;
             if site.len() * body.radius() + run + 2. < 300. {
                 return envelope;
             }
             let solid = self.torque.is_some() && self.attitude.water.is_some();
-            if !solid && crate::terrain::surface(body, up, start.time).material < -(run + 2.) {
+            if !solid && self.terrain.surface(body, up, start.time).material < -(run + 2.) {
                 return envelope;
             }
         }
@@ -352,14 +368,13 @@ impl<'a> Sweep<'a> {
         // the support normal, multiplied by the longest possible arm.
         // Lunar relief is smooth away from the elevation clamp. Vale
         // has absolute-value ridges and needs a linear term near cusps.
-        let scale = 1. + 1.5 * self.radius;
         if body == Body::Lune
-            && crate::terrain::height(body, up, start.time).abs() + 50. * (run + 2.)
+            && self.terrain.height(body, up, start.time).abs() + 50. * (run + 2.)
                 < crate::terrain::MAX_HEIGHT
         {
             envelope.curvature += 20. * scale * (across + spin).powi(2);
         } else {
-            envelope.rate = terrain_slope(body) * scale * across;
+            envelope.rate += terrain_slope(body) * scale * across;
         }
         envelope
     }
@@ -367,7 +382,7 @@ impl<'a> Sweep<'a> {
     pub fn gap(&self, arc: Arc, dt: f64) -> f64 {
         let range = contact_range(self.radius);
         let solid = self.torque.is_some() && self.attitude.water.is_some();
-        let patch = match arc.patch(range, solid) {
+        let patch = match arc.patch(range, solid, self.terrain) {
             Ok(patch) => patch,
             Err(h) => return h - self.radius,
         };
@@ -413,13 +428,15 @@ impl<'a> Sweep<'a> {
         if shell > 1. + dt * radial {
             return end;
         }
-        let gap = start.gap(Boundary::Ground) - reach;
+        let gap = start.elevation_gap(self.terrain) - reach;
         if gap > 1. {
             // Either bound can exclude an interval. Above the peak use
             // the enclosing sphere. Near the ground also bound rising
             // relief, including lateral travel on an ascending trajectory.
             let across = relative.cross(start.local.r.normalized()).len();
-            let closing = radial + terrain_slope(start.body) * (across + 20. * dt);
+            let closing = radial
+                + (terrain_slope(start.body) + self.terrain.slope(start.body))
+                    * (across + 20. * dt);
             let approach = (gap / closing).max(shell / radial);
             return end.min(start.time + approach);
         }
@@ -434,6 +451,69 @@ impl<'a> Sweep<'a> {
 }
 
 impl Flight {
+    pub fn terrain(&self) -> &Terrain {
+        &self.terrain
+    }
+
+    /// Replace a whole history at the current simulation boundary.
+    /// A change under the hull invalidates planted impulses, the wet
+    /// volume and sleeping supports. Keep all physical momentum, pending
+    /// impact work and unperturbed conics intact until the next solve.
+    /// Returns the number of assemblies that lost stationary support.
+    pub fn set_terrain(&mut self, terrain: Terrain) -> usize {
+        if self.terrain.same_snapshot(&terrain) {
+            return 0;
+        }
+        let old = std::mem::replace(&mut self.terrain, terrain);
+        let changes = self.terrain.changes_since(&old);
+        let time = self.time;
+        let affected = |body: Body, pos: Vec3, radius: f64| {
+            let r = pos - body.center(time).r;
+            let reach = radius + 2.;
+            let shell = body.radius() + crate::terrain::MAX_HEIGHT + reach;
+            r.dot(r) <= shell * shell
+                && changes.affects(body, body.rotation().carry(r.normalized(), -time), reach)
+        };
+        let (hull, center) = self.geometry(self.airframe.properties(&self.stages));
+        let pilot = affected(self.body, self.pos, hull.radius(center));
+        let parked =
+            |f: &Self| usize::from(f.grounded()) + f.debris.iter().filter(|d| d.parked()).count();
+        let before = parked(self);
+        let mut dirty = pilot;
+        for d in &mut self.debris {
+            if affected(d.body, d.pos, d.radius()) {
+                d.invalidate_support();
+                dirty = true;
+            }
+        }
+        if pilot {
+            self.wake();
+            if self.ground.on_pad() {
+                self.ground.release();
+            }
+            self.ground.hulls[self.stages.len() - 1].invalidate_contact();
+            self.ground.settling = 0.;
+            self.ground.touching = false;
+            self.attitude.water = None;
+        }
+        if dirty {
+            self.recheck_supports();
+        }
+        before - parked(self)
+    }
+
+    /// Place a cut below the current center, in rotating coordinates.
+    pub fn excavate_below(
+        &mut self,
+        radius: f64,
+        depth: f64,
+    ) -> Result<usize, crate::terrain::EditError> {
+        let mut edited = self.terrain.clone();
+        let fixed = self.body.rotation().carry(self.up(), -self.time);
+        edited.excavate(self.body, fixed, radius, depth)?;
+        Ok(self.set_terrain(edited))
+    }
+
     /// Impact damage in percent in active physical instance order.
     pub fn impact_damage(&self) -> &[u8] {
         if self.status == Status::Pad {
@@ -538,6 +618,7 @@ impl Flight {
         let (hull, center) = self.geometry(props);
         Sweep::new(
             hull,
+            &self.terrain,
             center,
             &self.attitude,
             self.gear,
@@ -564,13 +645,15 @@ impl Flight {
         let arc = self.arc();
         let clearance =
             |patch| hull.clearance(patch, arc.local.r, self.attitude.basis, center, self.gear);
-        let surface = crate::terrain::surface(self.body, arc.local.r.normalized(), self.time);
+        let surface = self
+            .terrain
+            .surface(self.body, arc.local.r.normalized(), self.time);
         let elevation = surface.height;
         let h = arc.local.r.len() - self.body.radius() - elevation;
         if h > contact_range(hull.radius(center)) || surface.floor(self.body) < elevation {
             (clearance(GroundPatch::level(self.body)) - elevation).max(0.)
         } else {
-            clearance(GroundPatch::at(arc, h)).max(0.)
+            clearance(GroundPatch::at(arc, h, &self.terrain)).max(0.)
         }
     }
 
@@ -722,7 +805,7 @@ impl Flight {
         let props = self.airframe.properties(&self.stages);
         let mut arc = self.arc();
         let hull = &mut self.ground.hulls[self.stages.len() - 1];
-        let Some(patch) = arc.contact_patch(hull.radius(props.center)) else {
+        let Some(patch) = arc.contact_patch(hull.radius(props.center), &self.terrain) else {
             self.ground.touching = false;
             self.ground.settling = 0.;
             return;
@@ -1114,6 +1197,110 @@ mod tests {
         assert!((f.center_altitude() - sample(Vec3::ZERO) - reach / normal.y).abs() < 0.0001);
         assert!((f.time - end.time).abs() < 1e-7 && (end.pos - f.pos).len() < 0.001);
         assert!(f.touchdown_speed > 19_999.);
+    }
+
+    #[test]
+    fn t07_excavation_wakes_only_affected_supports_after_reload() {
+        let mut craft = Craft::empty();
+        for part in [Part::Tank, Part::Split, Part::Tank] {
+            craft.insert(part, craft.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.ground.release();
+        let body = Body::Lune;
+        f.body = body;
+        let up = Vec3::Y;
+        let site = f.terrain().survey(body, up, 0.);
+        let n = site.normal;
+        f.attitude.basis.nose = n;
+        f.attitude.basis.right = n.clockwise().normalized();
+        f.attitude
+            .match_surface_spin(body, f.airframe.properties(&f.stages).inertia);
+        f.pos = lune_pos(0.) + up * (LUNE_RADIUS + site.surface.height + 10.);
+        f.vel = lune_vel(0.) + body.surface_velocity(f.pos - lune_pos(0.));
+        assert!(f.stage());
+        let d = &mut f.debris[0];
+        let side = (up * LUNE_RADIUS + Vec3::Z * 45.).normalized();
+        let far = crate::terrain::height(body, side, 0.);
+        d.pos = lune_pos(0.) + side * (LUNE_RADIUS + far + 2.7);
+        d.vel = lune_vel(0.) + body.surface_velocity(d.pos - lune_pos(0.));
+        f.pos = lune_pos(0.) + up * (LUNE_RADIUS + site.surface.height + 2.);
+        f.vel = lune_vel(0.) + body.surface_velocity(f.pos - lune_pos(0.));
+        f.step(6.);
+        f.step(6.);
+        assert_eq!(f.status, Status::Landed);
+        assert!(f.debris[0].parked());
+
+        // A remote edit and a copy of the same history preserve sleep.
+        let mut remote = f.terrain().clone();
+        remote.excavate(body, Vec3::Z, 16., 0.5).unwrap();
+        assert_eq!(f.set_terrain(remote), 0);
+        let mut twin = f.clone();
+        let original = (f.time, f.pos, f.vel, f.angular_momentum());
+        let h = f.center_altitude();
+        assert_eq!(f.excavate_below(16., 0.5), Ok(1));
+        assert_eq!(original, (f.time, f.pos, f.vel, f.angular_momentum()));
+        assert_eq!(f.status, Status::Flying);
+        // The radar measures clearance normal to the slope.
+        assert!(
+            (f.altitude() - 0.5 * n.dot(up)).abs() < 0.001,
+            "gap {}",
+            f.altitude()
+        );
+        assert!(f.debris[0].parked());
+        let loaded = Terrain::decode(&f.terrain().encode()).unwrap();
+        assert_eq!(twin.set_terrain(loaded), 1);
+        let mut path = Forecast::default();
+        f.forecast_into(&mut path, &[]);
+        let first = path.impact.expect("new ground in forecast");
+        assert!((0.6..1.).contains(&(first.time - f.time)));
+        for world in [&mut f, &mut twin] {
+            world.step(5.);
+            eprintln!(
+                "after: {:?}, h={:.6}, drop={:.6} speed={:.6}",
+                world.status,
+                world.altitude(),
+                h - world.center_altitude(),
+                world.touchdown_speed
+            );
+            assert_eq!(world.status, Status::Landed);
+            assert!((h - world.center_altitude() - 0.5).abs() < 0.01);
+            assert!(world.altitude() < 0.001);
+            world.step(7000.);
+            let survey = world.terrain().survey(body, world.up(), world.time);
+            let uncut = crate::terrain::height(body, world.up(), world.time);
+            assert_eq!(survey.revision, 2);
+            assert!((uncut - survey.surface.height - 0.5).abs() < 1e-7);
+            let expected = site
+                .normal
+                .rotated(Vec3::Z, -body.angular_speed() * world.time);
+            assert!((survey.normal - expected).len() < 0.001);
+            assert!(
+                (survey.velocity
+                    - survey
+                        .angular_velocity
+                        .cross(world.up() * (LUNE_RADIUS + uncut - 0.5)))
+                .len()
+                    < 1e-8
+            );
+            assert!(world.altitude() < 0.001 && world.surface_velocity().len() < 1e-8);
+        }
+        assert_eq!((f.time, f.pos, f.vel), (twin.time, twin.pos, twin.vel));
+        assert_eq!(f.set_terrain(twin.terrain().clone()), 0);
+        let d = &f.debris[0];
+        let fixed = body
+            .rotation()
+            .carry((d.pos - lune_pos(d.time)).normalized(), -d.time);
+        let mut under_stage = f.terrain().clone();
+        under_stage.excavate(body, fixed, 16., 0.5).unwrap();
+        assert_eq!(f.set_terrain(under_stage), 1);
+        assert!(!f.debris[0].parked() && f.status == Status::Landed);
+        let start = (f.debris[0].pos - lune_pos(f.time)).len();
+        f.step(8.);
+        let end = (f.debris[0].pos - lune_pos(f.time)).len();
+        assert!(f.debris[0].parked() && (start - end - 0.5).abs() < 0.01);
     }
 
     #[test]

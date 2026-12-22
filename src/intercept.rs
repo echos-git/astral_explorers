@@ -61,7 +61,7 @@ impl Arc {
         } else {
             0.
         };
-        let patch = reach(self.gap(Boundary::Sphere), speed + moon);
+        let patch = reach(self.gap(Shell::Sphere), speed + moon);
         HORIZON.min(air_or_ground).min(patch)
     }
 }
@@ -213,6 +213,10 @@ pub(super) enum Screen {
 }
 
 impl Index {
+    pub fn invalidate(&mut self) {
+        self.through = f64::NEG_INFINITY;
+    }
+
     pub fn screen(
         &mut self,
         f: &Flight,

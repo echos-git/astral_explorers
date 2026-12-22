@@ -47,7 +47,7 @@ impl Flight {
         }
         let up = (0..72)
             .map(|i| Vec3::Y.rotated(Vec3::Z, std::f64::consts::TAU * i as f64 / 72.))
-            .find(|&up| crate::terrain::sample(Body::Vale, up, 0.).material < -100.)
+            .find(|&up| self.terrain.sample(Body::Vale, up, 0.).material < -100.)
             .expect("Vale has an equatorial ocean")
             .rotated(Vec3::Z, -self.body.angular_speed() * self.time);
         self.set_autopilot(false);
@@ -92,6 +92,7 @@ impl Attitude {
         &mut self,
         arc: Arc,
         hull: &Hull,
+        terrain: &crate::terrain::Terrain,
         props: Properties,
         omega: Vec3,
         total: &mut Loads,
@@ -107,7 +108,7 @@ impl Attitude {
             return None;
         }
         let up = r * distance.recip();
-        let bed = crate::terrain::surface(arc.body, up, arc.time).floor(arc.body);
+        let bed = terrain.surface(arc.body, up, arc.time).floor(arc.body);
         if bed > 0. {
             return None;
         }
@@ -119,7 +120,7 @@ impl Attitude {
         let bottom = if h - bed > 2. * radius + 1. {
             None
         } else {
-            let (normal, gap) = GroundPatch::at(arc, h - bed).tangent(r);
+            let (normal, gap) = GroundPatch::at(arc, h - bed, terrain).tangent(r);
             // A dry, level launch apron is also at the reference radius.
             if bed == 0. && (normal - up).dot(normal - up) < 1e-18 {
                 return None;

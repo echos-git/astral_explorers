@@ -35,6 +35,50 @@ impl Surface {
     }
 }
 
+/// Solid ground at a single epoch. Velocity is relative to the primary,
+/// expressed in the same inertial axes as the query direction.
+#[derive(Clone, Copy, Debug)]
+pub struct Survey {
+    pub surface: Surface,
+    pub normal: Vec3,
+    pub velocity: Vec3,
+    pub angular_velocity: Vec3,
+    pub revision: usize,
+}
+
+impl Terrain {
+    pub fn height(&self, body: Body, up: Vec3, time: f64) -> f64 {
+        self.surface(body, up, time).height
+    }
+
+    pub fn survey(&self, body: Body, up: Vec3, time: f64) -> Survey {
+        let surface = self.surface(body, up, time);
+        let ground = up * (body.radius() + surface.floor(body));
+        Survey {
+            surface,
+            normal: self.normal(body, up, ground, time),
+            velocity: body.surface_velocity(ground),
+            angular_velocity: body.rotation().spin(),
+            revision: self.revision(),
+        }
+    }
+
+    /// Shared one-metre centered stencil. Evaluate the four offsets in
+    /// the rotating frame, with a well-conditioned basis near each pole.
+    pub(crate) fn normal(&self, body: Body, up: Vec3, ground: Vec3, time: f64) -> Vec3 {
+        let east = if up.z.abs() < 0.9 {
+            up.clockwise()
+        } else {
+            up.cross(Vec3::X)
+        }
+        .normalized();
+        let north = up.cross(east);
+        let sample = |p: Vec3| self.surface(body, p.normalized(), time).floor(body);
+        let slope = |dir| (sample(ground + dir) - sample(ground - dir)) * 0.5;
+        (up - east * slope(east) - north * slope(north)).normalized()
+    }
+}
+
 pub fn sample(body: Body, unit: Vec3, spacing: f64) -> Surface {
     let p = unit * body.radius();
     match body {

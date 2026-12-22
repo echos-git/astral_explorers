@@ -33,20 +33,11 @@ impl GroundPatch {
         }
     }
 
-    pub fn at(arc: super::Arc, clearance: f64) -> Self {
+    pub fn at(arc: super::Arc, clearance: f64, terrain: &crate::terrain::Terrain) -> Self {
         let body = arc.body;
         let up = arc.local.r.normalized();
         let ground = arc.local.r - up * clearance;
-        let east = if up.z.abs() < 0.9 {
-            up.clockwise()
-        } else {
-            up.cross(Vec3::X)
-        }
-        .normalized();
-        let north = up.cross(east);
-        let sample = |p: Vec3| crate::terrain::surface(body, p.normalized(), arc.time).floor(body);
-        let slope = |dir| (sample(ground + dir) - sample(ground - dir)) * 0.5;
-        let normal = (up - east * slope(east) - north * slope(north)).normalized();
+        let normal = terrain.normal(body, up, ground, arc.time);
         Self {
             body,
             offset: ground - normal * body.radius(),
@@ -679,12 +670,13 @@ impl Hull {
     pub fn footprint(
         &self,
         arc: super::Arc,
+        terrain: &crate::terrain::Terrain,
         basis: Basis,
         center: Vec3,
         gear: Gear,
         mut accept: impl FnMut(usize, Vec3, Vec3),
     ) {
-        let Some(patch) = arc.contact_patch(self.radius(center)) else {
+        let Some(patch) = arc.contact_patch(self.radius(center), terrain) else {
             return;
         };
         let origin = basis.local(arc.local.r - patch.offset) - center;

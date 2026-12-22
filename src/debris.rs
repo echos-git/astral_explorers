@@ -394,6 +394,13 @@ impl Debris {
         self.motion = Motion::Rest(Parked::new(arc, self.attitude.basis));
     }
 
+    pub(super) fn invalidate_support(&mut self) {
+        self.wake();
+        self.hull.invalidate_contact();
+        self.attitude.water = None;
+        self.quiet = 0.;
+    }
+
     pub(super) fn wake(&mut self) {
         if self.parked() {
             self.motion = Motion::Free(None);
@@ -471,7 +478,7 @@ impl Debris {
         }
     }
 
-    pub(super) fn step_to(&mut self, target: f64) {
+    pub(super) fn step_to(&mut self, target: f64, terrain: &Terrain) {
         if target <= self.time {
             return;
         }
@@ -486,7 +493,7 @@ impl Debris {
             let force = self.feed.thrust;
             let torque = self.attitude.torque(
                 air,
-                (&arc, &self.hull),
+                (&arc, &self.hull, terrain),
                 &self.thermal,
                 Vec3::ZERO,
                 force,
@@ -502,6 +509,7 @@ impl Debris {
             };
             let sweep = Sweep::new(
                 &self.hull,
+                terrain,
                 self.props.center,
                 &self.attitude,
                 self.gear,
@@ -564,6 +572,7 @@ impl Debris {
                     arc = old;
                     let sweep = Sweep::new(
                         &self.hull,
+                        terrain,
                         self.props.center,
                         &self.attitude,
                         self.gear,
@@ -618,7 +627,7 @@ impl Debris {
                 }
             }
             debug_assert!(dt > 0.);
-            let settled = self.contact(&mut arc, dt);
+            let settled = self.contact(&mut arc, dt, terrain);
             if self.failed() {
                 break;
             }
@@ -639,8 +648,8 @@ impl Debris {
 
     /// Apply the same contact geometry and impulses as the active ship.
     /// Even a fully crushed part retains its mass and remaining profile.
-    fn contact(&mut self, arc: &mut Arc, dt: f64) -> bool {
-        let Some(patch) = arc.contact_patch(self.radius()) else {
+    fn contact(&mut self, arc: &mut Arc, dt: f64, terrain: &Terrain) -> bool {
+        let Some(patch) = arc.contact_patch(self.radius(), terrain) else {
             self.quiet = 0.;
             return false;
         };
@@ -739,7 +748,7 @@ impl Flight {
     pub(super) fn advance_pieces(&mut self) -> Option<f64> {
         let mut earliest = self.time;
         for piece in &mut self.debris {
-            piece.step_to(earliest);
+            piece.step_to(earliest, &self.terrain);
             earliest = earliest.min(piece.time);
         }
         (earliest < self.time).then_some(earliest)
