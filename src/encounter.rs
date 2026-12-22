@@ -375,6 +375,18 @@ pub struct Path {
 }
 
 impl Path {
+    /// A candidate unit normal and a lower bound on separation.
+    /// Even for an overlap, only a support plane can certify the bound.
+    pub(crate) fn support_plane(self, other: Self, hint: Vec3) -> (Vec3, f64) {
+        let pair = Pair {
+            a: self.piece,
+            b: other.piece,
+            delta: other.center - self.center,
+        };
+        let n = pair.gap(Some(hint)).normal;
+        (n, -self.overlap(other, n))
+    }
+
     /// Signed overlap along a known unit normal. A positive projection
     /// alone is insufficient to establish a contact.
     pub(crate) fn overlap(self, other: Self, normal: Vec3) -> f64 {

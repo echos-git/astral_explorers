@@ -164,6 +164,55 @@ impl<'a> Pair<'a> {
         false
     }
 
+    // A long part peeling away can sweep far across its original
+    // tangent plane. Try a turning plane before making every body
+    // retry the step. Hard stops invalidate a smooth curvature bound.
+    fn rolling_clear(&self, h: Touch, dt: f64, speed: f64, accel: f64) -> bool {
+        if self.section_end(0., dt) < dt {
+            return false;
+        }
+        let [a, b] = self.at(0.);
+        let mut left = (h.normal, -a.overlap(b, h.normal));
+        let [x, y] = self.at(dt);
+        let end = x.support_plane(y, h.normal);
+        if end.1 <= encounter::TOL || h.normal.dot(end.0) < 0.995 {
+            return false;
+        }
+        let margin = h.penetration + SLOP;
+        // For each pair of material points d, linear interpolation
+        // of the normals gives (n·d)'' = n·d'' + 2 n'·d'. The shortest
+        // interpolated normal occurs halfway through the interval.
+        let clear = |(n, p): (Vec3, f64), (m, q): (Vec3, f64), span: f64| {
+            let depth = margin * (0.5 * (1. + n.dot(m))).sqrt();
+            let curvature = accel + 2. * (m - n).len() * speed / span;
+            p + depth > 0.
+                && q + depth > 0.
+                && encounter::chord_span(p + depth, q + depth, curvature, span).is_none()
+        };
+        let mut t = 0.;
+        let mut span = dt;
+        // Try shorter spans near the start, where there is often
+        // little clearance. A sample only supplies a new plane. Each
+        // accepted interval needs a bound over the entire span.
+        for _ in 0..7 {
+            if clear(left, end, dt - t) {
+                return true;
+            }
+            span = span.min(dt - t) * 0.5;
+            let [a, b] = self.at(t + span);
+            let mid = a.support_plane(b, left.0);
+            if mid.1 <= -margin || h.normal.dot(mid.0) < 0.995 {
+                return false;
+            }
+            if clear(left, mid, span) {
+                left = mid;
+                t += span;
+                span *= 4.;
+            }
+        }
+        clear(left, end, dt - t)
+    }
+
     pub(super) fn first(
         &self,
         [dt, until]: [f64; 2],
@@ -244,9 +293,11 @@ impl<'a> Pair<'a> {
             return Cast::Hit(Touch { time: dt, ..last });
         }
         // A tip can punch through a thin object and leave it behind.
-        // Only follow an opening contact when the original plane still
-        // separates the pieces, otherwise retry on a shorter interval.
-        if self.shallow(h, dt, accel, h.penetration + SLOP) {
+        // Follow a separating contact only when the penetration
+        // remains bounded throughout, even as the normal rotates.
+        if self.shallow(h, dt, accel, h.penetration + SLOP)
+            || self.rolling_clear(h, dt, v.len() + av + bv + speed, accel)
+        {
             Cast::Clear
         } else {
             Cast::Unresolved(0.)
@@ -257,6 +308,55 @@ impl<'a> Pair<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t05_turning_caps_only_clear_when_the_whole_motion_is_shallow() {
+        let tank = Craft::decode("KSP6 0 Ba").unwrap();
+        let mut f = Flight::try_new(&tank).unwrap();
+        f.rendezvous_test(&tank, Approach::Formation).unwrap();
+        let mut w = Workspace::default();
+        w.reset_proxies(&f);
+        for id in [0, 1] {
+            w.proxy(id, &f, &f, 0.);
+        }
+        let [a, b] = w.solids.as_mut_slice() else {
+            unreachable!()
+        };
+        let (x, y) = (&mut a.path, &mut b.path);
+        let dt = CONTROL_DT;
+        let turn = 0.006;
+        let span = x.piece.support(Vec3::X).x - y.piece.support(Vec3::X * -1.).x;
+        // Two initially flush T-22 caps rotate together. The second
+        // centre follows the initial tangent. Along the turning normal
+        // their gap is span * (cos(theta) + theta sin(theta) - 1).
+        x.center = Vec3::ZERO;
+        y.center = Vec3::X * span;
+        x.spin = Vec3::Z * (turn / dt);
+        y.spin = x.spin;
+        x.velocity = Vec3::ZERO;
+        y.velocity = x.spin.cross(y.center);
+        let (av, bv) = (f.collider(0), f.collider(1));
+        for speed in [0., -0.02] {
+            // Add a brief approach that vanishes again by the end.
+            let drift = Vec3::X * speed;
+            let pair = Pair::new([a, b], [&av, &bv], &f, [0, 1], dt, drift);
+            let gap = |t: f64| {
+                let angle = turn * t;
+                let (s, c) = angle.sin_cos();
+                span * (c + angle * s - 1.) + c * speed * dt * t * (1. - t)
+            };
+            assert!(gap(1.) > SLOP);
+            let [p, q] = pair.at(dt);
+            assert!(p.overlap(q, Vec3::X) > 0.01);
+            let result = pair.first([dt, dt], || None, |_| drift, |_| drift * -1.);
+            if speed == 0. {
+                assert!(matches!(result, Cast::Clear), "{result:?}");
+            } else {
+                assert!(gap(0.5) < -SLOP);
+                assert!(matches!(result, Cast::Unresolved(_)), "{result:?}");
+            }
+        }
+    }
 
     #[test]
     fn t02_both_moving_links_stop_at_the_ground_limit() {
