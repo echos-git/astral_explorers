@@ -471,7 +471,7 @@ fn partitioned<const N: usize>(
     v: &[Deflection],
     a: &mut [Deflection],
 ) {
-    use super::transient::bridge::Port;
+    use super::transient::bridge::{Pad, Port};
     let patch: &[Normal; N] = step.patch.try_into().unwrap();
     let striker = Step {
         masses: &step.masses[STRIKER..],
@@ -501,13 +501,21 @@ fn partitioned<const N: usize>(
         .unwrap();
     let r = ladder.mobility(h, right, x, v, &loads).unwrap();
     let forces = l
-        .couple(r, patch.map(|c| c.gap + c.distance(x)), [K; N])
+        .couple(
+            r,
+            patch.map(|c| Pad {
+                gap: c.gap + c.distance(x),
+                drift: 0.,
+                stiffness: K,
+                damping_rate: 0.,
+            }),
+        )
         .unwrap();
-    for (c, newtons) in patch.iter().zip(forces) {
+    for (c, pressure) in patch.iter().zip(forces) {
         c.ends.scatter(
             &mut loads,
             Loads {
-                force: c.normal * newtons,
+                force: c.normal * pressure.force,
                 ..Loads::default()
             },
             1.,

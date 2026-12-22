@@ -74,40 +74,122 @@ impl Step<'_> {
     }
 }
 
+/// Pressure law in SI. Drift is the signed change of gap due to bulk
+/// motion not included in the two elastic states. Set it to zero when
+/// the free frame velocities already include translation and spin.
+#[derive(Clone, Copy)]
+pub(crate) struct Pad {
+    pub gap: f64,
+    pub drift: f64,
+    pub stiffness: f64,
+    /// Dashpot coefficient in N·s/m divided by this interval in seconds.
+    pub damping_rate: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Pressure {
+    pub force: f64,
+    pub end: f64,
+    pub loss: f64,
+}
+
+impl Pad {
+    fn pressure(self, end: f64) -> (Pressure, f64) {
+        let (elastic, tangent) = Normal::mean_pressure(self.stiffness, self.gap, end);
+        // On a closing chord the dashpot acts for the compressed part
+        // only. Integrate over the whole chord, including a crossing from
+        // positive clearance. It can never pull on an opening face.
+        let compression = (self.gap.min(0.) - end).max(0.);
+        let damping = self.damping_rate * compression;
+        let slope = if compression > 0. {
+            self.damping_rate
+        } else {
+            0.
+        };
+        let pressure = Pressure {
+            force: elastic + damping,
+            end,
+            loss: damping * (self.gap - end),
+        };
+        // The elastic tangent is with respect to the midpoint. Both
+        // derivatives here are with respect to the end gap instead.
+        (pressure, 0.5 * tangent + slope)
+    }
+}
+
 impl<const N: usize> Mobility<N> {
     /// Solve F = pressure(g0, g_free + W F), W = ½h² Σ J D⁻¹ Jᵀ.
     /// Each row uses its exact diagonal derivative and the latest other
     /// forces. Check every residual with the same complete force vector
     /// before accepting. A failed solve leaves both frames untouched.
-    pub(crate) fn couple(
-        self,
-        other: Self,
-        gap: [f64; N],
-        stiffness: [f64; N],
-    ) -> Option<[f64; N]> {
+    pub(crate) fn couple(self, other: Self, pads: [Pad; N]) -> Option<[Pressure; N]> {
         let mut force = [0.; N];
         let delta = |i: usize, j: usize| self.per_newton[i][j] + other.per_newton[i][j];
         let law = |i: usize, force: &[f64; N]| {
-            let mut end = gap[i] + self.free[i] + other.free[i];
+            let mut end = pads[i].gap + pads[i].drift + self.free[i] + other.free[i];
             for (j, f) in force.iter().enumerate() {
                 end += delta(i, j) * f;
             }
-            Normal::mean_pressure(stiffness[i], gap[i], end)
+            pads[i].pressure(end)
         };
         for _ in 0..12 {
             for i in 0..N {
                 let (load, tangent) = law(i, &force);
-                let slope = 1. + 0.5 * tangent * delta(i, i);
-                let next = force[i] + (load - force[i]) / slope;
+                let slope = 1. + tangent * delta(i, i);
+                let next = force[i] + (load.force - force[i]) / slope;
                 if !(slope >= 1. && next.is_finite()) {
                     return None;
                 }
                 force[i] = next.max(0.);
             }
-            if (0..N).all(|i| (law(i, &force).0 - force[i]).abs() <= 1e-13 * stiffness[i]) {
-                return Some(force);
+            let result = std::array::from_fn(|i| law(i, &force).0);
+            if (0..N).all(|i| (result[i].force - force[i]).abs() <= 1e-13 * pads[i].stiffness) {
+                return Some(result);
             }
         }
         None
     }
+}
+
+// With two 2 kg bodies the reduced mass is 1 kg. During compression
+// x(t) = t exp(−ωt). At 1/ω the velocity vanishes, then the spring
+// releases with a quarter of a free oscillation. Check the entire work
+// account, including a first touch between samples.
+#[test]
+fn t04_damped_pad_returns_only_the_stored_energy() {
+    let omega = 80.;
+    let h = 0.00001;
+    let body = Mobility {
+        free: [0.],
+        per_newton: [[0.25 * h * h]],
+    };
+    let clearance = 3.25 * h;
+    let (mut gap, mut speed) = (clearance, -1.);
+    let (mut peak, mut lost) = (0_f64, 0.);
+    let mut time = 0.;
+    while speed < 0. || gap < 0. {
+        assert!(time < 0.05);
+        let pad = Pad {
+            gap,
+            drift: speed * h,
+            stiffness: omega * omega,
+            damping_rate: 2. * omega / h,
+        };
+        let [press] = body.couple(body, [pad]).unwrap();
+        let next = speed + h * press.force;
+        gap += 0.5 * h * (speed + next);
+        assert!((gap - press.end).abs() < 1e-14);
+        assert!(press.loss >= 0. && press.force >= 0.);
+        speed = next;
+        peak = peak.max(-gap);
+        lost += press.loss;
+        time += h;
+        let energy = 0.5 * (speed * speed + (gap.min(0.) * omega).powi(2));
+        assert!((energy + lost - 0.5).abs() < 1e-12);
+    }
+    let release = clearance + (1. + std::f64::consts::FRAC_PI_2) / omega;
+    eprintln!("T04 damped return {speed:.9} m/s at {time:.8} s, {lost:.9} J lost");
+    assert!((time - release).abs() < h);
+    assert!((speed - (-1_f64).exp()).abs() < 1e-6);
+    assert!((peak * omega - speed).abs() < 1e-6);
 }
