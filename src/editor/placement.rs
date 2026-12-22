@@ -34,9 +34,14 @@ impl Tools {
         self.copies = copies;
     }
     pub(super) fn bounds(w: f32) -> Rect {
-        rect(w * 0.5 - 417., TOP + 14., 812., 48.)
+        rect(w * 0.5 - 451., TOP + 14., 868., 48.)
     }
-    pub(super) fn draw(&mut self, g: &mut Canvas, allow_switch: bool) {
+    pub(super) fn weld_button(w: f32) -> Rect {
+        let r = Self::bounds(w);
+        rect(r.x + 270., r.y + 8., 79., 32.)
+    }
+
+    pub(super) fn draw(&mut self, g: &mut Canvas, allow_switch: bool, welds: usize) {
         let r = Self::bounds(g.w);
         panel(g, r);
         let y = r.y + 8.;
@@ -57,7 +62,14 @@ impl Tools {
                 self.tool == tool,
             );
         }
-        let x = x + 268.;
+        let weld_button = Self::weld_button(g.w);
+        if welds == 0 {
+            key(g, weld_button, "V   Weld", false);
+        } else {
+            key(g, weld_button, format_args!("V  Weld {welds}"), false);
+            lamp(g, weld_button.right() - 5., weld_button.y + 4., MINT);
+        }
+        let x = x + 350.;
         if self.tool != Tool::Place {
             let moving = self.tool == Tool::Translate;
             g.txt(
@@ -93,7 +105,7 @@ impl Tools {
             };
             if key(
                 g,
-                rect(x + 430., y, 96., 32.),
+                rect(x + 413., y, 87., 32.),
                 format_args!("F   {mode}"),
                 self.snap,
             ) || g.hit(b'F')
@@ -109,7 +121,7 @@ impl Tools {
         };
         if key(
             g,
-            rect(x, y, 112., 32.),
+            rect(x, y, 98., 32.),
             format_args!("R   {mode}"),
             self.mode != Mode::Auto,
         ) || g.hit(b'R')
@@ -129,11 +141,11 @@ impl Tools {
                 1
             }) % n];
         }
-        g.txt(x + 127., y + 9., 12., WHITE, BOLD, "Symmetry");
+        g.txt(x + 110., y + 9., 12., WHITE, BOLD, "Symmetry");
         for (j, copies) in SYMMETRY.into_iter().enumerate() {
             if key(
                 g,
-                rect(x + 199. + j as f32 * 37., y, 35., 32.),
+                rect(x + 182. + j as f32 * 37., y, 35., 32.),
                 format_args!("{copies}x"),
                 self.copies == copies,
             ) {
@@ -142,7 +154,7 @@ impl Tools {
         }
         if key(
             g,
-            rect(x + 430., y, 96., 32.),
+            rect(x + 413., y, 87., 32.),
             if self.snap { "F   15 deg" } else { "F   Free" },
             self.snap,
         ) || g.hit(b'F')

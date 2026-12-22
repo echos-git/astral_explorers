@@ -46,6 +46,29 @@ fn main() {
     });
     pilot.stage();
     scenario("Kestrel after staging", &pilot);
+    let sample = Craft::decode(include_str!("weld-yard.craft")).unwrap();
+    let sides = sample
+        .weld_sites()
+        .into_iter()
+        .filter(|s| !s.blocked)
+        .map(|s| s.slots)
+        .collect();
+    let welded = sample.with_welds(sides).unwrap();
+    assert_eq!(welded.welds().len(), 4);
+    for (name, craft) in [("Mounts only", &sample), ("Four welds", &welded)] {
+        let mut ascent = Flight::try_new(craft).unwrap();
+        ascent.launch();
+        ascent.step(4.);
+        assert!(ascent.altitude() > 1. && ascent.parts_lost == 0);
+        measure(&format!("{name} (per 60 ticks)"), 40, || {
+            f.clone_from(&ascent);
+            for _ in 0..60 {
+                f.step(1. / 60.);
+            }
+            black_box(&f);
+        });
+    }
+
     let mut pair = Craft::empty();
     for p in [Part::Tank, Part::Split, Part::Tank] {
         pair.insert(p, pair.stack_len()).unwrap();

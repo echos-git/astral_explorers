@@ -242,6 +242,7 @@ impl Editor {
                 self.notify(e);
                 return captured;
             }
+            self.invalidate_preview();
             self.report = self.craft.check();
         }
         if !window.dragging() && next != start {

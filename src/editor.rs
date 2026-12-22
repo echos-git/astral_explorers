@@ -6,6 +6,7 @@ mod gizmo;
 use gizmo::Tool;
 mod placement;
 mod stages;
+mod weld;
 use klone::craft::{Craft, PARTS, Part, Profile, Report, Source};
 use placement::{Candidate, Tools};
 use std::collections::VecDeque;
@@ -136,6 +137,8 @@ impl Grip {
 pub struct Editor {
     pub craft: Craft,
     pub report: Report,
+    revision: u64,
+    welding: Option<weld::Preview>,
     selected: Option<usize>,
     grip: Option<Grip>,
     part_window: Option<config::Window>,
@@ -159,6 +162,8 @@ impl Default for Editor {
         Self {
             craft,
             report,
+            revision: 0,
+            welding: None,
             selected: None,
             grip: None,
             part_window: None,
@@ -207,7 +212,15 @@ impl Editor {
     pub fn notify(&mut self, what: &'static str) {
         self.notice = Some((what, 3.));
     }
+    fn invalidate_preview(&mut self) {
+        self.revision = self
+            .revision
+            .checked_add(1)
+            .expect("editor revision exhausted");
+        self.welding = None;
+    }
     fn changed(&mut self, report: Report, selected: Option<usize>) {
+        self.invalidate_preview();
         self.report = report;
         if self.selected != selected {
             self.copy = 0;
@@ -230,8 +243,12 @@ impl Editor {
     }
     fn commit(&mut self, craft: Craft, report: Report, selected: Option<usize>) {
         let previous = std::mem::replace(&mut self.craft, craft);
+        let dropped = self.craft.welds().len() < previous.welds().len();
         self.remember(previous);
         self.changed(report, selected);
+        if dropped {
+            self.notify("Welds removed");
+        }
     }
     fn replace(&mut self, c: Craft) {
         self.orbit = spatial::Orbit::default();
@@ -876,6 +893,19 @@ impl Editor {
         }
     }
     pub fn draw(&mut self, g: &mut Canvas, time: f32) -> bool {
+        let ready = self.grip.is_none() && self.handle.is_none() && self.stage_drag.is_none();
+        if self.welding.is_some() {
+            self.draw_welds(g, time, true);
+            return false;
+        }
+        if ready
+            && !self.part_window.is_some_and(config::Window::dragging)
+            && (g.hit(b'V') || g.clicked(Tools::weld_button(g.w)))
+        {
+            self.open_welds();
+            self.draw_welds(g, time, false);
+            return false;
+        }
         if !self.part_window.is_some_and(|w| w.dragging() || g.hit(27)) {
             self.keys(g, &PARTS);
         }
@@ -890,6 +920,7 @@ impl Editor {
         self.tools.draw(
             g,
             self.grip.is_none() && self.handle.is_none() && self.stage_drag.is_none(),
+            self.craft.welds().len(),
         );
         let hover = self.catalogue(g, &PARTS);
         // Text is composited after all plates, so hide the ruler behind the

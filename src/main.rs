@@ -152,6 +152,17 @@ fn main() -> Result<(), &'static str> {
             if !matches!(mode.as_str(), "" | "bay" | "pad" | "flight" | "map") {
                 return Err("Unknown view. Use bay, pad, flight or map");
             }
+            if mode == "bay"
+                && let Some(option) = args.next()
+            {
+                if option != "--welds" {
+                    return Err("Expected --welds");
+                }
+                game.editor.craft =
+                    klone::craft::Craft::decode(include_str!("../examples/weld-yard.craft"))?;
+                game.editor.report = game.editor.craft.check();
+                game.editor.open_welds();
+            }
             if !mode.is_empty() && mode != "bay" {
                 game.launch();
                 let m = game.flight.as_mut().expect("valid reference craft");
@@ -269,7 +280,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay|pad|flight|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay [--welds]|pad|flight|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }
