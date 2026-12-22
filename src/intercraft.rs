@@ -608,18 +608,23 @@ impl Constraint {
         motion[b].apply(self.hit.arm_b, self.axes[1], impulse);
     }
 
-    pub(super) fn project(&mut self, motion: &mut [Motion]) -> bool {
-        let n = self.hit.normal;
-        let vn = self.relative(motion).dot(n);
+    fn normal_impulse(&self, motion: &[Motion], speed: f64) -> f64 {
         let [a, b] = self.ids;
-        let step = normal_step(
-            self.rebound - vn,
+        let n = self.hit.normal;
+        normal_step(
+            speed,
             self.normal_mass,
             [
                 (motion[a].mode, -self.axes[0].dot(n)),
                 (motion[b].mode, self.axes[1].dot(n)),
             ],
-        );
+        )
+    }
+
+    pub(super) fn project(&mut self, motion: &mut [Motion]) -> bool {
+        let n = self.hit.normal;
+        let vn = self.relative(motion).dot(n);
+        let step = self.normal_impulse(motion, self.rebound - vn);
         let push = (self.push + step).max(0.);
         let mut dp = push - self.push;
         self.apply(motion, n * dp);
@@ -715,8 +720,45 @@ fn solve(
     iterations: usize,
     accounts: &mut Vec<Account>,
 ) {
-    iterate::<false>(rows, motion, iterations, accounts);
+    if !iterate::<false>(rows, motion, iterations, accounts)
+        && rows.len() > 1
+        && rows
+            .iter()
+            .any(|r| r.rebound.min(0.) - r.relative(motion).dot(r.hit.normal) > CLOSING)
+    {
+        finish_compression(rows, motion);
+    }
     Account::settle(rows, motion, accounts);
+}
+
+/// In a tight corner, friction on a later contact can drive an earlier
+/// one closed even after the coupled iteration budget. Finish only the
+/// unilateral speed limits. For each such projection the normal speed
+/// rises from a negative value to at most zero, so relative work cannot
+/// be positive. Holding the tangent impulse fixed while increasing
+/// pressure keeps it inside the friction cone. Never repeat restitution.
+fn finish_compression(rows: &mut [Constraint], motion: &mut [Motion]) {
+    // A local pass over the constraints is much cheaper than advancing
+    // all vehicles again at the same epoch. Keep a finite bound even
+    // for an unsatisfiable set of prescribed drives.
+    for _ in 0..128 {
+        let mut clear = true;
+        for row in &mut *rows {
+            let n = row.hit.normal;
+            // Negative targets let a previous support spend its gap.
+            let speed = row.rebound.min(0.) - row.relative(motion).dot(n);
+            if speed <= 1e-4 {
+                continue;
+            }
+            let k = row.normal_impulse(motion, speed);
+            row.apply(motion, n * k);
+            row.push += k;
+            clear = false;
+        }
+        if clear {
+            break;
+        }
+    }
 }
 
 fn iterate<const POSITION: bool>(
@@ -724,7 +766,7 @@ fn iterate<const POSITION: bool>(
     motion: &mut [Motion],
     iterations: usize,
     accounts: &mut Vec<Account>,
-) {
+) -> bool {
     for pass in 0..iterations {
         if pass == 2 && rows.len() > 1 {
             // Only after two full passes have failed to settle. One
@@ -779,9 +821,10 @@ fn iterate<const POSITION: bool>(
             }
         }
         if quiet {
-            break;
+            return true;
         }
     }
+    false
 }
 
 /// With too little clearance, translating a body away from one wall

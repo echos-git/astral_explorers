@@ -308,6 +308,36 @@ fn t05_opposite_walls_share_only_unavoidable_overlap() {
 }
 
 #[test]
+fn t05_residual_compression_respects_clearance_and_spent_restitution() {
+    // Stop the coupled solve after one pass. The second impulse then
+    // drives the spacer back into the first support. Its original
+    // elastic kick is already spent, so the correction may only stop it.
+    for gap in [0., 0.00004] {
+        let mut bodies = [mover(0., 0.), mover(1., -0.1), mover(0.1, -1.)];
+        bodies[2].vel.y = 0.3;
+        let mut rows = [centered(0, 1), centered(1, 2)];
+        rows[0].hit.penetration = -gap;
+        rows[0].prepare(Vec3::X, &bodies, ELASTIC);
+        rows[1].prepare(Vec3::X, &bodies, HARDWARE);
+        let bound = rows[0].rebound.min(0.);
+        solve(&mut rows, &mut bodies, 1, &mut Vec::new());
+        assert!(
+            (bodies[1].vel.x - bound).abs() <= 1e-4,
+            "gap {gap} {} target {bound}",
+            bodies[1].vel.x
+        );
+        assert!((bodies[2].vel.x - bodies[1].vel.x).abs() <= 1e-4);
+        assert!(rows[1].slide.len() > 0. && rows[1].slide.len() <= rows[1].push * HARDWARE.grip);
+        let energy = bodies[1..]
+            .iter()
+            .map(|m| 0.5 * m.vel.dot(m.vel) / m.inv_mass)
+            .sum::<f64>();
+        let loss = rows.iter().map(|c| c.loss).sum::<f64>();
+        assert!((energy + loss - 5.455).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn t05_light_spacer_stays_centered_then_leaves_a_released_support() {
     // A trapped spacer with a vibration on the right support. Test a
     // fixed floor and a free support. With inclined normal rows, static
