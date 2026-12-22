@@ -12,8 +12,14 @@ use std::f64::consts::{PI, TAU};
 mod guide;
 pub use guide::{ContactId, ContactReading, Unresolved};
 use guide::{Contacts, Pair};
+#[path = "motion_checkpoint.rs"]
+mod motion_checkpoint;
+pub use motion_checkpoint::{FrameKey, MotionError};
 #[path = "float_joint.rs"]
 mod float_joint;
+#[cfg(test)]
+#[path = "motion_replay.rs"]
+mod motion_replay;
 use float_joint::Wetted;
 pub use float_joint::{FloatId, WaterReading};
 #[path = "joint_row.rs"]
@@ -975,7 +981,20 @@ mod tests {
                 for id in pair {
                     rig.recenter(id, Origin::new(parent.0 + axis * 100.));
                 }
-                let mut restored = rig.clone();
+                let key = FrameKey { id: 1, revision: 3 };
+                let frame = crate::flight::OrbitalState {
+                    primary: crate::flight::Body::Vale,
+                    epoch: crate::epoch::Epoch::ZERO.at_tick(300, 120).unwrap(),
+                    position: Vec3::ZERO,
+                    velocity: bulk,
+                };
+                let record = rig.save_motion(key, frame).unwrap();
+                let mut restored = Mechanism::default();
+                for _ in pair {
+                    restored.insert(mass(Vec3::ZERO));
+                }
+                assert_eq!(restored.restore_motion(key, &record), Ok(frame));
+                assert_eq!(restored.save_motion(key, frame).unwrap(), record);
                 for tick in 301..=600 {
                     for world in [&mut rig, &mut fixed_origin, &mut restored] {
                         world.step(DT, Vec3::ZERO).unwrap();

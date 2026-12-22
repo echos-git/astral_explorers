@@ -1,0 +1,277 @@
+//! Version 1 motion records for a known rigid-body scene. The immutable
+//! scene supplies the mass tensors, collision geometry and pair ordering.
+//! Preserve each working origin separately from the local accumulator.
+use super::{Basis, ContactReading, Mechanism, Origin, Vec3};
+use crate::{
+    epoch::Epoch,
+    flight::{Body, OrbitalState},
+};
+
+/// Logical frame and immutable scene revision. Change the revision whenever
+/// members, mass properties, pair order, shapes or materials change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameKey {
+    pub id: u64,
+    pub revision: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MotionError {
+    UnsupportedScene,
+    WrongScene,
+    Format,
+    InvalidState,
+    Capacity,
+}
+
+use MotionError::*;
+
+// Little endian. The counts fix the record length before any allocation.
+// Header, frame ID and revision, counts, primary, epoch and two vectors.
+const TAG: &[u8; 4] = b"KMF\x01";
+const HEADER: usize = 4 + 4 * 8 + 1 + 12 + 2 * 24;
+const MEMBER: usize = 6 * 24;
+const CONTACT: usize = 2 + 24 + 3 * 8;
+
+fn basis_valid(b: Basis) -> bool {
+    (b.right.dot(b.right) - 1.).abs() <= 1e-10
+        && (b.nose.dot(b.nose) - 1.).abs() <= 1e-10
+        && b.right.dot(b.nose).abs() <= 1e-10
+}
+
+fn write(out: &mut Vec<u8>, values: &[f64]) -> Result<(), MotionError> {
+    for &x in values {
+        if !x.is_finite() {
+            return Err(InvalidState);
+        }
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    Ok(())
+}
+
+fn vector(out: &mut Vec<u8>, v: Vec3) -> Result<(), MotionError> {
+    write(out, &[v.x, v.y, v.z])
+}
+
+struct Reader<'a>(&'a [u8]);
+
+impl Reader<'_> {
+    fn take<const N: usize>(&mut self) -> Result<[u8; N], MotionError> {
+        let (field, rest) = self.0.split_first_chunk().ok_or(Format)?;
+        self.0 = rest;
+        Ok(*field)
+    }
+
+    fn flag(&mut self) -> Result<bool, MotionError> {
+        match self.take()? {
+            [0] => Ok(false),
+            [1] => Ok(true),
+            _ => Err(Format),
+        }
+    }
+
+    fn value(&mut self) -> Result<f64, MotionError> {
+        let x = f64::from_le_bytes(self.take()?);
+        x.is_finite().then_some(x).ok_or(InvalidState)
+    }
+
+    fn vector(&mut self) -> Result<Vec3, MotionError> {
+        Ok(Vec3::new(self.value()?, self.value()?, self.value()?))
+    }
+}
+
+impl Mechanism {
+    fn record_size(&self) -> Result<usize, MotionError> {
+        if !self.joints.is_empty() || !self.floats.is_empty() {
+            return Err(UnsupportedScene);
+        }
+        HEADER
+            .checked_add(self.bodies.len().checked_mul(MEMBER).ok_or(Capacity)?)
+            .and_then(|n| n.checked_add(self.pairs.len().checked_mul(CONTACT)?))
+            .ok_or(Capacity)
+    }
+
+    /// Capture a completed step, including prescribed supports and retained
+    /// contact witnesses. Joints and floats require additional solver state.
+    pub fn save_motion(&self, key: FrameKey, frame: OrbitalState) -> Result<Vec<u8>, MotionError> {
+        let size = self.record_size()?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(size).map_err(|_| Capacity)?;
+        out.extend_from_slice(TAG);
+        for field in [
+            key.id,
+            key.revision,
+            self.bodies.len() as u64,
+            self.pairs.len() as u64,
+        ] {
+            out.extend_from_slice(&field.to_le_bytes());
+        }
+        out.push(match frame.primary {
+            Body::Vale => 0,
+            Body::Lune => 1,
+        });
+        out.extend_from_slice(&frame.epoch.to_bytes());
+        vector(&mut out, frame.position)?;
+        vector(&mut out, frame.velocity)?;
+        for b in &self.bodies {
+            if !basis_valid(b.basis) {
+                return Err(InvalidState);
+            }
+            for v in [
+                b.origin.0,
+                b.center,
+                b.velocity,
+                b.basis.right,
+                b.basis.nose,
+                b.spin,
+            ] {
+                vector(&mut out, v)?;
+            }
+        }
+        for p in &self.pairs {
+            let s = p.state;
+            out.extend_from_slice(&[p.retained as u8, s.touching as u8]);
+            vector(&mut out, s.impulse)?;
+            write(&mut out, &[s.loss, s.penetration, s.slip])?;
+        }
+        debug_assert_eq!(out.len(), size);
+        Ok(out)
+    }
+
+    /// Load onto the matching immutable scene and return its moving origin.
+    /// Validate all members and contact history before publishing any changes.
+    pub fn restore_motion(
+        &mut self,
+        key: FrameKey,
+        bytes: &[u8],
+    ) -> Result<OrbitalState, MotionError> {
+        let size = self.record_size()?;
+        let mut r = Reader(bytes.strip_prefix(TAG).ok_or(Format)?);
+        for expected in [
+            key.id,
+            key.revision,
+            self.bodies.len() as u64,
+            self.pairs.len() as u64,
+        ] {
+            if u64::from_le_bytes(r.take()?) != expected {
+                return Err(WrongScene);
+            }
+        }
+        if bytes.len() != size {
+            return Err(Format);
+        }
+        let frame = OrbitalState {
+            primary: if r.flag()? { Body::Lune } else { Body::Vale },
+            epoch: Epoch::from_bytes(r.take()?).ok_or(Format)?,
+            position: r.vector()?,
+            velocity: r.vector()?,
+        };
+
+        let mut bodies = Vec::new();
+        bodies
+            .try_reserve_exact(self.bodies.len())
+            .map_err(|_| Capacity)?;
+        for mut b in self.bodies.iter().copied() {
+            b.origin = Origin(r.vector()?);
+            b.center = r.vector()?;
+            b.velocity = r.vector()?;
+            b.basis = Basis {
+                right: r.vector()?,
+                nose: r.vector()?,
+            };
+            b.spin = r.vector()?;
+            if !basis_valid(b.basis) {
+                return Err(InvalidState);
+            }
+            bodies.push(b);
+        }
+        let mut contacts = Vec::new();
+        contacts
+            .try_reserve_exact(self.pairs.len())
+            .map_err(|_| Capacity)?;
+        for _ in &self.pairs {
+            let retained = r.flag()?;
+            let state = ContactReading {
+                touching: r.flag()?,
+                impulse: r.vector()?,
+                loss: r.value()?,
+                penetration: r.value()?,
+                slip: r.value()?,
+            };
+            if state.penetration < 0. || state.slip < 0. {
+                return Err(InvalidState);
+            }
+            contacts.push((retained, state));
+        }
+        debug_assert!(r.0.is_empty());
+        self.bodies = bodies;
+        for (p, (retained, state)) in self.pairs.iter_mut().zip(contacts) {
+            p.retained = retained;
+            p.state = state;
+        }
+        self.scratch = Default::default();
+        Ok(frame)
+    }
+}
+
+#[test]
+fn t09_reject_a_bad_frame_without_publishing_a_partial_restore() {
+    use super::{JointKind, Rigid};
+    use crate::encounter::Piece;
+    let key = FrameKey { id: 3, revision: 5 };
+    let frame = OrbitalState {
+        primary: Body::Lune,
+        epoch: Epoch::new(1_000_000_000_000, 999_999_900).unwrap(),
+        position: Vec3::new(-0., 700_000., -2.),
+        velocity: Vec3::X * 7500.,
+    };
+    let mut rig = Mechanism::default();
+    let a = rig.insert(Rigid::fixed(Vec3::ZERO));
+    let b = rig.insert(Rigid::sphere(Vec3::Y * 2., 0.5, 1.).moving(Vec3::X, Vec3::Z));
+    rig.collide([a, b], [Piece::sphere(Vec3::ZERO, 0.5); 2], 0.5);
+    let saved = rig.save_motion(key, frame).unwrap();
+    assert_eq!(saved.len(), HEADER + MEMBER * 2 + CONTACT);
+    assert_eq!(&saved[..4], b"KMF\x01");
+    rig.step(0.01, Vec3::ZERO).unwrap();
+    let live = rig.save_motion(key, frame).unwrap();
+    assert_ne!(live, saved);
+
+    for n in 0..saved.len() {
+        assert!(rig.restore_motion(key, &saved[..n]).is_err());
+    }
+    let mut extra = saved.clone();
+    extra.push(0);
+    assert_eq!(rig.restore_motion(key, &extra), Err(Format));
+    for (i, err) in [
+        (3, Format),
+        (4, WrongScene),
+        (12, WrongScene),
+        (20, WrongScene),
+        (28, WrongScene),
+        (36, Format),
+        (HEADER + 2 * MEMBER, Format),
+    ] {
+        let mut bad = saved.clone();
+        bad[i] = 255;
+        assert_eq!(rig.restore_motion(key, &bad), Err(err));
+    }
+    let mut invalid_epoch = saved.clone();
+    invalid_epoch[45..49].copy_from_slice(&1_000_000_000_u32.to_le_bytes());
+    assert_eq!(rig.restore_motion(key, &invalid_epoch), Err(Format));
+    for (i, value) in [
+        (49, f64::INFINITY),
+        (HEADER + 3 * 24, 0.),
+        (saved.len() - 8, f64::NAN),
+    ] {
+        let mut bad = saved.clone();
+        bad[i..i + 8].copy_from_slice(&value.to_le_bytes());
+        assert_eq!(rig.restore_motion(key, &bad), Err(InvalidState));
+    }
+    assert_eq!(rig.save_motion(key, frame).unwrap(), live);
+    let loaded = rig.restore_motion(key, &saved).unwrap();
+    assert_eq!(rig.save_motion(key, loaded).unwrap(), saved);
+
+    rig.connect([a, b], JointKind::Slider, Vec3::ZERO, Vec3::X, 0.);
+    assert_eq!(rig.save_motion(key, frame), Err(UnsupportedScene));
+    assert_eq!(rig.restore_motion(key, &saved), Err(UnsupportedScene));
+}

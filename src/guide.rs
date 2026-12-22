@@ -31,8 +31,8 @@ pub(super) struct Pair {
     ids: [usize; 2],
     pieces: [Piece; 2],
     grip: f64,
-    state: ContactReading,
-    retained: bool,
+    pub(super) state: ContactReading,
+    pub(super) retained: bool,
 }
 
 #[derive(Default)]

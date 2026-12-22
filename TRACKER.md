@@ -7,7 +7,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 ## Current queue
 
 1. **14, 21** · Verify changing contacts on a flexing assembly before and after simultaneous separation.
-2. **Active · 01, 02** · Save and restore a moving rigid-body frame and compare subsequent motion and impacts.
+2. **Active · 01, 02** · Preserve impact group IDs across a moving-frame checkpoint and replay.
 3. Continue the remaining [work plan](WORK_PLAN.md) in dependency order. Keep **23** running and benchmark hot loops throughout. Favor contiguous batches that can use SIMD. Online play and Vulkan remain outside the initial mission.
 
 **Deferred · 14, 22** · Part and mount overload follows from local inertial loads and material strength. Check whether equipment inside a surviving part needs independent acceleration limits. Only add them for failure modes the structural model misses, with much higher tolerances than crew.
@@ -17,8 +17,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | ID | State | Present evidence and next gap |
 |---|---|---|
 | 00 | Verified | The [offline build](README.md#run-the-offline-simulation-check) checks Rust and Cargo 1.95.0, runs library tests, compares debug and release [missions](examples/headless.rs) and writes a run manifest. The desktop feature is off for this check. |
-| 01 | Active | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. [Integer epochs and rational tick deadlines](src/epoch.rs) pass rollover and long-offset checks. [Rover orders](src/control/rover_order.rs) preserve their original generation through replay. T01a drift, recentering and [translated supports](src/guide.rs) pass. [Local views](src/orbital_state.rs) and 20 km/s impact momentum pass T01a. Frame identity and event IDs remain. |
-| 02 | Active | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. Checking T09 moving-frame serialization and replay before full flight checkpoints and transactional edits. |
+| 01 | Active | SI and body transforms in [flight](src/flight.rs), ordered commands and an independent 60 Hz clock. [Integer epochs and rational tick deadlines](src/epoch.rs) pass rollover and long-offset checks. [Rover orders](src/control/rover_order.rs) preserve their original generation through replay. T01a drift, recentering and [translated supports](src/guide.rs) pass. [Local views](src/orbital_state.rs) and 20 km/s impact momentum pass T01a. [Frame keys](src/motion_checkpoint.rs) identify scenes across reload. Event IDs remain. |
+| 02 | Active | Craft save/load and undo. Reusable in-memory flight snapshots survive fracture. [T09 rigid frame replay](src/motion_replay.rs) passes for free bodies and prescribed supports with contact history. Checking event identity. Joints, floats, full flight and graph transactions remain. |
 | 03 | Open | Checkpoint supervisor and exact restart T09. |
 | 04 | Partial | AppKit and Metal host with shared frame data and event positions for left presses. A [dedicated flight thread](src/physics_worker.rs) publishes coherent snapshots by atomic exchange. Reset retires a busy writer without blocking the UI. Validate compute, replay and presentation T08. |
 | 10 | Verified | Epoch coasts and moving primaries in [flight](src/flight.rs). Quiet principal-axis coasts reuse the boundary horizon for steps up to 64 s. [Independent T01 vectors](benchmarks/orbit/README.md) pass in both time directions through 10,000 revolutions. [P3b](src/cutoff_fixture.rs) passes. Powered and unpowered frame schedules agree. The map and flight catch brief lunar entries. All 53 coast vectors and [split-epoch queries](src/orbital_state.rs) pass, including the moving primary. The [translated frame checks](src/orbit_fixture.rs) and [impact controls](src/impact_fixture.rs) pass. |
@@ -46,6 +46,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **01, 02 · Rigid motion checkpoint.** `cargo test --locked --lib flight::mechanism::` passed all 17 tests. A KMF v1 checkpoint restored into a fresh copy of the same scene reproduced all 32 steps byte for byte, including the two 3 N·s strikes at steps 9 and 24. The slow-drift test now also restores from bytes. All truncations, a bad last field, wrong scene and invalid basis left the old state intact. The caller supplies the matching immutable geometry and revision. Explicit impact IDs, articulated and floating mechanisms, and full flight state remain.
 
 - **01, 10 · Frame translations and common motion.** `cargo test --locked t01` (17 library, one desktop) and `cargo test --locked --lib guide_across_origins` passed. A 2 mm gap stayed within one local float spacing and 7,500.01 − 7,500 m/s within 1 µm/s under all signed axis translations through 150 Gm. Both negative controls failed the tolerances as expected. Mixed epochs, nonfinite values and excessive rounding were rejected. A 20 km/s sphere pair and thin slab met their 50 ns gates and conserved momentum within 10⁻⁶ kg m/s. The tangent gave no impulse and the 10 µm miss stayed clear. Recentered views left the coast unchanged. T01 and task 10’s frame checks pass. FLEET/BURST precision costs and T09 checkpoints remain separate work.
 
