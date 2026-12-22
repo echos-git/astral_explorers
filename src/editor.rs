@@ -82,15 +82,20 @@ fn part_tile(panel: Rect, j: usize, count: usize) -> Rect {
 // A pickup is a draft. Only the second click may change the design or history.
 struct Grip {
     source: Source,
-    lifted: Option<Box<Candidate>>,
+    lifted: Box<Candidate>,
     turns: u8,
     tilt: [i16; 3],
 }
 impl Grip {
-    fn new(source: Source, lifted: Option<Box<Candidate>>) -> Self {
+    fn new(source: Source, craft: Craft, index: usize) -> Self {
         Self {
             source,
-            lifted,
+            lifted: Box::new(Candidate {
+                report: craft.check(),
+                craft,
+                index,
+                lift: 0.,
+            }),
             turns: 0,
             tilt: [0; 3],
         }
@@ -315,12 +320,6 @@ impl Editor {
                 if self.craft.is_mount(index) {
                     self.tools.grab_ring(self.craft.copies(index));
                 }
-                let lifted = Candidate {
-                    report: craft.check(),
-                    craft,
-                    index: id,
-                    lift: 0.,
-                };
                 // A copy, like a catalog part, has no original to delete.
                 // The lifted draft carries its settings and descendants.
                 let source = if copying {
@@ -328,7 +327,7 @@ impl Editor {
                 } else {
                     Source::Existing(index)
                 };
-                self.grip = Some(Grip::new(source, Some(Box::new(lifted))));
+                self.grip = Some(Grip::new(source, craft, id));
             }
             Err(reason) => self.notify(reason),
         }
@@ -343,7 +342,7 @@ impl Editor {
     }
 
     fn lifted(&self) -> Option<&Candidate> {
-        self.grip.as_ref()?.lifted.as_deref()
+        self.grip.as_ref().map(|grip| grip.lifted.as_ref())
     }
 
     fn keys(&mut self, g: &Canvas, parts: &[Part]) {
@@ -502,7 +501,10 @@ impl Editor {
             }
             if !holding && g.clicked(tile) {
                 self.tools.tool = Tool::Place;
-                self.grip = Some(Grip::new(Source::New(p), None));
+                match self.craft.loose_part(p) {
+                    Ok((craft, id)) => self.grip = Some(Grip::new(Source::New(p), craft, id)),
+                    Err(reason) => self.notify(reason),
+                }
             }
             if hot && self.grip.is_none() {
                 tooltip = Some((p, tile.y));
@@ -584,20 +586,24 @@ impl Editor {
         }
         let inside = g.over(work) && !over_tools && self.stage_drag.is_none();
         if let Some(grip) = &self.grip {
-            let (craft, report) = self.lifted().map_or((&self.craft, &self.report), |edit| {
-                (&edit.craft, &edit.report)
-            });
+            let craft = &grip.lifted.craft;
+            let report = &grip.lifted.report;
             let size = report.size;
             let mut ghost = Vec::new();
-            if inside {
+            let beside_picker = g.over(bay) && g.mx < work.x;
+            if inside || beside_picker {
                 let camera = spatial::bay_camera(bay, &self.orbit, size);
-                let target = self.placement_target(g, work, &camera, grip);
-                let candidate = match (target, self.lifted()) {
-                    (Err(PlacementError::Invalid(reason)), Some(lifted)) => {
-                        Self::park_candidate(g, &camera, lifted, grip)
-                            .map_err(|_| PlacementError::Invalid(reason))
+                let candidate = if beside_picker {
+                    let point = grip.beside_picker(&camera, work, g.my);
+                    grip.free_preview(&camera, point)
+                        .map_err(PlacementError::Invalid)
+                } else {
+                    match self.placement_target(g, work, &camera, grip) {
+                        Err(PlacementError::Invalid(_)) if grip.can_park(g, &camera) => grip
+                            .free_preview(&camera, (g.mx, g.my))
+                            .map_err(PlacementError::Invalid),
+                        result => result,
                     }
-                    (result, _) => result,
                 };
                 match candidate {
                     Ok(edit) => {
@@ -614,6 +620,11 @@ impl Editor {
                         self.balance.markers(g, &view, &edit.report, edit.lift);
                         if parked {
                             spatial::highlight(g, None, Some(edit.index));
+                        } else {
+                            let base_drop = edit.report.size.axial - size.axial - edit.lift;
+                            spatial::preview(g, edit.index, edit.lift, base_drop);
+                        }
+                        if parked && inside {
                             let y = work.y + 87.;
                             g.rounded(rect(work.cx() - 150., y - 13., 300., 26.), 6., 0x131b24ee);
                             g.center(
@@ -624,11 +635,8 @@ impl Editor {
                                 BOLD,
                                 "Click to park in the bay",
                             );
-                        } else {
-                            let base_drop = edit.report.size.axial - size.axial - edit.lift;
-                            spatial::preview(g, edit.index, edit.lift, base_drop);
                         }
-                        if g.i.pressed {
+                        if inside && g.i.pressed {
                             self.commit(edit.craft, edit.report, Some(edit.index));
                             return None;
                         }
@@ -651,9 +659,7 @@ impl Editor {
             // Keep the lifted group off its old socket, including over the
             // catalog. Draw any blocked copies last for translucent blending.
             let mut visible = craft.floating_instances(size.axial);
-            if let Some(edit) = self.lifted() {
-                visible.retain(|v| v.index != edit.index);
-            }
+            visible.retain(|v| v.index != grip.lifted.index);
             visible.extend_from_slice(report.instances());
             for v in &mut ghost {
                 v.index = BLOCKED;
@@ -1269,11 +1275,11 @@ mod tests {
             e.report.size,
         )
     }
-    fn grab(e: &mut Editor, part: Part) {
+    fn grab(e: &mut Editor, part: Part) -> Frame {
         let index = PARTS.iter().position(|&p| p == part).unwrap();
         e.catalogue_page = index / PAGE_SIZE;
         let j = index % PAGE_SIZE;
-        draw(
+        let frame = draw(
             e,
             Input {
                 pressed: true,
@@ -1284,6 +1290,7 @@ mod tests {
             },
         );
         assert!(matches!(e.grip.as_ref().unwrap().source,Source::New(p) if p==part));
+        frame
     }
     fn place(e: &mut Editor, (mx, my): (f32, f32), ctrl: bool, click: bool) -> Frame {
         let mut input = Input {
@@ -1351,6 +1358,73 @@ mod tests {
         press(&mut e, 175., TOP + 33.);
         press(&mut e, 65., TOP + 90.);
         assert!(matches!(e.grip.unwrap().source, Source::New(p) if p == Gear));
+    }
+
+    #[test]
+    fn every_catalogue_tile_renders_a_loose_part_on_the_pickup_frame() {
+        let mut e = Editor::default();
+        for part in PARTS {
+            let frame = grab(&mut e, part);
+            let draft = e.lifted().unwrap();
+            assert_eq!(draft.craft.floating_part(draft.index), Some(part));
+            assert_eq!(draft.craft.floating_count(), 1);
+            assert_eq!(frame.scene[70], draft.index as f32);
+            assert!(
+                frame
+                    .model
+                    .mesh
+                    .vertices
+                    .iter()
+                    .any(|v| v.part & (1 << 28) != 0 && (v.part & 255) as usize == draft.index)
+            );
+            assert!(
+                !frame
+                    .texts
+                    .iter()
+                    .any(|t| t.text == "Click to park in the bay")
+            );
+            assert_eq!(e.craft, Craft::default());
+            assert!(e.undo.is_empty());
+            keypress(&mut e, 27, false);
+            assert!(e.grip.is_none());
+        }
+    }
+
+    #[test]
+    fn catalogue_ghost_tracks_the_pointer_and_can_be_parked_or_cancelled() {
+        let mut e = Editor::default();
+        e.replace(Craft::empty());
+        let history = e.undo.len();
+        grab(&mut e, Tank);
+        let id = e.lifted().unwrap().index;
+        let cam = camera(&e);
+        for (mx, my) in [(360., 440.), (935., 370.)] {
+            let mut frame = place(&mut e, (mx, my), false, false);
+            let input = Input {
+                mx,
+                my,
+                ..test_input()
+            };
+            assert_eq!(cam.pick(&mut Canvas::new(&mut frame, &input)), Some(id));
+            assert!(e.craft.is_empty() && e.craft.floating_count() == 0);
+            assert_eq!(e.undo.len(), history);
+        }
+        place(&mut e, cam.socket(0.), false, true);
+        assert_eq!(e.craft.part(0), Some(Tank));
+        assert_eq!(e.craft.floating_count(), 0);
+        let original = e.craft.clone();
+        grab(&mut e, Radial);
+        place(&mut e, (65., TOP + 90.), false, true);
+        assert!(e.grip.is_none());
+        assert_eq!(e.craft, original);
+        grab(&mut e, Booster);
+        place(&mut e, (355., 375.), false, true);
+        assert_eq!(e.craft.floating_part(e.selected.unwrap()), Some(Booster));
+        assert_eq!(e.report.mass, original.check().mass);
+        assert_eq!(Craft::decode(&e.craft.encode()).unwrap(), e.craft);
+        e.history(true);
+        assert_eq!(e.craft, original);
+        assert_eq!(e.undo.len(), history + 1);
     }
 
     #[test]

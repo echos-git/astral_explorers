@@ -94,31 +94,49 @@ impl Editor {
         self.tools.tool = Tool::Place;
         self.apply(edit);
     }
+}
 
-    pub(super) fn park_candidate(
-        g: &Canvas,
-        camera: &Camera,
-        lifted: &Candidate,
-        grip: &Grip,
-    ) -> Result<Candidate, &'static str> {
-        let size = lifted.report.size;
+impl Grip {
+    // Keep the pickup visible beside its tile even when an empty bay
+    // or a close zoom makes the hull much wider than the tile.
+    pub(super) fn beside_picker(&self, camera: &Camera, work: Rect, y: f32) -> (f32, f32) {
+        use handle::Perspective;
+        let size = self.lifted.report.size;
+        let spec = self.lifted.craft.part(self.lifted.index).unwrap().spec();
+        let center = Vec3::Y * f64::from(size.height() * 0.5 - size.axial);
+        let scale = camera.view_scale(camera.view_point(center).z) as f32;
+        let inset = (spec.width * scale * 0.65 + 12.).min(work.w * 0.3);
+        let half = (spec.height * scale * 0.6).min(work.h * 0.35);
+        (
+            work.x + inset,
+            y.clamp(work.y + 72. + half, work.bottom() - half),
+        )
+    }
+
+    pub(super) fn can_park(&self, g: &Canvas, camera: &Camera) -> bool {
+        let lifted = &self.lifted;
         let (origin, ray) = camera.ray(g.mx, g.my);
-        if lifted
+        !lifted
             .report
             .instances()
             .iter()
             .any(|&part| over_hull(origin, ray, part))
-            || lifted
+            && !lifted
                 .craft
-                .floating_instances(size.axial)
+                .floating_instances(lifted.report.size.axial)
                 .into_iter()
                 .any(|v| v.index != lifted.index && over_hull(origin, ray, v))
-        {
-            return Err("Move into clear space to detach");
-        }
-        let (mut craft, index) = lifted.craft.parked(lifted.index, [0; 3], grip.turns)?;
-        craft.tilt(index, grip.tilt)?;
-        let point = camera.bay_point(g.mx, g.my, size.height() * 0.5);
+    }
+
+    pub(super) fn free_preview(
+        &self,
+        camera: &Camera,
+        (mx, my): (f32, f32),
+    ) -> Result<Candidate, &'static str> {
+        let lifted = &self.lifted;
+        let (mut craft, index) = lifted.craft.parked(lifted.index, [0; 3], self.turns)?;
+        craft.tilt(index, self.tilt)?;
+        let point = camera.bay_point(mx, my, lifted.report.size.height() * 0.5);
         let origin = craft
             .floating_instances(0.)
             .into_iter()

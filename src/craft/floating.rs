@@ -286,6 +286,26 @@ impl Craft {
         Ok(detached)
     }
 
+    /// Start a loose part in the same local frame as detached hardware.
+    /// A radial-only part needs a hidden wall to define its outward axis.
+    pub fn loose_part(&self, part: Part) -> Edit<(Self, usize)> {
+        let mut local = Self::empty();
+        local.stage_count = self.stage_count;
+        let root = if part.axial() {
+            local.stack.push(Piece::new(part));
+            0
+        } else {
+            local.stack.push(Piece::new(Tank));
+            local.attach(part, 0, 0, 0, 1)?
+        };
+        self.with_floating(Floating {
+            position: [0; 3],
+            copies: 1,
+            root,
+            local,
+        })
+    }
+
     /// Copy a parked group or every descendant of the selected attachment.
     /// The source stays in place.
     pub fn duplicated(&self, index: usize, position: [i32; 3]) -> Edit<(Self, usize)> {
@@ -293,9 +313,13 @@ impl Craft {
             Ok(slot) => self.floating[slot].clone(),
             Err(_) => self.copy_attachment(index, true)?,
         };
+        self.with_floating(Floating { position, ..group })
+    }
+
+    fn with_floating(&self, group: Floating) -> Edit<(Self, usize)> {
         let mut next = self.clone();
         let id = MAX_PARTS + next.floating.len();
-        next.floating.push(Floating { position, ..group });
+        next.floating.push(group);
         next.validate()?;
         Ok((next, id))
     }

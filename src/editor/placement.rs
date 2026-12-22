@@ -354,10 +354,9 @@ impl Editor {
         grip: &Grip,
     ) -> Result<Candidate, PlacementError> {
         use Placement::*;
-        let (craft, report, source) = match grip.lifted.as_deref() {
-            Some(edit) => (&edit.craft, &edit.report, Source::Existing(edit.index)),
-            None => (&self.craft, &self.report, grip.source),
-        };
+        let craft = &grip.lifted.craft;
+        let report = &grip.lifted.report;
+        let source = Source::Existing(grip.lifted.index);
         let p = craft.held_part(source).ok_or("Missing part")?;
         let ctrl = control(g);
         let nodes = self.tools.nodes(p, ctrl);
@@ -410,12 +409,7 @@ impl Editor {
                     );
                 }
             }
-            if ctrl
-                && p.rail()
-                && (matches!(source, Source::New(_))
-                    || matches!(source,Source::Existing(i) if craft.is_floating(i)))
-                && craft.direct_mount(v.index)
-            {
+            if ctrl && p.rail() && craft.direct_mount(v.index) {
                 let (x, y) = project(camera, v.center());
                 socket(x, y, UnderRing(v.index), GOLD);
             }
@@ -433,13 +427,14 @@ impl Editor {
             }
         }
         let target = if craft.is_empty() {
-            if matches!(source, Source::Existing(i) if craft.is_floating(i)) {
-                let (x, y) = camera.socket(0.);
-                let hot = (g.mx - x).hypot(g.my - y) < 64.;
-                marker(g, x, y, MINT, hot);
-                if !hot {
-                    return Err("Click the center node to start".into());
-                }
+            if !p.axial() {
+                return Err("Start with a stack part".into());
+            }
+            let (x, y) = camera.socket(0.);
+            let hot = (g.mx - x).hypot(g.my - y) < 64.;
+            marker(g, x, y, MINT, hot);
+            if !hot {
+                return Err("Click the center node to start".into());
             }
             First
         } else if let Some((x, y, point, color)) = target {
