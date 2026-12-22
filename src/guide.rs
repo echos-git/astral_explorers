@@ -110,7 +110,7 @@ impl Contacts {
             }
             // Shared faces, adjacent panels and multiple witnesses can
             // report the same error. Only apply the remaining displacement.
-            let applied = bodies[id].center - self.paths[i][side].center;
+            let applied = bodies[id].center_in(bodies[a].origin) - self.paths[i][side].center;
             // A released 250 mm wheel can grow by up to 12.49 mm
             // when switching from the rounded tread to the whole rim.
             let depth = (hit.penetration - 2e-6).min(0.013) - applied.dot(n);
@@ -132,11 +132,14 @@ impl Contacts {
         self.paths.clear();
         let mut impact = false;
         for (i, p) in pairs.iter_mut().enumerate() {
+            // The cast, support points and impulse levers all use the
+            // first body's local origin, including across a cell boundary.
+            let origin = bodies[p.ids[0]].origin;
             let [a, b] = std::array::from_fn(|j| {
                 let body = &bodies[p.ids[j]];
                 Path {
                     piece: p.pieces[j].transform(|v| body.direction(v)),
-                    center: body.center,
+                    center: body.center_in(origin),
                     velocity: body.velocity,
                     spin: body.spin,
                 }
@@ -242,6 +245,55 @@ impl Contacts {
 mod tests {
     use super::super::{Drive, JointKind};
     use super::*;
+
+    #[test]
+    fn guide_across_origins() {
+        use super::super::Origin;
+        let size = Vec3::new(0.1, 0.06, 0.2);
+        let car = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, size * 0.5);
+        let wall = Piece::cuboid(Vec3::X * 0.053, Vec3::X, Vec3::Y, Vec3::new(0.001, 0.1, 2.));
+        let gap = 0.002;
+        let spacing = f64::from(f32::from_bits(0.002_f32.to_bits() + 1) - 0.002_f32);
+        for shift in [0., 600_000., 7_000_000., 150_000_000_000.] {
+            for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+                for sign in [-1., 1.] {
+                    let parent = axis * (shift * sign);
+                    let origin = Origin::new(parent);
+                    let d = Vec3::new(64., -32., 16.);
+                    let mut world = Mechanism::default();
+                    let rail = world.insert(Rigid::fixed(Vec3::ZERO).based_at(origin));
+                    let sled = world.insert(
+                        Rigid::block(d, size, 1.)
+                            .based_at(Origin::new(parent - d))
+                            .moving(Vec3::X * 20_000., Vec3::ZERO),
+                    );
+                    let pair = world.collide([rail, sled], [wall, car], 0.);
+                    let joint = world.connect_at(
+                        [rail, sled],
+                        JointKind::Slider,
+                        (origin, Vec3::X * 0.0015),
+                        Vec3::X,
+                        10.,
+                    );
+                    world.step(0.000005, Vec3::ZERO).unwrap();
+                    let at = world.body(sled).center_in(origin).x;
+                    assert!(
+                        (at - gap).abs() < spacing
+                            && (world.reading(joint).travel - gap).abs() < spacing
+                    );
+                    assert!((world.contact(pair).impulse.x + 20_000.).abs() < 1e-5);
+                    world.recenter(sled, origin);
+                    world.recenter(rail, Origin::new(parent + d));
+                    world.step(0.001, Vec3::ZERO).unwrap();
+                    assert!((world.body(sled).center_in(origin).x - gap).abs() < spacing);
+                    assert!(world.contact(pair).impulse.len() < 1e-8);
+                    assert!(world.reading(joint).error < spacing);
+                }
+            }
+        }
+        let distance = 150_000_000_000.;
+        assert_eq!((distance + gap) - distance, 0.00201416015625);
+    }
 
     #[test]
     fn rails_leave_the_channel_open_and_stop_a_fast_slider() {

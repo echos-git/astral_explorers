@@ -51,11 +51,25 @@ struct Mass {
     inertia: Inertia,
 }
 
-/// Origin at the mass center. All input positions and velocities are
-/// relative to the same nonrotating working frame. Spin is in rad/s.
+/// A translation inside one nonrotating working frame. All origins
+/// move with its bulk velocity. Subtract the bulk velocity before
+/// inserting bodies. Do not flatten fine detail into these offsets.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Origin(Vec3);
+
+impl Origin {
+    pub fn new(offset: Vec3) -> Self {
+        assert!(offset.x.is_finite() && offset.y.is_finite() && offset.z.is_finite());
+        Self(offset)
+    }
+}
+
+/// Local position of the mass center. Velocities share a single
+/// nonrotating parent basis and epoch. Spin is in rad/s.
 #[derive(Debug, Clone, Copy)]
 pub struct Rigid {
     mass: Option<Mass>,
+    origin: Origin,
     center: Vec3,
     basis: Basis,
     velocity: Vec3,
@@ -66,6 +80,7 @@ impl Rigid {
     pub fn fixed(center: Vec3) -> Self {
         Self {
             mass: None,
+            origin: Origin::default(),
             center,
             basis: Basis {
                 right: Vec3::X,
@@ -128,8 +143,18 @@ impl Rigid {
         self.spin = spin;
         self
     }
+    /// Interpret the constructor's center in a supplied local frame.
+    pub fn based_at(mut self, origin: Origin) -> Self {
+        self.origin = origin;
+        self
+    }
+    pub fn center_in(&self, origin: Origin) -> Vec3 {
+        (self.origin.0 - origin.0) + self.center
+    }
+    /// For local scenes. For distant scenes choose a nearby origin
+    /// explicitly with center_in to avoid rounding away small changes.
     pub fn center(&self) -> Vec3 {
-        self.center
+        self.center_in(Origin::default())
     }
     pub fn velocity(&self) -> Vec3 {
         self.velocity
@@ -141,7 +166,7 @@ impl Rigid {
         self.basis.world(local)
     }
     pub fn point(&self, local: Vec3) -> Vec3 {
-        self.center + self.direction(local)
+        self.center() + self.direction(local)
     }
     pub fn momentum(&self) -> Vec3 {
         self.mass.map_or(Vec3::ZERO, |m| self.velocity * m.kg)
@@ -234,17 +259,20 @@ struct Socket {
     guide: Vec3,
 }
 impl Socket {
-    fn new(body: &Rigid, anchor: Vec3, axis: Vec3, guide: Vec3) -> Self {
+    fn new(body: &Rigid, (origin, anchor): (Origin, Vec3), axis: Vec3, guide: Vec3) -> Self {
         Self {
-            local: body.basis.local(anchor - body.center),
+            local: body.basis.local(anchor - body.center_in(origin)),
             axis: body.basis.local(axis),
             guide: body.basis.local(guide),
         }
     }
-    fn at(self, body: &Rigid) -> (Vec3, [Vec3; 3]) {
+    fn at(self, body: &Rigid, origin: Origin) -> (Vec3, [Vec3; 3]) {
         let n = body.direction(self.axis);
         let u = body.direction(self.guide);
-        (body.point(self.local), [n, u, n.cross(u)])
+        (
+            body.center_in(origin) + body.direction(self.local),
+            [n, u, n.cross(u)],
+        )
     }
 }
 
@@ -353,7 +381,8 @@ pub struct Reading {
 
 impl Joint {
     fn frames(&self, bodies: &[Rigid]) -> [(Vec3, [Vec3; 3]); 2] {
-        std::array::from_fn(|i| self.sockets[i].at(&bodies[self.pair[i]]))
+        let origin = bodies[self.pair[0]].origin;
+        std::array::from_fn(|i| self.sockets[i].at(&bodies[self.pair[i]], origin))
     }
     fn axle(&self, n: Vec3, u: Vec3, v: Vec3, guide: Vec3) -> (Vec3, Vec3) {
         if self.steering.is_some() {
@@ -425,8 +454,9 @@ impl Joint {
         let speed = match self.kind {
             JointKind::Hinge => (b.spin - a.spin).dot(n),
             JointKind::Slider | JointKind::Wheel { .. } => {
-                let p = b.point(self.sockets[1].local);
-                let at = |item: &Rigid| item.velocity + item.spin.cross(p - item.center);
+                let p = b.center_in(a.origin) + b.direction(self.sockets[1].local);
+                let at =
+                    |item: &Rigid| item.velocity + item.spin.cross(p - item.center_in(a.origin));
                 (at(b) - at(a)).dot(n)
             }
         };
@@ -442,7 +472,8 @@ impl Joint {
             return;
         }
         let [(a, [n, u, v]), (b, [axis, guide, third])] = self.frames(bodies);
-        let arms = self.pair.map(|i| b - bodies[i].center);
+        let origin = bodies[self.pair[0]].origin;
+        let arms = self.pair.map(|i| b - bodies[i].center_in(origin));
         let gap = b - a;
         let hinge = self.kind == JointKind::Hinge;
         let wheel = matches!(self.kind, JointKind::Wheel { .. });
@@ -580,6 +611,14 @@ impl Mechanism {
         &self.bodies[id.0]
     }
 
+    /// Re-express one member between accepted steps. Sockets, cached
+    /// impulses and velocities stay in their original physical frames.
+    pub fn recenter(&mut self, id: BodyId, origin: Origin) {
+        let body = &mut self.bodies[id.0];
+        body.center = body.center_in(origin);
+        body.origin = origin;
+    }
+
     /// Match a newly fitted collider to fixed supports before publishing
     /// it. Any incoming speed is resolved at the next step's time zero.
     pub(crate) fn refit(&mut self) -> bool {
@@ -595,6 +634,18 @@ impl Mechanism {
         pair: [BodyId; 2],
         kind: JointKind,
         anchor: Vec3,
+        axis: Vec3,
+        rating: f64,
+    ) -> JointId {
+        self.connect_at(pair, kind, (Origin::default(), anchor), axis, rating)
+    }
+
+    /// Place both sockets relative to a nearby working origin.
+    pub fn connect_at(
+        &mut self,
+        pair: [BodyId; 2],
+        kind: JointKind,
+        anchor: (Origin, Vec3),
         axis: Vec3,
         rating: f64,
     ) -> JointId {
