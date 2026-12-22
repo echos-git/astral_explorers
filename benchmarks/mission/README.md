@@ -28,6 +28,21 @@ seven contact groups matched that run. [Splitting a rebound at ground
 impact](../encounters/README.md#ground-contact-before-a-rebound) changed the
 debris events. The command recordings and landing tick remain unchanged.
 
+## Tank release timing
+
+The reference includes the tank damage and release timing changes through
+`1bc3472`. Comparing with `f2c468e` preserves all five input files, nine
+groups and the order and identities of the 12 colliding pairs. The only
+changed lines are the last two Lune debris contacts between bodies 3 and
+4, parts 8 and 7. They arrive 18.13 and 18.38 µs later. The changes are bounded by
+10.22 mm in position, 0.051 m/s in closing speed, 480 N·s in impulse
+and 13.1 kJ in dissipated energy. These rounded bounds describe that
+comparison. The command above still compares every byte.
+
+The release build at `85af8b3` reproduced the new log and landed on tick
+1,289,236 at 1.502735 m/s with 48.0162% fuel. All 80 scheduled runs and
+88 restores matched.
+
 ## Coverage
 
 | Recording | Tick count | What happens |
