@@ -47,7 +47,8 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
     }
     float pixel=(s[1]/size.y)/(s[2]<1.5f?s[34]:s[18]);
     eye*=.001f;
-    AirPath path=airPath(eye,ray,pixel);
+    float eyeHeight=s[2]<1.5f&&s[10]<.5f ? s[12]*.001f : 0.f;
+    AirPath path=airPath(eye,ray,pixel,eyeHeight);
     if(path.start>=path.end){
         sky.write(float4(0),gid);
         transmission.write(float4(1),gid);

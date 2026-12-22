@@ -4,7 +4,7 @@
 #import <simd/simd.h>
 #include <assert.h>
 
-typedef struct { simd_float3 eye, ray, sun; float pixel; } Ray;
+typedef struct { simd_float3 eye, ray, sun; float pixel, height; } Ray;
 static const simd_double3 beta={.010,.022,.049};
 
 static double density(simd_double3 p){
@@ -16,6 +16,7 @@ static double density(simd_double3 p){
 // to the Sun independently at each point, without the shader's table.
 static simd_double4 reference(Ray sample,int n){
     simd_double3 o=__builtin_convertvector(sample.eye,simd_double3);
+    o.y=600.+sample.height;
     simd_double3 d=simd_normalize(__builtin_convertvector(sample.ray,simd_double3));
     simd_double3 s=simd_normalize(__builtin_convertvector(sample.sun,simd_double3));
     double b=simd_dot(o,d),delta=b*b-simd_dot(o,o);
@@ -52,7 +53,7 @@ int main(void){ @autoreleasepool {
     const double elevations[]={-90.,-5.,-.2,.2,2.,15.,70.};
     const double suns[]={-45.,-6.,0.,45.};
     enum { H=sizeof(heights)/sizeof(double), E=sizeof(elevations)/sizeof(double),
-           S=sizeof(suns)/sizeof(double), count=H*E*S, total=count+3 };
+           S=sizeof(suns)/sizeof(double), count=H*E*S, low=96, total=count+3+low };
     enum { frames=8, tracks=24*12, ascent=frames*tracks };
     Ray rays[total+ascent];
     int used=0;
@@ -62,21 +63,28 @@ int main(void){ @autoreleasepool {
             double a=fmax(-M_PI_2,elevations[j]*M_PI/180.-acos(600./radius));
             for(int k=0;k<S;k++){
                 double b=suns[k]*M_PI/180.;
-                rays[used++]=(Ray){{0,radius,0},{cos(a),sin(a),0},{cos(b),sin(b),0},0};
+                rays[used++]=(Ray){{0,radius,0},{cos(a),sin(a),0},{cos(b),sin(b),0},0,heights[i]};
             }
         }
     }
     // At 1 km the ground can hide the far layer without a near cloud in front.
     for(int j=-1;j<=1;j++){
         double a=-acos(600./601.)+.002*j;
-        rays[used++]=(Ray){{0,601,0},{cos(a),sin(a),0},{0,1,0},.001f};
+        rays[used++]=(Ray){{0,601,0},{cos(a),sin(a),0},{0,1,0},.001f,1};
+    }
+    // Rotate the eye at the flight camera's minimum clearance. The short
+    // air column above level ground should be independent of azimuth.
+    const double dips[]={.5,1.,3.};
+    for(int j=0;j<low;j++){
+        double az=2.*M_PI*j/low, a=-dips[j%3]*M_PI/180.;
+        rays[used++]=(Ray){{0,600.00055,0},{cos(az)*cos(a),sin(a),sin(az)*cos(a)},{0,1,0},.001f,.00055f};
     }
     // Fixed grazing directions every 10 m of ascent. Impact radii stay
     // clear of the ground and both shell tangencies throughout each track.
     for(int i=0;i<tracks;i++){
         double az=2.*M_PI*(i/12)/24., x=(600.9+.4*(i%12))/612.6;
         for(int j=0;j<frames;j++)
-            rays[used++]=(Ray){{0,612.6+.01*j,0},{x*cos(az),-sqrt(1.-x*x),x*sin(az)},{0,1,0},.001f};
+            rays[used++]=(Ray){{0,612.6+.01*j,0},{x*cos(az),-sqrt(1.-x*x),x*sin(az)},{0,1,0},.001f,12.6+.01*j};
     }
     id<MTLDevice> gpu=MTLCreateSystemDefaultDevice();
     assert(gpu);
@@ -86,10 +94,10 @@ int main(void){ @autoreleasepool {
     assert(source&&clouds);
     source=[source stringByAppendingString:clouds];
     source=[source stringByAppendingString:
-        @"\nstruct Ray {float3 eye,ray,sun; float pixel;};"
+        @"\nstruct Ray {float3 eye,ray,sun; float pixel,height;};"
          "kernel void probe(device const Ray* rays [[buffer(0)]],device float4* out [[buffer(1)]],"
          "texture2d<float> table [[texture(0)]],texture3d<float> noise [[texture(1)]],uint i [[thread_position_in_grid]]){"
-         "Ray r=rays[i]; AirPath p=airPath(r.eye,r.ray,r.pixel);"
+         "Ray r=rays[i]; AirPath p=airPath(r.eye,r.ray,r.pixel,r.height);"
          "CloudLight c=marchClouds(p,r.ray,r.sun,r.pixel,dot(r.eye,r.ray),noise,CloudsHigh);"
          "out[2*i+1]=float4(c.direct,c.ambient,c.distance,c.transmission);"
          "if(noise.get_width()==1){out[2*i]=clearAir(p,r.ray,r.sun,table);return;}"
@@ -158,6 +166,15 @@ int main(void){ @autoreleasepool {
     float below=result[2*count+1].w, limb=result[2*count+3].w, above=result[2*count+5].w;
     printf("Cloud transmission below / at / above the horizon %.3f / %.3f / %.3f\n",below,limb,above);
     assert(below==1.f&&fabsf(limb-.5f)<.03f&&above<.02f);
+    // Short-path transmittance is nearly 1 even with large relative errors
+    // in column mass. The terrain shader uses that mass directly for haze.
+    double worstMass=0.;
+    for(int i=total-low;i<total;i++){
+        double mass=result[2*i].w;
+        assert(isfinite(mass));
+        worstMass=fmax(worstMass,fabs(mass/reference(rays[i],64).w-1.));
+    }
+    printf("%d rays at 0.55 m, max relative column error %.5f%%\n",low,100.*worstMass);
     // Each quality has a different spatial filter. Check both the absolute
     // deviation and the change between adjacent heights against High's field.
     const char *labels[]={"Off","Fast","Balanced","High"};
@@ -212,5 +229,5 @@ int main(void){ @autoreleasepool {
     int p95=(int)ceil(.95*count)-1;
     printf("%d rays, p95 luminance error %.4f stops (refinement %.4f), max transmission error %.4f\n",
            count,errors[p95],refinement[p95],worstT);
-    return errors[p95]>.25 || refinement[p95]>.02 || worstT>.02;
+    return errors[p95]>.25 || refinement[p95]>.02 || worstT>.02 || worstMass>.005;
 }}

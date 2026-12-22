@@ -49,22 +49,27 @@ inline float3 sunlight(float h,float along,texture2d<float> table,float shadowWi
 // positions stay within one atmosphere radius of Vale's centre.
 struct AirPath {
     float3 closest;
-    float start, end, skyFraction;
+    float start, end, skyFraction, groundEnd;
 };
-inline AirPath airPath(float3 eye,float3 ray,float pixel=0.f){
+inline AirPath airPath(float3 eye,float3 ray,float pixel,float eyeHeight){
     float3 closest=cross(ray,cross(eye,ray));
     float side2=dot(closest,closest);
     float origin=dot(ray,eye);
     float top=valeRadius+airHeight;
     float extent=sqrt(max(0.f,top*top-side2));
+    // Close to the surface, subtracting two squared planetary radii
+    // makes the ground distance jitter with azimuth. Use the precise
+    // camera clearance from the CPU. Keep the impact vector at long range.
+    float delta=eyeHeight>0.f&&eyeHeight<airHeight
+        ? eyeHeight*(2.f*valeRadius+eyeHeight)-origin*origin
+        : side2-valeRadius*valeRadius;
     // Only rays looking toward the planet can straddle its limb. Linearize
     // the squared impact distance over the sky texel's angular footprint.
-    float delta=side2-valeRadius*valeRadius;
     float width=-3.f*valeRadius*origin*pixel;
     float sky=origin<0.f&&delta<0.f ? 0.f : 1.f;
     if(abs(delta)<width)sky=smoothstep(-width,width,delta);
-    float end=sky==0.f ? -sqrt(max(0.f,-delta)) : extent;
-    return {closest,max(origin,-extent),end,sky};
+    float groundEnd=-sqrt(max(0.f,-delta));
+    return {closest,max(origin,-extent),sky==0.f?groundEnd:extent,sky,groundEnd};
 }
 
 // Return in-scattered radiance per unit solar irradiance and column density.
@@ -99,7 +104,7 @@ inline float4 clearAir(AirPath path,float3 ray,float3 sun,texture2d<float> table
     // columns separately there, leaving the full-resolution disc intact.
     if(path.skyFraction>0.f&&path.skyFraction<1.f){
         AirPath ground=path;
-        ground.end=-sqrt(max(0.f,valeRadius*valeRadius-dot(path.closest,path.closest)));
+        ground.end=path.groundEnd;
         return mix(integrateAir(ground,ray,sun,table,20),integrateAir(path,ray,sun,table,20),
                    path.skyFraction);
     }
