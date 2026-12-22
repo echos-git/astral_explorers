@@ -175,6 +175,21 @@ impl Piece {
             }
     }
 
+    // For any rotating point r, |n·(ω × (ω × r))| is bounded by
+    // |n × ω| |ω × r|. Include the full rim speed here, since the
+    // chord argument follows a material point even on a spinning cap.
+    fn acceleration(self, spin: Vec3, normal: Vec3) -> f64 {
+        if spin == Vec3::ZERO {
+            return 0.;
+        }
+        let rim = if matches!(self.form, Form::Sphere(_)) {
+            0.
+        } else {
+            spin.len() * self.size()
+        };
+        spin.cross(normal).len() * (spin.cross(self.offset).len() + rim)
+    }
+
     /// Signed distance and outward normal at the closest surface feature.
     /// A sphere cast only needs this point query, even at a corner or rim.
     fn nearest(self, point: Vec3) -> (f64, Vec3) {
@@ -952,6 +967,7 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
         return Sweep::Clear;
     };
     let mut hint = None;
+    let mut endpoint = None;
     for _ in 0..80 {
         let delta = offset + v * t;
         let pair = Pair {
@@ -980,7 +996,33 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
         if closing <= 0. || closing * (end - t) < gap.lower - TOL * 0.01 {
             return Sweep::Clear;
         }
-        let step = (gap.lower - TOL * 0.01) / closing;
+        let start = gap.lower - TOL * 0.01;
+        let mut step = start / closing;
+        let remaining = end - t;
+        if reach > 0. && step > 0. && step < 0.5 * remaining {
+            // A spinning edge can move quickly while staying parallel
+            // to this plane. Bound the projection of every pair of
+            // material points by its endpoint chord minus the maximum
+            // curvature error. Even when the closest feature switches,
+            // separation at fraction x is at least
+            // start - (start - finish + k) x + k x².
+            let n = gap.normal;
+            let last = endpoint.get_or_insert_with(|| Pair {
+                a: a.piece.rotated(a.spin, end),
+                b: b.piece.rotated(b.spin, end),
+                delta: offset + v * end,
+            });
+            let finish = -last.vertex(n).w.dot(n) - TOL * 0.01;
+            let accel = a.piece.acceleration(a.spin, n) + b.piece.acceleration(b.spin, n);
+            let k = 0.5 * remaining * remaining * accel;
+            let fall = start - finish + k;
+            let disc = fall * fall - 4. * k * start;
+            if fall <= 0. || (fall >= 2. * k && finish > 0.) || disc < 0. {
+                return Sweep::Clear;
+            }
+            // Smaller root, written to avoid cancellation at small gaps.
+            step = step.max(remaining * (2. * start / (fall + disc.sqrt())));
+        }
         let next = (t + step).min(end);
         if next <= t {
             return Sweep::Unresolved(t);
@@ -1055,6 +1097,19 @@ mod tests {
         // The face plane alone would hit, but the wheel misses its edge.
         disk.center.x = -25.5;
         assert!(matches!(sweep(slab, disk, 0.1), Sweep::Clear));
+        // Slew about the plane normal. A bound using only the rim's
+        // speed used to exhaust the cast iterations in the first µs.
+        disk.piece = Piece::tapered(Vec3::ZERO, Vec3::Z, 0.16, 0.25, 0.25);
+        disk.center = Vec3::Y * 0.250002;
+        disk.spin = Vec3::Y * 40.;
+        disk.velocity = Vec3::X * 10.;
+        assert!(matches!(sweep(slab, disk, 0.05), Sweep::Clear));
+        disk.velocity.y = -0.0001;
+        let Sweep::Hit(h) = sweep(disk, slab, 0.04) else {
+            panic!("missed slow approach")
+        };
+        assert!((h.time - 0.02).abs() < 1e-5);
+        disk.spin = Vec3::ZERO;
         // The loaded side and the flat cap need different supports.
         // Start below the plane to catch an interior GJK witness.
         for (axis, extent, count) in [(Vec3::Z, 0.25, 2), (Vec3::Y, 0.08, 4)] {
