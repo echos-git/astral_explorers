@@ -491,11 +491,17 @@ impl Flight {
         self.last_break = self.stress.part;
         let cuts = self.structure.failed_release(row);
         self.release_debris(&cuts, before);
-        self.parts_lost += self.structure.detach_failed(&mut self.layout, row, &cuts);
+        let lost = self.structure.detach_failed(&mut self.layout, row, &cuts);
+        self.supported_break = lost == 0;
+        self.parts_lost += lost;
 
         // Rebuild only on an actual fracture. Preserve the surviving
         // thermal history, impact wear, fuel inventory and unspent pulse.
         self.thermal.rebuild(&self.layout, &self.structure);
+        if self.supported_break {
+            self.stress = self.structure.retained(&self.stages);
+            return;
+        }
         self.airframe = crate::airframe::Airframe::new(&self.layout);
         let mut ground = Ground::new(&self.layout, &self.structure);
         ground.support = Support::Free;

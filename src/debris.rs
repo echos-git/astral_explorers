@@ -362,6 +362,7 @@ impl Flight {
     }
 
     pub(super) fn release_debris(&mut self, cuts: &Release, before: Properties) {
+        self.cut_energy += cuts.energy;
         self.debris.reserve(cuts.components().len());
         for &mask in cuts.components() {
             let piece = Debris::split(self, before, mask);

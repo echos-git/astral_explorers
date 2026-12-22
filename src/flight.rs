@@ -668,6 +668,10 @@ pub struct Flight {
     /// Most recently broken mount and total parts shed by failures.
     pub last_break: Option<Part>,
     pub parts_lost: usize,
+    /// True if the most recent attachment failure had a surviving load path.
+    pub supported_break: bool,
+    /// Joules dissipated at opened seams throughout the flight.
+    pub cut_energy: f64,
     debris: Vec<Debris>,
     wreck: Option<Box<Debris>>,
     contacts: intercraft::Workspace,
@@ -705,6 +709,8 @@ reuse_clone!(Flight {
     layout,
     last_break,
     parts_lost,
+    supported_break,
+    cut_energy,
     debris,
     wreck,
     contacts,
@@ -748,6 +754,8 @@ impl Flight {
             layout: report,
             last_break: None,
             parts_lost: 0,
+            supported_break: false,
+            cut_energy: 0.,
             debris: Vec::new(),
             wreck: None,
             contacts: intercraft::Workspace::default(),

@@ -614,6 +614,9 @@ pub(crate) struct Release {
     masks: [u64; MAX_PARTS],
     count: u8,
     lost: u64,
+    /// Current energy stored on the edges that opened. A cut removes
+    /// this energy once, without applying a second separation impulse.
+    pub energy: f64,
 }
 
 impl Release {
@@ -621,59 +624,77 @@ impl Release {
         &self.masks[..usize::from(self.count)]
     }
 
-    fn partition(joints: &[Joint], opens: impl Fn(&Joint) -> bool) -> Self {
+    fn partition(stack: &Stack, history: &[Set], opens: impl Fn(&Joint) -> bool) -> Self {
         let mut release = Self {
             masks: [0; MAX_PARTS],
             count: 0,
             lost: 0,
+            energy: 0.,
         };
-        // Reverse the leaves-first walk so every parent has an owner
-        // before either end of a side column. Each open joint starts a
-        // new body, including a second break within an outgoing branch.
-        let mut owner = [None; MAX_PARTS];
-        for j in joints.iter().rev() {
-            let body = if opens(j) {
-                let next = release.count;
-                release.count += 1;
-                next
-            } else if let Some(body) = owner[j.parent] {
-                body
+        // Connectivity is undirected. Remove *all* opening seams first,
+        // so two breaks on one still-supported member cannot give it two
+        // owners. Walk in ascending physical slot order for stable IDs.
+        let mut edges = [0_u64; MAX_PARTS];
+        for j in &stack.joints {
+            if opens(j) {
+                release.energy += history[j.id].elastic;
             } else {
+                edges[j.parent] |= 1 << j.child;
+                edges[j.child] |= 1 << j.parent;
+            }
+        }
+        let mut remaining = u64::MAX >> (MAX_PARTS - stack.members.len());
+        while remaining != 0 {
+            let mut todo = remaining & remaining.wrapping_neg();
+            let mut found = todo;
+            while todo != 0 {
+                let i = todo.trailing_zeros() as usize;
+                todo &= todo - 1;
+                todo |= edges[i] & !found;
+                found |= edges[i];
+            }
+            remaining &= !found;
+            // Slot zero stays with the pilot. A redundant cut can leave
+            // the entire craft here even though the seam is now gone.
+            if found & 1 != 0 {
                 continue;
-            };
-            owner[j.child] = Some(body);
-            release.masks[usize::from(body)] |= 1 << j.child;
-            release.lost |= 1 << j.id;
+            }
+            release.masks[usize::from(release.count)] = found;
+            release.count += 1;
+            while found != 0 {
+                let slot = found.trailing_zeros() as usize;
+                found &= found - 1;
+                release.lost |= 1 << stack.members[slot].id;
+            }
         }
         release
     }
 }
 
 impl Structure {
-    /// Before a stage pop, row is the currently active row. For first
-    /// ignition it is one past the last row, with an optional pad tree.
+    /// Before a stage pop row is the currently active row. The optional
+    /// pad layout is used only if ignition immediately releases hardware.
     pub fn stage_release(&self, row: usize) -> Release {
-        assert!(row > 0 && row <= self.stacks.len());
-        let joints = self.stacks.get(row).map_or(&[][..], |s| &s.joints);
-        let cuts = Release::partition(joints, |j| j.release == Some((row - 1) as u8));
-        if let Some(from) = self.stacks.get(row) {
-            debug_assert_eq!(
-                cuts.lost.count_ones() as usize,
-                from.members.len() - self.stacks[row - 1].members.len()
-            );
-        }
+        assert!(row > 0);
+        let from = &self.stacks[row];
+        let cuts = Release::partition(from, &self.history, |j| j.release == Some((row - 1) as u8));
+        debug_assert_eq!(
+            cuts.lost.count_ones() as usize,
+            from.members.len() - self.stacks[row - 1].members.len()
+        );
         cuts
     }
 
     pub fn failed_release(&self, row: usize) -> Release {
-        Release::partition(&self.stacks[row].joints, |j| self.damage[j.id] >= 1.)
+        Release::partition(&self.stacks[row], &self.history, |j| {
+            self.damage[j.id] >= 1.
+        })
     }
 
     /// Compact each reachable stage after the outgoing bodies have been
     /// reconstructed. The root has no attachment and always survives.
     pub fn detach_failed(&mut self, report: &mut Report, row: usize, cuts: &Release) -> usize {
         let lost = cuts.lost;
-        assert_ne!(lost, 0);
         report.routing.detach(lost);
         report.pad = None;
         let groups = std::sync::Arc::make_mut(&mut report.groups);
@@ -683,9 +704,9 @@ impl Structure {
         let mut previous = 0;
         for (stack, group) in stacks.iter_mut().zip(groups) {
             let mut removed = 0_u64;
-            for j in &stack.joints {
-                if lost & (1 << j.id) != 0 {
-                    removed |= 1 << j.child;
+            for (i, member) in stack.members.iter().enumerate() {
+                if lost & (1 << member.id) != 0 {
+                    removed |= 1 << i;
                 }
             }
             let mut next = [0; MAX_PARTS];
@@ -710,7 +731,7 @@ impl Structure {
                 columns |= 1 << v.column;
             }
             stack.joints.retain_mut(|j| {
-                if lost & (1 << j.id) != 0 {
+                if self.damage[j.id] >= 1. || removed & ((1 << j.parent) | (1 << j.child)) != 0 {
                     return false;
                 }
                 j.child = next[j.child];
@@ -726,15 +747,20 @@ impl Structure {
         lost.count_ones() as usize
     }
 
-    /// Stage-local child, stage-local parent and persistent child ID.
-    /// The root stays at index 0 with ID 0 through every cut.
+    /// Stage-local child, stage-local parent and persistent *member*
+    /// ID. A secondary seam never creates another physical part.
     pub fn attachments(&self, row: usize) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
-        self.stacks[row]
+        let stack = &self.stacks[row];
+        stack
             .joints
             .iter()
-            .map(|j| (j.child, j.parent, j.id))
+            .map(|j| (j.child, j.parent, stack.members[j.child].id))
     }
 }
+
+#[cfg(test)]
+#[path = "ladder.rs"]
+mod ladder;
 
 #[cfg(test)]
 mod tests {

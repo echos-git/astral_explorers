@@ -789,11 +789,11 @@ impl Mission {
             .filter(|&(i, &d)| d > 0 || f.jammed(i))
             .count();
         let lost = f.parts_lost;
-        if count == 0 && lost == 0 {
+        if count == 0 && f.last_break.is_none() {
             return;
         }
         let parts = &f.group(f.stages().len() - 1).instances;
-        let offset = if lost > 0 { 24. } else { 0. };
+        let offset = if f.last_break.is_some() { 24. } else { 0. };
         let h = 34. + offset + 24. * count.min(3) as f32;
         let (x, y) = (g.w - 244., g.h - 315. - h);
         panel(g, rect(x, y, 252., h));
@@ -802,7 +802,12 @@ impl Mission {
         if let Some(part) = f.last_break {
             well(g, rect(x + 11., y + 26., 222., 23.));
             g.txt(x + 19., y + 30., 12., WHITE, NORMAL, part.spec().title);
-            g.right(x + 224., y + 30., 12., RED, MONO, "DETACHED");
+            let (color, text) = if f.supported_break {
+                (AMBER, "SEAM LOST")
+            } else {
+                (RED, "DETACHED")
+            };
+            g.right(x + 224., y + 30., 12., color, MONO, text);
         }
         if lost > 1 {
             g.right(

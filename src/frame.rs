@@ -158,6 +158,15 @@ fn directional(n: Vec3, axial: f64, transverse: f64) -> Tensor {
 }
 
 impl Compliance {
+    #[cfg(test)]
+    pub(super) fn springs(linear: f64, angular: f64) -> Self {
+        Self {
+            linear: directional(Vec3::X, linear.recip(), linear.recip()),
+            angular: directional(Vec3::X, angular.recip(), angular.recip()),
+            coupling: Vec3::ZERO,
+        }
+    }
+
     /// Integrate the section curvature along a straight cantilever from
     /// the member center to the fitting. Force is constant along it and
     /// bending moment varies linearly with distance from the fitting.
