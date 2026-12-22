@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Active · 30, 51** · Keep atmospheric haze from obscuring the new skyline as the camera climbs.
+**Active · 30, 51** · Reduce the CPU cost of retaining distant ridges.
 
 1. **12, 20, 23** · Profile the slowest simultaneous booster and wreck contacts. Reduce repeated work without losing collision events.
    Then resume **22, 42** for the wind tunnel panel, exposure refresh and aerodynamic calibration.
@@ -44,11 +44,13 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Verified | [Bounded pilot language](design/pilot.md) and [interpreter](src/control/program.rs). T06 nested queries, output limits and read-only memory checks pass. The [writer](src/flight_program.rs) runs the built-in demonstration with neutral failure, wake events and topology invalidation. The [loader](src/pilot_file.rs) supports explicit hot reload off the main and physics threads. [Control leases](src/control/authority.rs) validate per-target orders, sequence and deadlines. The [rover driver](src/drive.rs) uses one port per unit with explicit regrant after wheel release. T06 control cases pass locally, including same-build replay under supply starvation and mass shift. Remote ownership and docking are part of 50. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Partial | [Local control leases](src/control/authority.rs) used by the paired track. Shared-clock multiplayer, docking and impaired-link T10 remain. |
-| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, foreground haze, cloud spacing and drift, low camera angles, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Vale has six [biomes](src/terrain.rs) with ice at both poles. [Trees](src/trees.rs) switch between meshes, [eight views](native/trees.metal) and canopy color. Ground uses a dedicated volume of overlapping radial kernels and drops fine layers before individual voxels become visible. [Shader checks](benchmarks/sky/README.md) cover repeated patterns and camera wraps. Close ocean views use the sky pass and a wrapped planet-fixed ripple field. Eclipse checks and full T08 remain. |
+| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, ridge visibility above and below clouds, cloud spacing and drift, low camera angles, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Vale has six [biomes](src/terrain.rs) with ice at both poles. [Trees](src/trees.rs) switch between meshes, [eight views](native/trees.metal) and canopy color. Ground uses a dedicated volume of overlapping radial kernels and drops fine layers before individual voxels become visible. [Shader checks](benchmarks/sky/README.md) cover repeated patterns and camera wraps. Close ocean views use the sky pass and a wrapped planet-fixed ripple field. Eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **30, 51 · Ridge haze.** The [Metal probes](benchmarks/sky/README.md) passed. From 6.5 km up, a summit 45 km away transmits 0.797 red through a 22.67 km equivalent air column. The sky column is 121.19 km. A cloud in front cuts red transmission to 0.006. The low ridge stayed within 0.001 RGB with a cloud behind it. Checked `pad --camera free 0.001` with clouds off and high. Mountain contours remain visible through breaks in the clouds. Separate foreground opacity reuses the same march and adds one byte per sky texel. CPU timing and T08 remain.
 
 - **30, 51 · Ridge geometry.** `cargo test --bin klone landscape -- --nocapture` passed nine checks. Across 17 bearings at each of six distances from 1 to 80 km, the worst RMS error against the full height field fell from 2.41 to 1.10 pixels at 0.5° and 1200 px focal length. `KLONE_CLOUDS=high KLONE_PROFILE=180 target/release/klone --capture target/ridge.png pad --camera free 0.002` on M3 Max at 3456 × 2234 increased from 759 to 1375 patches and 5.77 to 6.23 ms median offscreen. Haze above the cloud layer and full T08 coverage remain.
 

@@ -17,7 +17,8 @@ inline float3 chartSun(){return normalize(float3(-.62f,.72f,.39f));}
 // Paint is authored in display values. Give the foreground a gentler
 // aerial perspective than the solar exposure used to light the sky.
 inline float surfaceExposure(float mass){
-    return mix(3.f,14.f,smoothstep(12.f,60.f,mass));
+    // Reserve full sky brightness for long tangents through the limb.
+    return mix(3.f,14.f,smoothstep(30.f,130.f,mass));
 }
 inline float3 rollOff(float3 color){
     float3 excess=max(color-.68f,0.f);
@@ -31,6 +32,7 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
                     texture3d<float> noise [[texture(2)]],
                     texture2d<float,access::write> surface [[texture(3)]],
                     texturecube<float> weather [[texture(4)]],
+                    texture2d<float,access::write> skyCloud [[texture(5)]],
                     uint2 gid [[thread_position_in_grid]]){
     float2 size=float2(sky.get_width(),sky.get_height());
     float2 p=(float2(gid)+.5f)*float2(s[0],s[1])/size;
@@ -48,6 +50,7 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
         eye=-float3(s[8],s[9],s[10]);
         if(length(eye)<=s[11]){
             sky.write(float4(0),gid);
+            skyCloud.write(float4(1),gid);
             surface.write(float4(0,0,0,1),gid);
             return;
         }
@@ -62,6 +65,7 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
     AirPath path=airPath(eye,ray,pixel,eyeHeight);
     if(path.start>=path.end){
         sky.write(float4(0),gid);
+        skyCloud.write(float4(1),gid);
         surface.write(float4(0,0,0,1),gid);
         return;
     }
@@ -77,10 +81,7 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
     float origin=dot(eye,ray);
     int quality=int(s[s[2]<1.5f?18:30]);
     CloudLight cloud=marchClouds(fixedPath,fixedRay,fixedSun,pixel,origin,noise,weather,wind.shear,quality);
-    // No chord between two points below cloud base can enter the layer.
-    // At a ridge the background ray can still see a cloud beyond the rock.
-    float aboveBase=smoothstep(cloudBase,cloudBase+.15f,length(eye));
-    float groundLight=cloud.transmission;
+    float groundLight=cloud.foreground;
     float3 terrain=surfaceExposure(air.a)*air.rgb;
     air.rgb*=14.f;
     if(quality>=CloudsBalanced&&path.end<0.f&&groundLight>.01f){
@@ -104,9 +105,13 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
         // same light on both sides of the terrain silhouette.
         float3 cloudLight=14.f*front.rgb*(1.f-cloud.transmission)+light*exp(-rayleigh*front.a);
         air.rgb=air.rgb*cloud.transmission+cloudLight;
-        terrain=mix(terrain,terrain*cloud.transmission+cloudLight,aboveBase);
+        // Reuse the opacity-weighted lighting, keeping only the share
+        // from the near interval for terrain. No second cloud march.
+        float share=(1.f-cloud.foreground)/(1.f-cloud.transmission);
+        terrain=terrain*cloud.foreground+cloudLight*share;
     }
     sky.write(float4(rollOff(air.rgb),air.a),gid);
+    skyCloud.write(float4(cloud.transmission),gid);
     // Store radiance in display space to retain dark tones in RGBA8.
     surface.write(float4(sqrt(rollOff(terrain)),groundLight),gid);
 }

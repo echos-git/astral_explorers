@@ -211,7 +211,8 @@ vertex GroundRaster terrainVertex(uint vid [[vertex_id]],uint tile [[instance_id
 
 fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [[buffer(0)]],
                                  texture2d<float> sky [[texture(0)]],texture2d<float> surface [[texture(1)]],
-                                 texture3d<float> noise [[texture(2)]],texture3d<float> ground [[texture(3)]]){
+                                 texture3d<float> noise [[texture(2)]],texture3d<float> ground [[texture(3)]],
+                                 texture2d<float> skyCloud [[texture(4)]]){
     bool lunar=in.land.y<-.5f;
     bool map=s[2]>1.5f;
     bool primary=!map && lunar==(s[10]>.5f);
@@ -293,7 +294,7 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
         float2 uv=in.uv/in.view.z;
         float eyeHeight=map?max(0.f,length(vale)*.001f-valeRadius):s[12]*.001f;
         float hitHeight=max(0.f,length((map?in.view:delta)-vale)*.001f-valeRadius);
-        SkyLight air=lunar ? sampleSky(uv,sky,surface) :
+        SkyLight air=lunar ? sampleSky(uv,sky,skyCloud) :
             sampleSurface(uv,sky,surface,distance,eyeHeight,hitHeight);
         soil=throughAir(soil,air);
     }

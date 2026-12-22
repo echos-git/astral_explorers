@@ -283,7 +283,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     id<MTLBuffer> _grid;
     id<MTLTexture> _trees, _ground;
     id<MTLComputePipelineState> _sky;
-    id<MTLTexture> _air, _noise, _weather, _skyView, _surfaceLight;
+    id<MTLTexture> _air, _noise, _weather, _skyView, _surfaceLight, _skyCloud;
     id<MTLDepthStencilState> _depth, _background;
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
@@ -415,7 +415,8 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(_skyView.width!=w||_skyView.height!=h){
         _skyView=skyTexture(_device,MTLPixelFormatRGBA16Float,w,h);
         _surfaceLight=skyTexture(_device,MTLPixelFormatRGBA8Unorm,w,h);
-        if(!_skyView||!_surfaceLight)return NO;
+        _skyCloud=skyTexture(_device,MTLPixelFormatR8Unorm,w,h);
+        if(!_skyView||!_surfaceLight||!_skyCloud)return NO;
     }
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
     if(!enc)return NO;
@@ -426,6 +427,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc setTexture:_noise atIndex:2];
     [enc setTexture:_surfaceLight atIndex:3];
     [enc setTexture:_weather atIndex:4];
+    [enc setTexture:_skyCloud atIndex:5];
     [enc dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     [enc endEncoding];
     return YES;
@@ -500,6 +502,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc setFragmentBytes:p.scene length:sizeof(p.scene) atIndex:0];
     [enc setFragmentTexture:outside?_skyView:_air atIndex:0];
     [enc setFragmentTexture:outside?_surfaceLight:_air atIndex:1];
+    [enc setFragmentTexture:outside?_skyCloud:_air atIndex:4];
     if(p.patchCount){
         [enc setRenderPipelineState:_pipelines[5]];
         [enc setFragmentTexture:_noise atIndex:2];

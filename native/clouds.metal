@@ -137,14 +137,14 @@ inline float cloudDensity(float3 p,float h,float lod,texture3d<float> noise,floa
 // or stop at the ground. March only the occupied intervals, skipping the
 // central gap entirely. Positions here follow the cloud layer.
 struct CloudLight {
-    float direct, ambient, distance, transmission;
+    float direct, ambient, distance, transmission, foreground;
 };
 // Keep these values aligned with CloudQuality in src/clouds.rs.
 enum CloudQuality { CloudsOff, CloudsFast, CloudsBalanced, CloudsHigh };
 inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
                               float origin,texture3d<float> noise,texturecube<float> weather,
                               float2 shear,int quality){
-    CloudLight cloud={0.f,0.f,0.f,1.f};
+    CloudLight cloud={0.f,0.f,0.f,1.f,1.f};
     if(quality==CloudsOff)return cloud;
     float side2=dot(path.closest,path.closest);
     float outer=sqrt(max(0.f,cloudTop*cloudTop-side2));
@@ -197,7 +197,10 @@ inline CloudLight marchClouds(AirPath path,float3 ray,float3 sun,float pixel,
         // Ground hides the far interval over part of a horizon texel.
         // Apply that coverage to the result, keeping extinction along
         // the unobstructed ray independent of the covered area.
+        // Vale's highest summit is below cloud base. Only the first
+        // interval can occlude terrain, even if this ray misses sea level.
         if(mid>=inner)weight*=path.skyFraction;
+        else cloud.foreground=through;
         cloud.direct+=weight*exp(-2.7f*shadow);
         cloud.ambient+=weight*(.15f+.25f*h);
         cloud.distance+=weight*mid;

@@ -9,9 +9,9 @@ vertex Raster bgVertex(uint vid [[vertex_id]]) {
     return {float4(uv*float2(2,-2)+float2(-1,1),0,1),uv,float4(1)};
 }
 constexpr sampler skyFilter(coord::normalized,filter::linear,address::clamp_to_edge);
-inline SkyLight sampleSky(float2 uv,texture2d<float> sky,texture2d<float> surface){
+inline SkyLight sampleSky(float2 uv,texture2d<float> sky,texture2d<float> skyCloud){
     float4 field=sky.sample(skyFilter,uv,level(0.f));
-    return {field.rgb,exp(-rayleigh*field.a)*surface.sample(skyFilter,uv,level(0.f)).a};
+    return {field.rgb,exp(-rayleigh*field.a)*skyCloud.sample(skyFilter,uv,level(0.f)).r};
 }
 
 // Estimate the density integral up to a low surface with Simpson's rule.
@@ -24,14 +24,18 @@ inline float surfaceMass(float d,float eye,float hit){
 inline SkyLight surfaceAir(float mass,float4 light,float distance,float eye,float hit){
     float3 haze=light.rgb*light.rgb;
     float3 transmission=exp(-rayleigh*mass);
-    if(eye<cloudTop-valeRadius && mass>0.f){
-        float near=1.f-smoothstep(cloudBase-valeRadius,cloudTop-valeRadius,eye);
+    if(eye<35.f && mass>0.f){
+        // A peak can interrupt a sky ray even well above the cloud deck.
+        // Fade out the short-chord estimate as the air gets too thin for
+        // three samples.
+        float near=1.f-smoothstep(18.f,35.f,eye);
         float clipped=mix(mass,min(mass,surfaceMass(.001f*distance,eye,hit)),near);
         float3 front=exp(-rayleigh*clipped);
-        // Only the scattering in front of this fragment is visible.
-        haze*=(1.f-front)/max(1.e-6f,1.f-transmission)*(surfaceExposure(clipped)/surfaceExposure(mass));
-        // A cloud visible beyond a ridge cannot occlude its front face.
-        light.a=mix(light.a,1.f,smoothstep(.05f,.45f,1.f-clipped/mass));
+        // Shorten the clear-air contribution, preserving the light from
+        // foreground clouds. Below cloud base the alpha is shadow alone.
+        float clear=mix(1.f,light.a,smoothstep(cloudBase-valeRadius,cloudTop-valeRadius,eye));
+        float3 share=(1.f-front)/max(1.e-6f,1.f-transmission)*(surfaceExposure(clipped)/surfaceExposure(mass));
+        haze*=mix(float3(1),share,clear);
         transmission=front;
     }
     return {haze,transmission*light.a};
@@ -42,9 +46,9 @@ inline SkyLight sampleSurface(float2 uv,texture2d<float> sky,texture2d<float> su
                       surface.sample(skyFilter,uv,level(0.f)),distance,eye,hit);
 }
 fragment float4 bgFragment(Raster in [[stage_in]],constant float* s [[buffer(0)]],
-                           texture2d<float> sky [[texture(0)]],texture2d<float> surface [[texture(1)]]) {
+                           texture2d<float> sky [[texture(0)]],texture2d<float> skyCloud [[texture(4)]]) {
     SkyLight air={float3(0),float3(1)};
-    if(s[2]>.5f)air=sampleSky(in.uv,sky,surface);
+    if(s[2]>.5f)air=sampleSky(in.uv,sky,skyCloud);
     return float4(scenery(in.uv*float2(s[0],s[1]),s,air),1);
 }
 vertex Raster shapeVertex(uint vid [[vertex_id]],constant float2 &size [[buffer(1)]],device const Shape *shapes [[buffer(0)]]){
