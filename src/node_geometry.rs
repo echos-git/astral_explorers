@@ -1,6 +1,6 @@
 //! Maneuver markers share the trajectory camera. Only the scale of the
 //! whole assembly is bounded for readability as the map zooms.
-use super::{Point, Tags, Vec3, distance_sq, map_camera::Projection};
+use super::{Point, Tags, Vec3, map_camera::Projection};
 use crate::draw::*;
 use klone::flight::NodeState;
 
@@ -9,68 +9,14 @@ pub(super) const TRAVEL: f32 = 16.;
 const CAP: f64 = 10.5;
 const EDGE: Color = 0x06111bff;
 
-#[derive(Clone, Copy)]
-pub(super) struct Ball {
-    view: Vec3,
-    radius: f64,
-    pub p: Point,
-    pub r: f32,
-}
+pub(super) use handle::Ball;
 
-impl Ball {
-    fn new(map: &Projection, view: Vec3, radius: f64) -> Self {
-        Self {
-            view,
-            radius,
-            p: map.screen(view),
-            r: (radius * map.view_scale(view.z)) as f32,
-        }
+impl handle::Perspective for Projection {
+    fn screen(&self, p: Vec3) -> Point {
+        self.screen(p)
     }
-
-    pub fn depth(self) -> f64 {
-        self.view.z
-    }
-
-    pub fn contains(self, cursor: Point, padding: f32) -> bool {
-        distance_sq(self.p, cursor) <= (self.r + padding).powi(2)
-    }
-
-    // Project the visible hemisphere into the existing triangle batch.
-    // Each latitude has a lit side, a shaded side and a dark outer lip.
-    pub fn draw(self, map: &Projection, g: &mut Canvas, color: Color) {
-        static RING: std::sync::LazyLock<[(f64, f64); 20]> = std::sync::LazyLock::new(|| {
-            std::array::from_fn(|i| (i as f64 * std::f64::consts::TAU / 20.).sin_cos())
-        });
-        let front = self.view.normalized() * -1.;
-        let right = front.cross(Vec3::Y).normalized();
-        let up = right.cross(front);
-        let mut prev = [(self.p, mix(color, WHITE, 0.14)); 20];
-        let mut next = prev;
-        for (latitude, brightness) in [
-            (0.84, 0.9),
-            (0.5, 0.72),
-            (0.28, 0.55),
-            (self.radius / self.view.len(), 0.),
-        ] {
-            let center = self.view + front * (self.radius * latitude);
-            let radius = self.radius * (1. - latitude * latitude).sqrt();
-            for (i, &(s, c)) in RING.iter().enumerate() {
-                let p = map.screen(center + (right * c + up * s) * radius);
-                let light = brightness * (1. + 0.32 * (s - c) as f32);
-                let tint = if light > 1. {
-                    mix(color, WHITE, light - 1.)
-                } else {
-                    mix(EDGE, color, light)
-                };
-                next[i] = (p, tint);
-            }
-            for i in 0..20 {
-                let j = (i + 1) % 20;
-                let corners = [prev[i], prev[j], next[j], next[i]];
-                g.quad(corners.map(|v| v.0), corners.map(|v| v.1));
-            }
-            std::mem::swap(&mut prev, &mut next);
-        }
+    fn view_scale(&self, depth: f64) -> f64 {
+        self.view_scale(depth)
     }
 }
 

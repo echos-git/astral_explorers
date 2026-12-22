@@ -6,6 +6,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
+**Active · 31** · Project VAB translation and rotation handles in 3D and align dragging with the visible controls.
+
 **Active · 30, 51** · Replace horizon scenery with the terrain mesh and check Metal views and distance-based sampling.
 
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
@@ -32,7 +34,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 22 | Partial | Part-specific drag, impact and heat limits, mixture-limited fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
 | 30 | Active | [Flight camera](src/flight_camera.rs) with five modes and smooth staging, Metal geometry, per-instance impact wear and [adaptive map curves](src/map_curve.rs) through solar-system zoom. Adding terrain LOD. Timing and T08 remain. |
-| 31 | Partial | Paged catalogue, 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
+| 31 | Active | Paged catalogue, 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies, [part settings](src/editor/config.rs) and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Partial | [Flight events and maneuver timing](src/instruments/trajectory.rs), localized impact readouts, crew strain and recovery, manual reset menu, attitude, SAS, [maneuver plans](src/planner.rs), [orbit shifts](src/node_menu.rs) and warp. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
@@ -138,3 +140,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **21, 30 · Released engine plumes.** `cargo test released_stage_moves` checks thrust settings on the released mesh and reuse while the parent cuts throttle. A Metal capture with a solid and a liquid side booster on separate rails showed both still firing at T+4.05 s. Launch at full power, set 40% at T+3 s, release the rails and cut the core. The liquid booster produced 52 kN and the solid 130 kN. The active craft showed 0%.
 
 - **51 · Horizon coverage.** The [Metal probe and timing procedure](benchmarks/sky/README.md) measured cloud transmission of 1.000 / 0.505 / 0.005 below, at and above the horizon. The 196 clear-air rays still passed. On the M3 Max at 3456 × 2234, medians over 30 frames for the sky pass alone were 1.32 ms on the pad, 1.54 / 1.19 / 0.75 ms at 22 / 29 / 45 s, 1.81 ms at 300 s and 0.68 ms on the map at 540 s. This excludes composition and uses the spherical terrain build. Moving-camera shimmer and full-frame T08 remain open.
+
+- **31 · Shared grip projection.** `cargo test --bin klone` checks the map controls and bay camera projection after extracting the [perspective grip renderer](src/handle.rs). VAB geometry and drag alignment are in progress.

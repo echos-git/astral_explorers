@@ -2,7 +2,7 @@
 //! Coordinates in this module are metres relative to a nearby surface point
 //! in the bay, or the craft's base in flight. Only local transforms reach Metal.
 use crate::{
-    draw::{Canvas, Rect},
+    draw::{Canvas, Rect, handle::Perspective},
     vehicle::{self, Mesh, Plume, Vertex},
 };
 use klone::{
@@ -339,6 +339,18 @@ pub struct Camera {
     focal: f64,
     tip: Vec3,
 }
+impl Perspective for Camera {
+    fn view_scale(&self, depth: f64) -> f64 {
+        self.focal / depth.max(0.1)
+    }
+    fn screen(&self, p: Vec3) -> (f32, f32) {
+        let k = self.view_scale(p.z);
+        (
+            self.center.0 + (k * p.x) as f32,
+            self.center.1 - (k * p.y) as f32,
+        )
+    }
+}
 impl Camera {
     fn new(orbit: &Orbit, rect: Rect, target: Vec3, tip: Vec3, span: f64, ground: f64) -> Self {
         let focal = 1.38 * f64::from(rect.h);
@@ -365,14 +377,15 @@ impl Camera {
     pub fn socket(&self, depth: f32) -> (f32, f32) {
         self.project(0., depth, 0.)
     }
+    pub fn view_vector(&self, v: Vec3) -> Vec3 {
+        Vec3::new(v.dot(self.right), v.dot(self.up), v.dot(self.forward))
+    }
+    pub fn view_point(&self, p: Vec3) -> Vec3 {
+        self.view_vector(self.tip + p - self.eye)
+    }
     /// Local positions use the builder's positive nose-to-tail depth.
     pub fn project(&self, x: f32, depth: f32, z: f32) -> (f32, f32) {
-        let d = self.tip + Vec3::new(f64::from(x), -f64::from(depth), f64::from(z)) - self.eye;
-        let k = self.focal / d.dot(self.forward).max(0.1);
-        (
-            self.center.0 + (k * d.dot(self.right)) as f32,
-            self.center.1 - (k * d.dot(self.up)) as f32,
-        )
+        self.screen(self.view_point(Vec3::new(x.into(), -f64::from(depth), z.into())))
     }
     /// Model-local, Y-up ray. Its parameter is depth along the view axis.
     pub fn ray(&self, mx: f32, my: f32) -> (Vec3, Vec3) {
