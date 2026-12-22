@@ -15,6 +15,9 @@ mod contact;
 mod cutoff_fixture;
 #[path = "debris.rs"]
 mod debris;
+#[path = "feedback.rs"]
+mod feedback;
+pub use feedback::{Cue, Event, relative_density};
 #[path = "wind.rs"]
 pub mod wind;
 pub use debris::Debris;
@@ -929,6 +932,7 @@ pub struct Flight {
     compression: Option<intercraft::Compression>,
     pub last_collision: Option<Collision>,
     pub collision_count: u64,
+    feedback: feedback::History,
     pub encounters: EncounterStats,
     pad_mass: f64,
     gear: Gear,
@@ -975,6 +979,7 @@ reuse_clone!(Flight {
     compression,
     last_collision,
     collision_count,
+    feedback,
     encounters,
     pad_mass,
     gear,
@@ -1025,6 +1030,7 @@ impl Flight {
             compression: None,
             last_collision: None,
             collision_count: 0,
+            feedback: Default::default(),
             encounters: EncounterStats::default(),
             airframe,
             autopilot: false,
@@ -1819,6 +1825,7 @@ impl Flight {
             work.advance(self, target, warp_band);
             self.contacts = work;
         }
+        self.collect_feedback();
     }
 
     /// The caller has either excluded a meeting on this interval or is
@@ -2080,6 +2087,9 @@ impl Flight {
             self.vel = world.v;
             self.body = arc.body;
             self.coast = arc.coast;
+            if burned != 0 {
+                self.record_failures(burned);
+            }
             // Solve simultaneous arrivals against the intact shape,
             // then release the failed load path without firing a stage.
             if boundary == Some(Boundary::Ground) {

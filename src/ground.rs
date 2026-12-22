@@ -663,6 +663,9 @@ impl Flight {
             .advance(&self.stages, density, &[], target - self.time);
         self.time = target;
         self.apply_failures(burned);
+        if burned != 0 {
+            self.record_failures(burned);
+        }
     }
 
     /// Waking restores the solver at the existing position and surface
@@ -812,6 +815,17 @@ impl Flight {
             pending[id] = self.ground.pending[slot];
         }
         self.last_break = self.stress.part;
+        self.feedback.fractures(
+            self.time,
+            State {
+                r: self.pos,
+                v: self.vel,
+            },
+            before,
+            &self.attitude,
+            true,
+            self.structure.reactions(row),
+        );
         let cuts = self.structure.failed_release(row);
         self.structure.cut_feeds(&mut self.layout, row);
         let retained = self.release_debris(&cuts, before);
@@ -862,6 +876,7 @@ impl Flight {
     }
 
     fn apply_wear(&mut self) {
+        self.record_failures(0);
         self.manifold.clear();
         for (row, stage) in self.stages.iter_mut().enumerate() {
             let hull = &mut self.ground.hulls[row];
@@ -951,6 +966,9 @@ impl Flight {
             self.ground.touching = false;
             self.ground.settling = 0.;
             return;
+        }
+        if let Some(sample) = hit.feedback {
+            self.feedback.contact(sample);
         }
         self.structure
             .attenuate(self.stages.len() - 1, &mut self.stress, hit.remaining);

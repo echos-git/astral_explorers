@@ -78,6 +78,7 @@ pub struct Debris {
     frame: Option<Box<Frame>>,
     loss: Vec<f64>,
     thermal: crate::thermal::Thermal,
+    pub(super) feedback: feedback::History,
     quiet: f64,
 }
 
@@ -97,6 +98,7 @@ reuse_clone!(Debris {
     frame,
     loss,
     thermal,
+    feedback,
     quiet,
 });
 
@@ -240,6 +242,7 @@ impl Debris {
         );
         let mut piece = Self {
             thermal,
+            feedback: Default::default(),
             pos,
             vel,
             time: p.time,
@@ -289,6 +292,17 @@ impl Debris {
     fn fracture(&mut self, others: &mut Vec<Debris>) -> f64 {
         let frame = self.frame.as_ref().unwrap();
         let cuts = frame.structure.failed_release(0);
+        self.feedback.fractures(
+            self.time,
+            State {
+                r: self.pos,
+                v: self.vel,
+            },
+            self.props,
+            &self.attitude,
+            false,
+            frame.structure.reactions(0),
+        );
         if let Some(paths) = frame.structure.feed_paths(0) {
             self.feed.restrict(paths);
         }
@@ -326,6 +340,7 @@ impl Debris {
             others.push(piece);
         }
         let mut survivor = Self::assemble(&p, keep, self.feed.subset(keep));
+        survivor.feedback = std::mem::take(&mut self.feedback);
         survivor.receive(p.props.center, retained);
         *self = survivor;
         cuts.energy
@@ -524,7 +539,22 @@ impl Debris {
         }
     }
 
-    fn apply_wear(&mut self) {
+    fn record_failures(&mut self, time: f64, state: State, burned: u64) {
+        feedback::Assembly {
+            hull: &self.hull,
+            props: self.props,
+            attitude: &self.attitude,
+            loss: &self.loss,
+            failed: self.thermal.failed(),
+            time,
+            state,
+            cockpit: false,
+        }
+        .failures(&mut self.feedback, burned);
+    }
+
+    fn apply_wear(&mut self, time: f64, state: State) {
+        self.record_failures(time, state, 0);
         self.hull.apply_damage(&self.loss);
         self.refresh_engines();
         self.gear = if self.airframe.damage_gear(0, &self.hull.damage) {
@@ -559,7 +589,13 @@ impl Debris {
         if hit.work > 0. && self.loss[hit.slot] < 1. {
             let limit = self.instances[hit.slot].part.spec().impact;
             self.loss[hit.slot] = (self.loss[hit.slot] + hit.work / limit).min(1.);
-            self.apply_wear();
+            self.apply_wear(
+                self.time,
+                State {
+                    r: self.pos,
+                    v: self.vel,
+                },
+            );
         }
     }
 
@@ -793,6 +829,7 @@ impl Debris {
                 self.props = after;
             }
             if burned != 0 {
+                self.record_failures(arc.time, arc.world(), burned);
                 self.feed.isolate(burned);
                 replan = true;
             }
@@ -892,6 +929,10 @@ impl Debris {
             return false;
         }
         arc.coast = None;
+        if let Some(mut sample) = hit.feedback {
+            sample.cockpit = false;
+            self.feedback.contact(sample);
+        }
         if let Some(f) = &mut self.frame {
             f.structure.attenuate(0, &mut f.stress, hit.remaining);
             f.transmitting = true;
@@ -901,7 +942,7 @@ impl Debris {
             }
         }
         if hit.damaged {
-            self.apply_wear();
+            self.apply_wear(arc.time, arc.world());
             self.quiet = 0.;
             return false;
         }
@@ -937,6 +978,7 @@ impl Debris {
                 self.thermal
                     .evolve(0, self.feed.masses(), density, &[], target - self.time);
             if burned != 0 {
+                self.record_failures(target, world, burned);
                 self.feed.isolate(burned);
                 self.refresh_engines();
             }

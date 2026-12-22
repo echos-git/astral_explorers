@@ -1,0 +1,345 @@
+//! Short-lived observations carried by the same snapshot as their source.
+//! No device, camera, random generator or callback on the simulation path.
+//! Abandoning a trial also abandons its observations.
+use super::*;
+use crate::airframe::Properties;
+
+/// Vale is the only atmosphere. Positions are Vale-inertial metres, including
+/// when the observer or source has crossed into Lune's sphere of influence.
+pub fn relative_density(pos: Vec3) -> f64 {
+    air_density(pos.len() - VALE_RADIUS) / 1.225
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Cue {
+    Impact {
+        closing: f64,
+        impulse: f64,
+    },
+    /// Velocity of the sliding material relative to the opposing surface.
+    Slide {
+        normal: Vec3,
+        slip: Vec3,
+        part: Part,
+        other: Option<Part>,
+    },
+    Fracture,
+    Failure {
+        part: Part,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Event {
+    pub id: u64,
+    pub time: f64,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub cockpit: bool,
+    pub cue: Cue,
+}
+
+#[derive(Debug, Copy, Clone)]
+pub(super) struct Contact {
+    pub time: f64,
+    pub pos: Vec3,
+    pub vel: Vec3,
+    pub normal: Vec3,
+    pub slip: Vec3,
+    pub closing: f64,
+    pub impulse: f64,
+    pub part: Part,
+    pub other: Option<Part>,
+    pub cockpit: bool,
+}
+
+// Keep failures through a full burst, even if many contacts arrive on top
+// of them. A display can skip snapshots or read one several times.
+const LIMIT: usize = 96;
+pub(super) const MIN_SLIP: f64 = 0.12;
+pub(super) const MIN_CLOSING: f64 = 0.25;
+#[derive(Debug, Default)]
+pub(super) struct History {
+    events: Vec<Event>,
+    cursor: u64,
+}
+reuse_clone!(History { events, cursor });
+
+impl History {
+    pub fn fractures(
+        &mut self,
+        time: f64,
+        state: State,
+        props: Properties,
+        attitude: &Attitude,
+        cockpit: bool,
+        joints: impl Iterator<Item = AttachmentLoad>,
+    ) {
+        for joint in joints.filter(|j| j.damage >= 1.) {
+            let arm = joint.socket - props.center;
+            self.push(Event {
+                id: 0,
+                time,
+                pos: state.r + attitude.basis.world(arm),
+                vel: state.v
+                    + attitude
+                        .basis
+                        .world(attitude.omega(props.inertia).cross(arm)),
+                cockpit,
+                cue: Cue::Fracture,
+            });
+        }
+    }
+
+    fn push(&mut self, mut e: Event) {
+        // Coalesce solver substeps on a single patch in its moving frame.
+        if matches!(e.cue, Cue::Slide { .. } | Cue::Impact { .. })
+            && self.events.iter().rev().any(|old| {
+                let dt = e.time - old.time;
+                if old.cockpit != e.cockpit || !(0.0..0.06).contains(&dt) {
+                    return false;
+                }
+                let same = match (old.cue, e.cue) {
+                    (Cue::Slide { .. }, Cue::Slide { .. }) => dt < 0.05,
+                    (Cue::Impact { closing: a, .. }, Cue::Impact { closing: b, .. }) => b < 2. * a,
+                    _ => false,
+                };
+                let gap = e.pos - old.pos - old.vel * dt;
+                same && gap.dot(gap) < 2.25
+            })
+        {
+            return;
+        }
+        if self.events.len() == LIMIT {
+            let slot = self
+                .events
+                .iter()
+                .position(|v| matches!(v.cue, Cue::Slide { .. }))
+                .or_else(|| {
+                    self.events
+                        .iter()
+                        .position(|v| matches!(v.cue, Cue::Impact { .. }))
+                });
+            if slot.is_none() && !matches!(e.cue, Cue::Failure { .. }) {
+                return;
+            }
+            self.events.remove(slot.unwrap_or(0));
+        }
+        self.cursor += 1;
+        e.id = self.cursor;
+        self.events.push(e);
+    }
+
+    pub(super) fn contact(&mut self, c: Contact) {
+        if c.impulse <= 0. {
+            return;
+        }
+        let event = |cue| Event {
+            id: 0,
+            time: c.time,
+            pos: c.pos,
+            vel: c.vel,
+            cockpit: c.cockpit,
+            cue,
+        };
+        if c.closing > MIN_CLOSING && c.impulse > 0.5 {
+            self.push(event(Cue::Impact {
+                closing: c.closing,
+                impulse: c.impulse,
+            }));
+        }
+        if c.slip.dot(c.slip) > MIN_SLIP * MIN_SLIP {
+            self.push(event(Cue::Slide {
+                normal: c.normal,
+                slip: c.slip,
+                part: c.part,
+                other: c.other,
+            }));
+        }
+    }
+
+    fn expire(&mut self, now: f64) {
+        self.events.retain(|v| {
+            now - v.time
+                <= match v.cue {
+                    Cue::Failure { .. } => 1.6,
+                    Cue::Fracture => 1.2,
+                    Cue::Slide { .. } => 0.32,
+                    Cue::Impact { .. } => 0.25,
+                }
+        });
+    }
+}
+
+pub(super) struct Assembly<'a> {
+    pub hull: &'a contact::Hull,
+    pub props: Properties,
+    pub attitude: &'a Attitude,
+    pub loss: &'a [f64],
+    pub failed: u64,
+    pub time: f64,
+    pub state: State,
+    pub cockpit: bool,
+}
+
+impl Assembly<'_> {
+    /// Read the old hull before applying wear, or the fresh thermal edge.
+    /// Physical ordinals survive stage cuts, unlike the display slots.
+    pub fn failures(&self, history: &mut History, burned: u64) {
+        for (slot, &wear) in self.hull.damage.iter().enumerate() {
+            let id = self.hull.id(slot);
+            let bit = 1_u64 << id;
+            let crushed = self.loss[id] >= 1. && self.failed & bit == 0;
+            if wear == 100 || (!crushed && burned & bit == 0) {
+                continue;
+            }
+            let (part, center) = self.hull.member(slot);
+            let basis = self.attitude.basis;
+            let arm = center - self.props.center;
+            let spin = self.attitude.omega(self.props.inertia);
+            history.push(Event {
+                id: 0,
+                time: self.time,
+                pos: self.state.r + basis.world(arm),
+                vel: self.state.v + basis.world(spin.cross(arm)),
+                cockpit: self.cockpit,
+                cue: Cue::Failure { part },
+            });
+        }
+    }
+}
+
+impl Flight {
+    /// Recent observations. IDs increase within one flight, including
+    /// across cuts and subsequent failures on detached bodies.
+    pub fn events(&self) -> &[Event] {
+        &self.feedback.events
+    }
+
+    pub(super) fn record_failures(&mut self, burned: u64) {
+        let row = self.stages.len() - 1;
+        Assembly {
+            hull: &self.ground.hulls[row],
+            props: self.airframe.properties(&self.stages),
+            attitude: &self.attitude,
+            loss: &self.ground.loss,
+            failed: self.thermal.failed(),
+            time: self.time,
+            state: State {
+                r: self.pos,
+                v: self.vel,
+            },
+            cockpit: true,
+        }
+        .failures(&mut self.feedback, burned);
+    }
+
+    pub(super) fn collect_feedback(&mut self) {
+        for d in &mut self.debris {
+            for e in d.feedback.events.drain(..) {
+                self.feedback.push(e);
+            }
+        }
+        for c in &self.contacts.starts {
+            let [a, b] = c.bodies;
+            let velocity = |index: usize| {
+                if index == 0 {
+                    self.vel
+                } else {
+                    self.debris[index - 1].vel
+                }
+            };
+            self.feedback.push(Event {
+                id: 0,
+                time: c.time,
+                pos: c.position,
+                vel: (velocity(a) + velocity(b)) * 0.5,
+                cockpit: a == 0 || b == 0,
+                cue: Cue::Impact {
+                    closing: c.closing_speed,
+                    impulse: c.impulse.len(),
+                },
+            });
+        }
+        self.feedback.expire(self.time);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failures_survive_publication_but_not_abandoned_trials_or_planned_cuts() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.orbit_test();
+        assert!(f.stage());
+        assert!(f.events().is_empty());
+        let mut trial = f.clone();
+        let destroy = |ship: &mut Flight| {
+            ship.strike(intercraft::Strike {
+                slot: 0,
+                arm: Vec3::ZERO,
+                impulse: Vec3::ZERO,
+                joules: 0.,
+                work: Part::Capsule.spec().impact,
+            })
+        };
+        destroy(&mut trial);
+        destroy(&mut trial);
+        assert!(f.events().is_empty());
+        assert_eq!(trial.events().len(), 1);
+        let first = trial.events()[0];
+        assert_eq!(
+            first.cue,
+            Cue::Failure {
+                part: Part::Capsule
+            }
+        );
+        assert!(first.cockpit && (first.pos - f.pos).len() < 30.);
+        f.clone_from(&trial);
+        assert_eq!(f.events(), &[first]);
+        f.feedback.expire(f.time + 2.);
+        assert!(f.events().is_empty());
+    }
+
+    #[test]
+    fn simultaneous_contacts_cannot_evict_a_recent_failure() {
+        let mut h = History::default();
+        let first = Event {
+            id: 1,
+            time: 0.,
+            pos: Vec3::ZERO,
+            vel: Vec3::ZERO,
+            cockpit: true,
+            cue: Cue::Failure { part: Part::Tank },
+        };
+        h.push(first);
+        for i in 0..300 {
+            h.push(Event {
+                pos: Vec3::X * (i as f64 * 5.),
+                cue: Cue::Impact {
+                    closing: 1.,
+                    impulse: 10.,
+                },
+                ..first
+            });
+        }
+        assert_eq!(h.events.len(), LIMIT);
+        assert_eq!(h.events[0], first);
+    }
+
+    #[test]
+    fn gentle_orbital_contact_is_a_single_conducted_impact() {
+        let ship = Craft::decode("KSP6 0 AaBaDa").unwrap();
+        let mut f = Flight::try_new(&ship).unwrap();
+        f.rendezvous_test(&ship, Approach::Closing).unwrap();
+        f.time_warp_to(60., 10.);
+        assert_eq!(f.events().len(), 1);
+        let event = f.events()[0];
+        assert!(event.cockpit && matches!(event.cue, Cue::Impact { .. }));
+        assert_eq!(relative_density(event.pos), 0.);
+        f.step(CONTROL_DT);
+        assert_eq!(f.events(), &[event]);
+    }
+}

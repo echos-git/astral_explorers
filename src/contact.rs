@@ -60,8 +60,26 @@ pub(super) struct Contact {
     pub drive_idle: bool,
     pub speed: f64,
     pub remaining: f64,
+    pub feedback: Option<super::feedback::Contact>,
     #[cfg(test)]
     reused: bool,
+}
+
+/// A static friction reaction can be large even while a foot is planted.
+/// Only report a scrape if the solved surface still moves against friction.
+/// An impact instead uses the incoming normal speed, before any rebound.
+pub(super) fn feedback_slip(
+    velocity: Vec3,
+    normal: Vec3,
+    friction: Vec3,
+    closing: f64,
+) -> Option<Vec3> {
+    let slip = velocity - normal * velocity.dot(normal);
+    if slip.dot(slip) > super::feedback::MIN_SLIP.powi(2) && slip.dot(friction) < 0. {
+        Some(slip)
+    } else {
+        (closing > super::feedback::MIN_CLOSING).then_some(Vec3::ZERO)
+    }
 }
 
 pub(super) struct Surface<'a> {
@@ -1114,7 +1132,9 @@ impl Hull {
         // Cold starts spread support over the rim to avoid a spin bias.
         let before = motion;
         let brake = loaded && self.points.iter().any(|p| p.drive != Vec3::ZERO);
+        let mut drive_scale = 1.;
         if brake {
+            drive_scale = 0.;
             *actuator = gear.with_speed(0.);
             motion = before.support(&mut self.points, props.mass, false, 0.);
         } else {
@@ -1131,9 +1151,11 @@ impl Hull {
                 // Reject tiny strokes caused by vibration of the mount.
                 let threshold = if stroke.stalled() { 1. } else { 0.6 };
                 if speed > 0. && rate * speed < threshold * dt {
+                    drive_scale = 0.;
                     motion = before.support(&mut self.points, props.mass, false, 0.);
                     *actuator = gear.with_speed(0.);
                 } else {
+                    drive_scale = speed;
                     motion = limited;
                     *actuator = gear.reduced(speed);
                 }
@@ -1158,6 +1180,8 @@ impl Hull {
             }
         }
         let scale = budget.scale();
+        let mut strongest = 0.;
+        let mut sample = None;
         for point in &self.points {
             let impulse = point.normal * point.push + point.friction;
             if point.push == 0. && point.separating {
@@ -1165,11 +1189,18 @@ impl Hull {
             }
             result.touching = true;
             let frame = &self.shape.frames[point.part];
-            result.speed = result.speed.max(before.at(point.arm, point.axis).len());
+            let incoming = before.at(point.arm, point.axis);
+            result.speed = result.speed.max(incoming.len());
+            if point.push > strongest {
+                let closing = (-incoming.dot(point.normal)).max(0.);
+                let velocity = motion.at(point.arm, point.axis) + point.drive * drive_scale;
+                if let Some(slip) = feedback_slip(velocity, point.normal, point.friction, closing) {
+                    strongest = point.push;
+                    sample = Some((point, frame.kind, slip, closing));
+                }
+            }
             if let Some(pulse) = pulses.get_mut(point.part) {
-                let mid = (before.at(point.arm, point.axis)
-                    + motion.work_end(point.arm, point.axis))
-                    * 0.5;
+                let mid = (incoming + motion.work_end(point.arm, point.axis)) * 0.5;
                 pulse.joules += (-impulse.dot(mid)).max(0.) * scale;
             }
             let damage = &mut loss[frame.id];
@@ -1186,6 +1217,22 @@ impl Hull {
             part.torque = part.torque + offset.cross(impulse);
             total.force = total.force + impulse;
             total.torque = total.torque + point.arm.cross(impulse);
+        }
+        if let Some((point, part, slip, closing)) = sample {
+            let ground = position + basis.world(point.arm);
+            let primary = body.center(time);
+            result.feedback = Some(super::feedback::Contact {
+                time,
+                pos: primary.r + ground,
+                vel: primary.v + body.surface_velocity(ground),
+                normal: basis.world(point.normal),
+                slip: basis.world(slip),
+                closing,
+                impulse: point.push,
+                part,
+                other: None,
+                cockpit: true,
+            });
         }
         // A separating graze must retain the original conic. Publish the
         // projection only when the impulse also invalidates the coast.
@@ -1491,6 +1538,7 @@ mod tests {
                     field: Field::default(),
                 },
             );
+            assert!(hit.feedback.is_none(), "planted or lifting at step {i}");
             if i == 302 {
                 assert!(hit.reused);
                 assert!(!hit.touching);
@@ -1534,6 +1582,9 @@ mod tests {
             },
         );
         assert!(hit.touching && hit.supported && !hit.damaged);
+        let sample = hit.feedback.unwrap();
+        assert!((sample.closing - 1.5).abs() < 0.0001);
+        assert_eq!(sample.slip, Vec3::ZERO);
         assert!((state.v - planet.surface_velocity(r)).len() < 0.001);
         assert_eq!(attitude.parts[0].force, Vec3::ZERO);
         assert_eq!(attitude.parts[2].force, Vec3::ZERO);
@@ -1565,6 +1616,51 @@ mod tests {
         );
         assert_eq!(state.v, before);
         assert_eq!(state.r, position);
+    }
+
+    #[test]
+    fn sliding_foot_reports_lunar_surface_motion_and_local_slip_separately() {
+        let (mut hull, mut attitude, props, mut loss) = lander();
+        let planet = Body::Lune;
+        let time = 120.;
+        let primary = planet.center(time);
+        attitude.basis = attitude.basis.turn(Vec3::Z * 1.3);
+        attitude.match_surface_spin(planet, props.inertia);
+        let basis = attitude.basis;
+        let r = basis.world(planted(planet, props));
+        let mut state = State {
+            r,
+            v: planet.surface_velocity(r) + basis.world(Vec3::new(20., -0.15, 0.)),
+        };
+        let hit = hull.solve(
+            GroundPatch::level(planet),
+            &mut state,
+            &mut attitude,
+            props,
+            Surface {
+                end_gap: None,
+                time,
+                dt: 0.01,
+                loss: &mut loss,
+                pulses: &mut [],
+                gear: &mut Gear::Deployed,
+                applied: Vec3::ZERO,
+                field: Field::default(),
+            },
+        );
+        let sample = hit.feedback.unwrap();
+        let local = sample.pos - primary.r;
+        assert_eq!(sample.part, Part::Gear);
+        assert!(sample.other.is_none() && sample.impulse > 0.);
+        assert!((local.len() - planet.radius()).abs() < SKIN);
+        assert!((sample.vel - primary.v - planet.surface_velocity(local)).len() < 1e-8);
+        assert!(sample.normal.dot(basis.nose) > 0.999);
+        assert!(sample.slip.dot(sample.normal).abs() < 1e-8);
+        let spin = basis.world(attitude.omega(props.inertia));
+        let velocity = state.v + spin.cross(local - state.r) - planet.surface_velocity(local);
+        let slide = velocity - sample.normal * velocity.dot(sample.normal);
+        assert!(slide.dot(basis.right) > 0.);
+        assert!((slide - sample.slip).len() < 1e-7);
     }
 
     #[test]

@@ -543,6 +543,48 @@ impl Constraint {
         self.hit.normal * self.push + self.slide
     }
 
+    /// Pick one loaded point per body pair. Solid-to-solid impacts already
+    /// have a Collision start, so only their sliding contributes here.
+    fn feedback(patch: &[Self], world: &Flight, motion: &[Motion]) -> Option<feedback::Contact> {
+        let [a, b] = patch[0].ids;
+        let terrain = a > world.debris.len();
+        let mut strongest = 0.;
+        let mut sample = None;
+        for c in patch {
+            if c.push <= strongest || c.hit.penetration < 0. {
+                continue;
+            }
+            let closing = if terrain { c.closing().max(0.) } else { 0. };
+            if let Some(slip) =
+                contact::feedback_slip(c.relative(motion), c.hit.normal, c.slide, closing)
+            {
+                strongest = c.push;
+                sample = Some((c, slip, closing));
+            }
+        }
+        let (c, slip, closing) = sample?;
+        let view = world.collider(b);
+        let mut vel = motion[a].at(c.hit.arm_a, c.axes[0]);
+        let other = if terrain {
+            None
+        } else {
+            vel = (vel + motion[b].at(c.hit.arm_b, c.axes[1])) * 0.5;
+            Some(world.collider(a).hull.member(c.slots[0]).0)
+        };
+        Some(feedback::Contact {
+            time: world.time,
+            pos: view.pos + c.hit.arm_b,
+            vel,
+            normal: c.hit.normal,
+            slip,
+            closing,
+            impulse: c.push,
+            part: view.hull.member(c.slots[1]).0,
+            other,
+            cockpit: a == 0 || b == 0,
+        })
+    }
+
     /// Solve the two unilateral normal rows together for a body between
     /// opposed supports. Alternating scalar updates converge like the
     /// mass ratio there. Keep actual masses, angular arms and torque.
@@ -2099,6 +2141,9 @@ impl Workspace {
             }
         }
         for patch in self.contacts.chunk_by(|a, b| a.ids == b.ids) {
+            if let Some(sample) = Constraint::feedback(patch, world, &self.motion) {
+                world.feedback.contact(sample);
+            }
             // Quiet supports and sliding corrections should not pay for
             // two frame solves. Only an actual approach can start a pulse.
             let share = if patch[0].ids[0] < count
@@ -2634,6 +2679,36 @@ mod tests {
         f.debris[0].pos = f.pos + Vec3::new(100., 0.45, z);
         f.debris[0].vel = Vec3::X * (-10_000.);
         f
+    }
+
+    #[test]
+    fn sliding_hulls_report_the_loaded_patch_in_the_common_frame() {
+        let mut f = crossing(0.);
+        let width = f64::from(Part::Tank.spec().width);
+        f.debris[0].pos = f.pos + Vec3::X * (width + 0.0001);
+        f.debris[0].vel = f.vel + Vec3::new(-0.1, 6., 0.);
+        f.step(0.0005);
+        assert!(f.events().is_empty());
+        f.step(0.001);
+        let sample = f
+            .events()
+            .iter()
+            .find(|event| matches!(event.cue, Cue::Slide { .. }))
+            .expect("loaded sliding contact");
+        let Cue::Slide {
+            normal,
+            slip,
+            part,
+            other,
+        } = sample.cue
+        else {
+            unreachable!()
+        };
+        assert_eq!((part, other), (Part::Tank, Some(Part::Tank)));
+        assert!(sample.cockpit && normal.x > 0.999 && slip.y > 5.);
+        assert!(slip.dot(normal).abs() < 1e-8);
+        assert!((sample.vel.x - 10_000.).abs() < 1.);
+        assert!((sample.pos.x - sample.time * 10_000. - width * 0.5).abs() < 0.001);
     }
 
     // Total momentum, moment about a fixed point, and kinetic energy.
