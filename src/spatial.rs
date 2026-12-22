@@ -21,34 +21,38 @@ pub struct Model {
     pub opaque_count: usize,
     pub revision: u64,
     instances: Vec<Instance>,
+    damage: Vec<u8>,
     pick_count: usize,
     deployed: bool,
     deck: bool,
     last_pick: Option<(Vec3, Vec3, Option<usize>)>,
 }
 impl Model {
-    fn update(&mut self, instances: &[Instance], deployed: bool, deck: bool) {
+    fn update(&mut self, instances: &[Instance], deployed: bool, deck: bool, damage: &[u8]) {
         if self.revision != 0
             && self.instances == instances
             && self.deployed == deployed
             && self.deck == deck
+            && self.damage == damage
         {
             return;
         }
         self.instances.clear();
         self.instances.extend_from_slice(instances);
+        self.damage.clear();
+        self.damage.extend_from_slice(damage);
         self.deployed = deployed;
         self.deck = deck;
         self.last_pick = None;
         self.revision += 1;
-        vehicle::build(&mut self.mesh, instances, deployed);
+        vehicle::build(&mut self.mesh, instances, deployed, damage);
         // Pick only physical hardware. The deck and exhaust aren't editable.
         self.pick_count = self.mesh.indices.len();
         if deck {
             platform(&mut self.mesh);
         }
         self.opaque_count = self.mesh.indices.len();
-        vehicle::exhaust(&mut self.plume, instances);
+        vehicle::exhaust(&mut self.plume, instances, damage);
         let offset = self.mesh.vertices.len() as u32;
         self.mesh.vertices.extend_from_slice(&self.plume.vertices);
         self.mesh
@@ -329,7 +333,7 @@ pub fn bay(
     size: StackSize,
 ) -> Camera {
     let cam = bay_camera(bay, orbit, size);
-    g.f.model.update(instances, false, true);
+    g.f.model.update(instances, false, true, &[]);
     let s = &mut g.f.scene;
     s[42] = size.axial;
     put(s, 39, Vec3::new(-0.43, 0.72, 0.62).normalized());
@@ -359,8 +363,12 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
     let (sv, cv) = (Body::Vale.angular_speed() * f.time).sin_cos();
     let (sl, cl) = (Body::Lune.angular_speed() * f.time).sin_cos();
     let pad = local(Vec3::new(sv, cv, 0.) * flight::VALE_RADIUS - f.pos);
-    g.f.model
-        .update(&group.instances, deployed, !moon && pad.len() < 260.);
+    g.f.model.update(
+        &group.instances,
+        deployed,
+        !moon && pad.len() < 260.,
+        f.impact_damage(),
+    );
     let s = &mut g.f.scene;
     s[8] = altitude as f32;
     s[9] = f.body.radius() as f32;
@@ -417,17 +425,29 @@ mod tests {
         let ring = craft.attach(Part::Booster, 0, 90, 0, 2).unwrap();
         let report = craft.check();
         let mut model = Model::default();
-        model.update(report.instances(), false, true);
+        model.update(report.instances(), false, true, &[]);
         let revision = model.revision;
         for side in [-1., 1.] {
             let origin = Vec3::new(side * 10., -2.9, 0.);
             assert_eq!(model.hit(origin, Vec3::X * -side), Some(ring));
         }
-        model.update(report.instances(), false, true);
+        model.update(report.instances(), false, true, &[]);
         assert_eq!(model.revision, revision);
-        let bare = craft.removed(ring).unwrap().check();
-        model.update(bare.instances(), false, true);
-        assert_eq!(model.hit(Vec3::new(10., -2.9, 0.), Vec3::X * -1.), Some(0));
+        for _ in 0..2 {
+            model.update(report.instances(), false, true, &[0, 100, 0]);
+        }
         assert_eq!(model.revision, revision + 1);
+        let mut tail = [f32::INFINITY; 2];
+        for v in &model.mesh.vertices {
+            if v.part == ring as u32 {
+                let i = usize::from(v.pos[0] < 0.);
+                tail[i] = tail[i].min(v.pos[1]);
+            }
+        }
+        assert!((tail[0] - tail[1] - Part::Booster.crush_depth()).abs() < 1e-5);
+        let bare = craft.removed(ring).unwrap().check();
+        model.update(bare.instances(), false, true, &[]);
+        assert_eq!(model.hit(Vec3::new(10., -2.9, 0.), Vec3::X * -1.), Some(0));
+        assert_eq!(model.revision, revision + 2);
     }
 }

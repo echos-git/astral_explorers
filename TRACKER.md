@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Active · 30, 32** · Show damaged hardware and surviving thrust after a ground strike.
+**Active · 32** · Show the pilot which hardware took damage after a ground strike.
 
 **Active · 30, 32** · Improve flight camera follow and staging, map scale and orbit rendering, in-flight events and maneuver editing.
 
@@ -32,7 +32,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads and damage follow retained hardware across cuts. Verify simultaneous loaded cuts and fragment accounting T04. |
 | 22 | Partial | Per-site drag, fuel flow, damage-dependent thrust, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
-| 30 | Active | [Local camera](src/spatial.rs), Metal geometry and perspective map. Working on camera follow, zoom, staging and orbit rendering. Terrain patches, timing and T08 remain. |
+| 30 | Active | [Local camera](src/spatial.rs), Metal geometry, per-instance impact wear and perspective map. Working on camera follow, zoom, staging and orbit rendering. Terrain patches, timing and T08 remain. |
 | 31 | Partial | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
 | 32 | Active | [Flight instruments](src/instruments.rs), attitude, SAS, [maneuver plans](src/planner.rs) and warp. Working on flight events and node editing. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
@@ -47,6 +47,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **30 · Visible impact damage.** `cargo test --bin klone -- spatial::tests vehicle::tests` passes all five checks. A crushed booster loses 0.4 m while its twin stays intact. Repeated display of the same damage reuses the mesh. Failed nozzles emit no plume. Wear is shaded per part and broken legs leave their mounting ring.
 
 - **Baseline · 73b1aba** — The original single-craft build landed on Lune at 1.50 m/s. This establishes the playable route, without qualifying the expanded work-plan checks.
 

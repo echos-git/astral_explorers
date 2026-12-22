@@ -293,7 +293,7 @@ impl Builder<'_> {
         }
     }
 
-    fn legs(&mut self, deployed: bool) {
+    fn legs(&mut self, deployed: bool, destroyed: bool) {
         self.lathe(&[
             (0., 0., INK),
             (0., 1.26, STEEL),
@@ -304,6 +304,9 @@ impl Builder<'_> {
             (0.65, 1.26, IRON),
             (0.65, 0., 0),
         ]);
+        if destroyed {
+            return;
+        }
         let (d, r) = if deployed {
             (2.85, 2.95)
         } else {
@@ -604,15 +607,15 @@ impl Builder<'_> {
     }
 }
 
-pub fn build(out: &mut Mesh, instances: &[Instance], deployed: bool) {
-    generate(out, instances, deployed, false)
+pub fn build(out: &mut Mesh, instances: &[Instance], deployed: bool, damage: &[u8]) {
+    generate(out, instances, deployed, false, damage)
 }
 
-pub fn exhaust(out: &mut Mesh, instances: &[Instance]) {
-    generate(out, instances, false, true)
+pub fn exhaust(out: &mut Mesh, instances: &[Instance], damage: &[u8]) {
+    generate(out, instances, false, true, damage)
 }
 
-fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool) {
+fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool, damage: &[u8]) {
     out.vertices.clear();
     out.indices.clear();
     // One Atlas can have moving fins. Keep four unindexed hinge records in
@@ -635,8 +638,12 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool)
             });
         }
     }
-    for instance in instances {
-        if plume && (!instance.firing || instance.floating) {
+    // Symmetry copies share a pick ID, but damage follows the physical slot.
+    debug_assert!(damage.is_empty() || damage.len() == instances.len());
+    for (slot, instance) in instances.iter().enumerate() {
+        let wear = damage.get(slot).copied().unwrap_or(0);
+        let destroyed = wear == 100;
+        if plume && (!instance.firing || instance.floating || destroyed) {
             continue;
         }
         let part = instance.part;
@@ -652,13 +659,19 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool)
         let spec = part.spec();
         let r = spec.width * 0.5;
         let h = spec.height;
+        let crush = if destroyed && instance.exposed {
+            part.crush_depth()
+        } else {
+            0.
+        };
+        let rim = h - crush;
         match part {
             Booster => {
                 b.sides = 32;
                 if !plume {
                     b.booster();
                 }
-                b.nozzle([0., -h, 0.], 0.90, 0.51, plume);
+                b.nozzle([0., -rim, 0.], 0.90 - crush, 0.51, plume);
             }
             Engine | Main if instance.exposed => {
                 if !plume {
@@ -669,28 +682,37 @@ fn generate(out: &mut Mesh, instances: &[Instance], deployed: bool, plume: bool)
                 }
                 b.sides = 32;
                 if part == Engine {
-                    b.nozzle([0., -h, 0.], h - 0.48, 0.78, plume);
+                    b.nozzle([0., -rim, 0.], rim - 0.48, 0.78, plume);
                 } else {
                     for i in 0..3 {
-                        b.nozzle(at(i as f32 * TAU / 3., h, 0.795), h - 0.48, 0.48, plume);
+                        b.nozzle(at(i as f32 * TAU / 3., rim, 0.795), rim - 0.48, 0.48, plume);
                     }
                 }
             }
             _ if plume => continue,
             Engine | Main => b.shroud(r, h),
             Capsule => b.capsule(),
-            Gear => b.legs(deployed),
+            Gear => b.legs(deployed, destroyed),
             Core | Tank => b.tank(r, h, part == Core),
             Split => b.stack_decoupler(r, h),
             Adapter => b.adapter(r, h),
             Radial => b.radial_decoupler(spec.width, h),
         }
         let transform = instance.transform();
+        let severity = f32::from(wear) * 0.01;
         for v in &mut out.vertices[start..] {
             // For emissive geometry, store the axial displacement from the
             // exit plane instead of a normal. Throttle scales this vector.
             if plume {
-                v.normal = [0., v.pos[1] + h, 0.];
+                let length = (v.pos[1] + h) * (1. - severity);
+                v.pos[1] = length - h;
+                v.normal = [0., length, 0.];
+            } else if wear != 0 {
+                // Fade discolored metal into soot near the lower edge.
+                let [x, y, z] = v.pos;
+                let edge = (-y / rim + 0.12 * x - 0.17 * z).clamp(0., 1.);
+                let stain = crate::draw::mix(0x9c5732ff, 0x211b1aff, edge * edge);
+                v.color = crate::draw::mix(v.color, stain, severity * (0.36 + 0.56 * edge));
             }
             v.normal = transform.direction(v.normal);
             v.pos = transform.point(v.pos);
@@ -719,7 +741,7 @@ mod tests {
             floating: false,
         };
         let mut mesh = Mesh::default();
-        build(&mut mesh, &[latch], false);
+        build(&mut mesh, &[latch], false, &[]);
         assert!(mesh.vertices.iter().all(|v| v.part == 7));
         for (axis, min, max) in [(0, 1.70, 2.04), (1, -5.60, -4.), (2, -0.29, 0.29)] {
             let values = mesh.vertices.iter().map(|v| v.pos[axis]);
@@ -752,6 +774,7 @@ mod tests {
                 motor(1, Booster, 3., true),
                 motor(2, Engine, 8., false),
             ],
+            &[],
         );
         assert!(mesh.vertices.iter().all(|v| v.part != (1 << 31 | 2)));
         for (id, depth) in [(0, 13.05), (1, 9.86)] {
@@ -759,6 +782,15 @@ mod tests {
             assert!(plume.clone().any(|v| (v.pos[1] + depth).abs() < 1e-5));
             assert!(plume.all(|v| (v.pos[1] - v.normal[1] + depth).abs() < 1e-5));
         }
+        // Symmetric copies can lose different amounts of thrust.
+        let pair = [motor(1, Booster, 0., true), motor(1, Booster, 10., true)];
+        exhaust(&mut mesh, &pair, &[100, 50]);
+        let mut length = 0_f32;
+        for v in &mesh.vertices {
+            assert!((v.pos[1] - v.normal[1] + 16.86).abs() < 1e-5);
+            length = length.max(-v.normal[1]);
+        }
+        assert!((length - 8. * 0.51 * 0.5).abs() < 1e-5);
     }
 
     #[test]
@@ -781,23 +813,23 @@ mod tests {
             floating: false,
         };
         let mut mesh = Mesh::default();
-        build(&mut mesh, &[atlas], false);
+        build(&mut mesh, &[atlas], false, &[]);
         assert!(mesh.indices.iter().all(|&i| i >= 4));
         for hinge in &mesh.vertices[..4] {
             let [dx, dy, dz] = sub(hinge.pos, [0.475, -10.925, -0.25]);
             assert!(dx.abs() + dy.abs() + dz.abs() < 1e-5);
             assert!(hinge.normal[0].abs() < 1e-5);
         }
-        exhaust(&mut mesh, &[atlas]);
+        exhaust(&mut mesh, &[atlas], &[]);
         assert!(mesh.vertices.iter().any(|v| v.normal[0] > 1.));
         for v in &mesh.vertices {
             assert!((v.pos[0] - v.normal[0] - 1.525).abs() < 1e-5);
             assert!(v.normal[1].abs() + v.normal[2].abs() < 1e-5);
         }
         atlas.floating = true;
-        build(&mut mesh, &[atlas], false);
+        build(&mut mesh, &[atlas], false, &[]);
         assert!(mesh.vertices.iter().all(|v| v.part & (1 << 28) != 0));
-        exhaust(&mut mesh, &[atlas]);
+        exhaust(&mut mesh, &[atlas], &[]);
         assert!(mesh.vertices.is_empty());
     }
 }
