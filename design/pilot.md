@@ -65,6 +65,7 @@ All distances are in metres, times in seconds, masses in kilograms and angles in
 | `altitude clearance tilt` | Center height over reference radius, clearance under the hull, nose angle from local up |
 | `vertical horizontal speed` | Climb rate, horizontal ground speed, orbital speed |
 | `vx vy vz` | Surface-relative velocity in vehicle axes |
+| `cx cy cz` | Wet center of mass in the local assembly frame. Shares one mass and inertia calculation with angular rates. |
 | `wx wy wz` | Body angular rates in rad/s |
 | `mach pressure drag` | Mach number, dynamic pressure in Pa, drag force in N |
 | `bound apoapsis periapsis` | Closed orbit flag and apsis heights. Check `bound` before reading `apoapsis`. |

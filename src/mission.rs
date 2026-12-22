@@ -645,3 +645,74 @@ fn node_warp_holds_exact_epoch_and_discards_unused_ticks() {
     assert!((mission.run.sim.time - stop - 1. / 60.).abs() < 1e-10);
     assert_eq!(mission.run.sim.mass(), mass);
 }
+
+#[test]
+fn t06_control_replay_through_starvation_and_a_moving_center() {
+    use klone::control::program::Program;
+    let mut bay = Editor::default();
+    bay.load_jets();
+    let trial = |fps: u32| {
+        let mut m = Mission::new(&bay).unwrap();
+        m.run.sim.orbit_test();
+        let code = Program::compile(
+            "if elapsed == 0
+                m0 = cy
+             end
+             if elapsed >= 62 && abs(cy - m0) < 0.001
+                stop
+             end
+             fx = mass",
+        )
+        .unwrap();
+        m.command(Command::Program {
+            revision: m.run.sim.topology_revision(),
+            code: code.into(),
+        });
+        let before = m.run.sim.mass();
+        let center = m.run.sim.center_and_spin().0;
+        let mut err = 0.0_f64;
+        for (cap, duration) in [(Some(0.), 1), (Some(0.4), 2), (None, 60)] {
+            m.run.sim.set_rcs_supply(cap).unwrap();
+            for _ in 0..duration * fps {
+                let last = m.run.sim.time;
+                m.advance(1. / fps as f64);
+                if m.run.sim.time != last {
+                    let alloc = m.run.sim.rcs_allocation().unwrap();
+                    assert!(!alloc.exhausted && alloc.flow <= cap.unwrap_or(2.));
+                    err = err.max(alloc.achieved.torque.len());
+                    if cap.is_none() {
+                        assert!(alloc.residual.force.len() < 0.01);
+                    }
+                }
+            }
+            let f = &m.run.sim;
+            if cap == Some(0.) {
+                assert_eq!(f.coast_epoch(), Some(0.));
+                assert_eq!(f.mass(), before);
+                assert_eq!(f.rcs_allocation().unwrap().residual.force.x, -before);
+            } else if cap.is_some() {
+                assert!((before - f.mass() - 0.8).abs() < 1e-8);
+            }
+        }
+        let f = &m.run.sim;
+        let (com, spin) = f.center_and_spin();
+        eprintln!(
+            "{fps} Hz, T+{:.4} shift {:.8} m, {:.6} kg, residual {err:.8} N m, spin {:.9}",
+            f.time,
+            (com - center).len(),
+            before - f.mass(),
+            spin.len()
+        );
+        assert_eq!(f.time, 63.);
+        assert!((com - center).len() > 0.001 && err < 0.01 && spin.len() < 1e-4);
+        (
+            f.pos,
+            f.vel,
+            com,
+            spin,
+            f.mass(),
+            f.rcs_allocation().unwrap().achieved,
+        )
+    };
+    assert_eq!(trial(30), trial(120));
+}

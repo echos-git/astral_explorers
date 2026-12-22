@@ -22,6 +22,7 @@ sensors! {
     Altitude=>"altitude", Clearance=>"clearance", Vertical=>"vertical", Horizontal=>"horizontal",
     OrbitSpeed=>"speed", Bound=>"bound", Ap=>"apoapsis", Pe=>"periapsis",
     Tilt=>"tilt", Wx=>"wx", Wy=>"wy", Wz=>"wz", Vx=>"vx", Vy=>"vy", Vz=>"vz",
+    Cx=>"cx", Cy=>"cy", Cz=>"cz",
     Mach=>"mach", Pressure=>"pressure", Drag=>"drag", Flow=>"jet_flow",
     Slot=>"slot", Prop=>"propellant", Jet=>"jet", Engine=>"thrust",
     Temperature=>"temperature", Damage=>"damage", Jammed=>"jammed",
@@ -39,7 +40,7 @@ pub(super) struct Snapshot<'a> {
     f: &'a Flight,
     pub elapsed: f64,
     clearance: OnceCell<f64>,
-    spin: OnceCell<Vec3>,
+    motion: OnceCell<(Vec3, Vec3)>,
     velocity: OnceCell<Vec3>,
     orbit: OnceCell<Elements>,
     air: OnceCell<Option<AirData>>,
@@ -51,7 +52,7 @@ impl<'a> Snapshot<'a> {
             f,
             elapsed,
             clearance: OnceCell::new(),
-            spin: OnceCell::new(),
+            motion: OnceCell::new(),
             velocity: OnceCell::new(),
             orbit: OnceCell::new(),
             air: OnceCell::new(),
@@ -67,13 +68,15 @@ impl<'a> Snapshot<'a> {
         let stage = f.stages().last().unwrap();
         work.query(match sensor {
             Clearance if self.clearance.get().is_none() => 48 + 4 * self.parts() as u16,
-            Wx | Wy | Wz if self.spin.get().is_none() => 8 + 2 * self.parts() as u16,
+            Cx | Cy | Cz | Wx | Wy | Wz if self.motion.get().is_none() => {
+                8 + 2 * self.parts() as u16
+            }
             Ap | Pe | Bound if self.orbit.get().is_none() => 24,
             Mach | Pressure if self.air.get().is_none() => 24,
             Tilt | Vertical | Horizontal | OrbitSpeed | Altitude | Vx | Vy | Vz => 10,
             _ => 1,
         })?;
-        let spin = || self.spin.get_or_init(|| f.angular_velocity());
+        let motion = || self.motion.get_or_init(|| f.center_and_spin());
         let velocity = || {
             self.velocity.get_or_init(|| {
                 let v = f.surface_velocity();
@@ -103,9 +106,12 @@ impl<'a> Snapshot<'a> {
             Ap => orbit().apoapsis.ok_or(Fault::Unavailable)?,
             Pe => orbit().periapsis,
             Tilt => f.tilt().to_radians(),
-            Wx => spin().x,
-            Wy => spin().y,
-            Wz => spin().z,
+            Cx => motion().0.x,
+            Cy => motion().0.y,
+            Cz => motion().0.z,
+            Wx => motion().1.x,
+            Wy => motion().1.y,
+            Wz => motion().1.z,
             Vx => velocity().x,
             Vy => velocity().y,
             Vz => velocity().z,

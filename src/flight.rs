@@ -1040,8 +1040,13 @@ impl Flight {
         }
     }
     pub fn angular_velocity(&self) -> Vec3 {
-        self.attitude
-            .omega(self.airframe.properties(&self.stages).inertia)
+        self.center_and_spin().1
+    }
+    /// Center in the local assembly frame and body rates in rad/s.
+    /// Share the mass and inertia pass when a controller needs both.
+    pub fn center_and_spin(&self) -> (Vec3, Vec3) {
+        let props = self.airframe.properties(&self.stages);
+        (self.geometry(props).1, self.attitude.omega(props.inertia))
     }
     pub fn angular_momentum(&self) -> Vec3 {
         self.attitude.momentum
