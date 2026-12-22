@@ -62,6 +62,11 @@ impl Mode {
     fn value(self) -> f64 {
         self.raw.clamp(0., self.start)
     }
+    /// A rigid projection is exact while this velocity stays at a
+    /// limit. Test the full update before changing either contact.
+    pub fn unchanged(self, delta: f64) -> bool {
+        !self.active() || self.value() == (self.raw + delta).clamp(0., self.start)
+    }
     pub fn factor(self) -> f64 {
         if self.raw >= self.start {
             1.
@@ -83,8 +88,8 @@ impl Mode {
 }
 
 /// Exact scalar normal projection. Each moving surface adds compliance
-/// only between the two limits of its internal velocity. Walk the at most
-/// four breakpoints in impulse order, with no allocation or iteration cap
+/// only between the two limits of its internal velocity. Walk up to
+/// two breakpoints per mode, with no allocation or iteration cap
 /// depending on the ratio of the contacted member to total vehicle mass.
 pub(super) fn normal_step<const N: usize>(
     error: f64,

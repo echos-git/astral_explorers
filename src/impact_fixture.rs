@@ -265,6 +265,38 @@ fn t05_two_carts_share_one_half_joule_across_the_whole_patch() {
 
 #[test]
 fn t05_light_spacer_stays_centered_then_leaves_a_released_support() {
+    // A trapped spacer with a vibration on the right support. Test a
+    // fixed floor and a free support. With inclined normal rows, static
+    // friction can still carry the impulse along the line of centers.
+    for (left, slope) in [(0., 0.), (0.0001, 0.), (0., 0.2), (0.0001, 0.2)] {
+        let mut bodies = [mover(left, 0.), mover(1., 0.), mover(0.0001, -1.5)];
+        bodies[2].mode = impulse::Mode::new(0.5);
+        let mut rows = [centered(1, 2), centered(0, 1)];
+        bodies[1].inv_i = Tensor::symmetric(|x| x * 4.);
+        rows[0].hit.normal = Vec3::new(1., slope, 0.).normalized();
+        rows[1].hit.normal = Vec3::new(1., -slope, 0.).normalized();
+        rows[0].axes[1] = Vec3::X * -1.;
+        for c in &mut rows {
+            c.prepare(
+                Vec3::X,
+                &bodies,
+                Material {
+                    restitution: 0.,
+                    ..HARDWARE
+                },
+            );
+        }
+        solve(&mut rows, &mut bodies, 48, &mut Vec::new());
+        let expected = if left == 0. { 0. } else { -15000. / 20001. };
+        let limit = if slope == 0. { 1e-7 } else { 1e-4 };
+        for m in bodies {
+            assert!((m.vel - Vec3::X * expected).len() < limit && m.spin.len() < limit);
+        }
+        assert!(rows.iter().all(|c| c.slide.len() <= c.grip * c.push + 1e-8));
+        assert_eq!(bodies[2].mode.factor(), 0.);
+        let loss: f64 = rows.iter().map(|c| c.loss).sum();
+        assert!((loss + 0.5 * 20001. * expected.powi(2) - 11250.5).abs() < 1e-4);
+    }
     for mass in [1., 100., 10_000.] {
         for reverse in [false, true] {
             let mut bodies = [mover(1. / mass, 0.), mover(1., 0.), mover(1. / mass, 0.)];

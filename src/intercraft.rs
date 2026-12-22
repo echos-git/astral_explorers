@@ -408,13 +408,7 @@ impl Constraint {
     /// opposed supports. Alternating scalar updates converge like the
     /// mass ratio there. Keep actual masses, angular arms and torque.
     fn oppose(&mut self, other: &mut Self, shared: usize, motion: &mut [Motion]) {
-        if self.ids == other.ids
-            || self
-                .ids
-                .into_iter()
-                .chain(other.ids)
-                .any(|i| motion[i].mode.active())
-        {
+        if self.ids == other.ids {
             return;
         }
         let local = |c: &Self| {
@@ -451,11 +445,100 @@ impl Constraint {
         } else {
             ((bx * yy - by * cross) / det, (by * xx - bx * cross) / det)
         };
-        self.apply(motion, self.hit.normal * (x - self.push));
-        other.apply(motion, other.hit.normal * (y - other.push));
+        let dx = self.hit.normal * (x - self.push);
+        let dy = other.hit.normal * (y - other.push);
+        // Vibration can saturate during impact. Test the *sum* at
+        // the shared body, including any withdrawal of earlier load.
+        let mut net = 0.;
+        for (row, impulse) in [(&*self, dx), (&*other, dy)] {
+            let i = usize::from(row.ids[1] == shared);
+            let outward = if i == 0 { impulse } else { impulse * -1. };
+            if !motion[row.ids[1 - i]]
+                .mode
+                .unchanged(row.axes[1 - i].dot(outward))
+            {
+                return;
+            }
+            net -= row.axes[i].dot(outward);
+        }
+        if !motion[shared].mode.unchanged(net) {
+            return;
+        }
+        self.apply(motion, dx);
+        other.apply(motion, dy);
         self.push = x;
         other.push = y;
         // The next scalar pass reprojects both friction disks.
+    }
+
+    /// A light fragment trapped between much heavier supports slows
+    /// sequential projection to the mass ratio. Add one scalar direction
+    /// through two loaded contacts. Equal, collinear pushes cancel both
+    /// linear and angular impulse on the spacer, even off center.
+    fn transmit(&mut self, other: &mut Self, shared: usize, motion: &mut [Motion]) {
+        let i = usize::from(self.ids[1] == shared);
+        let j = usize::from(other.ids[1] == shared);
+        let one = &motion[self.ids[1 - i]];
+        let two = &motion[other.ids[1 - j]];
+        let inverse = one.inv_mass + two.inv_mass;
+        if inverse == 0.
+            || motion[shared].inv_mass <= 32. * inverse
+            || self.push <= 0.
+            || other.push <= 0.
+        {
+            return;
+        }
+        // i and j are the spacer sides. On the outside bodies the
+        // extra impulses point along d and -d respectively.
+        let arms = [self.hit.arm_a, self.hit.arm_b];
+        let feet = [other.hit.arm_a, other.hit.arm_b];
+        let line = arms[i] - feet[j];
+        if line.dot(line) < 1e-12 {
+            return;
+        }
+        let d = line.normalized();
+        let top = if i == 0 { d } else { d * -1. };
+        let bottom = if j == 1 { d } else { d * -1. };
+        let a = top.dot(self.hit.normal);
+        let b = bottom.dot(other.hit.normal);
+        // Both additions must lie in their respective friction cones.
+        if a <= 0.
+            || b <= 0.
+            || a * a * (1. + self.grip * self.grip) < 1.
+            || b * b * (1. + other.grip * other.grip) < 1.
+        {
+            return;
+        }
+        // A sideways scrape can project onto the line even when both
+        // normal constraints are satisfied. Only accelerate convergence
+        // when at least 90% of this speed is explained by compression.
+        let v = self.relative(motion);
+        let w = other.relative(motion);
+        let closing = -v.dot(self.hit.normal) / a - w.dot(other.hit.normal) / b;
+        let speed = -v.dot(top) - w.dot(bottom);
+        if speed <= CLOSING || closing < 0.9 * speed {
+            return;
+        }
+        let axis = self.axes[1 - i];
+        let lower = other.axes[1 - j];
+        // Only the outside bodies contribute rigid compliance. The
+        // internal velocity field on the spacer can still do work
+        // through the difference between its surface velocities.
+        let k = normal_step(
+            speed,
+            (one.compliance(arms[1 - i], d, axis).0 + two.compliance(feet[1 - j], d, lower).0)
+                .recip(),
+            [
+                (one.mode, axis.dot(d)),
+                (two.mode, -lower.dot(d)),
+                (motion[shared].mode, (other.axes[j] - self.axes[i]).dot(d)),
+            ],
+        );
+        for (row, dir, cos) in [(self, top, a), (other, bottom, b)] {
+            row.push += k * cos;
+            row.slide = row.slide + (dir - row.hit.normal * cos) * k;
+            row.apply(motion, dir * k);
+        }
     }
 
     fn apply(&self, motion: &mut [Motion], impulse: Vec3) {
@@ -598,9 +681,22 @@ fn iterate<const POSITION: bool>(
                     if motion[id].inv_mass == 0. {
                         continue;
                     }
-                    let last = std::mem::replace(&mut accounts[id].parent, i);
+                    // Floor rows come last and are contiguous per body.
+                    // Try each foot against the last vehicle contact.
+                    // Preserve the original normal block on the first.
+                    let last = accounts[id].parent;
+                    let floor = !POSITION && motion[row.ids[0]].inv_mass == 0.;
+                    let first = previous.last().is_none_or(|c| c.ids != row.ids);
                     if let Some(other) = previous.get_mut(last) {
-                        row.oppose(other, id, motion);
+                        if !POSITION && row.ids != other.ids {
+                            other.transmit(row, id, motion);
+                        }
+                        if !floor || first {
+                            row.oppose(other, id, motion);
+                        }
+                    }
+                    if !floor {
+                        accounts[id].parent = i;
                     }
                 }
             }
