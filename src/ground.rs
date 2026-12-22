@@ -893,6 +893,45 @@ mod tests {
     use super::*;
     use crate::craft::Part;
 
+    #[test]
+    fn sliding_boosters_keep_advancing_with_or_without_a_working_separator() {
+        use crate::craft::{Placement, Source};
+        let (craft, _) = Craft::default()
+            .placed(Source::New(Part::Radial), Placement::UnderRing(8), true)
+            .unwrap();
+        for failed in [false, true] {
+            let mut f = Flight::try_new(&craft).unwrap();
+            f.launch();
+            for _ in 0..60 {
+                f.step(1. / 60.);
+            }
+            assert!(f.stage());
+            f.set_throttle(0.);
+            if failed {
+                let row = f.stages.len() - 1;
+                let slot = f
+                    .group(row)
+                    .instances
+                    .iter()
+                    .position(|p| p.part == Part::Split)
+                    .unwrap();
+                let id = f.ground.hulls[row].id(slot);
+                f.ground.loss[id] = 1.;
+                f.apply_wear();
+                assert_eq!(f.impact_damage()[slot], 100);
+            }
+            for _ in 0..65 {
+                let before = f.time;
+                f.step(1. / 60.);
+                assert!(
+                    f.time > before && !f.encounters.limited,
+                    "failed={failed} at {before} s"
+                );
+            }
+            assert!(f.collision_count > 0 && f.time > 2.);
+        }
+    }
+
     fn drop_lander(speed: f64, legs: bool) -> Flight {
         let mut craft = Craft::empty();
         for part in [Part::Capsule, Part::Tank, Part::Gear, Part::Engine] {

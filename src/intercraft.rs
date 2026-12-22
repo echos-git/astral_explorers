@@ -464,9 +464,8 @@ impl Constraint {
             ],
         );
         let push = (self.push + step).max(0.);
-        let dp = push - self.push;
+        let mut dp = push - self.push;
         self.apply(motion, n * dp);
-        self.push = push;
         let slide = friction(
             self.slide,
             self.relative(motion),
@@ -474,8 +473,35 @@ impl Constraint {
             self.tangent_mass,
             self.grip * push,
         );
-        let ds = slide - self.slide;
+        let mut ds = slide - self.slide;
         self.apply(motion, ds);
+        // On a sliding, off-center hit the tangential impulse can
+        // change normal speed more than the normal impulse did. A
+        // full step may then alternate between a push and no contact.
+        // Interpolate the combined update across that sign change.
+        // Both accumulated endpoints satisfy the Coulomb cone, hence
+        // so does any convex combination. This is exact for rigid rows
+        // and a safeguarded secant step for saturating vibration modes.
+        // Only damp friction changes tied to the normal load. An
+        // independent change in slip direction must still converge,
+        // even when the normal correction is already negligible.
+        if dp != 0.
+            && ds.dot(ds) <= (self.grip * dp).powi(2) * (1. + 1e-10)
+            && self.slide.dot(self.slide) <= (self.grip * self.push).powi(2) * (1. + 1e-10)
+        {
+            let residual = vn - self.rebound;
+            let next = self.relative(motion).dot(n) - self.rebound;
+            if residual * next < 0. && next.abs() > 0.5 * residual.abs() {
+                let fraction = residual / (residual - next);
+                self.apply(motion, (n * dp + ds) * (fraction - 1.));
+                dp *= fraction;
+                ds = ds * fraction;
+                self.push += dp;
+                self.slide = self.slide + ds;
+                return super::impulse::settled(dp, ds, self.normal_mass, self.tangent_mass);
+            }
+        }
+        self.push = push;
         self.slide = slide;
         super::impulse::settled(dp, ds, self.normal_mass, self.tangent_mass)
     }
