@@ -17,7 +17,7 @@ pub fn height(body: Body, up: Vec3, time: f64) -> f64 {
 }
 
 pub(crate) fn surface(body: Body, up: Vec3, time: f64) -> Surface {
-    let fixed = up.rotated(Vec3::Z, body.angular_speed() * time);
+    let fixed = body.rotation().carry(up, -time);
     sample(body, fixed, 0.)
 }
 

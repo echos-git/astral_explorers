@@ -131,7 +131,7 @@ impl Attitude {
         let flow = Flow {
             center: props.center,
             velocity: local(arc.local.v - current),
-            spin: omega - local(Vec3::Z * -arc.body.angular_speed()),
+            spin: omega - local(arc.body.rotation().spin()),
         };
         let gravity = (arc.body.mu() / distance - current.dot(current)) / distance;
         let inv_mass = props.mass.recip();

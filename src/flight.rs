@@ -152,6 +152,23 @@ pub fn lune_vel(time: f64) -> Vec3 {
     lune_pos(time).clockwise() * mean_motion()
 }
 
+/// Clockwise rotation about -Z. Offsets include altitude and are
+/// measured from the primary, never from the inertial world origin.
+#[derive(Clone, Copy)]
+pub(crate) struct SurfaceRotation(f64);
+
+impl SurfaceRotation {
+    fn velocity(self, offset: Vec3) -> Vec3 {
+        offset.clockwise() * self.0
+    }
+    fn spin(self) -> Vec3 {
+        Vec3::new(0., 0., -self.0)
+    }
+    pub(crate) fn carry(self, offset: Vec3, elapsed: f64) -> Vec3 {
+        offset.rotated(Vec3::Z, -self.0 * elapsed)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Body {
     Vale,
@@ -182,8 +199,11 @@ impl Body {
             Self::Lune => mean_motion(),
         }
     }
+    pub(crate) fn rotation(self) -> SurfaceRotation {
+        SurfaceRotation(self.angular_speed())
+    }
     pub fn surface_velocity(self, r: Vec3) -> Vec3 {
-        r.clockwise() * self.angular_speed()
+        self.rotation().velocity(r)
     }
     fn mu(self) -> f64 {
         match self {
@@ -2127,6 +2147,7 @@ mod tests {
         f.step(0.003);
         let props = f.airframe.properties(&f.stages);
         let old = (f.pos, f.vel, f.angular_momentum());
+        let spin = f.attitude.basis.world(f.angular_velocity());
         let motion = f
             .structure
             .carried(1, &f.stages[1].loads, props.center, 0b11100);
@@ -2147,7 +2168,11 @@ mod tests {
             + f.angular_momentum()
             + d.angular_momentum();
         assert!((a + b).len() < 1e-7 && (total - old.2).len() < 1e-5);
-        assert!((b - expected).len() < 1e-6, "{b:?} vs {expected:?}");
+        let material = spin.cross(d.pos - old.0) * d.mass();
+        assert!(
+            (b - material - expected).len() < 1e-6,
+            "{b:?} vs {expected:?} plus {material:?}"
+        );
         assert!(f.cut_energy > 0.);
         let released = d.stress().unwrap();
         assert!(released.vibration_energy > 0. && released.elastic_energy > 0.);
@@ -2182,6 +2207,8 @@ mod tests {
         f.ground.release();
         f.pos = Vec3::Y * 700_000.;
         f.vel = Vec3::X * 2200.;
+        // The unloaded reference has no centrifugal stress.
+        f.attitude.momentum = Vec3::ZERO;
         f.update_geometry();
         assert!(f.stage());
         assert!(f.stress.elastic_energy > 0.);
@@ -2407,6 +2434,41 @@ mod tests {
             assert!((center - (peri + apo) * 0.5).len() < 1e-6 && (radius - a).abs() < 1e-6);
         }
     }
+    #[test]
+    fn t07_rotating_support_preserves_spin_at_the_pole_and_on_the_pad() {
+        let planet = SurfaceRotation(1e-4);
+        for (r, speed) in [
+            (Vec3::Y * 1e6, 100.),
+            (Vec3::Y * 1_000_100., 100.01),
+            (Vec3::Z * 1e6, 0.),
+        ] {
+            assert!((planet.velocity(r) - Vec3::X * speed).len() < 1e-12);
+            assert_eq!(planet.spin(), Vec3::new(0., 0., -1e-4));
+            // The finite difference also catches an inverted time convention.
+            let v = (planet.carry(r, 0.05) - planet.carry(r, -0.05)) * 10.;
+            assert!((v - planet.velocity(r)).len() < 1e-8);
+        }
+        let mut craft = Craft::empty();
+        for part in [Part::Capsule, Part::Tank, Part::Engine] {
+            craft.insert(part, craft.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.set_throttle(0.01);
+        f.launch();
+        let mass = f.mass();
+        for dt in [0., 0.1, 1.] {
+            f.step(dt);
+            let spin = f.attitude.basis.world(f.angular_velocity());
+            assert!((spin - f.body.rotation().spin()).len() < 1e-12);
+            assert_eq!(f.surface_velocity(), Vec3::ZERO);
+            assert!(f.grounded() && f.altitude() < 1e-6);
+        }
+        assert!(f.mass() < mass);
+        f.set_throttle(1.);
+        f.step(0.5);
+        assert!(!f.grounded() && f.altitude() > 0.01);
+    }
+
     #[test]
     fn guided_landing() {
         let mut f = reference();

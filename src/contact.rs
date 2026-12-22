@@ -720,7 +720,7 @@ impl Hull {
         let mut motion = Motion {
             mode: field.mode(),
             vel: basis.local(local.v - body.surface_velocity(position)),
-            spin: attitude.omega(props.inertia) + basis.local(Vec3::Z * body.angular_speed()),
+            spin: attitude.omega(props.inertia) - basis.local(body.rotation().spin()),
             inv_mass: props.mass.recip(),
             inv_i: props.inertia.inverse,
         };

@@ -36,15 +36,15 @@ impl Parked {
     }
 
     pub fn at(self, body: Body, time: f64) -> (State, rotation::Basis) {
-        let angle = -body.angular_speed() * (time - self.epoch);
-        let r = self.position.rotated(Vec3::Z, angle);
+        let dt = time - self.epoch;
+        let r = body.rotation().carry(self.position, dt);
         let primary = body.center(time);
         (
             State {
                 r: primary.r + r,
                 v: primary.v + body.surface_velocity(r),
             },
-            self.basis.turn(Vec3::Z * angle),
+            self.basis.turn(body.rotation().spin() * dt),
         )
     }
 }
@@ -498,7 +498,9 @@ impl Flight {
         let (s, c) = (Body::Vale.angular_speed() * self.time).sin_cos();
         self.attitude.basis.nose = Vec3::new(s, c, 0.);
         self.attitude.basis.right = Vec3::new(c, -s, 0.);
-        let (hull, center) = self.geometry(self.airframe.properties(&self.stages));
+        let props = self.airframe.properties(&self.stages);
+        self.attitude.match_surface_spin(Body::Vale, props.inertia);
+        let (hull, center) = self.geometry(props);
         let r = self.direction() * VALE_RADIUS;
         let gap = hull.clearance(
             GroundPatch::level(Body::Vale),
@@ -514,7 +516,8 @@ impl Flight {
     /// A staging event can remove the lowest hardware. Preserve the model
     /// origin and the surface velocity field instead of snapping to terrain.
     pub(super) fn retain_support(&mut self, props: Properties) {
-        self.vel = Body::Vale.surface_velocity(self.pos);
+        let primary = self.body.center(self.time);
+        self.vel = primary.v + self.body.surface_velocity(self.pos - primary.r);
         self.attitude.match_surface_spin(self.body, props.inertia);
         if self.altitude() > 1e-5 {
             self.ground.release();
@@ -708,8 +711,7 @@ impl Flight {
             self.apply_wear();
             return;
         }
-        let spin = self.attitude.basis.world(self.angular_velocity())
-            + Vec3::Z * self.body.angular_speed();
+        let spin = self.attitude.basis.world(self.angular_velocity()) - self.body.rotation().spin();
         if self.stress.damage < 1.
             && hit.supported
             && !self.attitude.floats(props.mass)

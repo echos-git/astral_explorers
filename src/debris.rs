@@ -212,7 +212,8 @@ impl Debris {
         let pos = p.pos + attitude.basis.world(offset);
         let vel = if p.grounded {
             attitude.match_surface_spin(p.body, props.inertia);
-            p.body.surface_velocity(pos)
+            let primary = p.body.center(p.time);
+            primary.v + p.body.surface_velocity(pos - primary.r)
         } else {
             attitude.momentum = p.attitude.momentum;
             attitude.retain_rate(p.props.inertia, props.inertia);

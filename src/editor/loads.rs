@@ -187,7 +187,7 @@ impl Preview {
 mod tests {
     use super::*;
     use crate::platform::{Frame, test_input};
-    use klone::flight::{Flight, VALE_RADIUS};
+    use klone::flight::Flight;
 
     #[test]
     fn welded_ignition_readout_matches_powered_flight_and_invalidates_on_edit() {
@@ -210,10 +210,10 @@ mod tests {
         assert_eq!(panel.loads.iter().filter(|l| l.weld).count(), 4);
 
         let mut f = Flight::try_new(&e.craft).unwrap();
-        f.launch();
+        // Match the preview's free, non-rotating load case.
+        f.orbit_test();
         f.set_sas(false);
-        f.pos = Vec3::Y * (VALE_RADIUS + 120_000.);
-        f.vel = Vec3::X * 1800.;
+        f.set_throttle(1.);
         f.step(0.001);
         assert_eq!(panel.loads.len(), f.attachment_loads().len());
         for (a, b) in panel.loads.iter().zip(f.attachment_loads()) {

@@ -170,7 +170,7 @@ impl Flight {
             body: self.body,
             gear: self.gear,
             spin: if self.grounded() {
-                Vec3::Z * -self.body.angular_speed()
+                self.body.rotation().spin()
             } else {
                 basis.world(self.attitude.omega(props.inertia))
             },
@@ -845,7 +845,7 @@ impl Workspace {
             };
             let quiet = |v: &View<'_>| {
                 (v.vel - primary.v - v.body.surface_velocity(v.pos - primary.r)).len() < 0.025
-                    && (v.spin + Vec3::Z * v.body.angular_speed()).len() < 0.01
+                    && (v.spin - v.body.rotation().spin()).len() < 0.01
             };
             if !quiet(&va) || !quiet(&vb) {
                 continue;
@@ -902,7 +902,7 @@ impl Workspace {
                         self.frames.push(manifold::Frame::new(&view));
                         self.motion.push(Motion {
                             vel: origin.v + body.surface_velocity(view.pos - origin.r),
-                            spin: Vec3::Z * (-body.angular_speed()),
+                            spin: body.rotation().spin(),
                             mode: impulse::Mode::default(),
                             inv_mass: 0.,
                             inv_i: Tensor::default(),
@@ -1333,6 +1333,8 @@ mod tests {
         f.launch();
         f.set_throttle(0.);
         f.ground.release();
+        // Parallel test targets have no inherited planetary spin.
+        f.attitude.momentum = Vec3::ZERO;
         assert!(f.stage());
         f.pos = Vec3::Y * 1_265_000.;
         f.vel = Vec3::X * 10_000.;

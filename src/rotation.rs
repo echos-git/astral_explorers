@@ -120,7 +120,7 @@ pub(super) struct Air<'a> {
 impl Air<'_> {
     fn loads(self, s: State, layer: atmosphere::Layer, parts: Option<Readings<'_>>) -> Loads {
         let v = self.basis.local(s.v - Body::Vale.surface_velocity(s.r));
-        let omega = self.omega - self.basis.local(Vec3::Z * -Body::Vale.angular_speed());
+        let omega = self.omega - self.basis.local(Body::Vale.rotation().spin());
         self.frame.loads(
             self.props,
             self.gear,
@@ -308,14 +308,14 @@ impl Attitude {
         self.momentum = self.momentum + torque * dt;
     }
     pub fn match_surface_spin(&mut self, body: Body, inertia: Inertia) {
-        let spin = self.basis.local(Vec3::Z * -body.angular_speed());
+        let spin = self.basis.local(body.rotation().spin());
         self.momentum = self.basis.world(inertia.body.apply(spin));
     }
 
     /// Small rolling losses for passive hardware, applied only while in
     /// contact. Damp spin relative to the ground, including on a moving moon.
     pub fn damp_rolling(&mut self, body: Body, inertia: Inertia, dt: f64) -> f64 {
-        let surface = self.basis.local(Vec3::Z * -body.angular_speed());
+        let surface = self.basis.local(body.rotation().spin());
         let spin = self.omega(inertia) - surface;
         self.momentum = self
             .basis
