@@ -1,4 +1,4 @@
-//! Continuous contact of accelerating rotations and moving linkages.
+//! Continuous contact of accelerating bodies and moving linkages.
 //! Carry each hinge in its fitting's frame and rotate the whole
 //! assembly. An endpoint-only turn can miss an interior reversal.
 use super::*;
@@ -67,7 +67,10 @@ impl<'a> Shape<'a> {
     }
 }
 
-pub(super) struct Pair<'a>([Shape<'a>; 2]);
+pub(super) struct Pair<'a> {
+    shapes: [Shape<'a>; 2],
+    drift: Vec3,
+}
 
 impl<'a> Pair<'a> {
     pub(super) fn new(
@@ -76,19 +79,30 @@ impl<'a> Pair<'a> {
         end: &Flight,
         [i, j]: [usize; 2],
         dt: f64,
+        drift: Vec3,
     ) -> Self {
-        Self([Shape::new(x, a, end, i, dt), Shape::new(y, b, end, j, dt)])
+        Self {
+            shapes: [Shape::new(x, a, end, i, dt), Shape::new(y, b, end, j, dt)],
+            drift,
+        }
     }
 
     pub(super) fn at(&self, t: f64) -> [Path; 2] {
-        let [a, b] = &self.0;
-        [a.at(t), b.at(t)]
+        let [a, b] = &self.shapes;
+        let [mut x, mut y] = [a.at(t), b.at(t)];
+        // Apply the acceleration of the bases before adding any
+        // common world motion. Preserve linear fitting travel.
+        let d = b.proxy.path.center - a.proxy.path.center;
+        let v = b.proxy.path.velocity - a.proxy.path.velocity;
+        x.center = Vec3::ZERO;
+        y.center = d + (v + self.drift * (1. - t * a.inv_dt)) * t;
+        [x, y]
     }
 
     /// No smooth acceleration bound crosses a hard stop. At most
     /// two such instants can occur in a pair of articulated bodies.
     fn section_end(&self, t: f64, mut end: f64) -> f64 {
-        for shape in &self.0 {
+        for shape in &self.shapes {
             let stop = shape.gear.obstruction_time();
             if stop > t && stop < end {
                 end = stop;
@@ -102,14 +116,11 @@ impl<'a> Pair<'a> {
     // sweep on the contact plane within 10 nm. Bound the work on
     // nearly parallel surfaces and keep the hit on any uncertainty.
     fn shallow(&self, hit: Touch, end: f64, accel: f64, margin: f64) -> bool {
-        let [a, b] = &self.0;
-        let d = b.proxy.path.center - a.proxy.path.center;
-        let v = b.proxy.path.velocity - a.proxy.path.velocity;
         let gap = |t: f64| {
             let n = hit.normal;
             let [x, y] = self.at(t);
             let reach = x.piece.support(n) - y.piece.support(n * -1.);
-            margin + (d + v * t - reach).dot(n)
+            margin + (y.center - reach).dot(n)
         };
         let mut t = hit.time;
         let mut until = self.section_end(t, end);
@@ -160,7 +171,7 @@ impl<'a> Pair<'a> {
         initial: impl Fn(Touch) -> Vec3,
         finish: impl Fn(Touch) -> Vec3,
     ) -> Cast {
-        let [a, b] = &self.0;
+        let [a, b] = &self.shapes;
         let (av, aa) = a.bounds(dt);
         let (bv, ba) = b.bounds(dt);
         // A motor held back at last contact tries to regain its free
@@ -191,15 +202,16 @@ impl<'a> Pair<'a> {
                 };
             }
         }
-        let offset = b.proxy.path.center - a.proxy.path.center;
+        let speed = self.drift.len();
+        let accel = aa + ba + 2. * speed * a.inv_dt;
         let v = b.proxy.path.velocity - a.proxy.path.velocity;
         let mut t = 0.;
         let h = loop {
             let end = self.section_end(t, until);
-            let result =
-                encounter::articulated(offset + v * t, v, end - t, av + bv, aa + ba, |dt| {
-                    [a.at(t + dt).piece, b.at(t + dt).piece]
-                });
+            let result = encounter::articulated(v, end - t, av + bv + speed, accel, |dt| {
+                let [x, y] = self.at(t + dt);
+                ([x.piece, y.piece], y.center)
+            });
             match result {
                 Cast::Clear if end < until => t = end,
                 Cast::Clear => return Cast::Clear,
@@ -214,7 +226,7 @@ impl<'a> Pair<'a> {
         };
         let cast = Cast::Hit(h);
         if h.time > 0. {
-            return if h.penetration == 0. && self.shallow(h, dt, aa + ba, 1e-8) {
+            return if h.penetration == 0. && self.shallow(h, dt, accel, 1e-8) {
                 Cast::Clear
             } else {
                 cast
@@ -234,7 +246,7 @@ impl<'a> Pair<'a> {
         // A tip can punch through a thin object and leave it behind.
         // Only follow an opening contact when the original plane still
         // separates the pieces, otherwise retry on a shorter interval.
-        if self.shallow(h, dt, aa + ba, h.penetration + SLOP) {
+        if self.shallow(h, dt, accel, h.penetration + SLOP) {
             Cast::Clear
         } else {
             Cast::Unresolved(0.)
@@ -286,6 +298,75 @@ mod tests {
             links += 1;
         }
         assert_eq!(links, 8);
+    }
+
+    #[test]
+    fn t02_thrust_reverses_a_rocket_between_clear_endpoints() {
+        let target = Craft::decode("KSP6 0 Ba").unwrap();
+        let rocket = Craft::decode("KSP6 0 BaDa").unwrap();
+        let mut launch = Flight::try_new(&rocket).unwrap();
+        launch
+            .rendezvous_test(&target, Approach::Formation)
+            .unwrap();
+        launch.set_sas(false);
+        launch.set_throttle(1.);
+        let dt = CONTROL_DT;
+        let reach = |v: View<'_>, n: Vec3| {
+            v.hull
+                .solids()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, _)| v.contact_piece((i as u32) << 8))
+                .map(|(p, _)| p.piece.support(n).dot(n))
+                .fold(0., f64::max)
+        };
+        let span = |g: &Flight| reach(g.collider(0), Vec3::X * -1.) + reach(g.collider(1), Vec3::X);
+        for running in [false, true] {
+            let mut f = launch.clone();
+            if running {
+                // Start the second case with the nozzle already under load.
+                f.step_to(dt);
+            }
+            let a = Part::Engine.spec().thrust / f.mass();
+            let peak = a * dt * dt * 0.125;
+            let contact = span(&f);
+            for depth in [0.0002, if running { 0. } else { 0.00005 }, -0.0002] {
+                // At ignition the nozzle withdraws by about 72 micrometres.
+                // The second approach is clear despite a possible early hit.
+                let offset = f.pos - Vec3::X * (contact + peak - depth) - f.debris[0].pos;
+                f.debris[0].displace(offset);
+                f.debris[0].vel = f.vel + Vec3::X * (0.5 * dt * a);
+                let mut w = Workspace::default();
+                let end = f.time + dt;
+                let trial = w.trial(&f, end, None);
+                let gap = |g: &Flight| (g.pos - g.debris[0].pos).x - span(g);
+                assert!(gap(&f) > 0. && gap(&trial) > 0.);
+                let hit = depth > 0.0001;
+                let mid = gap(&w.trial(&f, f.time + 0.5 * dt, None));
+                assert_eq!(mid < 0., hit);
+                if running && hit {
+                    w.candidates(&f, dt);
+                    let t = w.first(&f, &trial, dt, false).unwrap();
+                    let expected = 0.5 * dt - (2. * depth / a).sqrt();
+                    assert!((t - expected).abs() < 1e-6);
+                }
+                let mut reference = None::<f64>;
+                for count in [1, 2, 8, 32] {
+                    let mut g = f.clone();
+                    for i in 1..=count {
+                        let t = f.time + dt * f64::from(i) / f64::from(count);
+                        g.step_to(t);
+                        assert!(g.time == t && !g.encounters.limited);
+                    }
+                    let kick = (trial.debris[0].vel - g.debris[0].vel).x;
+                    assert!(
+                        if hit { kick > 0.03 } else { kick.abs() < 1e-6 },
+                        "running={running} depth={depth} n={count} kick={kick}"
+                    );
+                    assert!((kick - *reference.get_or_insert(kick)).abs() < 1e-6);
+                }
+            }
+        }
     }
 
     #[test]

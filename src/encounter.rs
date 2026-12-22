@@ -572,7 +572,7 @@ pub enum Sweep {
 }
 
 pub(crate) const TOL: f64 = 5e-8;
-const GRAZE_GAP: f64 = 1e-6;
+pub(crate) const GRAZE_GAP: f64 = 1e-6;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Vertex {
@@ -1224,16 +1224,15 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
     )
 }
 
-/// Articulated pieces on translating bases. The caller bounds the
-/// combined point speed and acceleration relative to the bases.
-/// Keep the separation local even for pairs far from the origin.
+/// Moving pieces. Supply the local separation of the two origins
+/// alongside each pose. Bound all point speeds relative to the chord
+/// velocity v, and include the curvature of both base trajectories.
 pub(crate) fn articulated(
-    offset: Vec3,
     v: Vec3,
     duration: f64,
     reach: f64,
     curvature: f64,
-    poses: impl Fn(f64) -> [Piece; 2],
+    poses: impl Fn(f64) -> ([Piece; 2], Vec3),
 ) -> Sweep {
     advance_convex(
         [0., duration],
@@ -1241,12 +1240,8 @@ pub(crate) fn articulated(
         v,
         reach,
         |t| {
-            let [a, b] = poses(t);
-            Pair {
-                a,
-                b,
-                delta: offset + v * t,
-            }
+            let ([a, b], delta) = poses(t);
+            Pair { a, b, delta }
         },
         |_| curvature,
         || curvature,

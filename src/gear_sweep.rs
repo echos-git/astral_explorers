@@ -128,13 +128,15 @@ fn pair(hull: &Hull, a: &Solid, b: &Solid, until: f64) -> Option<Travel> {
     for _ in 0..8 {
         let hit = encounter::articulated(
             Vec3::ZERO,
-            Vec3::ZERO,
             until - start,
             count * LINK_SPEED,
             count * LINK_ACCELERATION,
             |dt| {
                 let gear = Gear::preview(start + dt);
-                [hull.member_piece(a, gear), hull.member_piece(b, gear)]
+                (
+                    [hull.member_piece(a, gear), hull.member_piece(b, gear)],
+                    Vec3::ZERO,
+                )
             },
         );
         match hit {

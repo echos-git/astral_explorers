@@ -424,6 +424,22 @@ impl Constraint {
         }
     }
 
+    // Flex after an ignition or cut can pull a fitting back sooner
+    // than its interpolated displacement. When the predicted plane
+    // still separates the shapes, recast from this exact time before
+    // spending an impulse. A rigid pair needs no second support query.
+    fn reached(&self, world: &Flight) -> bool {
+        let [a, b] = self.ids.map(|id| world.collider(id));
+        if a.hull.poses().is_empty() && b.hull.poses().is_empty() {
+            return true;
+        }
+        let [x, y] = self.features;
+        let (Some((u, _)), Some((v, _))) = (a.contact_piece(x), b.contact_piece(y)) else {
+            return false;
+        };
+        u.overlap(v, self.hit.normal) >= -encounter::GRAZE_GAP
+    }
+
     pub(super) fn guide(
         ids: [usize; 2],
         hit: Touch,
@@ -991,11 +1007,12 @@ fn center_wedges(pair: &mut [Constraint]) {
     }
 }
 
-/// One span per body. A fresh ground impulse can end the common
-/// sweep before the last pose of an unopposed trial.
+/// All solids on the same body share the departure from the chord.
+/// Keep it per body so shared gravity cancels before the pair bounds.
 #[derive(Default, Clone)]
 struct BodySweep {
     solids: Range<usize>,
+    drift: Vec3,
     ground: f64,
 }
 
@@ -1016,13 +1033,14 @@ impl Proxy {
         &self,
         other: &Self,
         dt: f64,
-        prior: impl FnOnce() -> Option<Vec3>,
+        translation: f64,
+        load: impl FnOnce() -> Option<[u32; 2]>,
         initial: impl FnOnce(Touch) -> Vec3,
     ) -> bool {
         if self.swinging || other.swinging {
             return true;
         }
-        let error = self.sag + other.sag;
+        let error = self.sag + other.sag + translation;
         if error <= encounter::TOL {
             return false;
         }
@@ -1032,14 +1050,17 @@ impl Proxy {
         // Within half the admitted support slop keep a loaded pair in
         // the ordinary manifold. Two adjoining surfaces must not start
         // alternating new impacts as they carry the same sliding load.
-        if prior().is_some() {
+        let features = load();
+        if features == Some([self.feature, other.feature]) {
             return false;
         }
         let (a, b) = (self.path, other.path);
         let Some((h, gap)) = encounter::support(a, b, encounter::SUPPORT_BAND) else {
             return true;
         };
-        if gap <= 0. {
+        if gap <= 0.
+            || (features.is_some() && gap <= encounter::GRAZE_GAP && error <= encounter::GRAZE_GAP)
+        {
             return false;
         }
         // Never drop a new strike on the evidence of the initial gap
@@ -1054,9 +1075,11 @@ impl Proxy {
     // Bound translation and rotation independently along each axis.
     // Preserve the full neighbour band for resting constraints.
     #[inline]
-    fn overlaps(&self, other: &Self, delta: Vec3, drift: Vec3, dt: f64) -> bool {
+    fn overlaps(&self, other: &Self, delta: Vec3, drift: Vec3, dt: f64, translation: f64) -> bool {
         let half = self.half + other.half;
-        let margin = (self.rotation_speed + other.rotation_speed) * dt + encounter::SUPPORT_BAND;
+        let margin = (self.rotation_speed + other.rotation_speed) * dt
+            + encounter::SUPPORT_BAND
+            + translation;
         delta.x.abs() <= half.x + margin + drift.x.abs() * dt
             && delta.y.abs() <= half.y + margin + drift.y.abs() * dt
             && delta.z.abs() <= half.z + margin + drift.z.abs() * dt
@@ -1333,9 +1356,11 @@ impl Workspace {
             };
             ((new.pos - center + shift) * inv_dt, spin, inv_dt)
         };
-        // Ground projection changes the endpoint independently of
-        // smooth angular acceleration. Use the observed turn directly.
-        let bend = if new.hull.pushed_since(start.time) {
+        // A ground response moves the endpoint independently of any
+        // smooth acceleration. Treat its position and angular correction
+        // as part of the chord, never as a sudden continuous reversal.
+        let projected = new.hull.pushed_since(start.time);
+        let bend = if projected {
             Vec3::ZERO
         } else {
             old.spin - spin
@@ -1421,6 +1446,11 @@ impl Workspace {
         self.sweeps[id] = BodySweep {
             solids: index..self.solids.len(),
             ground: new.hull.onset(),
+            drift: if projected {
+                Vec3::ZERO
+            } else {
+                old.vel - velocity
+            },
         };
     }
 
@@ -1440,7 +1470,8 @@ impl Workspace {
             for x in &self.solids[self.sweeps[a].solids.clone()] {
                 for y in &self.solids[self.sweeps[b].solids.clone()] {
                     let d = y.path.center - x.path.center + (y.center - x.center);
-                    if d.dot(d) > (x.radius + y.radius).powi(2) || !x.overlaps(y, d, Vec3::ZERO, 0.)
+                    if d.dot(d) > (x.radius + y.radius).powi(2)
+                        || !x.overlaps(y, d, Vec3::ZERO, 0., 0.)
                     {
                         continue;
                     }
@@ -1487,8 +1518,8 @@ impl Workspace {
             let [a, b] = ids;
             self.proxy(a, start, end, dt);
             self.proxy(b, start, end, dt);
-            // A ground strike changes velocity discontinuously. Resolve
-            // the approach before testing the rebound against a neighbour.
+            // A strike on the ground is a velocity discontinuity. Resolve
+            // the approach before testing the rebound against its neighbour.
             for id in ids {
                 let t = self.sweeps[id].ground;
                 if t > start.time && t < end.time {
@@ -1499,16 +1530,21 @@ impl Workspace {
             let bv = start.collider(b);
             let d = bv.pos - av.pos;
             let dv = bv.vel - av.vel;
+            // For constant acceleration the departure from the chord
+            // is drift * t * (1 - t/dt), largest at the midpoint.
+            let drift = self.sweeps[b].drift - self.sweeps[a].drift;
+            let speed = drift.len();
+            let sag = speed * dt * 0.25;
             for x in &self.solids[self.sweeps[a].solids.clone()] {
                 for y in &self.solids[self.sweeps[b].solids.clone()] {
                     let v = y.path.velocity - x.path.velocity;
                     let delta = d + (y.center - x.center);
-                    if !x.overlaps(y, delta, v, earliest)
-                        || sphere_window(delta, v, x.radius + y.radius, earliest).is_none()
+                    if !x.overlaps(y, delta, v, earliest, sag)
+                        || sphere_window(delta, v, x.radius + y.radius + sag, earliest).is_none()
                     {
                         continue;
                     }
-                    let slow = (v.len() + x.rotation_speed + y.rotation_speed) * dt < 0.018;
+                    let slow = (v.len() + speed + x.rotation_speed + y.rotation_speed) * dt < 0.018;
                     self.stats.casts += 1;
                     let initial = |h: Touch| dv + bv.surface(y, h.arm_b) - av.surface(x, h.arm_a);
                     let finish = |h: Touch| {
@@ -1517,13 +1553,19 @@ impl Workspace {
                         after.vel - before.vel + after.surface(y, h.arm_b)
                             - before.surface(x, h.arm_a)
                     };
+                    let load = || {
+                        self.loaded
+                            .binary_search_by_key(&ids, |p| p.ids)
+                            .ok()
+                            .map(|i| &self.loaded[i])
+                    };
                     let prior = || {
-                        let i = self.loaded.binary_search_by_key(&ids, |p| p.ids).ok()?;
-                        let p = &self.loaded[i];
+                        let p = load()?;
                         (p.features == [x.feature, y.feature]).then_some(p.normal)
                     };
-                    let curved = x.curved(y, dt, prior, initial);
-                    let links = curved.then(|| swing::Pair::new([x, y], [&av, &bv], end, ids, dt));
+                    let curved = x.curved(y, dt, sag, || load().map(|p| p.features), initial);
+                    let links =
+                        curved.then(|| swing::Pair::new([x, y], [&av, &bv], end, ids, dt, drift));
                     let candidate = if let Some(moving) = &links {
                         moving.first([dt, earliest], prior, initial, finish)
                     } else {
@@ -1584,7 +1626,7 @@ impl Workspace {
                         && links.is_none()
                         && hit.time > 0.
                         && hit.time < dt
-                        && self.loaded.binary_search_by_key(&ids, |p| p.ids).is_ok()
+                        && load().is_some()
                         && let Some(last) =
                             sliding_support(x.path, y.path, hit, dt, initial(hit), finish)
                     {
@@ -2386,6 +2428,9 @@ impl Workspace {
                                 trial = self.trial.take().unwrap();
                                 if world.time < start + t {
                                     self.contacts.clear();
+                                } else if world.debris.len() == count {
+                                    until = world.time;
+                                    self.contacts.retain(|c| c.reached(world));
                                 }
                             }
                             if !self.contacts.is_empty() && world.debris.len() == count {
