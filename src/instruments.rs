@@ -12,6 +12,38 @@ mod trajectory;
 use skin::{key, lamp, panel, screw, well};
 
 const MINT: Color = 0xa8ffd0ff;
+
+fn water_panel(g: &mut Canvas, wet: flight::Immersion, mass: f64) {
+    let y = 107.;
+    panel(g, rect(-7., y, 267., 133.));
+    screw(g, 17., y + 16.);
+    g.txt(31., y + 9., 12., WHITE, BOLD, "WATERLINE");
+    g.right(237., y + 9., 11., BLUE, MONO, "VALE / SEA");
+    well(g, rect(10., y + 30., 239., 92.));
+    let support = wet.volume * 1000. / mass;
+    for (i, (label, value, unit)) in [
+        ("WATER DEPTH", wet.depth, " m"),
+        ("SUBMERGED", wet.fraction * 100., "%"),
+        ("BUOYANCY / WEIGHT", support * 100., "%"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let top = y + 30. + i as f32 * 30.;
+        if i > 0 {
+            g.fill(rect(18., top, 221., 1.), 0x86c4ce39);
+        }
+        g.txt(20., top + 10., 11., SILVER, BOLD, label);
+        g.right(
+            238.,
+            top + 7.,
+            14.,
+            MINT,
+            MONO,
+            format_args!("{value:.1}{unit}"),
+        );
+    }
+}
 const LAMP: Color = 0x58ed9cff;
 const AMBER: Color = 0xffb844ff;
 const METAL: Color = 0x54697bff;
@@ -221,16 +253,51 @@ impl Mission {
     fn altimeter(&self, g: &mut Canvas) {
         let f = &self.run.sim;
         let x = g.w * 0.5 - 169.;
-        let air = if self.view == View::Pilot && !f.grounded() && f.status == Status::Flying {
+        let water = f.immersion().filter(|_| self.view == View::Pilot);
+        let air = if self.view == View::Pilot
+            && water.is_none()
+            && !f.grounded()
+            && f.status == Status::Flying
+        {
             f.air_data()
         } else {
             None
         };
         panel(
             g,
-            rect(x, -14., 338., if air.is_some() { 121. } else { 94. }),
+            rect(
+                x,
+                -14.,
+                338.,
+                if air.is_some() || water.is_some() {
+                    121.
+                } else {
+                    94.
+                },
+            ),
         );
-        if let Some(a) = air {
+        if let Some(w) = water {
+            well(g, rect(x + 15., 76., 308., 24.));
+            g.fill(rect(x + 167., 80., 1., 16.), METAL);
+            g.txt(x + 22., 82., 10., SILVER, BOLD, "DISPL.");
+            g.right(
+                x + 158.,
+                80.,
+                13.,
+                BLUE,
+                MONO,
+                format_args!("{:.0} L", w.volume * 1000.),
+            );
+            g.txt(x + 176., 82., 10., SILVER, BOLD, "BUOY.");
+            g.right(
+                x + 316.,
+                80.,
+                13.,
+                BLUE,
+                MONO,
+                format_args!("{:.2} kN", w.buoyancy * 0.001),
+            );
+        } else if let Some(a) = air {
             well(g, rect(x + 15., 76., 308., 24.));
             for dx in [111., 219.] {
                 g.fill(rect(x + dx, 80., 1., 16.), METAL);
@@ -1012,7 +1079,7 @@ impl Mission {
         for dy in [67., 87.] {
             g.fill(rect(x + 17., y + dy, 210., 1.), 0x86c4ce39);
         }
-        for (i, label) in ["TURN RATE", "DRAG", "FINS"].iter().enumerate() {
+        for (i, label) in ["TURN RATE", "AIR DRAG", "FINS"].iter().enumerate() {
             g.txt(x + 20., y + 51. + i as f32 * 20., 11., SILVER, BOLD, label);
         }
         let rate = f.angular_velocity().len().to_degrees();
@@ -1250,11 +1317,15 @@ impl Mission {
     pub(super) fn draw_instruments(&mut self, g: &mut Canvas) -> Action {
         let manual = !self.paused() && !self.run.sim.blacked_out();
         let enabled = manual && matches!(self.run.sim.status, Status::Pad | Status::Flying);
-        if self.view == View::Pilot
-            && self.run.sim.status == Status::Flying
-            && !self.run.sim.grounded()
-        {
-            self.trajectory(g);
+        if self.view == View::Pilot {
+            let f = &self.run.sim;
+            if let Some(w) = f.immersion() {
+                if !self.hud.help {
+                    water_panel(g, w, f.mass());
+                }
+            } else if f.status == Status::Flying && !f.grounded() {
+                self.trajectory(g);
+            }
         }
         self.clock(g);
         self.altimeter(g);

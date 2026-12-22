@@ -14,6 +14,8 @@ use crate::{
 #[derive(Debug, Clone, Copy)]
 pub struct Immersion {
     pub volume: f64,
+    /// Depth at the surface directly below the vehicle center, metres.
+    pub depth: f64,
     /// Fraction of the sealed volume in water.
     pub fraction: f64,
     pub buoyancy: f64,
@@ -22,6 +24,31 @@ pub struct Immersion {
 }
 
 impl Flight {
+    /// Bay test for the current design. Place even the parts released on
+    /// first ignition over the same patch of ocean before cutting them.
+    pub fn drop_offshore(&mut self) {
+        if self.status != super::Status::Pad {
+            return;
+        }
+        let up = (0..72)
+            .map(|i| Vec3::Y.rotated(Vec3::Z, std::f64::consts::TAU * i as f64 / 72.))
+            .find(|&up| crate::terrain::sample(Body::Vale, up, 0.).material < -100.)
+            .expect("Vale has an equatorial ocean")
+            .rotated(Vec3::Z, -self.body.angular_speed() * self.time);
+        self.set_autopilot(false);
+        self.set_sas(false);
+        self.set_throttle(0.);
+        // The pad already placed the lowest feature at zero clearance.
+        self.pos = up * (self.pos.len() + 2.5);
+        self.vel = self.body.surface_velocity(self.pos);
+        self.attitude.basis.nose = up;
+        self.attitude.basis.right = up.clockwise();
+        self.attitude
+            .match_surface_spin(self.body, self.airframe.properties(&self.stages).inertia);
+        self.ground.release();
+        self.ignite();
+    }
+
     pub fn immersion(&self) -> Option<Immersion> {
         self.attitude.immersion()
     }
@@ -147,6 +174,7 @@ impl Attitude {
         let frequency = (crossing * 25.).max(240.).max(rate * 4.);
         Some(Immersion {
             volume,
+            depth: -bed.min(0.),
             fraction: if capacity > 0. {
                 (volume / capacity).min(1.)
             } else {
@@ -173,20 +201,11 @@ mod tests {
             craft.insert(p, craft.stack_len()).unwrap();
         }
         let mut f = Flight::try_new(&craft).unwrap();
-        f.launch();
-        f.ground.release();
-        f.set_throttle(0.);
-        f.set_sas(false);
-        let up = (0..72)
-            .map(|i| Vec3::Y.rotated(Vec3::Z, std::f64::consts::TAU * i as f64 / 72.))
-            .find(|&up| crate::terrain::sample(Body::Vale, up, 0.).material < -100.)
-            .unwrap();
+        f.drop_offshore();
+        assert!((f.altitude() - 2.5).abs() < 1e-5 && !f.grounded() && !f.autopilot);
+        let up = f.up();
         f.pos = up * (VALE_RADIUS + height);
         f.vel = f.body.surface_velocity(f.pos) - up * descent;
-        f.attitude.basis.nose = up;
-        f.attitude.basis.right = up.clockwise();
-        f.attitude
-            .match_surface_spin(f.body, f.airframe.properties(&f.stages).inertia);
         f
     }
 
@@ -247,6 +266,7 @@ mod tests {
         );
         assert!(wet.volume > 0. && wet.volume < 0.5 && f.touchdown_speed > 0.);
         assert_eq!(f.status, Status::Landed);
+        assert_eq!(f.guidance(), "Aground");
         let fixed = |f: &Flight| f.pos.rotated(Vec3::Z, f.body.angular_speed() * f.time);
         let parked = fixed(&f);
         f.step(43_200.);
@@ -275,6 +295,7 @@ mod tests {
             f.status
         );
         assert_eq!(f.status, Status::Flying);
+        assert_eq!(f.guidance(), "Afloat");
         assert!(min < 1.3 && peak > 1. && peak < 10.);
         assert!(f.impact_damage().iter().all(|&d| d == 0));
         assert!(f.altitude() == 0. && f.touchdown_speed == 0.);

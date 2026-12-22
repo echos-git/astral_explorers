@@ -41,6 +41,12 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 | Cloud quality | Choose **Menu → Clouds** in flight or on the map. **Balanced** is the default. **Fast** simplifies lighting, **High** resolves fine edges and shadows, and **Off** keeps the atmosphere clear. The choice lasts until you quit. |
 | Frame stats | Open the flight menu and click **Debug frame stats** or press **F** there. The setting starts off and lasts until you quit. |
 
+## Drop a design into the sea
+
+Press **O** or click **Sea drop** in the assembly bay. Try a single Aster capsule first. The lowest part starts 2.5 m above a calm patch of Vale's ocean. This starts the first stage with the pilot off and liquid throttle at zero. Scheduled solid boosters still light. Use normal flight controls, including **Space** to stage. **Esc → Return to assembly** keeps the design. **Reset to launch pad** returns to the normal launch site.
+
+The altimeter strip shows displaced water in litres and buoyancy in kilonewtons. **Waterline** shows local depth, the fraction of sealed volume submerged and buoyancy as a percentage of effective weight. Expect about 100% once a floating hull settles. Solid contact is with the seabed. Open nozzles, legs and fins add no displacement. There is no flooding. Run `cargo run -- --capture target/sea-drop.png splash 12` to inspect the capsule test.
+
 ## Drive the test track
 
 Press **P** or click **Test track** in the assembly bay. Your rocket stays on the workbench while you drive an independent 108 kg rover. The center lane has 1 cm and 5 cm steps followed by a loose 14 kg ball. **Esc → Jump ramp** and **Esc → Low grip** start new runs in the two side lanes. Use **Esc → Return to assembly** to go back to your design.

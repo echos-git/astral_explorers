@@ -138,6 +138,7 @@ impl Grip {
 pub enum Destination {
     Flight,
     Track,
+    Splash,
 }
 
 pub struct Editor {
@@ -836,8 +837,10 @@ impl Editor {
             }
         }
         let launch = rect(g.w - 173., 8., 159., 46.);
-        let track = rect(launch.x - 147., 11., 136., 40.);
+        let track = rect(launch.x - 242., 11., 112., 40.);
+        let sea = rect(launch.x - 121., 11., 111., 40.);
         let clicked = self.notice.is_none() && key(g, track, "P   Test track", false);
+        let splash = self.notice.is_none() && key(g, sea, "O   Sea drop", false);
         if let Some((text, t)) = self.notice {
             let xx = (plate.right() + 126. + launch.x) * 0.5;
             let size = if text.len() > 29 { 12. } else { 14. };
@@ -869,6 +872,8 @@ impl Editor {
         g.txt(x + 19., y - 12., 18., label, BOLD, "LAUNCH");
         if idle && (clicked || g.hit(b'P')) {
             Some(Destination::Track)
+        } else if enabled && (splash || g.hit(b'O')) {
+            Some(Destination::Splash)
         } else if enabled && (g.clicked(launch) || g.hit(13)) {
             Some(Destination::Flight)
         } else {

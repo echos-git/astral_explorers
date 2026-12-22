@@ -42,8 +42,14 @@ impl Game {
         mission
     }
     fn launch(&mut self) {
+        self.start_flight(false);
+    }
+    fn start_flight(&mut self, offshore: bool) {
         match Mission::new(&self.editor) {
             Ok(mut f) => {
+                if offshore {
+                    f.run.sim.drop_offshore();
+                }
                 if self.realtime {
                     f.start_live();
                 }
@@ -103,6 +109,7 @@ impl Game {
             match self.editor.draw(&mut c, self.elapsed) {
                 Some(Destination::Flight) => self.launch(),
                 Some(Destination::Track) => self.screen = Screen::Track(Box::default()),
+                Some(Destination::Splash) => self.start_flight(true),
                 None => {}
             }
         }
@@ -184,9 +191,9 @@ fn main() -> Result<(), &'static str> {
             }
             if !matches!(
                 mode.as_str(),
-                "" | "bay" | "pad" | "flight" | "map" | "entry"
+                "" | "bay" | "pad" | "flight" | "map" | "entry" | "splash"
             ) {
-                return Err("Unknown view. Use bay, pad, flight, entry, track or map");
+                return Err("Unknown view. Use bay, pad, flight, entry, splash, track or map");
             }
             if mode == "bay"
                 && let Some(option) = args.next()
@@ -215,19 +222,21 @@ fn main() -> Result<(), &'static str> {
                     _ => return Err("Expected --welds or --loads"),
                 }
             }
-            if mode == "entry" {
+            if matches!(mode.as_str(), "entry" | "splash") {
                 let craft = klone::craft::Craft::decode("KSP5 0 Aa")?;
                 game.editor.report = craft.check();
                 game.editor.craft = craft;
             }
             if !mode.is_empty() && mode != "bay" {
-                game.launch();
+                game.start_flight(mode == "splash");
                 let m = game.mission();
                 if mode == "map" {
                     m.view = View::Map
                 }
                 if mode != "pad" {
-                    m.run.sim.launch();
+                    if mode != "splash" {
+                        m.run.sim.launch();
+                    }
                     let returning = mode == "entry";
                     if returning {
                         use klone::flight::{VALE_RADIUS, Vec3};
@@ -237,7 +246,14 @@ fn main() -> Result<(), &'static str> {
                         f.pos = Vec3::Y * (VALE_RADIUS + 65_000.);
                         f.vel = f.body.surface_velocity(f.pos) + Vec3::new(3600., -1250., 0.);
                     }
-                    let stop = seconds(args.next(), if returning { 52. } else { 115. })?;
+                    let stop = seconds(
+                        args.next(),
+                        match mode.as_str() {
+                            "entry" => 52.,
+                            "splash" => 5.,
+                            _ => 115.,
+                        },
+                    )?;
                     while m.run.sim.time < stop && m.run.sim.status == Status::Flying {
                         m.advance(0.125);
                     }
@@ -247,7 +263,7 @@ fn main() -> Result<(), &'static str> {
             let mut cursor = None;
             let mut right_click = false;
             let mut args = args.peekable();
-            if matches!(mode.as_str(), "flight" | "entry" | "map" | "pad") {
+            if matches!(mode.as_str(), "flight" | "entry" | "map" | "pad" | "splash") {
                 let number = |s: String| {
                     s.parse::<f64>()
                         .ok()
@@ -341,7 +357,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads]|pad|flight|entry|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads]|pad|flight|entry|splash|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }

@@ -1076,6 +1076,10 @@ impl Flight {
         if self.throttle == 0. || self.autopilot {
             self.throttle = 1.;
         }
+        self.ignite();
+    }
+
+    fn ignite(&mut self) {
         // The first row can release hardware on ignition.
         let mut origin = None;
         if self.layout.pad.is_some() {
@@ -1092,7 +1096,7 @@ impl Flight {
             let after = self.airframe.properties(&self.stages);
             self.pos = origin + self.attitude.basis.world(after.center);
             self.retain_support(after);
-        } else {
+        } else if self.ground.on_pad() {
             self.seat_on_pad();
         }
     }
@@ -1286,8 +1290,16 @@ impl Flight {
     pub fn guidance(&self) -> &'static str {
         match self.status {
             Status::Pad => "On the pad",
+            Status::Landed if self.immersion().is_some() => "Aground",
             Status::Landed => "Touchdown",
             Status::Crashed => "Vehicle lost",
+            Status::Flying if self.immersion().is_some() && !self.autopilot => {
+                if self.surface_velocity().len() < 0.1 {
+                    "Afloat"
+                } else {
+                    "Water contact"
+                }
+            }
             Status::Flying if !self.autopilot => "Manual flight",
             Status::Flying if self.stages.last().unwrap().fuel <= 0. => "Fuel exhausted",
             _ => self.guided_label(),
