@@ -2,3 +2,4 @@
 mod airframe;
 pub mod craft;
 pub mod flight;
+mod thermal;

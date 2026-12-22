@@ -266,7 +266,7 @@ impl Airframe {
         props: Properties,
         gear: Gear,
         flow: Flow,
-        mut parts: Option<&mut [Loads]>,
+        mut parts: Option<(&mut [Loads], &mut [f64])>,
     ) -> Loads {
         let Flow {
             density,
@@ -296,8 +296,9 @@ impl Airframe {
             }
             let force = v * (-half_rho * pressure_area / speed_sq.sqrt());
             result.apply(arm, force);
-            if let Some(sites) = &mut parts {
+            if let Some((sites, watts)) = &mut parts {
                 sites[i].force = force;
+                watts[i] = -force.dot(v);
             }
         }
         if let Some(tail) = &stack.fins {
@@ -316,7 +317,8 @@ impl Airframe {
                 let cn = incidence * (2.3 - 1.15 * incidence * incidence);
                 let force = normal * (-half_rho * FIN_AREA * speed_sq * cn);
                 result.apply(arm, force);
-                if let Some(sites) = &mut parts {
+                if let Some((sites, watts)) = &mut parts {
+                    watts[tail.site] -= force.dot(v);
                     sites[tail.site]
                         .apply(arm - (stack.sites[tail.site].center - props.center), force);
                 }

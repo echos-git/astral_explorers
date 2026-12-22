@@ -672,7 +672,21 @@ impl Mission {
     fn attitude(&mut self, g: &mut Canvas, enabled: bool) {
         let f = &mut self.sim;
         let (x, y) = (g.w - 244., g.h - 256.);
-        panel(g, rect(x, y - 30., 252., 152.));
+        panel(g, rect(x, y - 57., 252., 179.));
+        well(g, rect(x + 11., y - 50., 222., 25.));
+        let heat = f.heat_damage();
+        g.txt(x + 19., y - 44., 10., SILVER, BOLD, "HOTTEST PART");
+        g.right(
+            x + 224.,
+            y - 46.,
+            13.,
+            if heat > 0. { AMBER } else { MINT },
+            MONO,
+            format_args!("{:.0} K", f.hottest_kelvin()),
+        );
+        if heat > 0. {
+            g.fill(rect(x + 12., y - 29., 220. * heat as f32, 3.), RED);
+        }
         well(g, rect(x + 11., y - 23., 222., 25.));
         let stress = f.stress;
         let c = if stress.utilization >= 1. {
@@ -885,6 +899,8 @@ impl Mission {
             (
                 if f.stress.damage >= 1. {
                     "Structural failure"
+                } else if f.heat_damage() >= 1. {
+                    "Thermal failure"
                 } else {
                     "Surface impact"
                 },
@@ -913,6 +929,8 @@ impl Mission {
                     f.stress.part.map_or("Joint", |p| p.spec().title),
                     f.surface_velocity().len(),
                 )
+            } else if f.heat_damage() >= 1. {
+                ("Surface speed", f.surface_velocity().len())
             } else {
                 ("Impact", f.touchdown_speed)
             };

@@ -529,6 +529,7 @@ pub struct Flight {
     pub peak_g: f64,
     pub load_g: f64,
     ground: Ground,
+    thermal: crate::thermal::Thermal,
     structure: Structure,
     pub stress: Stress,
     pub touchdown_speed: f64,
@@ -550,6 +551,7 @@ impl Flight {
             .instances()
             .iter()
             .any(|p| p.part == crate::craft::Part::Gear);
+        let structure = Structure::new(craft, &report);
         let mut flight = Self {
             ground: Ground::new(&report),
             time: 0.,
@@ -567,7 +569,8 @@ impl Flight {
             stages,
             throttle: 0.,
             attitude: Attitude::new(craft.count()),
-            structure: Structure::new(craft, &report),
+            thermal: crate::thermal::Thermal::new(&report, &structure),
+            structure,
             airframe,
             autopilot: false,
             reference: Reference::Auto,
@@ -732,6 +735,12 @@ impl Flight {
         self.airframe
             .has_fins(self.airframe.properties(&self.stages))
     }
+    pub fn hottest_kelvin(&self) -> f64 {
+        self.thermal.hottest(&self.stages)
+    }
+    pub fn heat_damage(&self) -> f64 {
+        self.thermal.damage(&self.stages)
+    }
     pub fn drag(&self) -> f64 {
         self.attitude.drag
     }
@@ -876,6 +885,7 @@ impl Flight {
             Status::Pad => "On the pad",
             Status::Landed => "Touchdown",
             Status::Crashed if self.stress.damage >= 1. => "Structural failure",
+            Status::Crashed if self.heat_damage() >= 1. => "Overheated",
             Status::Crashed => "Hard landing",
             Status::Flying if !self.autopilot => "Manual flight",
             Status::Flying if self.stages.last().unwrap().fuel <= 0. => "Fuel exhausted",
@@ -984,6 +994,18 @@ impl Flight {
                 )
                 .expect("valid live flight trajectory");
             let elapsed = arc.time - self.time;
+            // Only an accepted physical interval changes temperature.
+            // Site power includes the local velocity of a rotating fin.
+            if old.in_air() {
+                self.thermal.advance(
+                    &self.stages,
+                    air_density(old.local.r.len() - VALE_RADIUS),
+                    &self.attitude.drag_power,
+                    elapsed,
+                );
+            } else {
+                self.thermal.advance(&self.stages, 0., &[], elapsed);
+            }
             let reaction = self.ground.transmit(&mut self.attitude.parts, elapsed);
             if reaction != Vec3::ZERO
                 || force != 0.
@@ -1042,7 +1064,7 @@ impl Flight {
             self.vel = world.v;
             self.body = arc.body;
             self.coast = arc.coast;
-            if self.stress.damage >= 1. {
+            if self.stress.damage >= 1. || self.heat_damage() >= 1. {
                 self.status = Status::Crashed;
             } else {
                 self.contact_step(elapsed);

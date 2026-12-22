@@ -64,6 +64,7 @@ pub(super) struct Attitude {
     // Live control tick only. Forecasts and intermediate RK stages cannot
     // overwrite these part-local loads or advance structural damage.
     pub parts: Vec<Loads>,
+    pub drag_power: Vec<f64>,
 }
 impl Attitude {
     pub fn new(count: usize) -> Self {
@@ -80,6 +81,7 @@ impl Attitude {
             drag: 0.,
             aero_force: Vec3::ZERO,
             parts: vec![Loads::default(); count],
+            drag_power: vec![0.; count],
         }
     }
 }
@@ -94,7 +96,7 @@ pub(super) struct Air<'a> {
     fins: Vec3,
 }
 impl Air<'_> {
-    fn loads(self, s: State, parts: Option<&mut [Loads]>) -> Loads {
+    fn loads(self, s: State, parts: Option<(&mut [Loads], &mut [f64])>) -> Loads {
         let density = air_density(s.r.len() - VALE_RADIUS);
         if density == 0. {
             return Loads::default();
@@ -189,7 +191,8 @@ impl Attitude {
     ) -> Vec3 {
         self.parts.fill(Loads::default());
         let loads = if body == Body::Vale {
-            air.loads(state, Some(&mut self.parts))
+            self.drag_power.fill(0.);
+            air.loads(state, Some((&mut self.parts, &mut self.drag_power)))
         } else {
             Loads::default()
         };

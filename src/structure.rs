@@ -347,6 +347,17 @@ impl Structure {
     }
 }
 
+impl Structure {
+    /// Stage-local child, stage-local parent and persistent child ID.
+    /// The root stays at index 0 with ID 0 through every cut.
+    pub fn attachments(&self, row: usize) -> impl Iterator<Item = (usize, usize, usize)> + '_ {
+        self.stacks[row]
+            .joints
+            .iter()
+            .map(|j| (j.child, j.parent, j.id))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
