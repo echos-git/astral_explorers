@@ -3,7 +3,9 @@
 use super::*;
 use klone::craft::{Instance, Pose};
 use spatial::Camera;
-use std::f32::consts::TAU;
+#[path = "handles.rs"]
+mod handles;
+pub(super) use handles::Drag;
 
 const COLORS: [Color; 3] = [RED, MINT, BLUE];
 const AXES: [&str; 3] = ["X", "Y", "Z"];
@@ -16,14 +18,6 @@ pub(super) enum Tool {
     Translate,
     Rotate,
 }
-#[derive(Clone, Copy)]
-pub(super) struct Drag {
-    axis: usize,
-    start: Point,
-    // Axis projection in pixels per metre, or a unit ring tangent.
-    vector: Point,
-}
-
 pub(super) fn keyboard(g: &Canvas) -> Option<(usize, i16)> {
     [(b'S', b'W'), (b'Q', b'E'), (b'D', b'A')]
         .into_iter()
@@ -69,25 +63,6 @@ fn center(camera: &Camera, part: Instance) -> Point {
     let [x, y, z] = part.center();
     camera.project(x, -y, z)
 }
-pub(super) fn project_axes(camera: &Camera, v: Instance) -> [Point; 3] {
-    let [x, y, z] = v.center();
-    let (u, w) = center(camera, v);
-    [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(|axis| {
-        let [a, b, c] = v.mount_direction(axis);
-        let (r, s) = camera.project(x + a * 0.1, -y - b * 0.1, z + c * 0.1);
-        ((r - u) * 10., (s - w) * 10.)
-    })
-}
-fn unit((x, y): Point) -> Point {
-    let length = x.hypot(y).max(0.001);
-    (x / length, y / length)
-}
-fn distance((x, y): Point, (a, b): Point, (c, d): Point) -> f32 {
-    let (u, v) = (c - a, d - b);
-    let k = (((x - a) * u + (y - b) * v) / (u * u + v * v).max(0.001)).clamp(0., 1.);
-    (x - a - u * k).hypot(y - b - v * k)
-}
-
 impl Editor {
     fn increment(&self, g: &Canvas) -> i32 {
         if g.i.keys[crate::platform::SHIFT] != 0 || !self.tools.snap {
@@ -121,13 +96,7 @@ impl Editor {
     pub(super) fn drag_handle(&mut self, g: &mut Canvas, bay: Rect) -> Option<Candidate> {
         let drag = self.handle?;
         let index = self.selected?;
-        let (x, y) = drag.vector;
-        let pixels = (g.mx - drag.start.0) * x + (g.my - drag.start.1) * y;
-        let units = if self.tools.tool == Tool::Translate {
-            pixels * 100. / (x * x + y * y).max(1.)
-        } else {
-            pixels * 0.75
-        };
+        let units = drag.units((g.mx, g.my));
         let increment = self.increment(g);
         let delta = (units / increment as f32).round() as i32 * increment;
         let pose = self.adjusted(index, drag.axis, delta);
@@ -192,77 +161,14 @@ impl Editor {
         v: Instance,
         active: bool,
     ) -> bool {
-        let origin = center(camera, v);
-        let axes = project_axes(camera, v);
-        let cursor = (g.mx, g.my);
-        let mut nearest = 10.;
-        let mut hit = None;
-        let mut test = |axis: usize, a: Point, b: Point, vector: Point| {
-            let d = distance(cursor, a, b);
-            if d < nearest {
-                nearest = d;
-                hit = Some(Drag {
-                    axis,
-                    start: cursor,
-                    vector,
-                });
-            }
+        let Some(handles) = handles::Handles::new(camera, v, self.tools.tool, self.handle) else {
+            return false;
         };
-        let scale = axes.iter().map(|(x, y)| x.hypot(*y)).fold(1., f32::max);
-        for (axis, &color) in COLORS.iter().enumerate() {
-            let highlight = self.handle.is_some_and(|h| h.axis == axis);
-            let tint = if highlight { WHITE } else { color };
-            let end = if self.tools.tool == Tool::Translate {
-                let (x, y) = unit(axes[axis]);
-                let p = |n: f32| (origin.0 + x * n, origin.1 + y * n);
-                if axes[axis].0.hypot(axes[axis].1) < 0.08 * scale {
-                    continue;
-                }
-                test(axis, p(14.), p(93.), axes[axis]);
-                g.line(origin, p(66.), 6., BLACK);
-                g.line(origin, p(66.), 3., tint);
-                let (a, b) = p(58.);
-                g.triangle(
-                    (a + 6. * y, b - 6. * x),
-                    (a - 6. * y, b + 6. * x),
-                    p(75.),
-                    tint,
-                );
-                p(90.)
-            } else {
-                let (a, b) = (axes[(axis + 1) % 3], axes[(axis + 2) % 3]);
-                let radius = (72. + axis as f32 * 6.) / scale;
-                let p = |t: f32| {
-                    let (s, c) = t.sin_cos();
-                    (
-                        origin.0 + radius * (c * a.0 + s * b.0),
-                        origin.1 + radius * (c * a.1 + s * b.1),
-                    )
-                };
-                let mut last = p(0.);
-                for i in 1..=64 {
-                    let next = p(TAU * i as f32 / 64.);
-                    test(axis, last, next, unit((next.0 - last.0, next.1 - last.1)));
-                    g.line(last, next, 4., 0x08121ca0);
-                    g.line(last, next, if highlight { 3. } else { 2. }, tint);
-                    last = next;
-                }
-                p([0.36, 2.16, 3.64][axis])
-            };
-            g.circle(end.0, end.1, 11., BLACK);
-            g.ring(end.0, end.1, 10., 1.5, tint);
-            g.center(end.0, end.1 - 7., 12., tint, BOLD, AXES[axis]);
-        }
-        g.circle(origin.0, origin.1, 6., BLACK);
-        g.ring(origin.0, origin.1, 5., 2., WHITE);
-        if active && let Some(d) = hit {
-            g.ring(g.mx, g.my, 7., 2., COLORS[d.axis]);
-            if g.i.pressed {
-                if g.i.down {
-                    self.handle = Some(d);
-                }
-                return true;
+        if let Some(drag) = handles.show(camera, g, active, self.handle) {
+            if g.i.down {
+                self.handle = Some(drag);
             }
+            return true;
         }
         false
     }

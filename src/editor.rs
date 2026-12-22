@@ -465,14 +465,14 @@ impl Editor {
     fn in_bay(&mut self, g: &mut Canvas, bay: Rect, show_ruler: bool) -> Option<Candidate> {
         let work = rect(LEFT, bay.y, bay.w - LEFT - RIGHT, bay.h);
         let over_tools = g.over(Tools::bounds(g.w)) || g.over(balance::Balance::bounds(g.h));
-        self.orbit.update_bay(
-            g,
-            work,
-            self.grip.is_none()
-                && self.stage_drag.is_none()
-                && self.handle.is_none()
-                && !over_tools,
-        );
+        // Keep the camera used to establish the drag until the release.
+        if self.handle.is_none() {
+            self.orbit.update_bay(
+                g,
+                work,
+                self.grip.is_none() && self.stage_drag.is_none() && !over_tools,
+            );
+        }
         if self.handle.is_some()
             && let Some(edit) = self.drag_handle(g, bay)
         {
@@ -1356,10 +1356,9 @@ mod tests {
         let cam = camera(&e);
         let part = e.report.instances()[1];
         let [x, y, z] = part.center();
-        let (cx, cy) = cam.project(x, -y, z);
-        let (u, v) = gizmo::project_axes(&cam, part)[0];
-        let at = |r: f32| (cx + u * r / u.hypot(v), cy + v * r / u.hypot(v));
-        let (mx, my) = at(65.);
+        // Grab a physical point on the +X shaft, then follow it one
+        // metre toward the eye along that axis, including perspective.
+        let (mx, my) = cam.project(x + 1.7, -y, z);
         draw(
             &mut e,
             Input {
@@ -1371,7 +1370,7 @@ mod tests {
             },
         );
         assert!(e.handle.is_some());
-        let end = (mx + u, my + v);
+        let end = cam.project(x + 2.7, -y, z);
         drag(&mut e, end, false, false);
         assert_eq!(e.craft, Craft::default());
         drag(&mut e, end, false, true);
@@ -1381,9 +1380,7 @@ mod tests {
         assert_eq!(e.craft, Craft::default());
         e.selected = Some(1);
         keypress(&mut e, b'G', false);
-        let axes = gizmo::project_axes(&cam, part);
-        let scale = axes.iter().map(|(u, v)| u.hypot(*v)).fold(1., f32::max);
-        let (mx, my) = (cx + 84. * u / scale, cy + 84. * v / scale);
+        let (mx, my) = cam.project(x + 99. / 28., -y, z);
         draw(
             &mut e,
             Input {
@@ -1399,6 +1396,52 @@ mod tests {
         keypress(&mut e, 27, false);
         assert_eq!(e.craft, Craft::default());
         assert!(e.handle.is_none());
+    }
+
+    #[test]
+    fn quarter_turn_follows_a_tilted_ring_without_camera_feedback() {
+        let mut e = Editor {
+            selected: Some(6),
+            ..Editor::default()
+        };
+        e.orbit.yaw = 0.95;
+        e.orbit.elevation = 0.44;
+        keypress(&mut e, b'G', false);
+        let cam = camera(&e);
+        let [x, y, z] = e.report.instances()[6].center();
+        let r = 99. / 28.;
+        // Grab the Z grip on the XY plane and pull it a quarter turn.
+        let (s, c) = (-0.72_f32).sin_cos();
+        let (mx, my) = cam.project(x + c * r, -y - s * r, z);
+        draw(
+            &mut e,
+            Input {
+                mx,
+                my,
+                pressed: true,
+                down: true,
+                ..test_input()
+            },
+        );
+        assert!(e.handle.is_some());
+        let end = cam.project(x - s * r, -y - c * r, z);
+        draw(
+            &mut e,
+            Input {
+                mx: end.0,
+                my: end.1,
+                scroll: 4.,
+                down: true,
+                ..test_input()
+            },
+        );
+        assert_eq!(e.orbit.zoom, 1.);
+        assert_eq!(e.craft, Craft::default());
+        drag(&mut e, end, false, true);
+        assert_eq!(e.craft.pose(6).unwrap().rotation, [0, 0, 90]);
+        assert_eq!(e.undo.len(), 1);
+        keypress(&mut e, b'Z', false);
+        assert_eq!(e.craft, Craft::default());
     }
 
     #[test]
