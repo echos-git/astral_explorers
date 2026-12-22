@@ -47,6 +47,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Verification log
 
+- **03 · Checkpoint formatting.** `cargo fmt --check` passed after ordering the bracket history re-export added for KTR. No schema or behavior changed. The editor still needs a way to restore the saved run.
+
 - **40 · Loaded spring seat.** `cargo test --frozen --lib` passed 235 tests with two ignored. Three ramp landings fell from 0.497 to 0.012 mm peak overtravel. `rover_stress 48 solo --restart` and `48 pair --restart` passed 172,800 ticks and 2,880 checkpoint comparisons. Solo and pair p99 were 0.72 and 3.51 ms. [Wall-clock outliers](benchmarks/rover/README.md#permanent-set-at-full-travel) moved between runs and need separate CPU timing.
 
 - **40 · Loaded suspension and ground.** `cargo test --frozen --lib` passed 232 with two ignored, including `paired_squeeze` at 0.03637 mm peak intrusion, down from 0.37949 mm. `rover_stress 48 pair --restart` passed 86,400 ticks and 1,440 reloads with p99 3.16 ms and max 10.27 ms. The [solo comparison](benchmarks/rover/README.md#loaded-suspension-stops) passed the floor check but found damaged stop overtravel up to 0.497 mm and one unreproduced 112 ms tick.

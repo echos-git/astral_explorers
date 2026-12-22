@@ -4,8 +4,8 @@
 mod bracket;
 #[path = "closure.rs"]
 mod closure;
-pub(crate) use bracket::{Bracket, BracketHistory};
 pub use bracket::MountState;
+pub(crate) use bracket::{Bracket, BracketHistory};
 #[path = "factor.rs"]
 mod factor;
 #[path = "frame.rs"]
