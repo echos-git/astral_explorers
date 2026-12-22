@@ -161,16 +161,18 @@ vertex TreeRaster billboardVertex(uint vid [[vertex_id]],uint index [[instance_i
     float2 tex=(float2(azimuth,tree.style&3u)+uv)/float2(8,4);
     return treeProject(tree,p,1.f,tex,s);
 }
-fragment float4 treeFragment(TreeRaster in [[stage_in]],texture2d<float> sky [[texture(0)]],
-                             texture2d<float> clouds [[texture(1)]]){
-    SkyLight air=sampleSky(in.air.xy/in.air.z,sky,clouds,in.air.z);
+fragment float4 treeFragment(TreeRaster in [[stage_in]],constant float *s [[buffer(0)]],texture2d<float> sky [[texture(0)]],
+                             texture2d<float> surface [[texture(1)]]){
+    float height=s[12]*.001f;
+    SkyLight air=sampleSurface(in.air.xy/in.air.z,sky,surface,in.air.z,height,height);
     return float4(throughAir(in.paint,air),1);
 }
-fragment float4 billboardFragment(TreeRaster in [[stage_in]],texture2d<float> sky [[texture(0)]],
-                                  texture2d<float> clouds [[texture(1)]],texture2d<float> atlas [[texture(3)]]){
+fragment float4 billboardFragment(TreeRaster in [[stage_in]],constant float *s [[buffer(0)]],texture2d<float> sky [[texture(0)]],
+                                  texture2d<float> surface [[texture(1)]],texture2d<float> atlas [[texture(3)]]){
     constexpr sampler linear(coord::normalized,filter::linear,mip_filter::linear,address::clamp_to_edge);
     float4 tile=atlas.sample(linear,in.atlas);
     if(tile.a<.12f)discard_fragment();
-    SkyLight air=sampleSky(in.air.xy/in.air.z,sky,clouds,in.air.z);
+    float height=s[12]*.001f;
+    SkyLight air=sampleSurface(in.air.xy/in.air.z,sky,surface,in.air.z,height,height);
     return float4(throughAir(in.paint*tile.rgb/tile.a,air),tile.a*in.fade);
 }

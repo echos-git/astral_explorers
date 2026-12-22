@@ -8,20 +8,43 @@ vertex Raster bgVertex(uint vid [[vertex_id]]) {
     float2 uv=float2((vid<<1)&2,vid&2);
     return {float4(uv*float2(2,-2)+float2(-1,1),0,1),uv,float4(1)};
 }
-inline SkyLight sampleSky(float2 uv,texture2d<float> sky,texture2d<float> clouds,float distance=1e9f){
-    constexpr sampler ss(coord::normalized,filter::linear,address::clamp_to_edge);
-    float4 field=sky.sample(ss,uv,level(0.f));
-    float3 transmission=exp(-rayleigh*field.a)*clouds.sample(ss,uv,level(0.f)).r;
-    // A nearby hill can terminate a grazing ray well before sea level.
-    // Limit its share of the sky pass to the air in front of the hill.
-    float fraction=saturate(distance*.001f/max(.0001f,field.a));
-    fraction=mix(fraction,1.f,smoothstep(9000.f,40000.f,distance));
-    return {field.rgb*fraction,mix(float3(1),transmission,fraction)};
+constexpr sampler skyFilter(coord::normalized,filter::linear,address::clamp_to_edge);
+inline SkyLight sampleSky(float2 uv,texture2d<float> sky,texture2d<float> surface){
+    float4 field=sky.sample(skyFilter,uv,level(0.f));
+    return {field.rgb,exp(-rayleigh*field.a)*surface.sample(skyFilter,uv,level(0.f)).a};
+}
+
+// Estimate the density integral up to a low surface with Simpson's rule.
+// The midpoint of the chord is below the mean height of its endpoints.
+inline float surfaceMass(float d,float eye,float hit){
+    float mid=max(0.f,.5f*(eye+hit)-d*d/(8.f*valeRadius));
+    return d*(airDensity(eye)+4.f*airDensity(mid)+airDensity(hit))/6.f;
+}
+
+inline SkyLight surfaceAir(float mass,float4 light,float distance,float eye,float hit){
+    float3 haze=light.rgb*light.rgb;
+    float3 transmission=exp(-rayleigh*mass);
+    if(eye<cloudTop-valeRadius && mass>0.f){
+        float near=1.f-smoothstep(cloudBase-valeRadius,cloudTop-valeRadius,eye);
+        float clipped=mix(mass,min(mass,surfaceMass(.001f*distance,eye,hit)),near);
+        float3 front=exp(-rayleigh*clipped);
+        // Only the scattering in front of this fragment is visible.
+        haze*=(1.f-front)/max(1.e-6f,1.f-transmission)*(surfaceExposure(clipped)/surfaceExposure(mass));
+        // A cloud visible beyond a ridge cannot occlude its front face.
+        light.a=mix(light.a,1.f,smoothstep(.05f,.45f,1.f-clipped/mass));
+        transmission=front;
+    }
+    return {haze,transmission*light.a};
+}
+inline SkyLight sampleSurface(float2 uv,texture2d<float> sky,texture2d<float> surface,
+                              float distance,float eye,float hit){
+    return surfaceAir(sky.sample(skyFilter,uv,level(0.f)).a,
+                      surface.sample(skyFilter,uv,level(0.f)),distance,eye,hit);
 }
 fragment float4 bgFragment(Raster in [[stage_in]],constant float* s [[buffer(0)]],
-                           texture2d<float> sky [[texture(0)]],texture2d<float> clouds [[texture(1)]]) {
+                           texture2d<float> sky [[texture(0)]],texture2d<float> surface [[texture(1)]]) {
     SkyLight air={float3(0),float3(1)};
-    if(s[2]>.5f)air=sampleSky(in.uv,sky,clouds);
+    if(s[2]>.5f)air=sampleSky(in.uv,sky,surface);
     return float4(scenery(in.uv*float2(s[0],s[1]),s,air),1);
 }
 vertex Raster shapeVertex(uint vid [[vertex_id]],constant float2 &size [[buffer(1)]],device const Shape *shapes [[buffer(0)]]){

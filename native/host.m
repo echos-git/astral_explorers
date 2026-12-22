@@ -283,7 +283,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     id<MTLBuffer> _grid;
     id<MTLTexture> _trees, _ground;
     id<MTLComputePipelineState> _sky;
-    id<MTLTexture> _air, _noise, _weather, _skyView, _cloudTransmission;
+    id<MTLTexture> _air, _noise, _weather, _skyView, _surfaceLight;
     id<MTLDepthStencilState> _depth, _background;
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
@@ -414,8 +414,8 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     NSUInteger w=ceil(target.width*scale),h=ceil(target.height*scale);
     if(_skyView.width!=w||_skyView.height!=h){
         _skyView=skyTexture(_device,MTLPixelFormatRGBA16Float,w,h);
-        _cloudTransmission=skyTexture(_device,MTLPixelFormatR8Unorm,w,h);
-        if(!_skyView||!_cloudTransmission)return NO;
+        _surfaceLight=skyTexture(_device,MTLPixelFormatRGBA8Unorm,w,h);
+        if(!_skyView||!_surfaceLight)return NO;
     }
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
     if(!enc)return NO;
@@ -424,7 +424,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc setTexture:_air atIndex:0];
     [enc setTexture:_skyView atIndex:1];
     [enc setTexture:_noise atIndex:2];
-    [enc setTexture:_cloudTransmission atIndex:3];
+    [enc setTexture:_surfaceLight atIndex:3];
     [enc setTexture:_weather atIndex:4];
     [enc dispatchThreads:MTLSizeMake(w,h,1) threadsPerThreadgroup:MTLSizeMake(8,8,1)];
     [enc endEncoding];
@@ -499,7 +499,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(!enc){dispatch_semaphore_signal(available);return NO;}
     [enc setFragmentBytes:p.scene length:sizeof(p.scene) atIndex:0];
     [enc setFragmentTexture:outside?_skyView:_air atIndex:0];
-    [enc setFragmentTexture:outside?_cloudTransmission:_air atIndex:1];
+    [enc setFragmentTexture:outside?_surfaceLight:_air atIndex:1];
     if(p.patchCount){
         [enc setRenderPipelineState:_pipelines[5]];
         [enc setFragmentTexture:_noise atIndex:2];

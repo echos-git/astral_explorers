@@ -98,7 +98,14 @@ int main(void){ @autoreleasepool {
         source=[source stringByAppendingFormat:@"%@\n",code];
     }
     source=[source stringByAppendingString:
-        @"kernel void probeGround(texture3d<float> noise [[texture(0)]],device float4* out [[buffer(0)]],"
+        @"kernel void probeHaze(texture2d<float> sky [[texture(0)]],texture2d<float> surface [[texture(1)]],"
+         "    device float4* out [[buffer(0)]],constant uint &index [[buffer(1)]]){"
+         "    float2 uv=.5f; float d=index==0?90000.f:20000.f;"
+         "    SkyLight fog=sampleSurface(uv,sky,surface,d,index==0?90.f:1.f,index==0?0.f:.733f);"
+         "    out[2*index]=float4(throughAir(float3(.15f,.42f,.12f),fog),sampleSky(uv,sky,surface).transmission.r);"
+         "    out[2*index+1]=float4(fog.transmission,sky.read(uint2(0)).a);"
+         "}"
+         "kernel void probeGround(texture3d<float> noise [[texture(0)]],device float4* out [[buffer(0)]],"
          "                        uint2 id [[thread_position_in_grid]],uint2 size [[threads_per_grid]]){"
          "    float3 axis=0.f; axis[id.y%3]=1.f;"
          "    bool moon=id.y>=3;"
@@ -219,8 +226,18 @@ int main(void){ @autoreleasepool {
     uint32_t solid=0xffffffff;
     for(int i=0;i<6;i++)
         [globe replaceRegion:MTLRegionMake2D(0,0,1,1) mipmapLevel:0 slice:i withBytes:&solid bytesPerRow:4 bytesPerImage:4];
+    // Read the actual filtered view buffers, once looking down from orbit
+    // and twice looking at a ridge with and without a cloud behind it.
+    id<MTLBuffer> haze=[gpu newBufferWithLength:6*sizeof(simd_float4) options:MTLResourceStorageModeShared];
+    MTLTextureDescriptor *pixel=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA16Float width:1 height:1 mipmapped:NO];
+    pixel.usage=MTLTextureUsageShaderRead|MTLTextureUsageShaderWrite;
+    id<MTLTexture> sky=[gpu newTextureWithDescriptor:pixel];
+    pixel.pixelFormat=MTLPixelFormatRGBA8Unorm;
+    id<MTLTexture> surface=[gpu newTextureWithDescriptor:pixel];
     id<MTLCommandBuffer> cmd=[[gpu newCommandQueue] commandBuffer];
-    for(NSString *name in @[@"bakeAir",@"probe",@"bakeClouds",@"bakeWeather",@"probe",@"probeWeather",@"bakeGround",@"probeGround"]){
+    uint32_t view=0;
+    for(NSString *name in @[@"bakeAir",@"skyView",@"probeHaze",@"skyView",@"probeHaze",@"skyView",@"probeHaze",
+                            @"probe",@"bakeClouds",@"bakeWeather",@"probe",@"probeWeather",@"bakeGround",@"probeGround"]){
         id<MTLComputePipelineState> pipeline=[gpu newComputePipelineStateWithFunction:[lib newFunctionWithName:name] error:&err];
         if(!pipeline){NSLog(@"%@",err);return 1;}
         id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
@@ -233,6 +250,29 @@ int main(void){ @autoreleasepool {
             [enc setBuffer:input offset:first*sizeof(Ray) atIndex:0];
             [enc setBuffer:output offset:2*first*sizeof(simd_float4) atIndex:1];
             [enc dispatchThreads:MTLSizeMake(first?ascent:total,1,1) threadsPerThreadgroup:MTLSizeMake(32,1,1)];
+        }else if([name isEqual:@"skyView"]){
+            float scene[92]={0};
+            scene[0]=scene[1]=scene[2]=scene[40]=scene[43]=scene[47]=scene[51]=scene[53]=1;
+            scene[8]=scene[12]=view==0?90000:1000;
+            scene[9]=600000;
+            scene[18]=view==2?3:0;
+            scene[23]=view==0?0:sqrtf(1.f-.03f*.03f);
+            scene[24]=view==0?-1.f:-.03f;
+            scene[32]=scene[33]=.5f;
+            scene[34]=10000;
+            [enc setBytes:scene length:sizeof(scene) atIndex:0];
+            [enc setTexture:sky atIndex:1];
+            [enc setTexture:noise atIndex:2];
+            [enc setTexture:surface atIndex:3];
+            [enc setTexture:globe atIndex:4];
+            [enc dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];
+        }else if([name isEqual:@"probeHaze"]){
+            [enc setTexture:sky atIndex:0];
+            [enc setTexture:surface atIndex:1];
+            [enc setBuffer:haze offset:0 atIndex:0];
+            [enc setBytes:&view length:sizeof(view) atIndex:1];
+            [enc dispatchThreads:MTLSizeMake(1,1,1) threadsPerThreadgroup:MTLSizeMake(1,1,1)];
+            view++;
         }else if([name isEqual:@"probeGround"]){
             [enc setTexture:noise atIndex:0];
             [enc setBuffer:output offset:ground*sizeof(simd_float4) atIndex:0];
@@ -275,6 +315,23 @@ int main(void){ @autoreleasepool {
     [cmd commit];
     [cmd waitUntilCompleted];
     assert(cmd.status==MTLCommandBufferStatusCompleted);
+    simd_float4 *samples=haze.contents;
+    simd_float3 paint=samples[0].xyz;
+    // Display-space green should remain dominant from 90 km at noon.
+    printf("Orbital grass RGB %.3f %.3f %.3f\n",paint.x,paint.y,paint.z);
+    assert(paint.y>paint.z+.08f&&paint.y>paint.x+.08f);
+    double mass=0.;
+    for(int i=0;i<512;i++){
+        double t=(i+.5)*20./512.;
+        mass+=density((simd_double3){t*sqrt(1.-.03*.03),601.-.03*t,0})*20./512.;
+    }
+    printf("Ridge column %.3f km, full column %.3f km, sky transmission %.3f / %.3f\n",
+           mass,samples[3].w,samples[2].w,samples[4].w);
+    assert(samples[3].w>3.*mass&&samples[2].w>.3f&&samples[4].w<.02f);
+    for(int i=0;i<3;i++){
+        assert(fabs(samples[3][i]-exp(-beta[i]*mass))<.005);
+        assert(fabs(samples[2][i]-samples[4][i])<.001);
+    }
     simd_float4 *result=output.contents;
     // Test the old 512 m period against nearby offsets. Then move the
     // texture origin by a whole block while keeping the sample fixed.

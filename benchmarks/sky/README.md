@@ -12,6 +12,8 @@ The probe dispatches the production optical table and tests 196 rays. The mask c
 
 White noise and weather textures force a solid cloud layer for the same rays. Check that rays ending below the layer and those missing it from space see no cloud. Rays through the full layer should transmit under 2%. This tests shell clipping and extinction independently of the noise pattern.
 
+Two surface checks dispatch the production sky kernel into one-pixel RGBA16Float and RGBA8Unorm targets. A green swatch viewed from 90 km at noon must retain at least 0.08 more green than red or blue in display space. A 1 km observer looks at a ridge 20 km away along a ray that misses sea level. The shader must match transmittance from 512 reference steps up to the ridge within 0.005. Toggling an opaque cloud behind the ridge should change the sky while leaving the ridge color within 0.001.
+
 Three additional rays at 1 km check horizon filtering. Below the horizon the ground hides the far cloud layer. The tangent ray should transmit about half the light, and the ray above the horizon should transmit under 2%.
 
 At the flight camera’s minimum clearance of 0.55 m, 96 rays sweep the azimuth at 0.5°, 1° and 3° below horizontal. Each air column must agree with a 64-step double-precision reference within 0.5%. The terrain shader uses the column to weight haze and shadows, so even a short path with nearly full transmission can cause visible flicker if its estimated length varies with the view.
@@ -28,6 +30,7 @@ To catch a repeating grid, sample density at the ends of 31, 37 and 43 km chords
 
 ```sh
 cargo build --release --locked
+target/release/klone --capture target/horizon.png pad --camera auto 0.001
 target/release/klone --capture target/below.png flight 22
 target/release/klone --capture target/inside.png flight 29
 target/release/klone --capture target/above.png flight 45
@@ -44,7 +47,9 @@ Vale’s rotation supplies a shared clock for flight, the map and shadows. A smo
 
 The march skips volume reads outside the local cloud height, clips each step to its own shell interval, uses deterministic midpoints and filters the noise by distance from the eye. On High, spacing grows from 125 to 350 m with the width of a sky texel. The march stops below 1% transmission. High uses three sunward probes for self-shadow. Foreground haze is evaluated at the opacity-weighted mean cloud distance. Ground shadows use the reference sphere. Thin clouds at grazing angles are the hardest case for the bounded step count.
 
-The sky pass reruns without history or camera-cut dependencies. At 3456 × 2234 its two outputs are 1152 × 745, about 7.4 MiB together. The static 256 × 128 optical table and noise volume with mipmaps take about 2 MiB together. All six weather faces and their mipmaps add 2 MiB. The main scene stays at drawable resolution.
+The sky and terrain have different exposure needs. Keep the sky, cloud light and air in front of clouds at the original solar exposure. Over terrain, attenuate the background air contribution with a gain of 3 for short optical columns, rising to 14 at the limb. For low views estimate the density integral along the curved planet’s camera-to-hit chord with Simpson’s rule, then scale each color by its share of extinction. This approximates lighting along the chord. It avoids another ray march per fragment. The surface texture stores square-root encoded radiance and cloud transmission including ground shadows.
+
+The sky pass reruns without history or camera-cut dependencies. At 3456 × 2234 its two outputs are 1152 × 745, about 9.8 MiB together. The static 256 × 128 optical table and noise volume with mipmaps take about 2 MiB together. All six weather faces and their mipmaps add 2 MiB. The main scene stays at drawable resolution.
 
 ## Quality and cost
 

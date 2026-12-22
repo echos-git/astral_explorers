@@ -14,12 +14,22 @@ inline float3x3 chartBasis(constant float* s){
 }
 inline float3 chartSun(){return normalize(float3(-.62f,.72f,.39f));}
 
+// Paint is authored in display values. Give the foreground a gentler
+// aerial perspective than the solar exposure used to light the sky.
+inline float surfaceExposure(float mass){
+    return mix(3.f,14.f,smoothstep(12.f,60.f,mass));
+}
+inline float3 rollOff(float3 color){
+    float3 excess=max(color-.68f,0.f);
+    return color-excess*excess/(.32f+excess);
+}
+
 // Sample the view at texel centres in the same logical coordinates as
 // bgFragment, independent of Retina scale. No history to reset on camera cuts.
 kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[texture(0)]],
                     texture2d<float,access::write> sky [[texture(1)]],
                     texture3d<float> noise [[texture(2)]],
-                    texture2d<float,access::write> transmission [[texture(3)]],
+                    texture2d<float,access::write> surface [[texture(3)]],
                     texturecube<float> weather [[texture(4)]],
                     uint2 gid [[thread_position_in_grid]]){
     float2 size=float2(sky.get_width(),sky.get_height());
@@ -38,7 +48,7 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
         eye=-float3(s[8],s[9],s[10]);
         if(length(eye)<=s[11]){
             sky.write(float4(0),gid);
-            transmission.write(float4(1),gid);
+            surface.write(float4(0,0,0,1),gid);
             return;
         }
         ray=normalize(float3(p.x-s[16],s[17]-p.y,s[18]));
@@ -52,7 +62,7 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
     AirPath path=airPath(eye,ray,pixel,eyeHeight);
     if(path.start>=path.end){
         sky.write(float4(0),gid);
-        transmission.write(float4(1),gid);
+        surface.write(float4(0,0,0,1),gid);
         return;
     }
     float4 air=clearAir(path,ray,sun,table);
@@ -67,7 +77,12 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
     float origin=dot(eye,ray);
     int quality=int(s[s[2]<1.5f?18:30]);
     CloudLight cloud=marchClouds(fixedPath,fixedRay,fixedSun,pixel,origin,noise,weather,wind.shear,quality);
+    // No chord between two points below cloud base can enter the layer.
+    // At a ridge the background ray can still see a cloud beyond the rock.
+    float aboveBase=smoothstep(cloudBase,cloudBase+.15f,length(eye));
     float groundLight=cloud.transmission;
+    float3 terrain=surfaceExposure(air.a)*air.rgb;
+    air.rgb*=14.f;
     if(quality>=CloudsBalanced&&path.end<0.f&&groundLight>.01f){
         float footprint=pixel*max(0.f,path.end-origin);
         groundLight*=cloudShadow(fixedPath.closest+path.end*fixedRay,fixedSun,footprint,noise,weather,wind.shear);
@@ -85,14 +100,15 @@ kernel void skyView(constant float* s [[buffer(0)]],texture2d<float> table [[tex
         float3 ambient=mix(float3(.013f,.018f,.035f),float3(.64f,.8f,1.f),daylight);
         float phase=.72f+.19f*pow(max(.18f,1.25f-dot(ray,sun)),-1.5f);
         float3 light=ambient*cloud.ambient+phase*sunlight(h,along,table)*cloud.direct;
-        air.rgb=mix(front.rgb,air.rgb,cloud.transmission)+light*exp(-rayleigh*front.a)/14.f;
+        // Cloud tops and the air between the eye and a cloud keep the
+        // same light on both sides of the terrain silhouette.
+        float3 cloudLight=14.f*front.rgb*(1.f-cloud.transmission)+light*exp(-rayleigh*front.a);
+        air.rgb=air.rgb*cloud.transmission+cloudLight;
+        terrain=mix(terrain,terrain*cloud.transmission+cloudLight,aboveBase);
     }
-    // Roll off bright cloud tops and the sunward limb before unorm output.
-    air.rgb*=14.f;
-    float3 excess=max(air.rgb-.68f,0.f);
-    air.rgb-=excess*excess/(.32f+excess);
-    sky.write(air,gid);
-    transmission.write(float4(groundLight),gid);
+    sky.write(float4(rollOff(air.rgb),air.a),gid);
+    // Store radiance in display space to retain dark tones in RGBA8.
+    surface.write(float4(sqrt(rollOff(terrain)),groundLight),gid);
 }
 
 struct SkyLight {
