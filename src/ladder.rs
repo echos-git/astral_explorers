@@ -25,6 +25,7 @@ fn ladder() -> Stack {
         let b = members[parent].center;
         joints.push(Joint {
             id,
+            reversed: false,
             child,
             parent,
             part: Part::Tank,
@@ -93,5 +94,59 @@ fn t04_redundant_cut_and_two_loaded_couplers() {
             .filter(|j| slots & (1 << j.child) != 0 && slots & (1 << j.parent) != 0)
             .count();
         assert_eq!(count, 13);
+    }
+}
+
+#[test]
+fn all_six_reactions_balance_on_every_cube_after_redundant_cuts() {
+    let mut frame = Structure::from_stacks(vec![ladder()], 20, 29);
+    let stages = [Stage::new(false, false)];
+    let mut applied = [Loads::default(); 20];
+    applied[19].force = Vec3::new(17., -12., 3.);
+    applied[1].torque = Vec3::new(-2., 4., 6.);
+    let spin = Vec3::new(0.1, 0.3, -0.2);
+    // Include a misfit in a link whose direction can be reversed by
+    // the next choice of spanning tree. A pure load-sharing heuristic
+    // will fail both the preload and the local moment equations.
+    frame.history[7].seam.translation = Vec3::X * 0.0004;
+    frame.history[27].wall.rotation = Vec3::Z * 0.0003;
+    for cut in [None, Some(1), Some(10), Some(24)] {
+        if let Some(id) = cut {
+            let stack = &mut std::sync::Arc::make_mut(&mut frame.stacks)[0];
+            assert_eq!(
+                Release::partition(stack, &frame.history, |j| j.id == id).lost,
+                0
+            );
+            stack.joints.retain(|j| j.id != id);
+            stack.reconnect();
+        }
+        let mut loads = applied;
+        let stress = frame.update(&stages, spin, &mut loads, 0.1);
+        let stack = &frame.stacks[0];
+        let mut net = applied;
+        stack.balance(&stages[0].loads, spin, &mut net);
+        let mut energy = 0.;
+        for j in &stack.joints {
+            let arm = |i: usize| j.socket - stack.members[i].center;
+            let motion = |i: usize| frame.pose[i].shifted(arm(i));
+            let stretch = motion(j.child) - motion(j.parent) - j.rest(&frame.history[j.id]);
+            // Explicit primal spring assembly, independent of tree
+            // reactions and the complementary-energy factorization.
+            let force = stretch.translation * 200_000.;
+            let torque = stretch.rotation * 2_000.;
+            energy += 0.5 * (stretch.translation.dot(force) + stretch.rotation.dot(torque));
+            for (i, sign) in [(j.child, -1.), (j.parent, 1.)] {
+                net[i].force = net[i].force + force * sign;
+                net[i].torque = net[i].torque + (torque + arm(i).cross(force)) * sign;
+            }
+        }
+        assert!(frame.history[28].elastic > 0.);
+        assert!((stress.elastic_energy - energy).abs() < 1e-10);
+        for n in net {
+            assert!(
+                n.force.len() < 1e-8 && n.torque.len() < 1e-8,
+                "{cut:?}: {n:?}"
+            );
+        }
     }
 }

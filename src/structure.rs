@@ -1,6 +1,9 @@
-//! Free-body section loads on the current single-mount assemblies. The
-//! forces across a cut are determined by equilibrium alone while each cut
-//! has exactly one attachment. A redundant weld will require a stiffness solve.
+//! Free-body section loads for welded assemblies. One leaf sweep solves
+//! the statically determinate part. Redundant links close by compatibility.
+#[path = "closure.rs"]
+mod closure;
+#[path = "factor.rs"]
+mod factor;
 #[path = "frame.rs"]
 mod frame;
 use super::{Craft, Instance, MAX_PARTS, Part, RAIL_DEPTH, Report};
@@ -82,9 +85,12 @@ impl Moments {
 
 #[derive(Debug, Clone, Copy)]
 struct Joint {
-    // Pad ordinal is the persistent ID. Child and parent address the active
-    // stage's compact load buffer, in the exact order of its physical parts.
+    // Primary seam IDs match pad ordinals. Extra welds have their own
+    // IDs above the member range. Endpoints are compact physical slots.
     id: usize,
+    // A new spanning tree can reverse this edge. Material memory stays
+    // in the original direction, including through a second reversal.
+    reversed: bool,
     child: usize,
     parent: usize,
     part: Part,
@@ -102,6 +108,10 @@ struct Joint {
 }
 
 impl Joint {
+    fn rest(&self, history: &Set) -> Deflection {
+        let rest = history.rest();
+        if self.reversed { rest * -1. } else { rest }
+    }
     /// Shell reserve includes the lever arm from each end fitting to
     /// the adjacent member center. A long unsupported tank can yield
     /// between fittings even if the seam itself is still elastic.
@@ -157,6 +167,7 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
         };
         order.push(Joint {
             id: child,
+            reversed: false,
             child,
             parent,
             part,
@@ -247,6 +258,7 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
 struct Stack {
     members: Vec<Member>,
     joints: Vec<Joint>,
+    closure: closure::Closure,
     dry: Moments,
 }
 
@@ -263,10 +275,74 @@ impl Stack {
         for p in &members {
             dry.add(p, p.dry);
         }
+        let (tree, extra) = joints.split_at(members.len() - 1);
         Self {
+            closure: closure::Closure::new(tree, extra),
             members,
             joints,
             dry,
+        }
+    }
+
+    fn links(&self) -> (&[Joint], &[Joint]) {
+        self.joints.split_at(self.members.len() - 1)
+    }
+
+    /// Select and orient a spanning tree only when the graph changes.
+    /// The placement tree remains untouched in the assembly editor.
+    fn reconnect(&mut self) {
+        let mut owned = 1_u64;
+        let mut next = 0;
+        let count = self.members.len() - 1;
+        while next < count {
+            let start = next;
+            for i in start..self.joints.len() {
+                let j = &mut self.joints[i];
+                let a = owned & (1 << j.child) != 0;
+                let b = owned & (1 << j.parent) != 0;
+                if a == b {
+                    continue;
+                }
+                if a {
+                    std::mem::swap(&mut j.child, &mut j.parent);
+                    j.reversed = !j.reversed;
+                }
+                owned |= 1 << j.child;
+                self.joints.swap(next, i);
+                next += 1;
+            }
+            assert!(next > start, "disconnected structure after partition");
+        }
+        self.joints[..count].reverse();
+        let (tree, extra) = self.links();
+        self.closure = closure::Closure::new(tree, extra);
+    }
+
+    /// Leaves first, gathering residuals at each center then shifting
+    /// them to the supporting socket. The root must be in equilibrium.
+    fn reactions(&self, loads: &mut [Loads], history: &[Set], q: &mut [f64]) {
+        let (tree, extra) = self.links();
+        for j in tree {
+            let p = self.members[j.child].center;
+            let load = loads[j.child];
+            let support = &mut loads[j.parent];
+            support.force = support.force + load.force;
+            support.torque = support.torque
+                + load.torque
+                + (p - self.members[j.parent].center).cross(load.force);
+            loads[j.child].torque = load.torque + (p - j.socket).cross(load.force);
+        }
+        if !extra.is_empty() {
+            self.closure.enforce(tree, extra, loads, history, q);
+        }
+    }
+
+    fn wrench(&self, i: usize, loads: &[Loads], q: &[f64]) -> Loads {
+        let n = self.members.len() - 1;
+        if i < n {
+            loads[self.joints[i].child]
+        } else {
+            closure::packed(&q[6 * (i - n)..])
         }
     }
 
@@ -319,27 +395,30 @@ impl Stack {
         &self,
         relief: Relief,
         fuel: &[f64; MAX_PARTS],
-        loads: &[Loads],
+        reactions: (&[Loads], &[f64]),
         pose: &mut [Deflection],
         history: &mut [Set],
         stress: &mut Stress,
     ) {
         let mut translation = Vec3::ZERO;
         let mut rotation = Vec3::ZERO;
-        pose[0] = Deflection::default();
-        for j in self.joints.iter().rev() {
-            let parent = &self.members[j.parent];
-            let child = &self.members[j.child];
-            let load = loads[j.child];
+        pose[self.members[0].id] = Deflection::default();
+        for (i, j) in self.joints.iter().enumerate().rev() {
+            let load = self.wrench(i, reactions.0, reactions.1);
             let elastic = j.flexibility.displacement(load);
             let state = &mut history[j.id];
             state.elastic = 0.5 * elastic.work(load);
             stress.elastic_energy += state.elastic;
-            let relative = elastic + state.rest();
+            let relative = elastic + j.rest(state);
             if state.dissipated > 0. {
                 stress.plastic_energy += state.dissipated;
                 stress.permanent = stress.permanent.max(j.limits.travel(state.rest()));
             }
+            if i >= self.members.len() - 1 {
+                continue;
+            }
+            let parent = &self.members[j.parent];
+            let child = &self.members[j.child];
             let moved = pose[parent.id].shifted(child.center - parent.center)
                 + relative.shifted(child.center - j.socket);
             pose[child.id] = moved;
@@ -369,7 +448,8 @@ impl Stack {
 #[derive(Debug)]
 pub(crate) struct Structure {
     stacks: std::sync::Arc<Vec<Stack>>,
-    damage: [f64; MAX_PARTS],
+    damage: Vec<f64>,
+    scratch: Vec<f64>,
     pose: Vec<Deflection>,
     history: Vec<Set>,
     jammed: u64,
@@ -378,6 +458,7 @@ pub(crate) struct Structure {
 reuse_clone!(Structure {
     stacks,
     damage,
+    scratch,
     pose,
     history,
     jammed,
@@ -436,10 +517,12 @@ impl Structure {
             let mut loads = [Loads::default(); MAX_PARTS];
             let fuel = &stages[row].loads;
             let relief = stack.balance(fuel, Vec3::ZERO, &mut loads);
+            let q = &mut self.scratch[..6 * stack.links().1.len()];
+            stack.reactions(&mut loads, &self.history, q);
             stack.flex(
                 relief,
                 fuel,
-                &loads,
+                (&loads, q),
                 &mut self.pose,
                 &mut self.history,
                 &mut stress,
@@ -488,11 +571,17 @@ impl Structure {
                 Stack::bake(members, joints)
             })
             .collect();
+        Self::from_stacks(stacks, pad.len(), order.len() + 1)
+    }
+
+    fn from_stacks(stacks: Vec<Stack>, members: usize, links: usize) -> Self {
+        assert!(links >= members);
         Self {
             stacks: std::sync::Arc::new(stacks),
-            damage: [0.; MAX_PARTS],
-            pose: vec![Deflection::default(); pad.len()],
-            history: vec![Set::default(); pad.len()],
+            damage: vec![0.; links],
+            scratch: vec![0.; links + 6 * (links - members)],
+            pose: vec![Deflection::default(); members],
+            history: vec![Set::default(); links],
             jammed: 0,
         }
     }
@@ -506,8 +595,8 @@ impl Structure {
     }
 
     /// Consume part-local loads in body axes, with couples about each
-    /// member center. On return each child holds the resultant wrench of
-    /// its outboard subtree about the attachment. Nothing is applied to
+    /// member center. On return each child holds its supporting tree
+    /// reaction, including alternate load paths. Nothing is applied to
     /// the bulk motion here. The caller owns and reuses the scratch slice.
     pub fn update(
         &mut self,
@@ -527,18 +616,14 @@ impl Structure {
         };
         // A failed section unloads its neighbors. Accrue damage only
         // through the first failure in this interval, including ties.
-        let mut increments = [0.; MAX_PARTS];
+        let (increments, remaining) = self.scratch.split_at_mut(self.damage.len());
+        let (tree, extra) = stack.links();
+        let q = &mut remaining[..6 * extra.len()];
+        stack.reactions(loads, &self.history, q);
         let mut fraction = 1_f64;
-        for j in &stack.joints {
-            let p = stack.members[j.child].center;
-            let load = loads[j.child];
-            let support = &mut loads[j.parent];
-            support.force = support.force + load.force;
-            support.torque = support.torque
-                + load.torque
-                + (p - stack.members[j.parent].center).cross(load.force);
-            loads[j.child].torque = load.torque + (p - j.socket).cross(load.force);
-            let load = loads[j.child];
+        for (i, j) in stack.joints.iter().enumerate() {
+            let load = stack.wrench(i, loads, q);
+            increments[j.id] = 0.;
             let ratio2 = j
                 .ratio_squared(load)
                 .max(j.wall_ratio_squared(load, &stack.members));
@@ -558,12 +643,16 @@ impl Structure {
                 }
             }
         }
-        for j in &stack.joints {
+        for (i, j) in stack.joints.iter().enumerate() {
             let damage = &mut self.damage[j.id];
             let delta = increments[j.id] * fraction;
             *damage += delta;
             if delta > 0. {
-                let load = loads[j.child];
+                let mut load = stack.wrench(i, loads, q);
+                if j.reversed {
+                    load.force = load.force * -1.;
+                    load.torque = load.torque * -1.;
+                }
                 let wall = j.shell.displacement(load);
                 let elastic = j.flexibility.displacement(load);
                 let ratios = [
@@ -573,11 +662,11 @@ impl Structure {
                 let history = &mut self.history[j.id];
                 history.advance(load, elastic - wall, wall, ratios, dt * fraction);
                 let rest = history.rest();
-                let flag = 1_u64 << j.id;
-                if self.jammed & flag == 0
-                    && (j.part.gear() || j.part.spec().thrust > 0.)
+                if (j.part.gear() || j.part.spec().thrust > 0.)
+                    && self.jammed & (1_u64 << j.id) == 0
                     && j.limits.reached(rest, j.limits.jam)
                 {
+                    let flag = 1_u64 << j.id;
                     self.jammed |= flag;
                     stress.seized |= flag;
                 }
@@ -595,10 +684,15 @@ impl Structure {
                 }
             }
         }
+        if !extra.is_empty() && peak > 1. && dt > 0. {
+            // Plastic flow changed compatibility under this very load.
+            stack.closure.apply(tree, loads, q, 1.);
+            stack.closure.enforce(tree, extra, loads, &self.history, q);
+        }
         stack.flex(
             relief,
             &stages[row].loads,
-            loads,
+            (loads, q),
             &mut self.pose,
             &mut self.history,
             &mut stress,
@@ -739,6 +833,7 @@ impl Structure {
                 true
             });
             stack.members.retain(|m| lost & (1 << m.id) == 0);
+            stack.reconnect();
             stack.dry = Moments::default();
             for member in &stack.members {
                 stack.dry.add(member, member.dry);
