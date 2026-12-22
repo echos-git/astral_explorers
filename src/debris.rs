@@ -657,28 +657,4 @@ impl Flight {
         }
         retained
     }
-
-    // Keep following the wreck as well if the pilot is lost while other
-    // bodies are moving. The wreck is still drawn as the camera subject.
-    pub(super) fn advance_wreck(&mut self, target: f64) {
-        if self.wreck.is_none() {
-            let count = self.group(self.stages.len() - 1).instances.len();
-            let mask = u64::MAX >> (64 - count);
-            let props = self.airframe.properties(&self.stages);
-            self.wreck = Some(Box::new(Debris::split(self, props, mask)));
-        }
-        let wreck = self.wreck.as_mut().unwrap();
-        wreck.step_to(target);
-        if wreck.failed() {
-            self.cut_energy += wreck.fracture(&mut self.debris);
-        }
-        self.time = wreck.time;
-        self.pos = wreck.pos;
-        self.vel = wreck.vel;
-        self.body = wreck.body;
-        self.attitude.basis = wreck.attitude.basis;
-        self.attitude.momentum = wreck.attitude.momentum;
-        self.gear = wreck.gear;
-        self.coast = None;
-    }
 }

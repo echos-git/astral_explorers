@@ -677,7 +677,6 @@ pub struct Flight {
     /// Joules dissipated at opened seams throughout the flight.
     pub cut_energy: f64,
     debris: Vec<Debris>,
-    wreck: Option<Box<Debris>>,
     contacts: intercraft::Workspace,
     supports: Vec<intercraft::SupportLink>,
     pub last_collision: Option<Collision>,
@@ -716,7 +715,6 @@ reuse_clone!(Flight {
     supported_break,
     cut_energy,
     debris,
-    wreck,
     contacts,
     supports,
     last_collision,
@@ -761,7 +759,6 @@ impl Flight {
             supported_break: false,
             cut_energy: 0.,
             debris: Vec::new(),
-            wreck: None,
             contacts: intercraft::Workspace::default(),
             supports: Vec::new(),
             last_collision: None,
@@ -836,7 +833,7 @@ impl Flight {
     }
 
     pub fn toggle_gear(&mut self) {
-        if self.gear_jammed() {
+        if self.status == Status::Crashed || self.gear_jammed() {
             return;
         }
         if self.gear != Gear::Missing {
@@ -959,6 +956,9 @@ impl Flight {
         self.hold
     }
     pub fn set_hold(&mut self, hold: Hold) {
+        if self.status == Status::Crashed {
+            return;
+        }
         self.autopilot = false;
         self.hold = hold;
     }
@@ -1014,7 +1014,7 @@ impl Flight {
     }
     pub fn set_sas(&mut self, on: bool) {
         self.set_hold(Hold::Inertial);
-        self.attitude.sas = on;
+        self.attitude.sas = on && self.status != Status::Crashed;
     }
     pub fn launch(&mut self) {
         if self.status != Status::Pad {
@@ -1048,10 +1048,13 @@ impl Flight {
         self.autopilot = on && matches!(self.status, Status::Pad | Status::Flying);
     }
     pub fn set_throttle(&mut self, t: f64) {
-        if t.is_finite() && t > 0. && self.stages.last().unwrap().available_thrust() > 0. {
+        if !t.is_finite() || self.status == Status::Crashed {
+            return;
+        }
+        if t > 0. && self.stages.last().unwrap().available_thrust() > 0. {
             self.wake();
         }
-        if t.is_finite() && matches!(self.status, Status::Pad | Status::Flying) {
+        if matches!(self.status, Status::Pad | Status::Flying) {
             self.autopilot = false;
             self.throttle = t.clamp(0., 1.);
         }
@@ -1059,7 +1062,7 @@ impl Flight {
     /// Signed pitch, yaw, and roll control inputs. Zero releases the controls.
     /// With SAS disengaged, releasing a key does not remove angular momentum.
     pub fn steer(&mut self, pitch: f64, yaw: f64, roll: f64) {
-        if ![pitch, yaw, roll].into_iter().all(f64::is_finite) {
+        if self.status == Status::Crashed || ![pitch, yaw, roll].into_iter().all(f64::is_finite) {
             return;
         }
         let axes = Vec3::new(
@@ -1137,7 +1140,7 @@ impl Flight {
     }
 
     pub fn stage(&mut self) -> bool {
-        if self.stages.len() > 1 {
+        if self.status == Status::Landed && self.stages.len() > 1 {
             self.wake();
         }
         let dropped = self.separate();
@@ -1151,7 +1154,7 @@ impl Flight {
     }
 
     pub fn under_thrust(&self) -> bool {
-        self.status == Status::Flying && self.thrust() > 0.
+        matches!(self.status, Status::Flying | Status::Crashed) && self.thrust() > 0.
     }
 
     pub fn physics_warp_limit(&self) -> (f64, &'static str) {
@@ -1250,7 +1253,7 @@ impl Flight {
                     && self.body == Body::Vale
                     && self.vel == Body::Vale.surface_velocity(self.pos)
             }
-            Status::Crashed => false,
+            Status::Crashed => self.ground.stationary().is_some(),
         }
     }
     fn rest_on_pad(&mut self, target: f64, pulse: &Pulse) {
@@ -1298,23 +1301,34 @@ impl Flight {
     /// The caller has either excluded a meeting on this interval or is
     /// constructing an unpublished trial. Stop at a change of topology.
     fn unopposed(&mut self, target: f64, warp_band: Option<usize>) -> Option<f64> {
-        if self.status == Status::Crashed {
-            self.advance_wreck(target);
-        } else {
-            self.advance_vehicle(target, warp_band);
-        }
+        self.advance_vehicle(target, warp_band);
         self.advance_pieces()
     }
+    // Losing the pilot disables new commands. The same physical graph
+    // keeps moving, burning and breaking, even with no other craft nearby.
+    fn lose_control(&mut self) {
+        self.status = Status::Crashed;
+        self.autopilot = false;
+        self.hold = Hold::Inertial;
+        self.attitude.axes = Vec3::ZERO;
+        self.attitude.aim = None;
+        self.attitude.sas = false;
+        self.attitude.fins = Vec3::ZERO;
+    }
+
     fn advance_vehicle(&mut self, target: f64, warp_band: Option<usize>) {
         let bodies = self.debris.len();
-        if self.status == Status::Landed {
+        if self.ground.stationary().is_some() {
             self.crew.advance(self.load_g, target - self.time);
             self.follow_support(target);
             return;
         }
-        while self.time < target && self.status == Status::Flying {
+        while self.time < target && matches!(self.status, Status::Flying | Status::Crashed) {
+            let lost = self.status == Status::Crashed;
             self.attitude.aim = None;
-            if self.autopilot {
+            if lost {
+                self.attitude.axes = Vec3::ZERO;
+            } else if self.autopilot {
                 self.guide();
                 if bodies != self.debris.len() {
                     break;
@@ -1345,7 +1359,7 @@ impl Flight {
                 }
                 self.ground.release();
             }
-            let assisted = self.sas();
+            let assisted = !lost && self.sas();
             let control = self.attitude.controls(props.inertia, force, assisted);
             let burn = Burn {
                 direction: self.attitude.basis.world(axis),
@@ -1482,19 +1496,23 @@ impl Flight {
             self.vel = world.v;
             self.body = arc.body;
             self.coast = arc.coast;
-            if self.heat_damage() >= 1. {
-                self.status = Status::Crashed;
-            } else {
-                // Solve simultaneous arrivals against the intact shape,
-                // then release the failed load path without firing a stage.
-                self.contact_step(elapsed);
-                if self.stress.damage >= 1. && self.status != Status::Crashed {
-                    self.break_attachments();
-                }
+            if !lost && self.heat_damage() >= 1. {
+                self.lose_control();
             }
-            if self.status != Status::Flying {
+            // Solve simultaneous arrivals against the intact shape,
+            // then release the failed load path without firing a stage.
+            self.contact_step(elapsed);
+            if self.stress.damage >= 1. {
+                self.break_attachments();
+            }
+            if self.status == Status::Landed {
                 self.throttle = 0.;
                 self.autopilot = false;
+            }
+            // Preserve the exact first loss epoch for UI, replay and warp.
+            // Later ticks continue until the wreck comes to rest.
+            if (!lost && self.status == Status::Crashed) || self.ground.stationary().is_some() {
+                break;
             }
             if bodies != self.debris.len()
                 || matches!(boundary, Some(Boundary::WarpAltitude(_)))

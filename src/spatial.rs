@@ -170,7 +170,7 @@ impl Model {
     fn flight(&mut self, instances: &[Instance], deck: bool, f: &Flight) -> bool {
         let mut outputs = [Plume::default(); MAX_PARTS];
         let mut firing = false;
-        let count = if f.status == Status::Flying {
+        let count = if matches!(f.status, Status::Flying | Status::Crashed) {
             let stage = f.stages().last().unwrap();
             for (slot, (v, plume)) in instances.iter().zip(&mut outputs).enumerate() {
                 let available = stage.engine_output(slot, 1.);

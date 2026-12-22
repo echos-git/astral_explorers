@@ -123,9 +123,6 @@ impl Flight {
         if id != 0 {
             return self.debris[id - 1].collider();
         }
-        if let Some(wreck) = &self.wreck {
-            return wreck.collider();
-        }
         let props = self.airframe.properties(&self.stages);
         let (hull, _) = self.geometry(props);
         let rest = self.grounded() && self.thrust() == 0.;
@@ -156,9 +153,6 @@ impl Flight {
         }
         if id != 0 {
             self.debris[id - 1].strike(hit);
-        } else if let Some(wreck) = &mut self.wreck {
-            wreck.strike(hit);
-            self.advance_wreck(self.time);
         } else {
             self.strike(hit);
         }
@@ -571,9 +565,6 @@ impl Workspace {
     }
 
     fn settle(&self, world: &mut Flight, mutual: usize) {
-        if world.status == Status::Crashed {
-            return;
-        }
         for &ids in &self.pairs {
             let [a, b] = ids;
             let va = world.collider(a);
@@ -869,9 +860,6 @@ impl Workspace {
         let mut repeated = 0;
         let mut local_through = world.time;
         while world.time < target && world.status != Status::Pad {
-            if world.status == Status::Crashed && world.wreck.is_none() {
-                world.advance_wreck(world.time);
-            }
             if !world.supports.is_empty() {
                 world.wake_dependents();
             }

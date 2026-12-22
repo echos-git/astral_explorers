@@ -337,9 +337,6 @@ impl<'a> Sweep<'a> {
 impl Flight {
     /// Impact damage in percent in active physical instance order.
     pub fn impact_damage(&self) -> &[u8] {
-        if let Some(wreck) = &self.wreck {
-            return wreck.impact_damage();
-        }
         if self.status == Status::Pad {
             return &[];
         }
@@ -371,16 +368,18 @@ impl Flight {
             .advance(&self.stages, density, &[], target - self.time);
         self.time = target;
         if self.heat_damage() >= 1. {
-            self.status = Status::Crashed;
+            self.lose_control();
         }
     }
 
     /// Waking restores the solver at the existing position and surface
     /// velocity. Only real thrust or a contact impulse can start a climb.
     pub(super) fn wake(&mut self) {
-        if self.status == Status::Landed {
+        if self.ground.stationary().is_some() {
             self.ground.release();
-            self.status = Status::Flying;
+            if self.status != Status::Crashed {
+                self.status = Status::Flying;
+            }
             self.attitude.axes = Vec3::ZERO;
             self.hold = Hold::Inertial;
         }
@@ -388,7 +387,9 @@ impl Flight {
 
     pub(super) fn park_on_hardware(&mut self) {
         let arc = self.arc();
-        self.status = Status::Landed;
+        if self.status != Status::Crashed {
+            self.status = Status::Landed;
+        }
         self.autopilot = false;
         self.vel = self.body.center(self.time).v + self.body.surface_velocity(arc.local.r);
         self.attitude
@@ -534,11 +535,11 @@ impl Flight {
             self.airframe.apply_damage(r, stage, &hull.damage);
         }
         self.ground = ground;
-        self.status = if self.ground.hulls[row].destroyed() {
-            Status::Crashed
-        } else {
-            Status::Flying
-        };
+        if self.ground.hulls[row].destroyed() {
+            self.lose_control();
+        } else if self.status != Status::Crashed {
+            self.status = Status::Flying;
+        }
         self.autopilot = false;
         self.coast = None;
         self.after_cut(before, false, retained);
@@ -557,7 +558,7 @@ impl Flight {
             self.gear = Gear::Missing;
         }
         if self.ground.hulls[self.stages.len() - 1].destroyed() {
-            self.status = Status::Crashed;
+            self.lose_control();
         }
         self.ground.settling = 0.;
     }
@@ -590,10 +591,6 @@ impl Flight {
         if hit.work > 0. && self.ground.loss[id] < 1. {
             self.ground.loss[id] = (self.ground.loss[id] + hit.work / kind.spec().impact).min(1.);
             self.apply_wear();
-            if self.status == Status::Crashed {
-                self.autopilot = false;
-                self.throttle = 0.;
-            }
         }
     }
 
@@ -672,7 +669,9 @@ impl Flight {
         {
             self.ground.settling += dt;
             if self.ground.settling >= 0.15 {
-                self.status = Status::Landed;
+                if self.status != Status::Crashed {
+                    self.status = Status::Landed;
+                }
                 self.ground.support = Support::Parked(Parked::new(arc, self.attitude.basis));
                 self.vel = self.body.center(self.time).v + self.body.surface_velocity(arc.local.r);
                 self.attitude.match_surface_spin(self.body, props.inertia);
@@ -706,6 +705,42 @@ mod tests {
         f.vel = f.body.surface_velocity(f.pos) - Vec3::Y * speed;
         f.step(0.005);
         f
+    }
+
+    #[test]
+    fn losing_the_pod_does_not_freeze_or_restore_control_of_the_last_body() {
+        let mut craft = Craft::empty();
+        for part in [Part::Capsule, Part::Tank, Part::Engine] {
+            craft.insert(part, craft.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.set_throttle(0.4);
+        f.set_sas(true);
+        f.pos = Vec3::Y * (VALE_RADIUS + 120_000.);
+        f.vel = Vec3::X * 2000.;
+        let mass = f.mass();
+        let hit = |impulse| intercraft::Strike {
+            slot: 0,
+            arm: Vec3::ZERO,
+            impulse: Vec3::Y * impulse,
+            shift: Vec3::ZERO,
+            work: Part::Capsule.spec().impact,
+        };
+        f.strike(hit(-500.));
+        assert_eq!(f.status, Status::Crashed);
+        assert_eq!(f.impact_damage(), [100, 0, 0]);
+        f.set_throttle(0.);
+        f.set_sas(true);
+        f.step(0.5);
+        assert_eq!(f.time, 0.5);
+        assert!(f.debris().is_empty() && !f.sas());
+        assert!(f.under_thrust() && f.mass() < mass && f.pos.x > 990.);
+        f.strike(hit(1_000_000.));
+        f.step(0.025);
+        assert!(f.parts_lost > 0 && f.status == Status::Crashed);
+        assert_eq!(f.impact_damage().len() + f.parts_lost, 3);
+        assert!(f.debris().iter().all(|piece| piece.time == f.time));
     }
 
     #[test]

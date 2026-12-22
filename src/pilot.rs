@@ -289,7 +289,9 @@ impl Run {
     pub fn running(&self) -> bool {
         !self.paused()
             && (self.sim.status != Status::Pad || self.sticks.throttle != 0)
-            && (self.sim.status != Status::Crashed || !self.sim.debris().is_empty())
+            && (self.sim.status != Status::Crashed
+                || !self.sim.grounded()
+                || self.sim.debris().iter().any(|piece| !piece.parked()))
     }
 
     /// One fixed 60 Hz tick, including a possible fractional stop at a
