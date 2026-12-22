@@ -207,14 +207,17 @@ impl Mission {
             return;
         }
         self.pending_ticks += dt * 60.;
-        while self.pending_ticks >= 1. {
+        // Twelve frames at 144 Hz owe five ticks. The repeated fractional
+        // additions can leave the last tick a few ulps short. Clear only
+        // that rounding debt, so it cannot accumulate across frames.
+        while self.pending_ticks >= 1. - 8. * f64::EPSILON {
             let was_flying = self.run.sim.status == Status::Flying;
             let start = stats.as_ref().map(|_| Instant::now());
             let stop = self.run.tick();
             if let (Some(stats), Some(start)) = (stats.as_deref_mut(), start) {
                 stats.record_steps(1, start.elapsed());
             }
-            self.pending_ticks -= 1.;
+            self.pending_ticks = (self.pending_ticks - 1.).max(0.);
             if was_flying {
                 self.chart.record(&self.run.sim);
             }
@@ -696,6 +699,45 @@ fn node_warp_holds_exact_epoch_and_discards_unused_ticks() {
     mission.advance(1. / 60.);
     assert!((mission.run.sim.time - stop - 1. / 60.).abs() < 1e-10);
     assert_eq!(mission.run.sim.mass(), mass);
+}
+
+#[test]
+fn t01_display_cadence_does_not_move_cutoff() {
+    let mut bay = Editor::default();
+    // Replace the solid charge so a throttle cut stops every motor.
+    bay.craft
+        .set_config(8, klone::craft::Config::default())
+        .unwrap();
+    let replay = |hz| {
+        let mut mission = Mission::new(&bay).unwrap();
+        mission.run.sim.orbit_test();
+        let mut map = klone::flight::Forecast::default();
+        for throttle in [1., 0.] {
+            mission.command(Command::Throttle(throttle));
+            for frame in 0..hz {
+                mission.advance(1. / f64::from(hz));
+                if hz > 1 && frame % 17 == 0 {
+                    mission.run.sim.forecast_into(&mut map, &[]);
+                }
+            }
+            assert_eq!(mission.run.sim.under_thrust(), throttle > 0.);
+        }
+        let f = &mission.run.sim;
+        let cutoff = f.coast_epoch().unwrap();
+        eprintln!("{hz} Hz cutoff={cutoff:.12} now={:.12}", f.time);
+        (cutoff, f.time, f.pos, f.vel, f.mass())
+    };
+    let direct = replay(1);
+    assert!((direct.0 - 1.).abs() < 1e-12 && (direct.1 - 2.).abs() < 1e-12);
+    for hz in [30, 60, 120, 144] {
+        assert_eq!(replay(hz), direct, "{hz} Hz");
+    }
+    let mut partial = Mission::new(&bay).unwrap();
+    partial.run.sim.orbit_test();
+    partial.advance(1. / 60. - 1e-9);
+    assert_eq!(partial.run.sim.time, 0.);
+    partial.advance(1e-9);
+    assert_eq!(partial.run.sim.time, 1. / 60.);
 }
 
 #[test]
