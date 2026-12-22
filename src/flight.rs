@@ -32,6 +32,11 @@ pub use intercept::EncounterStats;
 #[path = "intercraft.rs"]
 mod intercraft;
 pub use intercraft::Collision;
+#[cfg(test)]
+#[path = "orbit_fixture.rs"]
+mod orbit_fixture;
+#[path = "phase.rs"]
+mod phase;
 #[path = "prediction.rs"]
 mod prediction;
 #[path = "rcs.rs"]
@@ -353,18 +358,29 @@ impl Coast {
         let State { r: r0, v: v0 } = self.initial;
         let radius = r0.len();
         let root_mu = self.mu.sqrt();
-        let alpha = 2. / radius - v0.dot(v0) / self.mu;
+        let mut alpha = 2. / radius - v0.dot(v0) / self.mu;
         let mut dt = time - self.epoch;
-        if dt < 0. || !dt.is_finite() || radius == 0. {
+        if !dt.is_finite()
+            || !radius.is_finite()
+            || !alpha.is_finite()
+            || self.mu <= 0.
+            || !self.mu.is_finite()
+        {
             return None;
         }
-        if alpha > 0. {
-            dt %= TAU / (root_mu * alpha * alpha.sqrt());
+        if alpha.abs() * radius < 1e-4
+            || (alpha > 0. && dt.abs() * root_mu * alpha * alpha.sqrt() > TAU * 0.5)
+        {
+            (alpha, dt) = self.refined_phase(time)?;
         }
         if dt == 0. {
             return Some(self.initial);
         }
-        let q = r0.dot(v0) / root_mu;
+        // Solve on a positive bracket. Time reversal changes the sign of
+        // the initial radial velocity and the two odd Lagrange coefficients.
+        let sign = dt.signum();
+        let dt = dt.abs();
+        let q = sign * r0.dot(v0) / root_mu;
         let target = dt * root_mu;
         let mut lo = 0.;
         let mut hi = f64::INFINITY;
@@ -377,16 +393,18 @@ impl Coast {
             let error = q * x2c + (1. - alpha * radius) * x3s + radius * x - target;
             if error.abs() <= 2e-13 * target.max(1.) || hi - lo <= 1e-13 * x.abs() {
                 let f = 1. - x2c / radius;
-                let g = dt - x3s / root_mu;
+                // Substitute the time equation to avoid subtracting two
+                // nearly equal flight times on long near-parabolic arcs.
+                let g = sign * (q * x2c + radius * x * (1. - z * s)) / root_mu;
                 let r = r0 * f + v0 * g;
                 let d = r.len();
-                if d < 1. {
+                if d == 0. || !d.is_finite() {
                     return None;
                 }
-                let fd = root_mu * (alpha * x3s - x) / (d * radius);
+                let fd = sign * root_mu * (alpha * x3s - x) / (d * radius);
                 let gd = 1. - x2c / d;
                 let v = r0 * fd + v0 * gd;
-                return (d.is_finite() && v.len().is_finite()).then_some(State { r, v });
+                return v.len().is_finite().then_some(State { r, v });
             }
             if error > 0. || !error.is_finite() {
                 hi = x

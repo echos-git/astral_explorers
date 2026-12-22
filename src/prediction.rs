@@ -29,7 +29,7 @@ impl Sample {
     /// This temporary evaluator never replaces the ship's coast epoch.
     pub fn coast_at(self, time: f64) -> Option<Self> {
         let mut arc = Arc::new(self.body, self.time, self.pos, self.vel, None);
-        if arc.in_air() {
+        if time < self.time || arc.in_air() {
             return None;
         }
         arc.local = Coast {
