@@ -1120,7 +1120,7 @@ pub(crate) fn neighbour(a: Path, b: Path, duration: f64) -> Sweep {
 /// its endpoint chord minus the maximum curvature error. Even when
 /// the closest feature switches, the bound at fraction x is
 /// start - (start - finish + k) x + k x². None certifies the full span.
-fn chord_span(start: f64, finish: f64, accel: f64, duration: f64) -> Option<f64> {
+pub(crate) fn chord_span(start: f64, finish: f64, accel: f64, duration: f64) -> Option<f64> {
     let k = 0.5 * duration * duration * accel;
     let fall = start - finish + k;
     let disc = fall * fall - 4. * k * start;
@@ -1199,15 +1199,64 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
     } else {
         (offset, size + a.piece.offset.len() + b.piece.offset.len())
     };
-    let Some([mut t, end]) = sphere_window(d, v, bound, duration) else {
+    let Some(window) = sphere_window(d, v, bound, duration) else {
         return Sweep::Clear;
     };
+    advance_convex(
+        window,
+        skin,
+        v,
+        reach,
+        |time| Pair {
+            a: a.piece.rotated(a.spin, time),
+            b: b.piece.rotated(b.spin, time),
+            delta: offset + v * time,
+        },
+        |n| a.piece.acceleration(a.spin, n) + b.piece.acceleration(b.spin, n),
+        || a.piece.curvature(a.spin) + b.piece.curvature(b.spin),
+    )
+}
+
+/// Articulated pieces on translating bases. The caller bounds the
+/// combined point speed and acceleration relative to the bases.
+/// Keep the separation local even for pairs far from the origin.
+pub(crate) fn articulated(
+    [a, b]: [&Path; 2],
+    duration: f64,
+    reach: f64,
+    curvature: f64,
+    poses: impl Fn(f64) -> [Piece; 2],
+) -> Sweep {
+    let offset = b.center - a.center;
+    let v = b.velocity - a.velocity;
+    advance_convex(
+        [0., duration],
+        2e-9,
+        v,
+        reach,
+        |t| {
+            let [a, b] = poses(t);
+            Pair {
+                a,
+                b,
+                delta: offset + v * t,
+            }
+        },
+        |_| curvature,
+        || curvature,
+    )
+}
+
+fn advance_convex(
+    [mut t, end]: [f64; 2],
+    skin: f64,
+    v: Vec3,
+    reach: f64,
+    pose: impl Fn(f64) -> Pair,
+    acceleration: impl Fn(Vec3) -> f64,
+    curvature: impl Fn() -> f64,
+) -> Sweep {
     let speed_bound = v.len() + reach;
-    let pose = |time| Pair {
-        a: a.piece.rotated(a.spin, time),
-        b: b.piece.rotated(b.spin, time),
-        delta: offset + v * time,
-    };
     let mut hint = None;
     let mut endpoint = None;
     let mut final_plane = None;
@@ -1245,7 +1294,7 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
             let n = gap.normal;
             let last = endpoint.get_or_insert_with(|| pose(end));
             let finish = -last.vertex(n).w.dot(n) - TOL * 0.01;
-            let accel = a.piece.acceleration(a.spin, n) + b.piece.acceleration(b.spin, n);
+            let accel = acceleration(n);
             let Some(span) = chord_span(start, finish, accel, remaining) else {
                 return Sweep::Clear;
             };
@@ -1256,13 +1305,8 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
             // The interpolated n need not be unit length. We only
             // use positivity to certify separation, and |n| <= 1.
             if step < 0.15 * remaining {
-                let &(ref final_gap, speed, accel) = &*final_plane.get_or_insert_with(|| {
-                    (
-                        last.gap(Some(n)),
-                        speed_bound,
-                        a.piece.curvature(a.spin) + b.piece.curvature(b.spin),
-                    )
-                });
+                let &(ref final_gap, speed, accel) = &*final_plane
+                    .get_or_insert_with(|| (last.gap(Some(n)), speed_bound, curvature()));
                 let rate = (final_gap.normal - n).len() / remaining;
                 let curvature = accel + 2. * rate * speed;
                 let Some(span) =

@@ -131,3 +131,13 @@ Run `cargo test --locked --lib t04_offset_contact_with_stabilization` for the fu
 The force acts at the centroid of compression on the inscribed disk. A fully loaded disk has mean squared radius along one axis of R²/4. As the rim lifts, integrate only the remaining circular segment. Linearize about the current depth, carry the wheel torque through the free response and solve the normal and sliding loads together. The tangential force is a viscous approximation along the current slip with a Coulomb limit. Roll resistance and static locking are outside this approximation.
 
 Repeating the 18 approaches with the same local CPU timing gave maximum absolute differences of 0.345% for peak force, 0.555% for peak utilization, 0.155% for impulse and 0.230% for loss. The slowest median tick was 3.965 ms and the slowest single tick 4.188 ms. In the separate 168 crash replays the completion times, debris counts, impact counts and maximum trial counts matched the earlier run. Five release-time cases and three scaling cases had individual ticks above 5 ms. The worst was 11.266 ms. None stalled.
+
+## Folding gear at a second hull
+
+Run `cargo test --locked --lib intercraft::swing`. A four-foot ring swings in formation beside a cylindrical tank. Align the middle of the first shoe with the tank at maximum reach, halfway through a 60 Hz step. The endpoints miss by roughly 0.27 mm before moving the tank inward. Invert the cubic hinge law at the two radial crossings to get independent contact times. The test compares extension and retraction at 60, 120 and 480 Hz, including a tangent and a 10 µm miss.
+
+For a 0.10 mm crossing during extension, the straight path missed at 60 Hz and hit at 5.240 ms at 120 Hz. The moving-link sweep gave 3.25465 and 3.25461 ms against 3.25464 ms expected. Retraction gave 3.24927 and 3.24923 ms against 3.24926 ms. A 10 µm crossing also transferred momentum, and the tangent and miss stayed within 1 µm/s of their original radial speeds. A loaded five-tank stack on the pad checked all four soles and four struts against the actual stalled pose. Free travel would have overshot by 8 mm.
+
+The cast evaluates the hinge before body rotation and carries the contact patch at the resolved time. It retains the rigid solver for fixed parts. A load change within one trial uses the mean accepted phase rate, so the endpoint matches the ground solve. The trial still approximates body translation, flex and angular rate between endpoints.
+
+In the separate 168 staging and crash replays, the elapsed simulation time, debris count, impact count and maximum trial count matched before and after. The highest p95 per-tick CPU time was 2.614 ms and the single worst tick was 12.316 ms. These replays check the ordinary path with fixed legs.

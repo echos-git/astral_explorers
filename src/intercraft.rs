@@ -19,6 +19,8 @@ pub(super) use compression::{Compression, ContactLoad};
 #[path = "manifold.rs"]
 mod manifold;
 pub(super) use manifold::History;
+#[path = "swing.rs"]
+mod swing;
 
 /// Latest impact. At first touch a coupled contact has no impulse yet.
 /// Body 0 is the pilot or its wreck. Body
@@ -963,6 +965,7 @@ fn center_wedges(pair: &mut [Constraint]) {
 struct Proxy {
     path: Path,
     feature: u32,
+    swinging: bool,
     slot: usize,
     center: Vec3,
     radius: f64,
@@ -1243,6 +1246,11 @@ impl Workspace {
             ((new.pos - center + shift) * inv_dt, spin, inv_dt)
         };
         let index = self.solids.len();
+        let stroke = if dt > 0. && old.gear.requested() {
+            old.gear.through(new.gear, dt)
+        } else {
+            Gear::Missing
+        };
         for (index, s) in old.hull.solids().iter().enumerate() {
             if s.leg() && old.gear == Gear::Missing {
                 continue;
@@ -1258,39 +1266,43 @@ impl Workspace {
                 velocity,
                 spin,
             };
-            let swinging = dt > 0. && s.leg() && old.gear.requested();
+            let swinging = s.leg() && stroke.moving();
             if initial != final_pose || swinging {
                 // Transport the exact end center of this piece, including
                 // internal motion around an off-center fitting. The small
                 // relative turn is superimposed on the bulk attitude arc.
-                let mut turn = initial.angle_to(final_pose);
+                let turn = initial.angle_to(final_pose);
                 let end_shape = if swinging {
-                    // Ground load can slow or stop the linkage within
-                    // this interval. Use the trial's actual endpoint.
-                    // A crushed foot retains its old geometry until hit.
-                    let gear = if new.gear == Gear::Missing {
-                        old.gear.after(dt)
-                    } else {
-                        new.gear
-                    };
-                    turn = turn
-                        + old.hull.hinge_axis(s)
-                            * ((gear.fraction() - old.gear.fraction()) * gear::ARC);
-                    old.hull.member_piece(s, gear)
+                    old.hull.member_piece(s, stroke.after(dt))
                 } else {
                     shape
                 };
                 let end_arm = y.world(final_pose.point(end_shape.bounds().0) - origin);
                 path.spin = spin + x.world(turn) * inv_dt;
-                let rotated = path.at(dt).piece.bounds().0;
+                // Sweep the fitting with the body. The linkage arc
+                // itself is applied before that rotation at query time.
+                let end_piece = if swinging {
+                    placed(end_shape, initial, origin, x)
+                } else {
+                    piece
+                };
+                let rotated = Path {
+                    piece: end_piece,
+                    ..path
+                }
+                .at(dt)
+                .piece
+                .bounds()
+                .0;
                 path.velocity = velocity + (end_arm - rotated) * inv_dt;
             }
             // Tip arc length bounds the displacement of the piece center
             // from the center's tangent-free, purely translating path.
-            let speed = path.spin.cross(offset).len();
+            let speed = path.spin.cross(offset).len() + if swinging { swing::SPEED } else { 0. };
             let radius = radius + speed * dt + 1e-7;
             self.solids.push(Proxy {
                 path,
+                swinging,
                 feature: (index as u32) << 8 | u32::from(old.hull.damage[s.slot]),
                 slot: s.slot,
                 center: offset,
@@ -1392,15 +1404,22 @@ impl Workspace {
                         let p = &self.loaded[i];
                         (p.features == [x.feature, y.feature]).then_some(p.normal)
                     };
-                    let mut hit = match first_contact(
-                        &x.path,
-                        &y.path,
-                        [dt, earliest],
-                        slow,
-                        prior,
-                        initial,
-                        finish,
-                    ) {
+                    let links = (x.swinging || y.swinging)
+                        .then(|| swing::Pair::new([x, y], [&av, &bv], end, ids, dt));
+                    let candidate = if let Some(moving) = &links {
+                        moving.first([dt, earliest], initial, finish)
+                    } else {
+                        first_contact(
+                            &x.path,
+                            &y.path,
+                            [dt, earliest],
+                            slow,
+                            prior,
+                            initial,
+                            finish,
+                        )
+                    };
+                    let mut hit = match candidate {
                         Cast::Clear => continue,
                         Cast::Unresolved(t) => {
                             unresolved = unresolved.min(t);
@@ -1420,7 +1439,11 @@ impl Workspace {
                             if earliest < dt {
                                 continue;
                             }
-                            match encounter::sweep(x.path.at(dt), y.path.at(dt), 0.) {
+                            let [u, v] = match &links {
+                                Some(moving) => moving.at(dt),
+                                None => [x.path.at(dt), y.path.at(dt)],
+                            };
+                            match encounter::sweep(u, v, 0.) {
                                 Cast::Hit(last) => Touch { time: dt, ..last },
                                 Cast::Clear => continue,
                                 Cast::Unresolved(_) => {
@@ -1440,6 +1463,7 @@ impl Workspace {
                     // first hit. Rejoin a sliding pair only when it pushed
                     // at the start of this interval and is still closing.
                     if slow
+                        && links.is_none()
                         && hit.time > 0.
                         && hit.time < dt
                         && self.loaded.binary_search_by_key(&ids, |p| p.ids).is_ok()
@@ -1456,13 +1480,19 @@ impl Workspace {
                     }
                     earliest = earliest.min(hit.time);
                     let slots = [x.slot, y.slot];
+                    let time = hit.time;
+                    let [u, v] = match links {
+                        Some(moving) => {
+                            hit.time = 0.;
+                            moving.at(time)
+                        }
+                        None => [x.path, y.path],
+                    };
                     self.contacts
-                        .extend(
-                            encounter::patch(x.path, y.path, hit).map(|point| Constraint {
-                                features: [x.feature, y.feature],
-                                ..Constraint::new(ids, slots, point)
-                            }),
-                        );
+                        .extend(encounter::patch(u, v, hit).map(|point| Constraint {
+                            features: [x.feature, y.feature],
+                            ..Constraint::new(ids, slots, Touch { time, ..point })
+                        }));
                 }
             }
         }

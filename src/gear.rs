@@ -171,6 +171,25 @@ impl Gear {
         Self::Travel(s)
     }
 
+    /// Interpolate the accepted stroke in phase, before applying the
+    /// eased hinge angle. Keep free motion through either end stop.
+    /// A ground-limited stroke must never extrapolate past that load.
+    pub(super) fn through(self, end: Self, dt: f64) -> Self {
+        let Self::Travel(start) = self else {
+            return self;
+        };
+        let phase = match end {
+            Self::Missing => return self,
+            Self::Stowed => 0.,
+            Self::Deployed => 1.,
+            Self::Travel(s) => s.phase,
+        };
+        if self.after(dt).fraction() == end.fraction() {
+            return self;
+        }
+        self.with_speed(((phase - start.phase).abs() * SECONDS / dt).min(1.))
+    }
+
     pub fn pose(self) -> LegPose {
         let (sin, cos, rate) = match self {
             Self::Missing | Self::Stowed => (0., 1., 0.),
