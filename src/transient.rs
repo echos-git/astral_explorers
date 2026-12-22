@@ -6,6 +6,10 @@
 //! operator by two endpoint scatters per seam, without a dense 6N matrix.
 use super::{Deflection, Joint, Loads, MAX_PARTS, Member, Set, Tensor, Vec3, frame::Stiffness};
 
+#[cfg(test)]
+#[path = "bridge.rs"]
+pub(super) mod bridge;
+
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Mass {
     kg: f64,
@@ -120,7 +124,10 @@ impl Normal {
     /// chord is compressed. Integrate that triangle exactly. In all four
     /// cases F * (end - start) is the decrease in contact spring energy.
     pub(super) fn mean(&self, start: f64, end: f64) -> (f64, f64) {
-        let k = self.stiffness;
+        Self::mean_pressure(self.stiffness, start, end)
+    }
+
+    fn mean_pressure(k: f64, start: f64, end: f64) -> (f64, f64) {
         if start >= 0. && end >= 0. {
             (0., 0.)
         } else if start <= 0. && end <= 0. {

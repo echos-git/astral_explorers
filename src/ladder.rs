@@ -462,7 +462,69 @@ fn reference(h: f64, tool: Tool) -> Record {
     report
 }
 
-fn coupled(tool: Tool, reverse: bool) -> Record {
+// Solve on separate striker and ladder slot spaces. The trial shares
+// only the load at each pad, even when both pads act on the same bar.
+fn partitioned<const N: usize>(
+    h: f64,
+    step: &Step<'_>,
+    x: &[Deflection],
+    v: &[Deflection],
+    a: &mut [Deflection],
+) {
+    use super::transient::bridge::Port;
+    let patch: &[Normal; N] = step.patch.try_into().unwrap();
+    let striker = Step {
+        masses: &step.masses[STRIKER..],
+        springs: &[],
+        history: &[],
+        damping: step.damping,
+        patch: &[],
+    };
+    let ladder = Step {
+        masses: &step.masses[..STRIKER],
+        patch: &[],
+        ..*step
+    };
+    let left = patch.map(|c| Port {
+        slot: 0,
+        arm: c.ends.ra,
+        axis: c.normal * -1.,
+    });
+    let right = patch.map(|c| Port {
+        slot: c.ends.b,
+        arm: c.ends.rb,
+        axis: c.normal,
+    });
+    let mut loads = [Loads::default(); 21];
+    let l = striker
+        .mobility(h, left, &x[STRIKER..], &v[STRIKER..], &loads)
+        .unwrap();
+    let r = ladder.mobility(h, right, x, v, &loads).unwrap();
+    let forces = l
+        .couple(r, patch.map(|c| c.gap + c.distance(x)), [K; N])
+        .unwrap();
+    for (c, newtons) in patch.iter().zip(forces) {
+        c.ends.scatter(
+            &mut loads,
+            Loads {
+                force: c.normal * newtons,
+                ..Loads::default()
+            },
+            1.,
+        );
+    }
+    assert!(striker.acceleration(
+        h,
+        &x[STRIKER..],
+        &v[STRIKER..],
+        &loads[STRIKER..],
+        &mut a[STRIKER..],
+        &mut []
+    ));
+    assert!(ladder.acceleration(h, x, v, &loads, &mut a[..STRIKER], &mut []));
+}
+
+fn coupled(tool: Tool, reverse: bool, split: bool) -> Record {
     let mut stack = ladder();
     let mut striker = stack.members[HIT];
     striker.center.x = -0.55;
@@ -539,7 +601,14 @@ fn coupled(tool: Tool, reverse: bool) -> Record {
             damping: 0.,
             patch,
         };
-        assert!(step.acceleration(h, &x, &v, &external, &mut a, &mut [0.; 4]));
+        if split {
+            match tool {
+                Tool::Sphere => partitioned::<1>(h, &step, &x, &v, &mut a),
+                Tool::Bar => partitioned::<2>(h, &step, &x, &v, &mut a),
+            }
+        } else {
+            assert!(step.acceleration(h, &x, &v, &external, &mut a, &mut [0.; 4]));
+        }
         for c in &*patch {
             let start = c.gap + c.distance(&x);
             let end = start + h * (c.distance(&v) + 0.5 * h * c.distance(&a));
@@ -577,7 +646,11 @@ fn coupled(tool: Tool, reverse: bool) -> Record {
 #[test]
 fn t04_coupled_impact_before_and_after_the_loaded_cut() {
     for tool in [Tool::Sphere, Tool::Bar] {
-        let actual = coupled(tool, false);
+        let actual = coupled(tool, false, true);
+        let full = coupled(tool, false, false);
+        eprintln!("T04 {tool:?} partition error {:.4e}", actual.error(full));
+        assert!(actual.error(full) < 1e-8);
+        assert!((actual.sink - full.sink).abs() < 1e-10);
         let mut old = reference(10e-6, tool);
         let mut expected = reference(5e-6, tool);
         if old.error(expected) >= 0.001 {
@@ -595,8 +668,8 @@ fn t04_coupled_impact_before_and_after_the_loaded_cut() {
             // The second pad starts clear and closes after the cut.
             assert_eq!(actual.cut_force[1], 0.);
             assert!(actual.impulse[1] > 0.);
-            assert_eq!(actual, coupled(tool, false));
-            assert!(actual.error(coupled(tool, true)) < 1e-10);
+            assert_eq!(actual, coupled(tool, false, true));
+            assert!(actual.error(coupled(tool, true, true)) < 1e-10);
         }
     }
 }
