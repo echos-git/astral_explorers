@@ -199,7 +199,7 @@ impl Contacts {
     pub fn project(&mut self, motion: &mut [Motion]) -> bool {
         let mut quiet = true;
         for row in &mut self.rows {
-            quiet &= row.project(motion);
+            quiet &= row.project_rigid(motion);
         }
         quiet
     }

@@ -161,6 +161,11 @@ impl Motion {
     #[inline]
     pub fn apply(&mut self, arm: Vec3, axis: Vec3, impulse: Vec3) {
         self.mode.raw += axis.dot(impulse);
+        self.apply_rigid(arm, impulse);
+    }
+
+    #[inline]
+    pub fn apply_rigid(&mut self, arm: Vec3, impulse: Vec3) {
         self.vel = self.vel + impulse * self.inv_mass;
         self.spin = self.spin + self.inv_i.apply(arm.cross(impulse));
     }

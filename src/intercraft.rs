@@ -621,22 +621,61 @@ impl Constraint {
         )
     }
 
-    pub(super) fn project(&mut self, motion: &mut [Motion]) -> bool {
+    /// A mechanism uses explicit joints. Its contacts never couple to a
+    /// shell vibration mode or a prescribed slip velocity. Keep the same
+    /// projection order and friction law, skipping the unused coordinates.
+    pub(super) fn project_rigid(&mut self, motion: &mut [Motion]) -> bool {
+        debug_assert_eq!(self.axes, [Vec3::ZERO; 2]);
+        debug_assert_eq!(self.drive, Vec3::ZERO);
+        debug_assert!(self.ids.iter().all(|&i| !motion[i].mode.active()));
+        self.project::<true>(motion)
+    }
+
+    fn project<const RIGID: bool>(&mut self, motion: &mut [Motion]) -> bool {
+        let [a, b] = self.ids;
         let n = self.hit.normal;
-        let vn = self.relative(motion).dot(n);
-        let step = self.normal_impulse(motion, self.rebound - vn);
+        let relative = |state: &[Motion]| {
+            if RIGID {
+                (state[b].vel + state[b].spin.cross(self.hit.arm_b))
+                    - (state[a].vel + state[a].spin.cross(self.hit.arm_a))
+            } else {
+                self.relative(state)
+            }
+        };
+        let apply = |state: &mut [Motion], impulse: Vec3| {
+            if RIGID {
+                if state[a].inv_mass > 0. {
+                    state[a].apply_rigid(self.hit.arm_a, impulse * -1.);
+                }
+                if state[b].inv_mass > 0. {
+                    state[b].apply_rigid(self.hit.arm_b, impulse);
+                }
+            } else {
+                self.apply(state, impulse);
+            }
+        };
+
+        let vn = relative(motion).dot(n);
+        let step = if RIGID {
+            (self.rebound - vn) * self.normal_mass
+        } else {
+            self.normal_impulse(motion, self.rebound - vn)
+        };
         let push = (self.push + step).max(0.);
         let mut dp = push - self.push;
-        self.apply(motion, n * dp);
+        if RIGID && push == 0. && self.push == 0. && self.slide == Vec3::ZERO {
+            return true;
+        }
+        apply(motion, n * dp);
         let slide = friction(
             self.slide,
-            self.relative(motion),
+            relative(motion),
             n,
             self.tangent_mass,
             self.grip * push,
         );
         let mut ds = slide - self.slide;
-        self.apply(motion, ds);
+        apply(motion, ds);
         // On a sliding, off-center hit the tangential impulse can
         // change normal speed more than the normal impulse did. A
         // full step may then alternate between a push and no contact.
@@ -652,10 +691,10 @@ impl Constraint {
             && self.slide.dot(self.slide) <= (self.grip * self.push).powi(2) * (1. + 1e-10)
         {
             let residual = vn - self.rebound;
-            let next = self.relative(motion).dot(n) - self.rebound;
+            let next = relative(motion).dot(n) - self.rebound;
             if residual * next < 0. && next.abs() > 0.5 * residual.abs() {
                 let fraction = residual / (residual - next);
-                self.apply(motion, (n * dp + ds) * (fraction - 1.));
+                apply(motion, (n * dp + ds) * (fraction - 1.));
                 dp *= fraction;
                 ds = ds * fraction;
                 self.push += dp;
@@ -817,7 +856,7 @@ fn iterate<const POSITION: bool>(
                 c.push = push;
                 quiet &= change.abs() <= 1e-8 * c.normal_mass;
             } else {
-                quiet &= c.project(motion);
+                quiet &= c.project::<false>(motion);
             }
         }
         if quiet {
@@ -2080,6 +2119,48 @@ impl Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rigid_guide_matches_the_general_projection() {
+        let moving = |inv_mass: f64, vel: Vec3| Motion {
+            mode: Default::default(),
+            vel,
+            spin: Vec3::new(0.4, 0.2, -0.7),
+            inv_mass,
+            inv_i: Tensor::symmetric(|v| v * (inv_mass * 2.)),
+        };
+        let hit = Touch {
+            time: 0.,
+            normal: Vec3::Y,
+            arm_a: Vec3::new(-0.4, 0.5, 0.1),
+            arm_b: Vec3::new(-0.4, -0.5, 0.1),
+            penetration: 0.,
+        };
+        for [a, b] in [[0., 1.], [0.25, 1.], [1., 0.]] {
+            for (h, gap) in [(0., 0.), (0., 1e-5), (0.004, 0.), (0.004, 1e-5)] {
+                let mut general = [moving(a, Vec3::Z), moving(b, Vec3::new(2., -3., 5.))];
+                let mut rigid = general;
+                let make = || Constraint::guide([0, 1], hit, Vec3::Y, &general, 0.8, h, gap);
+                let (mut reference, mut row) = (make(), make());
+                for i in 0..40 {
+                    if i == 20 {
+                        // A second joint unloads the patch mid-solve.
+                        general[1].vel = Vec3::Y * 30.;
+                        rigid[1].vel = general[1].vel;
+                    }
+                    assert_eq!(
+                        reference.project::<false>(&mut general),
+                        row.project_rigid(&mut rigid)
+                    );
+                    assert_eq!(reference.result(&general), row.result(&rigid));
+                    for j in 0..2 {
+                        assert_eq!(general[j].vel, rigid[j].vel);
+                        assert_eq!(general[j].spin, rigid[j].spin);
+                    }
+                }
+            }
+        }
+    }
 
     fn crossing(z: f64) -> Flight {
         let mut c = Craft::empty();

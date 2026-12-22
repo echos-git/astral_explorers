@@ -1,11 +1,17 @@
 //! Optional mixed-control stress run. No graphics or pacing.
 //! Run with a course count followed by "pair" for two vehicles. Add
 //! --restart to measure a checkpoint and reload once per simulated second.
+//! --trace FILE writes a length-prefixed KTR checkpoint after every tick.
+//! Use - for stdout to pipe directly to cmp. Time runs without trace I/O.
 use klone::flight::{
     mechanism::RunningGear,
     road::{BALL, Input, MountState, Pedal, Road},
 };
-use std::time::Instant;
+use std::{
+    fs::File,
+    io::{BufWriter, Write},
+    time::Instant,
+};
 
 fn main() {
     let mut state = 0x7fff93ab_u32;
@@ -18,6 +24,18 @@ fn main() {
     let mut restores = Vec::new();
     let mut largest = 0;
     let restart = std::env::args().any(|arg| arg == "--restart");
+    let mut args = std::env::args_os();
+    let mut streaming = false;
+    let mut trace = args.any(|arg| arg == "--trace").then(|| {
+        let path = args.next().expect("--trace requires a new file path");
+        streaming = path == "-";
+        let writer: Box<dyn Write> = if streaming {
+            Box::new(std::io::stdout().lock())
+        } else {
+            Box::new(File::create_new(path).expect("create new rover trace"))
+        };
+        BufWriter::new(writer)
+    });
     let mut peak_spin = 0f64;
     let mut peak_speed = 0f64;
     let mut worst_height = 0f64;
@@ -68,6 +86,11 @@ fn main() {
             let v = rig.view();
             let peer = rig.partner();
             elapsed.push(start.elapsed().as_nanos() as u64);
+            if let Some(file) = &mut trace {
+                let bytes = rig.checkpoint().unwrap();
+                file.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
+                file.write_all(&bytes).unwrap();
+            }
             if restart && i % 60 == 59 {
                 let start = Instant::now();
                 let bytes = rig.checkpoint().unwrap();
@@ -115,6 +138,12 @@ fn main() {
         }
         if course % 10 == 9 {
             eprintln!("ran {} courses", course + 1);
+        }
+    }
+    if let Some(mut file) = trace {
+        file.flush().unwrap();
+        if streaming {
+            return;
         }
     }
     let (at, _) = elapsed.iter().enumerate().max_by_key(|(_, t)| *t).unwrap();
