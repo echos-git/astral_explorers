@@ -6,6 +6,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
+**Active · 30, 32** · Improve flight camera follow and staging, map scale and orbit rendering, in-flight events and maneuver editing.
+
 1. **14, 20, 21** · Next physics priorities are elastic response and permanent set, conservative contact bounds and simultaneous loaded cuts. Keep **23** running as a regression check.
 2. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 
@@ -28,9 +30,9 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 21 | Partial | A finite contact pulse loads the touched members. Unspent loads follow retained hardware across cuts. Verify simultaneous loaded cuts and fragment accounting T04. |
 | 22 | Partial | Per-site drag, fuel flow, thrust limits, surface support and [heat stores](src/thermal.rs). Complete cutoff and heat checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
-| 30 | Partial | [Local camera](src/spatial.rs), Metal geometry and perspective map. Terrain patches, timing and T08 remain. |
+| 30 | Active | [Local camera](src/spatial.rs), Metal geometry and perspective map. Working on camera follow, zoom, staging and orbit rendering. Terrain patches, timing and T08 remain. |
 | 31 | Partial | 3D assembly, symmetry, draggable staging, [three-axis tools](src/editor/gizmo.rs), reusable assemblies and [balance markers](src/editor/balance.rs). Load overlay and weld preview remain. |
-| 32 | Partial | Restyled [flight instruments](src/instruments.rs), attitude, SAS, [maneuver plans](src/planner.rs) and warp. Translation, engine roles and T06 remain. |
+| 32 | Active | [Flight instruments](src/instruments.rs), attitude, SAS, [maneuver plans](src/planner.rs) and warp. Working on flight events and node editing. Translation, engine roles and T06 remain. |
 | 33 | Open | Coherent reload, save/restart and mission recording. |
 | 40 | Open | Joints, wheels, suspension and shared control T05. |
 | 41 | Partial | Rotating support, parked warp, wake on thrust, gear change and staging. Buoyancy, drag, support edits and shoreline T07 remain. |
@@ -73,3 +75,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **31 · Balance markers.** `cargo test balance` passed with a 1 m offset and a 90° engine rotation. Wet mass includes fuel, parked copies have no effect and a blank first event draws no thrust vector. The markers describe the pad and first activation. Dynamic load overlays and weld previews remain open.
 
 - **21 · Staging during a contact pulse.** `cargo test cutting_a_loaded_rail` passes. A retained booster moves into a released assembly’s slot and transfers 60 N·s and 4 N·m·s over the next half-life. The discarded rail’s 300 N·s contributes zero. This supersedes the earlier reset of all residual loads. Dropped hardware still leaves the simulation.
+
+- **30, 32 · Impact indication.** `cargo test --lib forecast_records` passes. A 100 m drop registers contact with the craft center still more than a metre above Vale. Reusing the forecast for a circular orbit clears the event. The map now uses the solver's contact result. Future attitude changes and powered flight remain outside this prediction.

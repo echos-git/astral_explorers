@@ -350,7 +350,7 @@ impl Chart {
                 }
             }
         }
-        self.panel(g, f, self.coast.data.samples.last().copied(), map.scale);
+        self.panel(g, f, map.scale);
         action
     }
 }
@@ -490,7 +490,7 @@ impl Tags {
 }
 
 impl Chart {
-    fn panel(&mut self, g: &mut Canvas, f: &Flight, end: Option<Sample>, scale: f64) {
+    fn panel(&mut self, g: &mut Canvas, f: &Flight, scale: f64) {
         let r = rect(g.w - 205., 100., 191., 430.);
         let (x, y) = (r.x + 11., r.y);
         let local = if f.body == Body::Vale { "VALE" } else { "LUNE" };
@@ -567,8 +567,7 @@ impl Chart {
             MONO,
             format_args!("{:.2} deg", elements.inclination),
         );
-        let impact = end.filter(|s| s.local_radius() < s.body.radius() + 1.);
-        let (caption, seconds, color) = if let Some(s) = impact
+        let (caption, seconds, color) = if let Some(s) = self.coast.data.impact
             && !f.grounded()
         {
             ("IMPACT IN", Some(s.time - f.time), RED)

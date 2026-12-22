@@ -28,6 +28,7 @@ impl Track {
         self.data.samples.clear();
         self.data.patches.clear();
         self.data.nodes.clear();
+        self.data.impact = None;
         self.points.clear();
         self.centers.clear();
     }
@@ -85,8 +86,8 @@ impl Track {
         Some(self.points[patch.samples.start])
     }
     pub fn impact(&self) -> Option<Vec3> {
-        let end = self.data.samples.last()?;
-        (end.local_radius() <= end.body.radius() + 1.).then(|| *self.points.last().unwrap())
+        self.data.impact?;
+        self.points.last().copied()
     }
     pub fn closed(&self, f: &Flight) -> bool {
         self.data.patches.len() == 1

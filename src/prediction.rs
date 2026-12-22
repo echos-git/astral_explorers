@@ -201,6 +201,9 @@ pub struct Patch {
 pub struct Forecast {
     pub samples: Vec<Sample>,
     pub patches: Vec<Patch>,
+    /// Contact of the projected hull or feet, while the center can still be
+    /// metres above the surface. A time or work limit is never an impact.
+    pub impact: Option<Sample>,
     /// The reachable prefix of the requested sequence.
     pub nodes: Vec<NodeState>,
 }
@@ -268,6 +271,7 @@ impl Flight {
     pub fn forecast_into(&self, out: &mut Forecast, nodes: &[Maneuver]) {
         out.samples.clear();
         out.patches.clear();
+        out.impact = None;
         out.nodes.clear();
         let mut arc = self.arc();
         let sweep = self.sweep(self.airframe.properties(&self.stages), None);
@@ -349,7 +353,11 @@ impl Flight {
                 apsides,
                 burns: out.nodes.len(),
             });
-            if steps == 0 || event == Some(Boundary::Ground) {
+            if event == Some(Boundary::Ground) {
+                out.impact = out.samples.last().copied();
+                break;
+            }
+            if steps == 0 {
                 break;
             }
             if event == Some(Boundary::Sphere) {
@@ -389,6 +397,25 @@ impl Flight {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forecast_records_hull_impact_and_clears_it_on_reuse() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.pos = Vec3::Y * (VALE_RADIUS + 100.);
+        f.vel = f.body.surface_velocity(f.pos) - Vec3::Y;
+        let mut path = Forecast::default();
+        f.forecast_into(&mut path, &[]);
+        let hit = path.impact.unwrap();
+        assert!(hit.pos.len() > VALE_RADIUS + 1.);
+        assert_eq!(hit.time, path.samples.last().unwrap().time);
+        assert!((3.0..6.0).contains(&hit.time));
+        f.pos = Vec3::Y * 690_000.;
+        f.vel = Vec3::X * (VALE_MU / 690_000.).sqrt();
+        f.forecast_into(&mut path, &[]);
+        assert!(path.impact.is_none());
+    }
 
     #[test]
     fn planned_transfer_and_lunar_capture() {
