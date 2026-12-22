@@ -127,6 +127,7 @@ pub struct Road {
 }
 
 struct Vehicle {
+    topology: u64,
     rover: RunningGear,
     mounts: [Bracket; 4],
     pairs: Vec<[ContactId; 4]>,
@@ -248,6 +249,12 @@ impl Road {
     pub fn partner(&self) -> Option<Telemetry> {
         self.partner.as_ref().map(|v| v.view(self))
     }
+    pub fn revisions(&self) -> [u64; 2] {
+        [
+            self.lead.topology,
+            self.partner.as_ref().map_or(0, |v| v.topology),
+        ]
+    }
 }
 
 impl Vehicle {
@@ -271,6 +278,7 @@ impl Vehicle {
             distance: 0.,
             work: 0.,
             power: 0.,
+            topology: 0,
         }
     }
 
@@ -334,6 +342,9 @@ impl Vehicle {
     }
     fn accept(&mut self, rig: &mut Mechanism, before: Vec3, dt: f64) -> bool {
         let released = self.react(rig, dt);
+        if released {
+            self.topology += 1;
+        }
         self.distance += (rig.body(self.rover.frame).center() - before).len();
         let work = self
             .rover

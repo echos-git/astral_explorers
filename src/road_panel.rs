@@ -10,6 +10,8 @@ const SHADE: Color = 0x576879ff;
 pub(super) fn hud(g: &mut Canvas, v: &Display, lane: Lane) -> (bool, Option<Target>) {
     let mut route = None;
     let mut d = &v.data;
+    let interrupted = v.target.includes(0) && !v.links[0]
+        || v.peer.is_some() && v.target.includes(1) && !v.links[1];
     if let Some(peer) = &v.peer {
         let x = (0.5 * g.w - 180.).max(298.);
         panel(g, rect(x, 12., 360., 80.));
@@ -35,10 +37,35 @@ pub(super) fn hud(g: &mut Canvas, v: &Display, lane: Lane) -> (bool, Option<Targ
         .into_iter()
         .enumerate()
         {
-            g.center(x + 64. + i as f32 * 116., 63., 14., color, MONO, label);
+            let left = x + i as f32 * 116.;
+            if i < 2 {
+                lamp(g, left + 20., 71., if v.links[i] { LIT } else { SHADE });
+            }
+            g.center(
+                left + if i < 2 { 70. } else { 64. },
+                63.,
+                14.,
+                color,
+                MONO,
+                label,
+            );
         }
         if v.target == Target::Blue {
             d = peer;
+        }
+    }
+    if interrupted {
+        let x = g.w * 0.5;
+        let y = if v.peer.is_some() { 98. } else { 12. };
+        panel(g, rect(x - 180., y, 360., 46.));
+        g.txt(x - 165., y + 15., 13., GOLD, BOLD, "CONTROL LINK LOST");
+        let text = if v.peer.is_some() {
+            "3   Reconnect both"
+        } else {
+            "1   Reconnect"
+        };
+        if key(g, rect(x - 12., y + 7., 182., 32.), text, false) {
+            route = Some(Target::Both);
         }
     }
     let pod = rect(14., 12., 273., 66.);
@@ -147,22 +174,31 @@ pub(super) fn hud(g: &mut Canvas, v: &Display, lane: Lane) -> (bool, Option<Targ
     let box_r = rect(x - 149., bottom - 112., 298., 112.);
     panel(g, box_r);
     well(g, rect(x - 137., bottom - 101., 274., 70.));
-    let pedal = match v.control.pedal {
-        Pedal::Coast => "COAST",
-        Pedal::Brake => "BRAKE",
-        Pedal::Forward => "DRIVE",
-        Pedal::Reverse => "REVERSE",
-        Pedal::Crawl => "CRAWL",
+    let linked = v.links[usize::from(v.target == Target::Blue)];
+    let pedal = if !linked {
+        "FREE"
+    } else {
+        match v.control.pedal {
+            Pedal::Coast => "COAST",
+            Pedal::Brake => "BRAKE",
+            Pedal::Forward => "DRIVE",
+            Pedal::Reverse => "REVERSE",
+            Pedal::Crawl => "CRAWL",
+        }
     };
-    let powered = match v.control.pedal {
-        Pedal::Brake => RED,
-        Pedal::Coast => MUTED,
-        Pedal::Crawl => GOLD,
-        _ => LIT,
+    let powered = if !linked {
+        GOLD
+    } else {
+        match v.control.pedal {
+            Pedal::Brake => RED,
+            Pedal::Coast => MUTED,
+            Pedal::Crawl => GOLD,
+            _ => LIT,
+        }
     };
     g.center(x - 85., bottom - 85., 14., powered, BOLD, pedal);
     for side in [-1., 1.] {
-        let c = if v.control.steering as f32 == -side {
+        let c = if linked && v.control.steering as f32 == -side {
             LIT
         } else {
             SHADE

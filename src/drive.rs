@@ -2,6 +2,7 @@
 //! cross from physics to Metal. The rocket editor never enters this world.
 use super::physics_worker::{Simulation, Visible, Worker};
 use crate::{draw::*, platform, spatial::TrackCamera};
+use klone::control::authority::{Order, Port, Session};
 use klone::flight::road::{Input, Pedal, Road, TICK, Telemetry};
 #[path = "road_panel.rs"]
 mod panel;
@@ -40,14 +41,26 @@ pub(crate) enum Target {
     Blue,
 }
 
+impl Target {
+    fn includes(self, slot: usize) -> bool {
+        matches!(self, Self::Both) || (self == Self::Amber) == (slot == 0)
+    }
+}
+const PILOT: u32 = 1;
 #[derive(Clone, Copy)]
 pub(super) enum Command {
-    Control(Input, Target),
+    Control {
+        input: Input,
+        select: Option<Target>,
+        revisions: [u64; 2],
+    },
     Suspend(bool),
 }
 #[derive(Clone, Copy)]
 pub(super) struct Display {
     data: Telemetry,
+    revisions: [u64; 2],
+    links: [bool; 2],
     peer: Option<Telemetry>,
     target: Target,
     control: Input,
@@ -56,24 +69,69 @@ pub(super) struct Display {
 }
 struct Trial {
     world: Road,
+    ports: [Port<Input>; 2],
+    units: usize,
+    sequence: u64,
     target: Target,
     control: Input,
     suspended: bool,
     blocked: bool,
 }
 impl Trial {
-    fn new(lane: Lane) -> Self {
-        Self {
+    fn new(lane: Lane, world: u64) -> Self {
+        let session = Session { world, timeline: 0 };
+        let mut trial = Self {
             world: lane.run(),
+            ports: std::array::from_fn(|i| Port::new(session, i as u32, 0, 0)),
+            units: if lane == Lane::Paired { 2 } else { 1 },
+            sequence: 0,
             target: Target::Both,
             control: Input::default(),
             suspended: false,
             blocked: false,
+        };
+        trial.route(Input::default(), Some(Target::Both), [0; 2]);
+        trial
+    }
+
+    // This is the local input boundary. Only an explicit selection can
+    // establish a new link. Tag each order with the next accepted tick
+    // and the revision observed by the player when asking for control.
+    fn route(&mut self, input: Input, select: Option<Target>, revisions: [u64; 2]) {
+        if let Some(t) = select {
+            self.target = t;
+        }
+        self.control = input;
+        self.sequence += 1;
+        for (i, p) in self.ports[..self.units].iter_mut().enumerate() {
+            if !self.target.includes(i) {
+                if let Some(lease) = p.lease() {
+                    p.disconnect(lease, p.boundary()).expect("current driver");
+                }
+                continue;
+            }
+            if p.topology() != revisions[i] {
+                continue;
+            }
+            let lease = match p.lease() {
+                Some(lease) => lease,
+                None if select.is_some() => p.grant(PILOT),
+                None => continue,
+            };
+            let order = Order {
+                lease,
+                sequence: self.sequence,
+                effective: p.boundary(),
+                demand: input,
+            };
+            p.submit(PILOT, order).expect("ordered local controls");
         }
     }
     fn display(&self) -> Display {
         Display {
             data: self.world.view(),
+            revisions: self.world.revisions(),
+            links: self.ports.each_ref().map(|p| p.lease().is_some()),
             peer: self.world.partner(),
             target: self.target,
             control: self.control,
@@ -87,13 +145,18 @@ impl Simulation for Trial {
     type Command = Command;
     fn command(&mut self, cmd: Command) {
         match cmd {
-            Command::Control(input, target) => {
-                self.control = input;
-                self.target = target;
+            Command::Control {
+                input,
+                select,
+                revisions,
+            } => {
+                if !self.suspended {
+                    self.route(input, select, revisions);
+                }
             }
             Command::Suspend(open) => {
                 self.suspended = open;
-                self.control = Input::default();
+                self.route(Input::default(), None, self.world.revisions());
             }
         }
     }
@@ -101,11 +164,11 @@ impl Simulation for Trial {
         !self.suspended && !self.blocked
     }
     fn tick(&mut self) -> bool {
-        let step = match self.target {
-            Target::Both => self.world.tick(self.control),
-            Target::Amber => self.world.drive_units(Some(self.control), None),
-            Target::Blue => self.world.drive_units(None, Some(self.control)),
-        };
+        let [a, b] = &mut self.ports;
+        let step = self.world.drive_units(a.sample(), b.sample());
+        for (port, revision) in self.ports.iter_mut().zip(self.world.revisions()) {
+            port.reconfigure(revision);
+        }
         if let Err(e) = step {
             eprintln!(
                 "Wheel contact {:?} unresolved at {:.9} s",
@@ -123,17 +186,17 @@ impl Simulation for Trial {
 
 pub(crate) struct Track {
     lane: Lane,
+    world: u64,
     camera: TrackCamera,
     view: Visible<Display>,
     worker: Worker<Trial>,
     sent: Input,
-    target: Target,
     menu: bool,
     crawl: bool,
 }
 impl Default for Track {
     fn default() -> Self {
-        Self::start(Lane::Steps)
+        Self::start(Lane::Steps, 1)
     }
 }
 
@@ -144,31 +207,34 @@ enum Choice {
 }
 
 impl Track {
-    fn start(lane: Lane) -> Self {
-        let trial = Trial::new(lane);
+    fn start(lane: Lane, world: u64) -> Self {
+        let trial = Trial::new(lane, world);
         let view = Visible::new(trial.display());
         let worker = Worker::<Trial>::start(&view, trial);
         Self {
             lane,
+            world,
             camera: TrackCamera::default(),
             view,
             worker,
             sent: Input::default(),
-            target: Target::Both,
             menu: false,
             crawl: false,
         }
     }
-    fn input(&mut self, keys: Input, target: Target) {
-        if self.sent != keys || self.target != target {
+    fn input(&mut self, keys: Input, select: Option<Target>) {
+        if self.sent != keys || select.is_some() {
             self.sent = keys;
-            self.target = target;
-            self.worker.send(Command::Control(keys, target));
+            self.worker.send(Command::Control {
+                input: keys,
+                select,
+                revisions: self.view.revisions,
+            });
         }
     }
     pub fn release(&mut self) {
         self.crawl = false;
-        self.input(Input::default(), self.target);
+        self.input(Input::default(), None);
         self.camera.release();
     }
     fn open(&mut self, open: bool) {
@@ -202,16 +268,12 @@ impl Track {
             Pedal::Coast
         };
         let steering = i8::from(down(b'A', platform::LEFT)) - i8::from(down(b'D', platform::RIGHT));
-        let target = if self.lane != Lane::Paired {
-            Target::Both
-        } else if g.hit(b'1') {
-            Target::Amber
-        } else if g.hit(b'2') {
-            Target::Blue
-        } else if g.hit(b'3') {
-            Target::Both
-        } else {
-            self.target
+        let target = match self.lane {
+            Lane::Paired if g.hit(b'1') => Some(Target::Amber),
+            Lane::Paired if g.hit(b'2') => Some(Target::Blue),
+            Lane::Paired if g.hit(b'3') => Some(Target::Both),
+            _ if g.hit(b'1') => Some(Target::Both),
+            _ => None,
         };
         self.input(Input { pedal, steering }, target);
     }
@@ -236,7 +298,7 @@ impl Track {
         if self.menu {
             match panel::menu(g, self.view.blocked) {
                 Some(Choice::Bay) => return true,
-                Some(Choice::Restart(lane)) => *self = Self::start(lane),
+                Some(Choice::Restart(lane)) => *self = Self::start(lane, self.world + 1),
                 Some(Choice::Continue) => self.open(false),
                 None => {}
             }
@@ -245,7 +307,7 @@ impl Track {
             if open {
                 self.open(true);
             } else if let Some(target) = route {
-                self.input(self.sent, target);
+                self.input(self.sent, Some(target));
             }
         }
         false
@@ -269,8 +331,15 @@ pub fn capture(
         Some("pair") => Lane::Paired,
         _ => return Err("Expected steps, ramp, slick or pair"),
     };
-    let mut trial = Trial::new(lane);
-    trial.control.pedal = Pedal::Forward;
+    let mut trial = Trial::new(lane, 1);
+    trial.route(
+        Input {
+            pedal: Pedal::Forward,
+            steering: 0,
+        },
+        None,
+        [0; 2],
+    );
     for _ in 0..(time / TICK).round() as usize {
         if trial.tick() {
             return Err("Unresolved rover contact");
@@ -382,5 +451,75 @@ mod tests {
         game.render(&test_input(), &mut f);
         assert!(f.model.revision > mesh && f.model.draws.is_empty());
         assert_eq!(game.editor.craft.encode(), design);
+    }
+
+    #[test]
+    fn t06_shared_inputs_expire_independently_while_rolling_and_after_a_split() {
+        use klone::control::authority::Rejection;
+        let go = Input {
+            pedal: Pedal::Forward,
+            steering: 0,
+        };
+        let mut t = Trial::new(Lane::Paired, 17);
+        t.route(go, None, [0; 2]);
+        for _ in 0..35 {
+            assert!(!t.tick());
+        }
+        let blue = &mut t.ports[1];
+        let lease = blue.lease().unwrap();
+        let at = blue.boundary() + 3;
+        let order = Order {
+            lease,
+            sequence: 10,
+            effective: at,
+            demand: Input {
+                pedal: Pedal::Brake,
+                steering: -1,
+            },
+        };
+        blue.submit(PILOT, order).unwrap();
+        blue.disconnect(lease, at).unwrap();
+        for _ in 0..3 {
+            assert!(!t.tick());
+        }
+        let a = t.world.view();
+        let b = t.world.partner().unwrap();
+        assert_eq!(t.display().links, [true, false]);
+        for _ in 0..25 {
+            assert!(!t.tick());
+        }
+        let free = t.world.partner().unwrap();
+        assert!(free.distance > b.distance && free.speed > 0.2);
+        assert_eq!(free.motor_work, b.motor_work);
+        assert!(t.world.view().motor_work > a.motor_work);
+        t.route(go, None, [0; 2]);
+        assert_eq!(t.display().links, [true, false]);
+        t.route(go, Some(Target::Both), [0; 2]);
+        assert_eq!(t.display().links, [true, true]);
+        assert_eq!(t.ports[1].submit(PILOT, order), Err(Rejection::StaleLease));
+        assert!(!t.tick());
+        let next = t.world.partner().unwrap();
+        assert!(next.motor_work > free.motor_work);
+        eprintln!(
+            "free roll {:.4} m, Δwork {:.8} J, first new tick {:.3} J",
+            free.distance - b.distance,
+            free.motor_work - b.motor_work,
+            next.motor_work - free.motor_work
+        );
+        let mut steps = Trial::new(Lane::Steps, 19);
+        steps.route(go, None, [0; 2]);
+        for _ in 0..540 {
+            assert!(!steps.tick());
+            if steps.world.revisions()[0] > 0 {
+                break;
+            }
+        }
+        let v = steps.display();
+        assert!(!v.links[0] && v.revisions[0] > 0);
+        steps.route(go, Some(Target::Both), [0; 2]);
+        assert!(!steps.display().links[0]);
+        steps.route(go, Some(Target::Both), v.revisions);
+        assert!(steps.display().links[0]);
+        eprintln!("forced revision {} at {:.4}s", v.revisions[0], v.data.time);
     }
 }
