@@ -59,11 +59,12 @@ fn sample(name: &str, world: &Flight) {
         }
         costs.sort_by(f64::total_cmp);
         println!(
-            "{n} {name} {rate} {t:.4} {} {} {} {} {} {:.2} {:.2}",
+            "{n} {name} {rate} {t:.4} {} {} {} {} {} {} {:.2} {:.2}",
             last.batches,
             last.swept_pairs,
             last.candidates,
             last.curved_intervals,
+            last.hull_gaps,
             last.casts,
             costs[3],
             costs[6]
@@ -75,7 +76,7 @@ fn sample(name: &str, world: &Flight) {
 #[ignore]
 fn warp_population() {
     println!(
-        "distant scene rate seconds batches sweep candidates intervals casts median_us max_us"
+        "distant scene rate seconds batches sweep candidates intervals gaps casts median_us max_us"
     );
     for n in [10, 63, 1000] {
         sample("shells_xy", &fleet(n, false, false));
@@ -83,6 +84,7 @@ fn warp_population() {
         sample("ring_xy", &fleet(n, true, false));
         sample("ring_yz", &fleet(n, true, true));
         sample("formation", &formation(n, 10.));
+        sample("tight", &formation(n, 4.));
     }
 }
 

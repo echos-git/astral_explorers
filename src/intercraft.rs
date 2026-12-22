@@ -107,7 +107,12 @@ impl View<'_> {
     }
 }
 
-fn placed(shape: encounter::Piece, pose: PartPose, origin: Vec3, basis: Basis) -> encounter::Piece {
+pub(super) fn placed(
+    shape: encounter::Piece,
+    pose: PartPose,
+    origin: Vec3,
+    basis: Basis,
+) -> encounter::Piece {
     let moved = if pose == PartPose::IDENTITY {
         shape
     } else {
@@ -2502,13 +2507,51 @@ mod tests {
         let mut close = crossing(4.);
         close.debris[0].pos = close.pos + Vec3::Z * 4.;
         close.debris[0].vel = close.vel;
+        close.set_sas(false);
+        let mut steady = close.clone();
+        steady.time_warp_to(1600., 100_000.);
+        eprintln!("fixed {} {:?}", steady.time, steady.encounters);
+        assert_eq!(steady.time, 1600.);
+        assert!(steady.encounters.hull_gaps > 0 && steady.encounters.casts == 0);
+        assert!(steady.last_collision.is_none());
+        // Change only the angular momentum after caching a tight gap.
+        close.time_warp_to(0.1, 100_000.);
+        assert_eq!(close.encounters.hull_gaps, 1);
+        close.attitude.momentum = Vec3::X;
         close.time_warp_to(1600., 100_000.);
+        eprintln!("rotating {} {:?}", close.time, close.encounters);
+        assert_eq!(close.encounters.invalidations, 1);
         assert!(close.encounters.limited && close.time > 1. && close.time < 3.);
         assert!(close.last_collision.is_none());
         let prefix = close.time;
         close.step(CONTROL_DT);
         assert_eq!(close.time, prefix + CONTROL_DT);
         assert_eq!(close.coast_epoch(), Some(0.));
+
+        // A faster turn reaches a neighbouring tank on the first
+        // quarter-turn. The centres alone still follow the same tracks.
+        let mut turning = crossing(2.9);
+        turning.set_sas(false);
+        turning.debris[0].pos = turning.pos + Vec3::Z * 2.9;
+        turning.debris[0].vel = turning.vel;
+        turning.time_warp_to(0.1, 1000.);
+        assert_eq!(turning.encounters.hull_gaps, 1);
+        let view = turning.collider(0);
+        turning.attitude.momentum = view
+            .basis
+            .world(view.props.inertia.body.apply(view.basis.local(Vec3::X)));
+        turning.time_warp_to(0.15, 1000.);
+        assert_eq!(turning.encounters.invalidations, 1);
+        assert!(turning.last_collision.is_none());
+        turning.time_warp_to(2., 1000.);
+        let hit = turning.last_collision.unwrap();
+        assert_eq!(hit.parts, [Part::Tank; 2]);
+        let spec = Part::Tank.spec();
+        let (s, c) = (hit.time - 0.1).sin_cos();
+        let reach = 0.5 * (f64::from(spec.height) * s + f64::from(spec.width) * (1. + c));
+        let separation = (turning.debris[0].pos - turning.pos).z;
+        eprintln!("turn {} reach {reach} separation {separation}", hit.time);
+        assert!((reach - separation).abs() < 1e-5);
     }
 }
 

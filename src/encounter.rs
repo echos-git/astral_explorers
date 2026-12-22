@@ -319,7 +319,7 @@ impl Piece {
 
     /// Extreme point along a unit direction. Return face centers on a
     /// tie to avoid introducing gratuitous torques at flat interfaces.
-    fn support(self, d: Vec3) -> Vec3 {
+    pub(crate) fn support(self, d: Vec3) -> Vec3 {
         let edge = |v: f64, half: f64| {
             if v.abs() < 1e-14 {
                 0.

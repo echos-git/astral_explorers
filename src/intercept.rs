@@ -2,6 +2,9 @@
 //! detailed geometry. A candidate window by itself never causes damage.
 use super::{ground::Parked, *};
 use crate::encounter::sphere_window;
+#[path = "coast_gap.rs"]
+mod coast_gap;
+use coast_gap::Gap;
 
 pub(super) const HORIZON: f64 = 64.;
 
@@ -13,6 +16,8 @@ pub struct EncounterStats {
     pub swept_pairs: usize,
     pub candidates: usize,
     pub curved_intervals: usize,
+    /// Sphere overlaps cleared with a fixed separating plane.
+    pub hull_gaps: usize,
     pub cache_hits: usize,
     pub invalidations: usize,
     pub trials: usize,
@@ -305,6 +310,7 @@ pub(super) struct Index {
     from: f64,
     through: f64,
     certified: Vec<Key>,
+    gaps: Vec<Gap>,
     keys: Vec<Key>,
     extents: Vec<Extent>,
 }
@@ -345,7 +351,7 @@ impl Index {
             self.keys.push(key);
         }
         if start >= self.from && start < self.through {
-            if self.keys == self.certified {
+            if self.keys == self.certified && self.gaps.iter().all(|gap| gap.valid(f)) {
                 stats.cache_hits += 1;
                 return Screen::ClearTo(target.min(self.through));
             }
@@ -355,6 +361,10 @@ impl Index {
         if dt <= CONTROL_DT {
             return Screen::Local;
         }
+        // The optional direction proofs are part of this batch. A
+        // failed rebuild must never leave old paths with new proofs.
+        self.invalidate();
+        self.gaps.clear();
         let end = start + dt;
         self.extents.clear();
         let mut floor = Some(f64::INFINITY);
@@ -443,6 +453,16 @@ impl Index {
                 match result {
                     Span::Clear => {}
                     Span::Possible(t) => {
+                        if t <= start + CONTROL_DT
+                            && matches!((a.path, b.path), (Path::Conic(_), Path::Conic(_)))
+                            && let Some((gap, h)) = Gap::check(f, [x.id, y.id], p, accel)
+                            && h > CONTROL_DT
+                        {
+                            self.gaps.push(gap);
+                            stats.hull_gaps += 1;
+                            frontier = frontier.min(start + h);
+                            continue;
+                        }
                         frontier = frontier.min(t);
                         if frontier <= start + CONTROL_DT {
                             return Screen::Local;

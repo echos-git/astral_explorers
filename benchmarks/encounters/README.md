@@ -38,3 +38,11 @@ The formation row of `warp_population` places the same bodies 10 m apart along o
 For conics sharing one primary until the common horizon, the maximum difference in accelerations scales with the distance between the two paths. The [bound](../../src/intercept.rs) includes a curvature allowance between endpoints. Apply it relative to the pilot only when this tightens every sweep. A second bound applies to each surviving pair. The world still advances on its original conics.
 
 `cargo test --locked --lib t02_formation -- --nocapture` puts a separator on a slightly larger orbit inclined by 0.035 radians. At ±32 s from closest approach, both radial Y gaps exceed the tank diameter. The paths with 1 mm of transverse overlap at closest approach touch on the flat ends at 31.9607262668 s. Moving the outer orbit 2 mm farther out leaves the whole 64 s clear.
+
+## When the bounding spheres overlap
+
+The tight row reduces spacing to 4 m. All 1,000 adjacent pairs have overlapping spheres. A fixed axis between the centres still separates the convex hulls. Let *g* be the free space between support planes after deducting the contact band and a rounding allowance, *v* the nonnegative closing speed on that axis and *a* the previous acceleration bound. Restrict the interval to the first positive solution of *v t* + *a t²*/2 = *g*, or the existing common horizon if earlier. A spin, an active steering target, moving gear or frame motion precludes this shortcut.
+
+The 1,001-body tight row took 418 µs for the first tick and 637 µs for 64 s at 1,000×, medians of seven independent runs on the same machine. Of 2,280 pairs overlapping the sweep axis, 1,000 needed hull projections and none needed a detailed cast.
+
+Run `cargo test --locked --lib warp_reuses_only -- --nocapture` to check reuse. Two steady tanks starting 4 m apart advance 1,600 s. Changing only angular momentum invalidates the gap on the next seek. The 2.9 m case starts rotating one tank at 1 rad/s after 0.1 s. At impact the transverse centre separation must equal half the height times sin(angle) plus half the diameter times (1 + cos(angle)) within 10 µm. The observed impact was at 0.25471916 s, within 1 µm.

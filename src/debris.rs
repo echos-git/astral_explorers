@@ -260,6 +260,14 @@ impl Debris {
         self.frame.is_some() && !self.parked()
     }
 
+    /// No transient or stored elastic response can move these pieces
+    /// on an unpowered, non-rotating arc above the atmosphere.
+    pub(super) fn quiet_frame(&self) -> bool {
+        self.frame
+            .as_ref()
+            .is_none_or(|f| !f.transient() && f.stress.elastic_energy == 0. && f.stress.flex == 0.)
+    }
+
     fn failed(&self) -> bool {
         self.frame.as_ref().is_some_and(|f| f.stress.damage >= 1.)
     }
