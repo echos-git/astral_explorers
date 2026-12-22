@@ -1000,17 +1000,27 @@ pub(crate) fn support(a: Path, b: Path, skin: f64) -> Option<(Touch, f64)> {
     ))
 }
 
-/// Return matching, separated witnesses for a graze confined to
+/// Return matching witnesses for a graze confined to
 /// the allowed support depth. The projected overlap along linearly
 /// interpolated endpoint normals bounds penetration. As in query(),
 /// (n·d)'' = n·d'' + 2n'·d' for every material point pair.
-pub(crate) fn graze(a: Path, b: Path, normal: Vec3, dt: f64, slop: f64) -> Option<(Touch, Touch)> {
+pub(crate) fn graze(
+    a: Path,
+    b: Path,
+    normal: Vec3,
+    dt: f64,
+    slop: f64,
+    loaded: bool,
+) -> Option<(Touch, Touch)> {
+    // A known support can start compressed and slide clear. In both
+    // cases require an actual gap at the endpoint and bound *all* of
+    // the intervening overlap by the same limit.
     let (first, gap) = support(a, b, GRAZE_GAP)?;
-    if gap <= 0. || first.normal.dot(normal) <= 0.995 {
+    if !loaded && gap <= 0. || first.normal.dot(normal) <= 0.995 {
         return None;
     }
     let (x, y) = (a.at(dt), b.at(dt));
-    let (last, gap) = support(x, y, GRAZE_GAP)?;
+    let (last, gap) = support(x, y, if loaded { SUPPORT_BAND } else { GRAZE_GAP })?;
     let (n, m) = (first.normal, last.normal);
     let alignment = n.dot(m);
     if gap <= 0. || alignment < 0.995 {
@@ -1018,10 +1028,35 @@ pub(crate) fn graze(a: Path, b: Path, normal: Vec3, dt: f64, slop: f64) -> Optio
     }
     let speed = (b.velocity - a.velocity).len() + a.piece.reach(a.spin) + b.piece.reach(b.spin);
     let curvature = a.piece.curvature(a.spin) + b.piece.curvature(b.spin);
-    let error = (curvature * dt + 2. * (m - n).len() * speed) * (dt * 0.125);
-    let depth = a.overlap(b, n).max(x.overlap(y, m));
-    // The interpolated normal is shortest at the midpoint.
-    (depth + error < slop * (0.5 * (1. + alignment)).sqrt()).then_some((first, last))
+    let clear = |(n, front): (Vec3, f64), (m, back): (Vec3, f64), h: f64| {
+        let error = (curvature * h + 2. * (m - n).len() * speed) * (h * 0.125);
+        // The interpolated normal is shortest at the midpoint.
+        let align = n.dot(m);
+        align > 0.995 && front.max(back) + error < slop * (0.5 * (1. + align)).sqrt()
+    };
+    let mut left = (n, a.overlap(b, n));
+    let right = (m, x.overlap(y, m));
+    if clear(left, right, dt) {
+        return Some((first, last));
+    }
+    if !loaded || left.1 >= slop {
+        return None;
+    }
+    // Rapid turning can dominate the bound. Resolve just this one
+    // feature pair before retrying every vehicle on a shorter step.
+    // Samples supply planes only. Each full span still needs a proof.
+    let h = 0.25 * dt;
+    for i in 1..4 {
+        let t = f64::from(i) * h;
+        let (p, q) = (a.at(t), b.at(t));
+        let normal = support(p, q, SUPPORT_BAND)?.0.normal;
+        let mid = (normal, p.overlap(q, normal));
+        if !clear(left, mid, h) {
+            return None;
+        }
+        left = mid;
+    }
+    clear(left, right, h).then_some((first, last))
 }
 
 /// Maximum gap for prospective support, in metres.

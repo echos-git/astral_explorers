@@ -1020,9 +1020,9 @@ const SHORT_IMPACT: f64 = CONTROL_DT / 8.;
 fn first_contact(
     a: &Path,
     b: &Path,
-    dt: f64,
-    until: f64,
+    [dt, until]: [f64; 2],
     slow: bool,
+    prior: impl FnOnce() -> Option<Vec3>,
     initial: impl Fn(Touch) -> Vec3,
     end: impl Fn(Touch) -> Vec3,
 ) -> Cast {
@@ -1057,6 +1057,21 @@ fn first_contact(
     let Cast::Hit(hit) = exact else { return exact };
     let closing = -(b.velocity - a.velocity + b.spin.cross(hit.arm_b) - a.spin.cross(hit.arm_a))
         .dot(hit.normal);
+    // A load can turn the local normal fast enough for its initial
+    // chord to close while the actual face slides away. Only a recent
+    // pressure on these very shapes can qualify. Keep a fast approach,
+    // another face or any unresolved depth on the normal impact path.
+    if hit.time < dt
+        && dt < SHORT_IMPACT
+        && closing * dt < SLOP
+        && initial(hit).dot(hit.normal) >= -CLOSING
+        && prior().is_some_and(|n| n.dot(hit.normal) > 0.995)
+        && let Some((first, last)) = encounter::graze(*a, *b, hit.normal, dt, SLOP, true)
+        && initial(first).dot(first.normal) >= -CLOSING
+        && end(last).dot(last.normal) > 0.
+    {
+        return Cast::Clear;
+    }
     if hit.time == 0. && initial(hit).dot(hit.normal) >= -CLOSING {
         // Acceleration can drive two touching parts right through
         // each other. Subdivide until there is an endpoint to support.
@@ -1074,7 +1089,7 @@ fn first_contact(
         && hit.time < dt / 16.
         && closing * dt < SLOP
         && initial(hit).dot(hit.normal) > 0.
-        && let Some((first, last)) = encounter::graze(*a, *b, hit.normal, dt, SLOP)
+        && let Some((first, last)) = encounter::graze(*a, *b, hit.normal, dt, SLOP, false)
         && initial(first).dot(first.normal) > 0.
         && end(last).dot(last.normal) > 0.
     {
@@ -1360,8 +1375,19 @@ impl Workspace {
                         after.vel - before.vel + after.surface(y, h.arm_b)
                             - before.surface(x, h.arm_a)
                     };
+                    let prior = || {
+                        let i = self.loaded.binary_search_by_key(&ids, |p| p.ids).ok()?;
+                        let p = &self.loaded[i];
+                        (p.features == [x.feature, y.feature]).then_some(p.normal)
+                    };
                     let mut hit = match first_contact(
-                        &x.path, &y.path, dt, earliest, slow, initial, finish,
+                        &x.path,
+                        &y.path,
+                        [dt, earliest],
+                        slow,
+                        prior,
+                        initial,
+                        finish,
                     ) {
                         Cast::Clear => continue,
                         Cast::Unresolved(t) => {
@@ -2287,6 +2313,35 @@ mod tests {
 
     #[test]
     fn t05_only_a_loaded_slider_can_defer_a_shallow_second_touch() {
+        // Glance through a fraction of a micrometre and slide clear.
+        // A fresh pair, another face and a faster approach still hit.
+        let a = Path {
+            center: Vec3::ZERO,
+            velocity: Vec3::ZERO,
+            spin: Vec3::ZERO,
+            piece: encounter::Piece::sphere(Vec3::ZERO, 0.5),
+        };
+        let glance = |prior, closing: f64| {
+            let b = Path {
+                center: Vec3::X * (1. + 8e-8),
+                velocity: Vec3::new(-closing, 12., 0.),
+                ..a
+            };
+            first_contact(
+                &a,
+                &b,
+                [0.00025; 2],
+                true,
+                || prior,
+                |_| b.velocity,
+                |_| b.velocity,
+            )
+        };
+        assert!(matches!(glance(None, 0.01), Cast::Hit(_)));
+        assert!(matches!(glance(Some(Vec3::Y), 0.01), Cast::Hit(_)));
+        assert!(matches!(glance(Some(Vec3::X), 0.01), Cast::Clear));
+        assert!(matches!(glance(Some(Vec3::X), 0.04), Cast::Hit(_)));
+
         let mut f = crossing(0.);
         let width = f64::from(Part::Tank.spec().width);
         f.vel = Vec3::ZERO;
