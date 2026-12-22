@@ -2,6 +2,7 @@
 //! Median CPU costs for fixed live ticks and reusable presentation buffers.
 use klone::{
     craft::{Craft, Part},
+    encounter::{self, Path, Piece, Sweep},
     flight::{Flight, Vec3},
 };
 use std::{hint::black_box, time::Instant};
@@ -31,6 +32,28 @@ fn scenario(label: &str, source: &Flight) {
 }
 
 fn main() {
+    let mut slider = Path {
+        piece: Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.05, 0.03, 0.10)),
+        center: Vec3::Z * -0.5,
+        velocity: Vec3::Z * 0.2,
+        spin: Vec3::ZERO,
+    };
+    let rail = Path {
+        piece: Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.01, 0.05, 0.5)),
+        center: Vec3::X * 0.062,
+        velocity: Vec3::ZERO,
+        spin: Vec3::ZERO,
+    };
+    measure("Straight slider (2 mm clearance)", 20_000, || {
+        assert!(matches!(
+            encounter::sweep(black_box(slider), black_box(rail), 5.),
+            Sweep::Clear
+        ));
+    });
+    slider.velocity.x = 0.001;
+    measure("Straight slider (side contact)", 20_000, || {
+        black_box(encounter::sweep(black_box(slider), black_box(rail), 5.));
+    });
     let mut pilot = Flight::try_new(&Craft::default()).unwrap();
     pilot.set_autopilot(true);
     pilot.launch();

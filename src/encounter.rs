@@ -3,6 +3,8 @@
 //! translating frame, including for the contact points. No time sampling
 //! based on object size or speed, and no heap allocation during a query.
 use crate::flight::Vec3;
+#[path = "box_cast.rs"]
+mod box_cast;
 
 /// Candidate interval for two center paths with combined bounding radius
 /// `radius`. The pair must be close at the *same time*. A radius can include
@@ -710,6 +712,23 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
     debug_assert!(duration >= 0. && duration.is_finite());
     let offset = b.center - a.center;
     let v = b.velocity - a.velocity;
+    if let (Form::Box { axes: ax, half: ah }, Form::Box { axes: bx, half: bh }) =
+        (a.piece.form, b.piece.form)
+        && a.spin == Vec3::ZERO
+        && b.spin == Vec3::ZERO
+    {
+        return box_cast::boxes(
+            Pair {
+                a: a.piece,
+                b: b.piece,
+                delta: offset,
+            },
+            box_cast::BoxFrame { axes: ax, half: ah },
+            box_cast::BoxFrame { axes: bx, half: bh },
+            v,
+            duration,
+        );
+    }
     let reach = a.piece.reach(a.spin) + b.piece.reach(b.spin);
     if reach == 0.
         && let (

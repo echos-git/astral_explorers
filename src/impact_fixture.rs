@@ -193,3 +193,71 @@ fn t05_light_spacer_stays_centered_then_leaves_a_released_support() {
         }
     }
 }
+
+#[test]
+fn t05_split_rails_preserve_clearance_and_report_the_yaw_limit() {
+    let mut slider = fixed(
+        Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.05, 0.03, 0.10)),
+        Vec3::Z * (-0.5),
+    );
+    slider.velocity = Vec3::Z * 0.2;
+    for gap in [0.002, 0.005, 0.010, 0.020] {
+        for side in [-1., 1.] {
+            for segments in [1, 10] {
+                let length = 1. / segments as f64;
+                let half = Vec3::new(0.01, 0.05, length * 0.5);
+                for i in 0..segments {
+                    let p = Vec3::new(side * (0.06 + gap), 0., -0.5 + (i as f64 + 0.5) * length);
+                    let rail = fixed(Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, half), p);
+                    assert!(matches!(encounter::sweep(slider, rail, 5.), Cast::Clear));
+                }
+            }
+            let rail = fixed(
+                Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.01, 0.05, 0.5)),
+                Vec3::X * (side * (0.06 + gap)),
+            );
+            let turning = Path {
+                center: Vec3::ZERO,
+                velocity: Vec3::ZERO,
+                spin: Vec3::Y,
+                ..slider
+            };
+            let angle = ((0.05 + gap) / 0.05_f64.hypot(0.1)).asin() - 0.5_f64.atan();
+            let Cast::Hit(hit) = encounter::sweep(turning, rail, 0.3) else {
+                panic!("missed yaw limit at {gap} m")
+            };
+            assert!((hit.time - angle).abs() < 1e-6, "{gap} {hit:?} {angle}");
+            assert!(hit.normal.x * side > 0.9999);
+            for yaw in [0., angle * 0.5] {
+                let width = 0.05 * yaw.cos() + 0.1 * yaw.sin();
+                let expected = (0.05 + gap - width) / 0.2;
+                for origin in [Vec3::ZERO, Vec3::X * LUNE_ORBIT] {
+                    let moving = Path {
+                        piece: turning.piece.transform(|v| v.rotated(Vec3::Y, yaw)),
+                        center: origin,
+                        velocity: Vec3::X * (side * 0.2),
+                        spin: Vec3::ZERO,
+                    };
+                    let wall = Path {
+                        center: origin + rail.center,
+                        ..rail
+                    };
+                    for (a, b, dir) in [(moving, wall, side), (wall, moving, -side)] {
+                        let Cast::Hit(hit) = encounter::sweep(a, b, 0.2) else {
+                            panic!("missed rail")
+                        };
+                        assert!((hit.time - expected).abs() < 1e-7 && hit.normal.x * dir > 0.9999);
+                        assert!(
+                            (hit.arm_a
+                                + (a.center - b.center)
+                                + (a.velocity - b.velocity) * hit.time
+                                - hit.arm_b)
+                                .len()
+                                < 1e-8
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
