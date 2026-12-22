@@ -190,6 +190,25 @@ impl Piece {
         spin.cross(normal).len() * (spin.cross(self.offset).len() + rim)
     }
 
+    /// Bound a material-point correspondence over every pose. For a
+    /// round piece, carry the rim with the minimum rotation taking its
+    /// old axis into its new axis. The corresponding angular velocity
+    /// u = ω - axis (ω·axis) has constant magnitude |ω × axis|. Its
+    /// derivative has magnitude |u| |ω·axis|, so a transported point
+    /// accelerates by at most (|du/dt| + |u|²) times its radius.
+    fn curvature(self, spin: Vec3) -> f64 {
+        let omega = spin.len();
+        let local = match self.form {
+            Form::Sphere(_) => 0.,
+            Form::Box { .. } => omega * omega,
+            Form::Taper { axis, .. } => {
+                let rate = spin.cross(axis).len();
+                rate * (spin.dot(axis).abs() + rate)
+            }
+        };
+        omega * spin.cross(self.offset).len() + local * self.size()
+    }
+
     /// Signed distance and outward normal at the closest surface feature.
     /// A sphere cast only needs this point query, even at a corner or rim.
     fn nearest(self, point: Vec3) -> (f64, Vec3) {
@@ -895,6 +914,21 @@ pub(crate) fn neighbour(a: Path, b: Path, duration: f64) -> Sweep {
     query(a, b, duration, 0.00012)
 }
 
+/// Lower-bound the projection of every pair of material points by
+/// its endpoint chord minus the maximum curvature error. Even when
+/// the closest feature switches, the bound at fraction x is
+/// start - (start - finish + k) x + k x². None certifies the full span.
+fn chord_span(start: f64, finish: f64, accel: f64, duration: f64) -> Option<f64> {
+    let k = 0.5 * duration * duration * accel;
+    let fall = start - finish + k;
+    let disc = fall * fall - 4. * k * start;
+    if fall <= 0. || (fall >= 2. * k && finish > 0.) || disc < 0. {
+        return None;
+    }
+    // Smaller root, written to avoid cancellation at small gaps.
+    Some(duration * (2. * start / (fall + disc.sqrt())))
+}
+
 fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
     debug_assert!(duration >= 0. && duration.is_finite());
     let offset = b.center - a.center;
@@ -968,6 +1002,7 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
     };
     let mut hint = None;
     let mut endpoint = None;
+    let mut final_plane = None;
     for _ in 0..80 {
         let delta = offset + v * t;
         let pair = Pair {
@@ -1001,11 +1036,7 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
         let remaining = end - t;
         if reach > 0. && step > 0. && step < 0.5 * remaining {
             // A spinning edge can move quickly while staying parallel
-            // to this plane. Bound the projection of every pair of
-            // material points by its endpoint chord minus the maximum
-            // curvature error. Even when the closest feature switches,
-            // separation at fraction x is at least
-            // start - (start - finish + k) x + k x².
+            // to this plane.
             let n = gap.normal;
             let last = endpoint.get_or_insert_with(|| Pair {
                 a: a.piece.rotated(a.spin, end),
@@ -1014,14 +1045,32 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
             });
             let finish = -last.vertex(n).w.dot(n) - TOL * 0.01;
             let accel = a.piece.acceleration(a.spin, n) + b.piece.acceleration(b.spin, n);
-            let k = 0.5 * remaining * remaining * accel;
-            let fall = start - finish + k;
-            let disc = fall * fall - 4. * k * start;
-            if fall <= 0. || (fall >= 2. * k && finish > 0.) || disc < 0. {
+            let Some(span) = chord_span(start, finish, accel, remaining) else {
                 return Sweep::Clear;
+            };
+            step = step.max(span);
+            // A plane fixed in space is a poor witness between faces
+            // turning together. Interpolate endpoint normals instead.
+            // For any point separation d, (n·d)'' = n·d'' + 2n'·d'.
+            // The interpolated n need not be unit length. We only
+            // use positivity to certify separation, and |n| <= 1.
+            if step < 0.15 * remaining {
+                let &(ref final_gap, speed, accel) = &*final_plane.get_or_insert_with(|| {
+                    (
+                        last.gap(Some(n)),
+                        v.len() + reach,
+                        a.piece.curvature(a.spin) + b.piece.curvature(b.spin),
+                    )
+                });
+                let rate = (final_gap.normal - n).len() / remaining;
+                let curvature = accel + 2. * rate * speed;
+                let Some(span) =
+                    chord_span(start, final_gap.lower - TOL * 0.01, curvature, remaining)
+                else {
+                    return Sweep::Clear;
+                };
+                step = step.max(span);
             }
-            // Smaller root, written to avoid cancellation at small gaps.
-            step = step.max(remaining * (2. * start / (fall + disc.sqrt())));
         }
         let next = (t + step).min(end);
         if next <= t {
@@ -1169,6 +1218,19 @@ mod tests {
 
     #[test]
     fn rotating_tip_and_translating_rocket_profiles() {
+        // The near faces turn in parallel. With zero centre velocity
+        // their normal separation is exactly d cos(t) - thickness.
+        let mut plate = path(0., 0., 1.);
+        plate.piece = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::new(0.5, 0.1, 0.25));
+        plate.spin = Vec3::Z;
+        let mut peer = plate;
+        peer.center = Vec3::Y * 0.200002;
+        let touch = (0.2 / peer.center.y).acos();
+        assert!(matches!(sweep(plate, peer, touch * 0.7), Sweep::Clear));
+        let Sweep::Hit(h) = sweep(plate, peer, touch * 1.25) else {
+            panic!("co-rotating plates lost contact")
+        };
+        assert!((0.2 - peer.center.y * h.time.cos()).abs() < 1e-7);
         let mut a = path(0., 0., 0.05);
         a.piece = Piece::sphere(Vec3::X * 2., 0.05);
         a.spin = Vec3::Z * (PI / 0.02);
