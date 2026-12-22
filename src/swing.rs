@@ -3,12 +3,6 @@
 //! assembly. A chord across the endpoints misses the widest reach.
 use super::*;
 
-// The 3.03 m pin path and the strut corners fit inside 3.1 m.
-// Peak angular speed is 1.625 rad/s and acceleration is 2.71 rad/s².
-// The parallelogram translates the sole without turning it.
-pub(super) const SPEED: f64 = 5.1;
-const ACCELERATION: f64 = 17.;
-
 struct Shape<'a> {
     proxy: &'a Proxy,
     view: &'a View<'a>,
@@ -44,7 +38,7 @@ impl<'a> Shape<'a> {
         let p = self.proxy;
         let spin = p.path.spin.len();
         let (v, a) = if p.swinging {
-            (SPEED, ACCELERATION)
+            (gear::LINK_SPEED, gear::LINK_ACCELERATION)
         } else {
             (0., 0.)
         };
@@ -141,7 +135,8 @@ impl<'a> Pair<'a> {
             }
         }
         let cast = encounter::articulated(
-            [&a.proxy.path, &b.proxy.path],
+            b.proxy.path.center - a.proxy.path.center,
+            b.proxy.path.velocity - a.proxy.path.velocity,
             until,
             av + bv,
             aa + ba,

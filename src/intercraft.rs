@@ -1328,7 +1328,8 @@ impl Workspace {
             }
             // Tip arc length bounds the displacement of the piece center
             // from the center's tangent-free, purely translating path.
-            let speed = path.spin.cross(offset).len() + if swinging { swing::SPEED } else { 0. };
+            let speed =
+                path.spin.cross(offset).len() + if swinging { gear::LINK_SPEED } else { 0. };
             let radius = radius + speed * dt + 1e-7;
             self.solids.push(Proxy {
                 path,

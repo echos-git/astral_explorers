@@ -1221,14 +1221,13 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
 /// combined point speed and acceleration relative to the bases.
 /// Keep the separation local even for pairs far from the origin.
 pub(crate) fn articulated(
-    [a, b]: [&Path; 2],
+    offset: Vec3,
+    v: Vec3,
     duration: f64,
     reach: f64,
     curvature: f64,
     poses: impl Fn(f64) -> [Piece; 2],
 ) -> Sweep {
-    let offset = b.center - a.center;
-    let v = b.velocity - a.velocity;
     advance_convex(
         [0., duration],
         2e-9,

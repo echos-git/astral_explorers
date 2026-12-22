@@ -2,6 +2,10 @@
 //! keeps each sole parallel to the mounting ring. The renderer and
 //! the two collision paths consume the same linkage coordinates.
 
+#[path = "gear_sweep.rs"]
+mod sweep;
+pub use sweep::{Clearance, Travel};
+
 /// Physical position, including a stalled actuator between end stops.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Gear {
@@ -35,7 +39,16 @@ pub const HINGE_DEPTH: f64 = 0.20727513227513245;
 pub const FOLDED_RADIUS: f64 = 1.57;
 pub const FOLDED_DEPTH: f64 = -2.82;
 pub(super) const ARC: f64 = 2.5980619943843464;
-const SECONDS: f64 = 2.4;
+/// Unloaded travel time in either direction.
+pub const SECONDS: f64 = 2.4;
+
+// The 3.03 m pin path and the strut corners fit inside 3.1 m.
+// Peak angular speed is 1.625 rad/s and acceleration is 2.71 rad/s².
+// The parallelogram translates the sole without turning it.
+pub(super) const LINK_SPEED: f64 = 5.1;
+pub(super) const LINK_ACCELERATION: f64 = 17.;
+// Ring centre to bearing 1.475 m, link 3.030 m, sole corner 0.389 m.
+pub(super) const SWING_RADIUS: f64 = 4.90;
 // Total driving torque of a four-foot ring. A loaded brake can hold
 // more than this, and impact damage can still crush the hardware.
 pub(super) const TORQUE: f64 = 440_000.;

@@ -538,8 +538,7 @@ impl Hull {
         let mut extent = (high - low).len() * 0.5 + 0.4;
         for frame in &frames {
             if frame.kind.gear() {
-                // Mount to pin 1.475 m, arm 3.030 m, far corner 0.389 m.
-                extent = extent.max((frame.center - midpoint).len() + 4.90);
+                extent = extent.max((frame.center - midpoint).len() + super::gear::SWING_RADIUS);
             }
         }
         // A single rigid part has no joints that can bend. Its convex
