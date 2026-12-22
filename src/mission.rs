@@ -400,10 +400,12 @@ impl Mission {
             }
             View::Map => {
                 g.scene(2, viewport, time);
-                // The help card can cover the maneuver editor. Suppress
-                // hits behind it without locking the rest of the chart.
+                // The help card and the top of the dial can cover a
+                // trajectory. Keep drags that started on the map active.
                 let cursor = (g.mx, g.my);
-                if self.hud.help && g.over(instruments::HELP) && (g.i.pressed || !g.i.down) {
+                if (self.hud.help && g.over(instruments::HELP) || self.over_dial(g))
+                    && (g.i.pressed || !g.i.down && !g.i.right_down)
+                {
                     (g.mx, g.my) = (-1., -1.);
                 }
                 let action =

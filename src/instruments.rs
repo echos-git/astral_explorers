@@ -101,6 +101,12 @@ pub(super) fn camera_key(width: f32) -> Rect {
 }
 
 impl Mission {
+    pub(super) fn over_dial(&self, g: &Canvas) -> bool {
+        let center = g.w * 0.5;
+        g.over(rect(center - 237., g.h - 253., 474., 253.))
+            || self.run.sim.target().is_some() && g.over(rect(center - 237., g.h - 288., 77., 36.))
+    }
+
     // Only reserve left presses. Right-drag and scroll are dedicated to
     // the camera, and a drag that started in the sky can cross a panel.
     pub(super) fn flight_control_pressed(&self, g: &Canvas) -> bool {
@@ -112,9 +118,7 @@ impl Mission {
                 || self.hud.over_forces(g, &self.run.sim)
                 || self.run.sim.has_rcs() && g.over(jets::bounds(g.w))
                 || g.over(rect(0., g.h - 70., 162., 70.))
-                || g.over(rect(center - 237., g.h - 253., 474., 253.))
-                || self.run.sim.target().is_some()
-                    && g.over(rect(center - 237., g.h - 288., 77., 36.))
+                || self.over_dial(g)
                 || g.over(rect(g.w - 244., g.h - 178., 244., 178.))
                 || self.hud.help && g.over(HELP)
                 || (self.run.sim.status == Status::Landed)
