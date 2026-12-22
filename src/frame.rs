@@ -133,8 +133,10 @@ pub(super) struct Section {
 }
 
 impl Section {
-    pub fn shell(radius: f64) -> Self {
-        let axial = 1.65e9 * radius;
+    pub fn shell(radius: f64, flex: f32) -> Self {
+        // All four compliances scale together. Keep bending and twist
+        // proportional to the inverse cube of radius at a given flex.
+        let axial = 1.65e9 * radius / f64::from(flex);
         Self {
             axial,
             shear: 0.31 * axial,

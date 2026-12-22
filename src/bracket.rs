@@ -80,7 +80,7 @@ impl Bracket {
             arm,
             normal,
             fitting: Compliance::socket(normal, radius),
-            beam: Compliance::beam(arm, Section::shell(radius)),
+            beam: Compliance::beam(arm, Section::shell(radius, 1.)),
             inv_force,
             inv_moment: inv_force / radius,
             wall_scale: (1.45e6 * radius).powi(-2),

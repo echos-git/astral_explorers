@@ -38,6 +38,8 @@ pub struct Spec {
     pub solid: bool,
     pub fins: bool,
     pub crush_depth: f32,
+    /// Multiplier on the elastic compliance of this member's shell.
+    pub flex: f32,
     pub impact: f64,
     pub heat_limit: f64,
     pub face_cd: f64,
@@ -68,6 +70,7 @@ impl Spec {
         wall_offset_cm: 0,
         fins: false,
         crush_depth: 0.,
+        flex: 1.,
         impact: 0.,
         heat_limit: 1100.,
         face_cd: 0.82,
@@ -80,6 +83,7 @@ impl Spec {
         assert!(!self.label.is_empty() && !self.title.is_empty() && !self.kind.is_empty());
         assert!(self.dry.is_finite() && self.dry > 0.);
         assert!(self.impact.is_finite() && self.impact > 0.);
+        assert!(self.flex.is_finite() && self.flex > 0.);
         assert!(self.heat_limit.is_finite() && self.heat_limit > 288.);
         assert!(self.face_cd.is_finite() && self.face_cd >= 0.);
         assert!(self.side_cd.is_finite() && self.side_cd >= 0.);

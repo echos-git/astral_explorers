@@ -282,10 +282,11 @@ Add a `[[parts]]` record in [content/parts.toml](content/parts.toml) and run `ca
 ```toml
 [[parts]]
 name = "ShortTank"
-code = "J"
+code = "T"
 profile = { shape = "tank" }
 height = 2.0
 width = 2.65
+flex = 0.8
 label = "T-11"
 title = "T-11 tank"
 kind = "Fuel / nodes + surface"
@@ -294,6 +295,8 @@ fuel = 1100
 impact = 175_000
 heat_limit = 850
 ```
+
+Set `flex` to change how far this part's shell deforms under the same force or torque. The value must be finite and positive. All stock parts use the default of `1.0`. With `0.8`, the shell contributes 20% less elastic motion in compression, shear, bending and twist. Width and length still matter. The neighboring part and the fitting contribute their own motion. This setting leaves yield and impact ratings unchanged, although greater travel can reach a deflection limit sooner. The assembly step bakes each part's contribution into its connections.
 
 Use a unique name starting with an uppercase ASCII letter and a permanent code. A quoted ASCII character uses its byte value, so `"1"` is code 49. You can also use an integer from 0 to 255. Never reuse a retired code. Codes `0xFE` and `0xFF` belong to the `[[test_parts]]` fixtures. Order controls the assembly tiles. With more than ten parts, the header arrows change pages and the number keys follow the visible tiles. Reordering preserves saved designs.
 

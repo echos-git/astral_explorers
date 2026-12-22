@@ -293,9 +293,10 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
         let part = parts[child].part;
         let normal = normal.normalized();
         let half = |v: Instance| {
+            let spec = v.part.spec();
             Compliance::beam(
                 socket - vector(v.center()),
-                Section::shell(f64::from(v.part.spec().width) * 0.5),
+                Section::shell(f64::from(spec.width) * 0.5, spec.flex),
             )
         };
         // The opposite wrench on the child is subtracted at the same
@@ -1372,6 +1373,32 @@ mod ladder;
 mod tests {
     use super::*;
     use crate::craft::{Placement, Source};
+
+    #[test]
+    fn t03_authored_flex_scales_each_half_of_a_loaded_stack() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::TestTank, 0).unwrap();
+        craft.insert(Part::Tank, 1).unwrap();
+        let report = craft.check();
+        let mut frame = Structure::new(&craft, &report);
+        let torque = 100_000.;
+        let mut loads = [Loads::default(); 2];
+        loads[0].torque = Vec3::Z * -torque;
+        loads[1].torque = Vec3::Z * torque;
+        let stress = frame.update(&report.stages().unwrap(), Vec3::ZERO, &mut loads, 0.);
+        // Pure moment. Add L/EI for each half and the unchanged socket
+        // rotation. The test tank has 1.5 times the usual compliance.
+        let tank = Part::Tank.spec();
+        let r = f64::from(tank.width) / 2.;
+        // Use the assembled f32 center measured from the two-metre seam.
+        let span = -f64::from(report.instances()[1].center()[1]) - 2.;
+        let angle =
+            torque * (1.5 / 825e6 + span * f64::from(tank.flex) / (825e6 * r.powi(3)) + 2. / 1.8e9);
+        let turn =
+            frame.deflection(0, 1).unwrap().rotation - frame.deflection(0, 0).unwrap().rotation;
+        assert!((turn.z - angle).abs() < 1e-12);
+        assert!((stress.elastic_energy - 0.5 * torque * angle).abs() < 1e-8);
+    }
 
     #[test]
     fn free_fall_local_force_and_spin_on_a_draining_pair() {
