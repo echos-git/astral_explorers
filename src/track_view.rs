@@ -140,6 +140,7 @@ impl TrackCamera {
         put(s, 46, up);
         put(s, 49, Vec3::Z);
         s[52..56].copy_from_slice(&[a as f32, b as f32, c as f32, d as f32]);
+        put(s, 84, ground_origin(eye, lune, data.time));
         cam.submit(s, data.frame.ahead, data.frame.up, Vec3::ZERO);
         if let Some(other) = peer {
             // Flight throttle and editor selection are unused here.

@@ -15,46 +15,72 @@ inline float stackShadow(float2 point,float3 eye,float3 sun,float altitude,const
     return max(ambient,dark*.549f*smoothstep(0.f,.13f,sun.y)*(1.f-smoothstep(.7f,124.f,altitude)));
 }
 
-// Reuse the sky pass's mipmapped noise volume for fine surface grain.
-// Body-fixed 3D samples avoid a stretched projection at the poles.
-inline float3 detail(float3 soil,float3 fixed,float aa,bool lunar,texture3d<float> noise){
+// The camera origin wraps every 512 m. Integer rotations (scaled by three)
+// and power-of-two periods preserve all three wrap seams. Warp each finer
+// layer with coarser noise so the voxel axes and repeat edges stay hidden.
+inline float3 turnGrain(float3 p){
+    return float3(2.f*p.x-2.f*p.y+p.z,p.x+2.f*p.y+2.f*p.z,-2.f*p.x-p.y+2.f*p.z);
+}
+inline float3 detail(float3 soil,float3 p,float aa,bool lunar,texture3d<float> noise){
     constexpr sampler ss(coord::normalized,filter::linear,mip_filter::linear,address::repeat);
-    float lod=log2(max(.001f,aa)*float(noise.get_width()));
-    float2 broad=noise.sample(ss,fixed/618.f,level(lod-9.27f)).rg;
-    float2 fine=noise.sample(ss,fixed/38.f,level(lod-5.25f)).rg;
-    float variation=dot(broad-.5f,float2(.6f,.32f))+dot(fine-.5f,float2(.46f,.3f));
-    soil+=(lunar?float3(.22f):float3(.31f,.215f,.11f))*variation;
-    if(aa<1.f)soil+=.19f*(noise.sample(ss,fixed/2.7f,level(lod-1.43f)).g-.5f);
-    if(aa<.2f)soil+=.09f*(noise.sample(ss,fixed/.91f,level(lod+.14f)).r-.5f);
-    if(!lunar && fixed.y>0.f){
-        float2 p=fixed.xz;
-        // The concrete apron is centered at the rotating launch site.
-        float d=length(p);
-        if(d<1300.f){
-            float2 joints=abs(fract(p/5.1f+.5f)-.5f)*5.1f;
-            float3 apron=float3(.277f,.309f,.32f)+.052f*(noise2(p*1.07f)-.5f);
-            apron*=1.f-.31f*band(min(joints.x,joints.y),.048f,aa);
-            apron=mix(apron,float3(.887f,.604f,.151f),.81f*band(d-10.67f,.19f,aa));
-            float road=band(p.x,3.88f,aa)*span1(p.y,-49.f,1287.f,aa);
-            float crossway=band(p.y+49.f,3.88f,aa);
-            float lines=band(abs(p.y+49.f)-3.28f,.099f,aa);
-            lines=max(lines,band(p.y+49.f,.094f,aa)*band(repeat1(p.x,5.4f),1.44f,aa));
-            apron=mix(apron,float3(.8f,.798f,.747f),.71f*lines);
-            soil=mix(soil,apron,max(max(band(d,13.7f,aa),road),crossway));
-        }
+    float lod=log2(max(.0001f,aa)*float(noise.get_width()));
+    float2 field=noise.sample(ss,p/512.f+.32f,level(lod-9.f)).rg-.5f;
+    float3 q=turnGrain(p)+field.xyx*float3(32,-19,25);
+    float2 patch=noise.sample(ss,q/128.f,level(lod-5.4f)).rg-.5f;
+    float3 r=turnGrain(q.zxy)+patch.yxx*float3(7,12,-11);
+    float2 clump=noise.sample(ss,r/32.f,level(lod-1.7f)).rg-.5f;
+    float grain=0.f;
+    if(aa<.18f){
+        float3 grit=turnGrain(r.yxz)+clump.xyy*float3(6,-4,5);
+        float2 fine=noise.sample(ss,grit/16.f,level(lod+1.f)).rg-.5f;
+        grain=dot(fine,float2(.15f,.21f))*(1.f-smoothstep(.04f,.18f,aa));
     }
-    return soil;
+    float mottle=dot(field,float2(.56f,.38f))+dot(patch,float2(.39f,.34f));
+    float speck=dot(clump,float2(.09f,.13f))+grain;
+    float3 color;
+    if(lunar){
+        // Dark basaltic patches with a dusting of pale crushed rock.
+        color=soil+float3(.37f,.37f,.39f)*mottle+speck;
+    }else{
+        // Drier clearings interrupt the grass at several scales.
+        float dry=smoothstep(.014f,.29f,mottle+.26f*clump.r+grain);
+        color=soil+float3(.16f,.29f,.12f)*mottle+float3(.21f,.09f,.026f)*dry;
+        color+=float3(.92f,1.f,.67f)*speck;
+    }
+    return mix(soil,max(color,0.f),1.f-smoothstep(21.f,86.f,aa));
+}
+
+// Coverage of a stripe no wider than a pixel is at most its width
+// divided by the projected footprint, even on the exact centre line.
+inline float stripe(float x,float radius,float width){
+    return saturate(min(.5f+(radius-abs(x))/width,2.f*radius/width));
+}
+inline float3 launchSite(float3 soil,float2 p,float2 width,float aa){
+    float d=length(p);
+    if(d>1300.f||aa>=24.f)return soil;
+    float road=stripe(p.x,3.88f,width.x)*span1(p.y,-49.f,1287.f,width.y);
+    float crossway=stripe(p.y+49.f,3.88f,width.y);
+    float cover=max(max(band(d,13.7f,aa),road),crossway);
+    if(cover<=0.f)return soil;
+    float2 joints=abs(fract(p/5.1f+.5f)-.5f)*5.1f;
+    float cracks=max(stripe(joints.x,.036f,width.x),stripe(joints.y,.036f,width.y));
+    float3 apron=float3(.277f,.309f,.32f)+.052f*(noise2(p*1.07f)-.5f)*(1.f-smoothstep(.24f,.92f,aa));
+    apron*=1.f-.25f*cracks*(1.f-smoothstep(.39f,2.f,aa));
+    apron=mix(apron,float3(.887f,.604f,.151f),.81f*stripe(d-10.67f,.19f,aa));
+    float lines=stripe(abs(p.y+49.f)-3.28f,.099f,width.y);
+    lines=max(lines,stripe(p.y+49.f,.094f,width.y)*stripe(repeat1(p.x,5.4f),1.44f,width.x));
+    apron=mix(apron,float3(.8f,.798f,.747f),.71f*lines*(1.f-smoothstep(.7f,2.7f,aa)));
+    return mix(soil,apron,cover*(1.f-smoothstep(1240.f,1300.f,d))*(1.f-smoothstep(6.f,24.f,aa)));
 }
 
 // A calm water plane with subpixel-filtered normal detail. The noise
 // volume is already resident for clouds. All scales divide 64 m, all
 // drifts repeat in 256 seconds, including across CPU origin wraps.
-inline float3 waterLight(float3 pigment,float3 p,float3 view,float3 normal,
+inline float3 waterLight(float3 pigment,float3 q,float3 p,float3 view,float3 normal,
                          float aa,float3 sun,float3x3 camera,constant float *s,
                          texture3d<float> noise,texture2d<float> sky){
     constexpr sampler waves(coord::normalized,filter::linear,mip_filter::linear,address::repeat);
     constexpr sampler mirror(coord::normalized,filter::linear,address::clamp_to_edge);
-    float3 q=readAxis(s,84)+bodyAxes(flightBasis(s)*(p+float3(0,s[8],0)),float2(s[52],s[53]));
     float t=s[87];
     float lod=log2(max(aa,.0005f)*float(noise.get_width()));
     float2 drift=noise.sample(waves,q/64.f,level(lod-6.f)).rg;
@@ -163,22 +189,29 @@ fragment float4 terrainFragment(GroundRaster in [[stage_in]],constant float *s [
         float ice=max(smoothstep(.928f,.98f,latitude+.032f*(in.land.y-.5f)),smoothstep(1330.f,1650.f,value));
         soil=mix(soil,float3(.86f,.9f,.95f),ice);
     }
-    float aa=max(length(dfdx(delta)),length(dfdy(delta)));
+    float2 spin=lunar?float2(s[54],s[55]):float2(s[52],s[53]);
+    float3 offset=bodyAxes(flightBasis(s)*delta,spin);
+    float3 fixed=readAxis(s,84)+offset;
+    // Use the pixel footprint before wrapping, clipping or branching.
+    float aa=max(.0001f,max(length(dfdx(delta)),length(dfdy(delta))));
+    float2 width=max(.0001f,fwidth(offset.xz));
+    if(!map && distance<250000.f && aa<86.f && (lunar||value>0.f)){
+        soil=detail(soil,fixed,aa,lunar,noise);
+        if(!lunar && primary){
+            float2 p=(offset-bodyAxes(flightBasis(s)*readAxis(s,71),spin)).xz;
+            soil=launchSite(soil,p,width,aa);
+        }
+    }
     if(primary){
         float3 eye=readAxis(s,20);
         float height=max(s[8],s[12]);
         if(!lunar && value<0.f && height<2500.f){
             float3 horizon=mix(soil,float3(.55f,.72f,.84f),1.f-smoothstep(.01f,.28f,-dot(ray,normal)));
-            float3 sea=aa<2.f?waterLight(soil,eye+delta,ray,normal,aa,sun,basis,s,noise,sky):
+            float3 sea=aa<2.f?waterLight(soil,fixed,eye+delta,ray,normal,aa,sun,basis,s,noise,sky):
                                horizon;
             sea=mix(sea,horizon,smoothstep(.56f,2.f,aa));
             float fade=1.f-smoothstep(1200.f,2500.f,height);
             soil=mix(soil,sea,fade*smoothstep(0.f,1.f,-value));
-        }
-        if(aa<100.f&&(lunar||value>0.f)){
-            float3 p=eye+delta+float3(0,s[9]+s[8],0);
-            float2 spin=lunar?float2(s[54],s[55]):float2(s[52],s[53]);
-            soil=detail(soil,bodyAxes(flightBasis(s)*p,spin),aa,lunar,noise);
         }
         // Leave the deck and its recessed exhaust trench to the vehicle mesh.
         if(!lunar && length(readAxis(s,71)+eye)<260.f && length(delta-readAxis(s,71))<4.99f)discard_fragment();

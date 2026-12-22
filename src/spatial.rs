@@ -553,6 +553,21 @@ pub fn bay(
 }
 
 /// Transform the inertial pose once per display frame into a local tangent frame.
+/// Only the body near the eye can resolve metre-scale grain. Reduce its
+/// rotating coordinates before rounding to f32. The land and water samples
+/// in terrain.metal all repeat over integer multiples of their texture period.
+fn ground_origin(eye: Vec3, lune: Vec3, time: f64) -> Vec3 {
+    let lunar_eye = eye - lune;
+    let (body, relative) = if lunar_eye.dot(lunar_eye) < eye.dot(eye) {
+        (Body::Lune, lunar_eye)
+    } else {
+        (Body::Vale, eye)
+    };
+    let p = relative.rotated(Vec3::Z, body.angular_speed() * time);
+    let wrap = |v: f64| (v + 256.).rem_euclid(512.) - 256.;
+    Vec3::new(wrap(p.x), wrap(p.y), wrap(p.z))
+}
+
 /// The graphics origin follows the vehicle and leaves the conic epoch untouched.
 pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Group, f: &Flight) {
     let height = group.size.axial;
@@ -565,10 +580,11 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
     let right = local(f.right());
     let altitude = f.center_altitude();
     let moon = f.body == Body::Lune;
+    let lune = flight::lune_pos(f.time);
     let (other, radius) = if moon {
         (Vec3::ZERO, flight::VALE_RADIUS)
     } else {
-        (flight::lune_pos(f.time), flight::LUNE_RADIUS)
+        (lune, flight::LUNE_RADIUS)
     };
     let (sv, cv) = (Body::Vale.angular_speed() * f.time).sin_cos();
     let (sl, cl) = (Body::Lune.angular_speed() * f.time).sin_cos();
@@ -598,12 +614,8 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
     };
     let eye = f.pos + inertial(cam.eye);
     g.f.terrain.draw(f.terrain(), Body::Vale, eye, &view);
-    g.f.terrain.draw(
-        f.terrain(),
-        Body::Lune,
-        eye - flight::lune_pos(f.time),
-        &view,
-    );
+    g.f.terrain.draw(f.terrain(), Body::Lune, eye - lune, &view);
+    put(s, 84, ground_origin(eye, lune, f.time));
     s[9] = f.body.radius() as f32;
     // Above the limb the eye can be many radii from the craft's vertical.
     let radial = cam.eye + Vec3::Y * (f.body.radius() + altitude);
@@ -653,17 +665,7 @@ pub fn pilot(g: &mut Canvas, area: Rect, camera: &mut FlightCamera, group: &Grou
     s[83] = f.throttle as f32;
     cam.submit(s, right, nose, pad);
     if !moon && altitude < 2500. {
-        // A periodic 64 m texture origin in body-fixed space. Reduce
-        // in f64 while this reference is still precise, then add short
-        // camera-relative offsets in Metal without losing ripples.
-        let ground = up.rotated(Vec3::Z, f.body.angular_speed() * f.time) * f.body.radius();
-        let wrap = |x: f64| x.rem_euclid(64.) as f32;
-        s[84..88].copy_from_slice(&[
-            wrap(ground.x),
-            wrap(ground.y),
-            wrap(ground.z),
-            f.time.rem_euclid(256.) as f32,
-        ]);
+        s[87] = f.time.rem_euclid(256.) as f32;
         if let Some((offset, radius)) = f.waterline() {
             let point = local(offset);
             s[88..92].copy_from_slice(&[
@@ -681,6 +683,32 @@ mod tests {
     use super::*;
     use crate::draw::rect;
     use klone::craft::{Craft, Part};
+
+    #[test]
+    fn ground_grain_tracks_a_fixed_site_across_camera_wraps_on_both_bodies() {
+        for body in [Body::Vale, Body::Lune] {
+            let site = Vec3::new(256.012, body.radius(), -256.034);
+            for time in [0., 2400., 2400. + 1. / 60., 22000.] {
+                let lune = flight::lune_pos(time);
+                let center = if body == Body::Vale { Vec3::ZERO } else { lune };
+                for x in [-0.09, 0.09] {
+                    let offset = Vec3::new(x, 0.55, -x);
+                    let eye =
+                        center + (site + offset).rotated(Vec3::Z, -body.angular_speed() * time);
+                    let origin = ground_origin(eye, lune, time);
+                    for (base, delta, exact) in [
+                        (origin.x, offset.x, site.x),
+                        (origin.y, offset.y, site.y),
+                        (origin.z, offset.z, site.z),
+                    ] {
+                        let gpu = base as f32 - delta as f32;
+                        let err = (f64::from(gpu) - exact + 256.).rem_euclid(512.) - 256.;
+                        assert!(err.abs() < 0.00004, "{body:?} at {time} drifted by {err}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn projected_side_nodes_round_trip_to_model_space() {

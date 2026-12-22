@@ -6,7 +6,7 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Current queue
 
-**Active · 30, 51** · Stabilize ground detail at grazing angles and break up repeating patterns on Vale and Lune. Use projected size for LOD and retain large lunar craters at range.
+**Active · 30, 51** · Use projected size for LOD and retain large lunar craters at range.
 
 1. **04, 12, 20, 21, 23** · Reproduce the pad reset stall after a crash and physics stalls on booster contact. Measure worst-case work and fix both paths.
    Then give landing gear a finite deployment stroke with moving ground contact and push-off.
@@ -45,11 +45,13 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 43 | Verified | [Bounded pilot language](design/pilot.md) and [interpreter](src/control/program.rs). T06 nested queries, output limits and read-only memory checks pass. The [writer](src/flight_program.rs) runs the built-in demonstration with neutral failure, wake events and topology invalidation. The [loader](src/pilot_file.rs) supports explicit hot reload off the main and physics threads. [Control leases](src/control/authority.rs) validate per-target orders, sequence and deadlines. The [rover driver](src/drive.rs) uses one port per unit with explicit regrant after wheel release. T06 control cases pass locally, including same-build replay under supply starvation and mass shift. Remote ownership and docking are part of 50. |
 | 44 | Open | Conditional energetic events and thermal interactions T06. |
 | 50 | Partial | [Local control leases](src/control/authority.rs) used by the paired track. Shared-clock multiplayer, docking and impaired-link T10 remain. |
-| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, low camera angles, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Close ocean views use the sky pass and a wrapped planet-fixed ripple field. Eclipse checks and full T08 remain. |
+| 51 | Active | [Rayleigh sky](native/atmosphere.metal) and [volumetric clouds](native/clouds.metal) share the flight and map view pass with [four cloud settings](src/clouds.rs). [Reference rays, low camera angles, ascent and horizon coverage](benchmarks/sky/README.md) pass. [Surface shading](native/terrain.metal) follows the streamed mesh. Dry ground uses warped grain and filtered markings. Close ocean views use the sky pass and a wrapped planet-fixed ripple field. Eclipse checks and full T08 remain. |
 | 52 | Open | Compare development library swaps with restart T09. |
 | M6 | Open | Full-panel workload timings, physics budget and stress evidence. [Origin benchmark](benchmarks/origins/README.md) covers one operation only. |
 
 ## Verification log
+
+- **30, 51 · Ground detail.** `cargo test --bin klone ground_grain` keeps fixed sites on both bodies within 0.04 mm through camera wraps. `cargo run --release -- --capture target/pad.png pad` shows irregular grass and clear apron markings. A fixed 0.55 m camera 56 m east of the pad at 2400 s and one 60 Hz tick later reduced the largest RGB change in the ground strip (1040 × 672, x 200–839, y 260–459) from 11 to 1 out of 255. Full T08 motion and camera cuts remain.
 
 - **30, 51 · Grazing rays.** The [Metal sky check](benchmarks/sky/README.md) now includes 96 rays at 0.55 m camera height. At 0.5°, 1° and 3° below horizontal, the maximum air column error fell from 15.07% to 0.014%. The 196 reference rays still measured 0.0065 stops p95. Ground texture filtering and the full T08 camera checks remain.
 
