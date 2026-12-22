@@ -1,7 +1,7 @@
 //! The part window edits one logical part, including its symmetry copies.
 //! A slider previews the live report, but records only one undo on release.
 use super::*;
-use klone::craft::Config;
+use klone::craft::{Config, EngineRole};
 
 pub(super) fn title(part: Part, config: Config) -> &'static str {
     let spec = part.spec();
@@ -60,6 +60,20 @@ impl Field {
 
 const WIDTH: f32 = 302.;
 const ROW: f32 = 56.;
+const ROLE_ROW: f32 = 41.;
+const ROLES: [(EngineRole, &str); 3] = [
+    (EngineRole::Main, "Main"),
+    (EngineRole::Reaction, "RCS"),
+    (EngineRole::Shared, "Shared"),
+];
+
+fn liquid_motor(part: Part, config: Config) -> bool {
+    part.spec().thrust > 0. && !config.solid
+}
+
+fn role_key(r: Rect, i: usize) -> Rect {
+    rect(r.x + 67. + 76. * i as f32, r.bottom() - 82., 71., 31.)
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Window {
@@ -73,10 +87,17 @@ impl Window {
         self.drag.is_some()
     }
     fn bounds(self, g: &Canvas, part: Part, config: Config) -> Rect {
-        let height = rows_top(part) + ROW * Field::fields(part, config).len() as f32 + 44.;
+        let height = rows_top(part)
+            + ROW * Field::fields(part, config).len() as f32
+            + 44.
+            + if liquid_motor(part, config) {
+                ROLE_ROW
+            } else {
+                0.
+            };
         // Keep the mode switch in place as the liquid controls expand.
         let reserve = if part.booster() && config.solid {
-            2. * ROW
+            2. * ROW + ROLE_ROW
         } else {
             0.
         };
@@ -196,6 +217,13 @@ impl Editor {
             if editable(part) && g.clicked(reset(r)) {
                 next = Config::for_part(part);
             }
+            if liquid_motor(part, current) {
+                for (i, (role, _)) in ROLES.into_iter().enumerate() {
+                    if g.clicked(role_key(r, i)) {
+                        next.role = role;
+                    }
+                }
+            }
             for enabled in [false, true] {
                 if g.clicked(toggle(r, enabled)) {
                     match part.spec().profile {
@@ -204,6 +232,7 @@ impl Editor {
                             if enabled {
                                 next.oxidizer = 100;
                                 next.priority = 0;
+                                next.role = EngineRole::Main;
                             }
                         }
                         Profile::Separator | Profile::Rail => next.crossfeed = enabled,
@@ -341,9 +370,19 @@ impl Editor {
             let live = window.drag.is_some_and(|(held, _)| held == field);
             field.draw(g, bar, part, config, live);
         }
+        if liquid_motor(part, config) {
+            g.txt(x, r.bottom() - 75., 13., STEEL, BOLD, "Role");
+            for (i, (role, label)) in ROLES.into_iter().enumerate() {
+                key(g, role_key(r, i), label, role == config.role);
+            }
+        }
         let note = match part.spec().profile {
             Profile::Booster if config.solid => "Fixed burn until empty",
-            Profile::Booster => "Throttle control in flight",
+            Profile::Booster | Profile::Engine { .. } => match config.role {
+                EngineRole::Main => "Main throttle only",
+                EngineRole::Reaction => "Reaction control only",
+                EngineRole::Shared => "Main throttle and RCS",
+            },
             Profile::Rail | Profile::Separator if config.crossfeed => "Fuel can cross this joint",
             Profile::Rail | Profile::Separator => "Fuel stops at this joint",
             Profile::Tank { .. } => "Higher priority drains first",
@@ -597,12 +636,29 @@ mod tests {
         click(&mut e, step_key(track(panel, Booster, 2), true));
         assert_eq!(e.craft.config(8).unwrap().oxidizer, 99);
         assert_eq!(e.craft.config(8).unwrap().priority, 1);
+        let window = e.part_window.unwrap();
+        let extended = window.bounds(
+            &Canvas::new(&mut Frame::default(), &test_input()),
+            Booster,
+            e.craft.config(8).unwrap(),
+        );
+        assert_eq!(extended.y, panel.y);
+        let preview = click(&mut e, role_key(extended, 1));
+        assert!(
+            preview
+                .texts
+                .iter()
+                .any(|t| t.text.contains("Reaction control only"))
+        );
+        assert_eq!(e.craft.config(8).unwrap().role, EngineRole::Reaction);
+        click(&mut e, role_key(extended, 2));
         click(&mut e, toggle(panel, true));
         assert_eq!(e.craft.config(8), Some(Config::for_part(Booster)));
         hit(&mut e, b'Z');
         let liquid = e.craft.config(8).unwrap();
         assert_eq!(liquid.priority, 1);
         assert_eq!(liquid.oxidizer, 99);
+        assert_eq!(liquid.role, EngineRole::Shared);
         open(&mut e, 8);
         click(&mut e, rect(1220., 232., 60., 20.));
         assert!(e.part_window.is_none());
