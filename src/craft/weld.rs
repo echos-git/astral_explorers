@@ -245,10 +245,53 @@ impl Craft {
     }
 }
 
+impl super::Ring {
+    /// Splitting a linked ring extracts every nth copy, so opposing
+    /// members keep their angle and their own physical attachment IDs.
+    pub(super) fn keep_weld_group(&mut self, group: u8, groups: u8) {
+        for p in &mut self.stack {
+            let mut slots = std::mem::take(&mut p.previous_slots);
+            let mut i = 0;
+            while slots != 0 {
+                if i % groups == group {
+                    p.previous_slots |= slots & slots.wrapping_neg();
+                }
+                slots &= slots - 1;
+                i += 1;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::craft::{Part, Pose};
+
+    #[test]
+    fn splitting_symmetry_preserves_only_the_installed_physical_pairs() {
+        let c = Craft::decode("KSP5 0 BaBaDa 0,0,0,4,0,0,BaBa|1,6 1,8").unwrap();
+        let points = |c: &Craft| {
+            c.weld_sites()
+                .into_iter()
+                .filter(|s| s.installed)
+                .map(|s| s.socket)
+                .collect::<Vec<_>>()
+        };
+        let original = points(&c);
+        let split = c.split_ring(3).unwrap().0;
+        let after = points(&split);
+        assert_eq!(after.len(), 2);
+        assert!(
+            original
+                .iter()
+                .all(|a| after.iter().any(|b| (*a - *b).len() < 1e-5))
+        );
+        assert_eq!(split.welds(), [[1, 6], [1, 8]]);
+        let singles = split.split_ring(3).unwrap().0;
+        assert_eq!(singles.welds(), [[1, 6], [1, 10]]);
+        assert_eq!(Craft::decode(&singles.encode()).unwrap(), singles);
+    }
 
     #[test]
     fn adjacent_tank_pairs_follow_their_parts_and_never_bridge_a_release() {

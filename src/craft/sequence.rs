@@ -141,15 +141,20 @@ impl Craft {
             return Err("Already independent");
         }
         let mut next = self.clone();
+        next.begin_geometry_edit();
         let size = if original.copies >= 4 { 2 } else { 1 };
+        let groups = original.copies / size;
         next.rings[b].copies = size;
-        for copy in 1..original.copies / size {
+        for copy in 1..groups {
             let mut group = next.rings[b].clone();
+            group.keep_weld_group(copy, groups);
             group.degrees =
                 (group.degrees + u16::from(copy) * 360 / u16::from(original.copies)) % 360;
             next.rings.push(group);
         }
+        next.rings[b].keep_weld_group(0, groups);
         next.validate()?;
+        next.finish_geometry_edit();
         Ok((next, index))
     }
 }
