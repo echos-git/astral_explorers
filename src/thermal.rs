@@ -80,6 +80,37 @@ fn relaxation(x: f64) -> f64 {
     }
 }
 
+/// Constant external power, convection and net fourth-power radiation.
+/// With h in seconds divided by capacity, q = h F(T) and s = -F',
+/// the exact third-order term includes -h s' q² / 6. Sampling the
+/// slope at T + q/3 supplies that term in q * relaxation(h s). A pure
+/// linear sink stays exact. The two conduction sweeps remain second order.
+#[inline]
+fn exchange(mut t: f64, source: f64, area: f64, convection: f64, mut h: f64) -> f64 {
+    loop {
+        let radiation = EMISSIVITY_SIGMA * (t + EQUILIBRIUM) * (t * t + EQUILIBRIUM * EQUILIBRIUM);
+        let net = source - area * (radiation + convection) * (t - EQUILIBRIUM);
+        let q = net * h;
+        // Split only this store on very hot coasts or concentrated
+        // pulses. A 4% relative change bounds curvature and keeps
+        // the slope sample positive even on a long cooling step.
+        let limit = t * 0.04;
+        let partial = q.abs() > limit;
+        let (dt, change) = if partial {
+            (limit / net.abs(), limit.copysign(q))
+        } else {
+            (h, q)
+        };
+        let at = t + change * (1. / 3.);
+        let slope = area * (convection + 4. * EMISSIVITY_SIGMA * at * at * at);
+        t += change * relaxation(slope * dt);
+        if !partial {
+            return t;
+        }
+        h -= dt;
+    }
+}
+
 /// Each link transfers equal and opposite joules. Integrate the pair's
 /// temperature difference analytically, even for a high-conductance weld.
 /// The opposite sweep after the external loads cancels the ordering bias
@@ -314,13 +345,7 @@ impl Thermal {
             for (i, p) in stack.stores.iter().enumerate() {
                 let t = kelvin[i];
                 let source = exposure.watts.get(i).copied().unwrap_or(0.);
-                // Factor the radiative fourth powers. With this conductance
-                // held constant the linear sink and input have an exact flow.
-                let radiation =
-                    EMISSIVITY_SIGMA * (t + EQUILIBRIUM) * (t * t + EQUILIBRIUM * EQUILIBRIUM);
-                let sink = p.area * (radiation + convection);
-                let scale = inverse[i] * h;
-                kelvin[i] += (source - sink * (t - EQUILIBRIUM)) * scale * relaxation(scale * sink);
+                kelvin[i] = exchange(t, source, p.area, convection, inverse[i] * h);
             }
             conduct(kelvin, &inverse, stack.links.iter().rev().copied(), 0.5 * h);
             stack.stores.iter().zip(&kelvin[..n]).any(|(p, &t)| {
@@ -406,6 +431,86 @@ impl Thermal {
 mod tests {
     use super::*;
     use crate::craft::{Craft, Part};
+
+    #[test]
+    fn t07_radiation_during_equal_energy_pulses_and_hot_coasts() {
+        // P4b. A 1 m² store without seams or air. For constant absorbed
+        // power P, fold P into the fourth power of the equilibrium A.
+        // F'(T) = 1/(T^4 - A^4). Invert the exact time integral on the
+        // initial side of A. This oracle never uses the stepper's flow.
+        const C: f64 = 10_000.;
+        fn exact(t: f64, power: f64, dt: f64) -> f64 {
+            let a = (EQUILIBRIUM.powi(4) + power / EMISSIVITY_SIGMA)
+                .sqrt()
+                .sqrt();
+            let f =
+                |t: f64| (((t - a) / (t + a)).abs().ln() - 2. * (t / a).atan()) / (4. * a.powi(3));
+            let target = f(t) - dt * EMISSIVITY_SIGMA / C;
+            let (mut before, mut after) = (t, a);
+            for _ in 0..52 {
+                let mid = 0.5 * (before + after);
+                if f(mid) > target {
+                    before = mid;
+                } else {
+                    after = mid;
+                }
+            }
+            (before + after) * 0.5
+        }
+        for (name, initial, segments) in [
+            (
+                "shallow",
+                300.,
+                &[(10., 25_000.), (30., 0.), (10., 25_000.)][..],
+            ),
+            ("steep", 300., &[(5., 100_000.)][..]),
+            ("coast", 2000., &[(120., 0.)][..]),
+        ] {
+            let mut previous = f64::INFINITY;
+            for step in [2_f64, 1., 0.5, 0.25] {
+                let mut heat = Thermal {
+                    stacks: std::sync::Arc::new(vec![Network {
+                        stores: vec![Store {
+                            id: 0,
+                            dry_capacity: C,
+                            area: 1.,
+                            limit: 4000.,
+                        }],
+                        links: Vec::new(),
+                    }]),
+                    cells: vec![PartHeat {
+                        kelvin: initial,
+                        damage: 0.,
+                    }],
+                    failed: 0,
+                    quiet: false,
+                };
+                let (mut reference, mut input, mut worst) = (initial, 0., 0_f64);
+                for &(span, power) in segments {
+                    let start = reference;
+                    let mut time = 0.;
+                    while time < span {
+                        let dt = step.min(span - time);
+                        heat.evolve(0, [0.].into_iter(), 0., &[power], dt);
+                        time += dt;
+                        input += power * dt;
+                        reference = exact(start, power, time);
+                        worst = worst.max((heat.cells[0].kelvin - reference).abs());
+                    }
+                }
+                let radiation = input - C * (reference - initial);
+                let residual = (C * (heat.cells[0].kelvin - initial) + radiation - input).abs();
+                eprintln!(
+                    "{name} {step}s end {:.8} K, oracle {reference:.8} K, max {worst:.8} K, radiated {radiation:.4} J, residual {residual:.6} J",
+                    heat.cells[0].kelvin
+                );
+                assert!(radiation > 0. && (input == 0. || input == 500_000.));
+                assert!(worst < 0.05 && worst < previous);
+                assert!(residual <= 1e-5 * (input + radiation));
+                previous = worst;
+            }
+        }
+    }
 
     #[test]
     fn shadow_boundary_latches_the_first_reach_before_the_plateau() {
