@@ -1,4 +1,5 @@
 //! Compact flight deck. The ball and all steering cues share one attitude basis.
+use super::pilot::WarpStop;
 use super::{Action, CloudQuality, Command, FrameStats, Mission, View, Warp, WarpMode};
 use crate::draw::*;
 #[cfg(test)]
@@ -20,6 +21,23 @@ mod trajectory;
 use skin::{key, lamp, panel, screw, well};
 
 const MINT: Color = 0xa8ffd0ff;
+
+impl WarpStop {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Atmosphere => "Warp stopped   /   Atmosphere entry",
+            Self::Contact => "Warp stopped   /   Vehicle contact",
+            Self::EncounterLimit => "Warp stopped   /   Encounter limit",
+            Self::Landed => "Warp stopped   /   Touchdown",
+            Self::Crashed => "Warp stopped   /   Vehicle lost",
+            Self::Liftoff => "Warp stopped   /   Liftoff",
+            Self::Terrain => "Warp stopped   /   Terrain changed",
+            Self::Program => "Warp stopped   /   Flight program",
+            Self::Pilot => "Warp stopped   /   Pilot input",
+            Self::Cancelled => "Warp canceled",
+        }
+    }
+}
 
 fn water_panel(g: &mut Canvas, wet: flight::Immersion, mass: f64) {
     let y = 107.;
@@ -240,7 +258,8 @@ impl Mission {
             };
             g.center(x, 60., 9., c, MONO, format_args!("{number:.0}{suffix}"));
         }
-        if hovered.is_some() || show_limit {
+        let stopped = self.run.warp_stop();
+        if hovered.is_some() || show_limit || stopped.is_some() {
             g.rounded(rect(9., 82., 244., 19.), 4., 0x101719ed);
             if let Some(i) = hovered {
                 let speed = rates[i];
@@ -263,6 +282,8 @@ impl Mission {
                         format_args!("Select {speed:.0}x"),
                     );
                 }
+            } else if let Some(stop) = stopped {
+                g.center(131., 84., 12., AMBER, NORMAL, stop.message());
             } else {
                 g.center(131., 84., 12., AMBER, NORMAL, reason);
             }
@@ -1505,6 +1526,59 @@ impl Mission {
         self.toolbar(g);
         self.overlay(g)
     }
+}
+
+#[test]
+fn t06_contact_stop_survives_publication_hover_and_camera_changes() {
+    use crate::platform::{Frame, test_input};
+    let mut editor = Editor::default();
+    editor.load_jets();
+    let mut m = Mission::new(&editor).unwrap();
+    m.run
+        .sim
+        .rendezvous_test(&editor.craft, flight::Approach::Closing)
+        .unwrap();
+    let mut snapshot = (*m.run).clone();
+    m.select_warp(WarpMode::Time, 3);
+    assert_eq!(m.warp_rate(), 50.);
+    for _ in 0..100 {
+        if m.run.tick() {
+            break;
+        }
+    }
+    assert!(m.run.sim.collision_count > 0);
+    assert_eq!(m.run.warp, Warp::REALTIME);
+    // The live writer can advance through separation before the next draw.
+    for _ in 0..12 {
+        m.run.tick();
+    }
+    snapshot.clone_from(&m.run);
+    assert_eq!(snapshot.warp_stop(), Some(WarpStop::Contact));
+    let notice = "Warp stopped   /   Vehicle contact";
+    for view in [View::Pilot, View::Map] {
+        m.view = view;
+        for hover in [false, true, false] {
+            let mut input = test_input();
+            input.dt = 0.;
+            if hover {
+                input.mx = 66.;
+                input.my = 50.;
+            }
+            let mut frame = Frame::default();
+            let mut g = Canvas::new(&mut frame, &input);
+            m.draw(&mut g, &editor, 0., &mut None, &mut CloudQuality::default());
+            let labels = &g.f.texts[..g.text_count];
+            assert_eq!(labels.iter().any(|t| t.text == notice), !hover);
+            assert_eq!(labels.iter().any(|t| t.text == "Select 1x"), hover);
+        }
+    }
+    for _ in 12..239 {
+        m.run.tick();
+    }
+    assert_eq!(m.run.warp_stop(), Some(WarpStop::Contact));
+    m.run.tick();
+    snapshot.clone_from(&m.run);
+    assert_eq!(snapshot.warp_stop(), None);
 }
 
 #[test]

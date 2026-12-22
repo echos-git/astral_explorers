@@ -269,6 +269,10 @@ mod tests {
             assert_eq!(run.sim.time, 5.);
             assert_eq!(run.sim.coast_epoch(), Some(0.));
             assert_eq!(run.warp, Warp::REALTIME);
+            assert_eq!(
+                run.warp_stop(),
+                warp.then_some(super::super::WarpStop::Program)
+            );
             assert_eq!(run.sim.mass(), coast.mass());
             let mut peak = 0.0_f64;
             run.command(Command::Select(WarpMode::Physics, 4));

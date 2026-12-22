@@ -38,12 +38,22 @@ pub(super) enum Warp {
 }
 impl Warp {
     pub(super) const REALTIME: Self = Self::Manual(None);
+}
 
-    fn cancel(&mut self) {
-        if matches!(self, Self::ToNode(_)) {
-            *self = Self::REALTIME;
-        }
-    }
+/// Retain the event on the writer. Several ticks may complete before the
+/// renderer sees a snapshot and the original contact can already be gone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum WarpStop {
+    Atmosphere,
+    Contact,
+    EncounterLimit,
+    Landed,
+    Crashed,
+    Liftoff,
+    Terrain,
+    Program,
+    Pilot,
+    Cancelled,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -98,6 +108,7 @@ pub(crate) struct Run {
     pub sim: Flight,
     pub(super) computer: Computer,
     pub(super) warp: Warp,
+    stop: Option<(WarpStop, u8)>,
     pub(super) paused: bool,
     pub(super) suspended: bool,
     sticks: Sticks,
@@ -116,6 +127,7 @@ impl Clone for Run {
         self.sim.clone_from(&other.sim);
         self.computer.clone_from(&other.computer);
         self.warp = other.warp;
+        self.stop = other.stop;
         self.paused = other.paused;
         self.suspended = other.suspended;
         self.sticks = other.sticks;
@@ -129,6 +141,7 @@ impl Run {
             sim,
             computer: Computer::default(),
             warp: Warp::REALTIME,
+            stop: None,
             paused: false,
             suspended: false,
             sticks: Sticks::default(),
@@ -137,6 +150,20 @@ impl Run {
     }
     pub(super) fn paused(&self) -> bool {
         self.suspended || self.paused || self.warp == Warp::AtNode
+    }
+    pub(super) fn warp_stop(&self) -> Option<WarpStop> {
+        self.stop.map(|(reason, _)| reason)
+    }
+    fn end_warp(&mut self, reason: WarpStop) {
+        if matches!(self.warp, Warp::ToNode(_) | Warp::Manual(Some(_))) {
+            self.stop = Some((reason, 4 * 60));
+        }
+        self.warp = Warp::REALTIME;
+    }
+    fn cancel_node(&mut self, reason: WarpStop) {
+        if matches!(self.warp, Warp::ToNode(_)) {
+            self.end_warp(reason);
+        }
     }
     fn default_warp_mode(&self) -> WarpMode {
         if self.sim.in_atmosphere() {
@@ -158,6 +185,7 @@ impl Run {
         }
     }
     fn select_warp(&mut self, mode: WarpMode, index: usize) {
+        self.stop = None;
         let index = index.min(mode.rates().len() - 1);
         let (current_mode, current_index) = self.warp_selection();
         if index == 0 {
@@ -212,18 +240,19 @@ impl Run {
                 self.sim.set_rcs(false);
                 self.sim.set_throttle(0.);
                 if !self.sim.under_thrust() {
+                    self.stop = None;
                     self.warp = Warp::ToNode(time);
                     self.paused = false;
                 }
             }
-            MapAction::Cancel => self.warp.cancel(),
+            MapAction::Cancel => self.cancel_node(WarpStop::Cancelled),
             _ => {}
         }
     }
     fn space(&mut self) {
         match self.warp {
             Warp::AtNode => self.toggle_pause(),
-            Warp::ToNode(_) => self.warp.cancel(),
+            Warp::ToNode(_) => self.end_warp(WarpStop::Cancelled),
             Warp::Manual(_) if self.sim.status == Status::Pad => self.sim.launch(),
             Warp::Manual(_) => {
                 self.sim.stage();
@@ -247,7 +276,7 @@ impl Run {
         match command {
             Terrain(next) => {
                 if self.suspended && self.sim.set_terrain(next) > 0 {
-                    self.warp = Warp::REALTIME;
+                    self.end_warp(WarpStop::Terrain);
                 }
             }
             Suspend(on) => {
@@ -261,12 +290,12 @@ impl Run {
             Pause => self.toggle_pause(),
             ResumeNode if self.warp == Warp::AtNode => self.toggle_pause(),
             ResumeNode => {}
-            CancelWarp => self.warp = Warp::REALTIME,
+            CancelWarp => self.end_warp(WarpStop::Cancelled),
             Select(mode, index) => self.select_warp(mode, index),
             WarpStep { up, physics } => {
                 let (selected, index) = self.warp_selection();
                 if !matches!(self.warp, Warp::Manual(_)) {
-                    self.warp = Warp::REALTIME;
+                    self.end_warp(WarpStop::Cancelled);
                 } else if up {
                     let mode = if physics {
                         WarpMode::Physics
@@ -296,7 +325,7 @@ impl Run {
             Sticks(input) => {
                 self.sticks = input;
                 if input != Default::default() && !self.paused() && !self.sim.blacked_out() {
-                    self.warp.cancel();
+                    self.cancel_node(WarpStop::Pilot);
                 }
                 if input == Default::default() {
                     self.sim.steer(0., 0., 0.);
@@ -305,7 +334,7 @@ impl Run {
             }
             _ if self.paused() || self.sim.status == Status::Crashed => return,
             Throttle(0.) => {
-                self.warp.cancel();
+                self.cancel_node(WarpStop::Pilot);
                 self.sim.set_throttle(0.);
             }
             _ if self.sim.blacked_out() => return,
@@ -317,20 +346,20 @@ impl Run {
                 if self.sticks == Default::default() {
                     self.computer.install(&mut self.sim, revision, code);
                     if self.computer.active() && revision == self.sim.topology_revision() {
-                        self.warp = Warp::REALTIME;
+                        self.end_warp(WarpStop::Program);
                     }
                 }
             }
             Gear => {
-                self.warp.cancel();
+                self.cancel_node(WarpStop::Pilot);
                 self.sim.toggle_gear();
             }
             Sas => {
-                self.warp.cancel();
+                self.cancel_node(WarpStop::Pilot);
                 self.sim.set_sas(!self.sim.sas());
             }
             Rcs => {
-                self.warp.cancel();
+                self.cancel_node(WarpStop::Pilot);
                 self.sim.set_rcs(!self.sim.rcs() && self.sim.has_rcs());
             }
             Priority => {
@@ -341,11 +370,11 @@ impl Run {
                 self.sim.set_rcs_priority(next);
             }
             Autopilot => {
-                self.warp.cancel();
+                self.cancel_node(WarpStop::Pilot);
                 self.sim.set_autopilot(!self.sim.autopilot);
             }
             Hold(mode) => {
-                self.warp.cancel();
+                self.cancel_node(WarpStop::Pilot);
                 self.sim.set_hold(if self.sim.hold() == mode {
                     klone::flight::Hold::Inertial
                 } else {
@@ -353,12 +382,12 @@ impl Run {
                 });
             }
             Throttle(value) => {
-                self.warp.cancel();
+                self.cancel_node(WarpStop::Pilot);
                 self.sim.set_throttle(value);
             }
         }
         if parked && self.sim.status == Status::Flying {
-            self.warp = Warp::REALTIME;
+            self.end_warp(WarpStop::Liftoff);
         }
     }
 
@@ -375,18 +404,24 @@ impl Run {
     /// One fixed 60 Hz tick, including a possible fractional stop at a
     /// maneuver. Return whether a queued catch-up interval must end here.
     pub fn tick(&mut self) -> bool {
+        if let Some((_, ticks)) = &mut self.stop {
+            *ticks -= 1;
+            if *ticks == 0 {
+                self.stop = None;
+            }
+        }
         if self.computer.active() && self.sticks != Sticks::default() {
             self.computer.cancel(&mut self.sim);
         }
         if self.computer.active() {
             self.computer.sample(&mut self.sim);
             if !self.computer.active() {
-                self.warp = Warp::REALTIME;
+                self.end_warp(WarpStop::Program);
             }
         } else if !self.sim.blacked_out() && self.sim.status != Status::Crashed {
             let input = self.sticks;
             if input != Sticks::default() {
-                self.warp.cancel();
+                self.cancel_node(WarpStop::Pilot);
             }
             self.sim
                 .steer(input.pitch.into(), input.yaw.into(), input.roll.into());
@@ -396,7 +431,7 @@ impl Run {
                 if axes != self.sim.translation() {
                     self.sim.translate(axes);
                     if axes != Vec3::ZERO {
-                        self.warp = Warp::REALTIME;
+                        self.end_warp(WarpStop::Pilot);
                     }
                 }
             }
@@ -410,7 +445,7 @@ impl Run {
             return false;
         }
         if self.sim.under_thrust() || self.sim.autopilot {
-            self.warp.cancel();
+            self.cancel_node(WarpStop::Pilot);
         }
         let mode = self.warp_selection().0;
         let rate = self.warp_rate();
@@ -428,16 +463,24 @@ impl Run {
             f.step_to(stop);
         }
         let boundary = self.computer.finish_step(f);
-        if boundary {
-            self.warp = Warp::REALTIME;
-        }
-        if boundary && rate > 1.
-            || (was_flying && f.status != Status::Flying)
-            || impacts != f.collision_count
-            || f.encounters.limited
-        {
-            self.warp = Warp::REALTIME;
+        let reason = if was_flying && f.status == Status::Crashed {
+            Some(WarpStop::Crashed)
+        } else if was_flying && f.status != Status::Flying {
+            Some(WarpStop::Landed)
+        } else if impacts != f.collision_count {
+            Some(WarpStop::Contact)
+        } else if f.encounters.limited {
+            Some(WarpStop::EncounterLimit)
+        } else {
+            None
+        };
+        if let Some(reason) = reason {
+            self.end_warp(reason);
             return true;
+        }
+        if boundary {
+            self.end_warp(WarpStop::Program);
+            return rate > 1.;
         }
         if let Warp::ToNode(time) = self.warp
             && f.time >= time
@@ -446,7 +489,7 @@ impl Run {
             return true;
         }
         if matches!(self.warp, Warp::Manual(Some((WarpMode::Time, _)))) && f.in_atmosphere() {
-            self.warp = Warp::REALTIME;
+            self.end_warp(WarpStop::Atmosphere);
         }
         false
     }

@@ -655,8 +655,10 @@ fn warp_stops_time_warp_at_atmosphere_entry() {
     assert!((mission.run.sim.time - start - 0.1).abs() < 0.001);
     assert!(mission.run.sim.in_atmosphere());
     assert_eq!(mission.run.warp, Warp::REALTIME);
+    assert_eq!(mission.run.warp_stop(), Some(pilot::WarpStop::Atmosphere));
     press_warp(&mut mission, b'.', false);
     assert_eq!(mission.warp_selection(), (WarpMode::Physics, 1));
+    assert_eq!(mission.run.warp_stop(), None);
 }
 
 #[test]
@@ -686,10 +688,12 @@ fn node_warp_holds_exact_epoch_and_discards_unused_ticks() {
     mission.advance(0.023);
     assert!(mission.run.sim.time < stop);
     mission.map_action(MapAction::Cancel);
+    assert_eq!(mission.run.warp_stop(), Some(pilot::WarpStop::Cancelled));
     let canceled = mission.run.sim.time;
     mission.advance(1. / 60.);
     assert!((mission.run.sim.time - canceled - 1. / 60.).abs() < 1e-10);
     mission.map_action(MapAction::Warp(stop));
+    assert_eq!(mission.run.warp_stop(), None);
     mission.advance(0.018);
     mission.advance(0.093);
     for _ in 0..20 {
@@ -697,10 +701,24 @@ fn node_warp_holds_exact_epoch_and_discards_unused_ticks() {
     }
     assert_eq!(mission.run.sim.time, stop);
     assert!(mission.paused());
+    assert_eq!(mission.run.warp_stop(), None);
     mission.space();
     mission.advance(1. / 60.);
     assert!((mission.run.sim.time - stop - 1. / 60.).abs() < 1e-10);
     assert_eq!(mission.run.sim.mass(), mass);
+}
+
+#[test]
+fn t06_pilot_input_ends_node_warp_and_new_selection_clears_the_reason() {
+    let mut m = warp_fixture();
+    m.map_action(MapAction::Warp(m.run.sim.time + 60.));
+    m.command(Command::Throttle(0.));
+    assert_eq!(m.run.warp, Warp::REALTIME);
+    assert_eq!(m.run.warp_stop(), Some(pilot::WarpStop::Pilot));
+    m.select_warp(WarpMode::Time, 0);
+    assert_eq!(m.run.warp_stop(), None);
+    m.command(Command::Throttle(0.));
+    assert_eq!(m.run.warp_stop(), None);
 }
 
 #[test]
