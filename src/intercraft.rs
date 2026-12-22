@@ -1339,12 +1339,62 @@ impl Workspace {
             m.inv_i = Tensor::default();
         }
         for row in &mut self.contacts {
+            // No actuator or angular velocity in a translation-only solve.
+            row.drive = Vec3::ZERO;
             let [a, b] = row.ids;
             row.normal_mass = (self.motion[a].inv_mass + self.motion[b].inv_mass).recip();
             row.rebound = (row.hit.penetration - SLOP).clamp(0., 0.1);
             row.push = 0.;
         }
+        // A spacer need not touch the ground yet. The correction can
+        // spend its remaining clearance, but pushing it through the pad
+        // would produce an instantaneous jump in the next trial sweep.
+        let real = self.contacts.len();
+        let fixed = world.debris.len() + 1;
+        for id in 0..fixed {
+            if self.contacts[mutual..real].iter().any(|c| c.ids[1] == id)
+                || !self.contacts[..mutual].iter().any(|c| c.ids.contains(&id))
+            {
+                continue;
+            }
+            let view = world.collider(id);
+            let arc = Arc::new(view.body, world.time, view.pos, view.vel, None);
+            let center = view.props.center;
+            let Some(patch) = arc.contact_patch(view.hull.radius(center), &world.terrain) else {
+                continue;
+            };
+            let gap = view
+                .hull
+                .clearance(patch, arc.local.r, view.basis, center, view.gear);
+            if gap >= 0.1 {
+                continue;
+            }
+            // Every terrain proxy is immovable in this solve. Reuse
+            // the first one, or add it if neither body touched down.
+            if self.motion.len() == fixed {
+                self.motion.push(Motion {
+                    inv_mass: 0.,
+                    ..self.motion[0]
+                });
+            }
+            let mut floor = Constraint::new(
+                [fixed, id],
+                [0; 2],
+                Touch {
+                    time: 0.,
+                    normal: patch.tangent(arc.local.r).0,
+                    arm_a: Vec3::ZERO,
+                    arm_b: Vec3::ZERO,
+                    penetration: 0.,
+                },
+            );
+            floor.normal_mass = self.motion[id].inv_mass.recip();
+            floor.rebound = (-gap).min(0.1);
+            self.contacts.push(floor);
+        }
         iterate::<true>(&mut self.contacts, &mut self.motion, 12, &mut self.accounts);
+        // These clearance limits are neither impacts nor load-bearing feet.
+        self.contacts.truncate(real);
         for (id, m) in self.motion[..=world.debris.len()].iter().enumerate() {
             let d = m.vel.dot(m.vel);
             if d <= 1e-22 {
@@ -1627,6 +1677,41 @@ mod tests {
         f.step(CONTROL_DT);
         assert_eq!(f.time, CONTROL_DT);
         assert!(!f.encounters.limited && f.encounters.trials < 8);
+    }
+
+    #[test]
+    fn separating_overlapping_stages_spends_only_the_gap_under_the_lower_one() {
+        let mut f = crossing(0.);
+        let floor = |f: &Flight, id| {
+            let v = f.collider(id);
+            v.hull.clearance(
+                contact::GroundPatch::level(Body::Vale),
+                v.pos,
+                v.basis,
+                v.props.center,
+                v.gear,
+            )
+        };
+        let height = f.debris[0]
+            .instances()
+            .iter()
+            .map(|p| f64::from(p.part.spec().height))
+            .sum::<f64>();
+        f.debris[0].pos = Vec3::Y * VALE_RADIUS;
+        f.pos = f.debris[0].pos;
+        // One millimetre above the pad with four centimetres of overlap.
+        f.debris[0].pos = f.debris[0].pos + Vec3::Y * (0.001 - floor(&f, 1));
+        f.pos = f.pos + Vec3::Y * (0.001 + height - 0.04 - floor(&f, 0));
+        f.vel = Body::Vale.surface_velocity(f.pos);
+        f.debris[0].vel = Body::Vale.surface_velocity(f.debris[0].pos);
+        let mut w = Workspace::default();
+        w.candidates(&f, CONTROL_DT);
+        assert_eq!(w.first(&f, &f, CONTROL_DT, false), Ok(CONTROL_DT));
+        assert!(!w.contacts.is_empty());
+        let before = f.pos;
+        w.resolve(&mut f, CONTROL_DT);
+        assert!(floor(&f, 1) >= -1e-7, "remaining gap {}", floor(&f, 1));
+        assert!(f.pos.y - before.y > 0.038);
     }
 
     #[test]
