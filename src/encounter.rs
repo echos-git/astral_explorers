@@ -763,6 +763,12 @@ impl Pair {
     // supplies a lower bound. The current witnesses give an upper bound.
     // An iteration cap cannot turn an ambiguous overlap into a miss.
     fn gap(self, hint: Option<Vec3>) -> Gap {
+        self.gap_until(hint, f64::INFINITY)
+    }
+
+    // Once any support plane excludes the remaining sweep, the exact
+    // closest point is immaterial. The witnesses still bracket the gap.
+    fn gap_until(self, hint: Option<Vec3>, stop_above: f64) -> Gap {
         if let Form::Sphere(r) = self.a.form {
             let (distance, out) = self.b.nearest(self.a.offset - self.delta);
             let gap = distance - r;
@@ -829,7 +835,7 @@ impl Pair {
                 lower = projection;
                 normal = axis;
             }
-            if upper - lower <= TOL * 0.02 {
+            if lower > stop_above || upper - lower <= TOL * 0.02 {
                 break;
             }
             let near = simplex.push(p);
@@ -905,7 +911,7 @@ pub(crate) fn support(a: Path, b: Path, skin: f64) -> Option<(Touch, f64)> {
         b: b.piece,
         delta,
     };
-    let gap = pair.gap(None);
+    let gap = pair.gap_until(None, skin);
     if gap.upper > skin {
         return None;
     }
@@ -1013,6 +1019,7 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
     let Some([mut t, end]) = sphere_window(d, v, bound, duration) else {
         return Sweep::Clear;
     };
+    let speed_bound = v.len() + reach;
     let mut hint = None;
     let mut endpoint = None;
     let mut final_plane = None;
@@ -1023,7 +1030,9 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
             b: b.piece.rotated(b.spin, t),
             delta,
         };
-        let gap = pair.gap(hint);
+        // Translation plus rotational reach bounds closure along any
+        // unit normal. Keep the full skin as a margin near a tangent.
+        let gap = pair.gap_until(hint, skin + speed_bound * (end - t));
         hint = Some(gap.normal);
         if gap.upper <= skin {
             return gap.hit(t, delta);
@@ -1071,7 +1080,7 @@ fn query(a: Path, b: Path, duration: f64, skin: f64) -> Sweep {
                 let &(ref final_gap, speed, accel) = &*final_plane.get_or_insert_with(|| {
                     (
                         last.gap(Some(n)),
-                        v.len() + reach,
+                        speed_bound,
                         a.piece.curvature(a.spin) + b.piece.curvature(b.spin),
                     )
                 });
