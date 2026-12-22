@@ -1,7 +1,12 @@
 //! One clock for the active vehicle, its wreck and every released body.
 //! Reject far intervals first. Use a reusable trial for a possible
 //! encounter or concurrent breaks. Only nearby pairs need shape casts.
-use super::{contact::Hull, rotation::Basis, *};
+use super::{
+    contact::Hull,
+    impulse::{Motion, friction},
+    rotation::Basis,
+    *,
+};
 use crate::{
     airframe::Properties,
     encounter::{self, Path, Sweep as Cast, Touch, sphere_window},
@@ -209,40 +214,16 @@ impl Track {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Motion {
-    vel: Vec3,
-    spin: Vec3,
-    basis: Basis,
-    inv_mass: f64,
-    inv_i: Tensor,
-}
-
 impl Motion {
     fn new(view: &View<'_>) -> Self {
+        let basis = view.basis;
+        let inverse = view.props.inertia.inverse;
         Self {
             vel: view.vel,
             spin: view.spin,
-            basis: view.basis,
             inv_mass: view.props.mass.recip(),
-            inv_i: view.props.inertia.inverse,
+            inv_i: Tensor::symmetric(|axis| basis.world(inverse.apply(basis.local(axis)))),
         }
-    }
-
-    fn at(&self, arm: Vec3) -> Vec3 {
-        self.vel + self.spin.cross(arm)
-    }
-    fn apply(&mut self, arm: Vec3, impulse: Vec3) {
-        self.vel = self.vel + impulse * self.inv_mass;
-        let moment = self.basis.local(arm.cross(impulse));
-        self.spin = self.spin + self.basis.world(self.inv_i.apply(moment));
-    }
-    fn compliance(&self, arm: Vec3, normal: Vec3) -> (f64, f64) {
-        let arm = self.basis.local(arm);
-        let axis = arm.cross(self.basis.local(normal));
-        let turn = axis.dot(self.inv_i.apply(axis));
-        let trace = arm.dot(arm) * self.inv_i.trace() - arm.dot(self.inv_i.apply(arm));
-        (self.inv_mass + turn, self.inv_mass + trace - turn)
     }
 }
 
@@ -306,22 +287,24 @@ impl Constraint {
         motion[b].apply(self.hit.arm_b, impulse);
     }
 
-    fn project(&mut self, motion: &mut [Motion]) {
+    fn project(&mut self, motion: &mut [Motion]) -> bool {
         let n = self.hit.normal;
         let vn = self.relative(motion).dot(n);
         let push = (self.push + self.normal_mass * (self.rebound - vn)).max(0.);
-        self.apply(motion, n * (push - self.push));
+        let dp = push - self.push;
+        self.apply(motion, n * dp);
         self.push = push;
-        let v = self.relative(motion);
-        let trial = self.slide - (v - n * n.dot(v)) * self.tangent_mass;
-        let limit = 0.45 * push;
-        let slide = if trial.dot(trial) > limit * limit {
-            trial.normalized() * limit
-        } else {
-            trial
-        };
-        self.apply(motion, slide - self.slide);
+        let slide = friction(
+            self.slide,
+            self.relative(motion),
+            n,
+            self.tangent_mass,
+            0.45 * push,
+        );
+        let ds = slide - self.slide;
+        self.apply(motion, ds);
         self.slide = slide;
+        super::impulse::settled(dp, ds, self.normal_mass, self.tangent_mass)
     }
 }
 
@@ -633,7 +616,6 @@ impl Workspace {
                         self.motion.push(Motion {
                             vel: origin.v + body.surface_velocity(view.pos - origin.r),
                             spin: Vec3::Z * (-body.angular_speed()),
-                            basis: view.basis,
                             inv_mass: 0.,
                             inv_i: Tensor::default(),
                         });
@@ -715,8 +697,12 @@ impl Workspace {
             }
         }
         for _ in 0..if self.contacts.len() > mutual { 48 } else { 16 } {
+            let mut quiet = true;
             for c in &mut self.contacts {
-                c.project(&mut self.motion);
+                quiet &= c.project(&mut self.motion);
+            }
+            if quiet {
+                break;
             }
         }
         let mut last_pair = None;

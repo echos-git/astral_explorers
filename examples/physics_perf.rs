@@ -87,6 +87,18 @@ fn main() {
     let mut orbit = Flight::try_new(&pair).unwrap();
     orbit.launch();
     orbit.set_throttle(0.);
+    let mut support = orbit.clone();
+    assert!(support.stage());
+    measure("Two stacked bodies (first six ticks)", 12, || {
+        f.clone_from(&support);
+        for _ in 0..6 {
+            f.step(1. / 60.);
+        }
+        black_box(&f);
+    });
+    assert_eq!(f.debris().len(), 1);
+    assert!(!f.encounters.limited && f.time >= 0.09999);
+    println!("stacked {:?}", f.encounters);
     orbit.pos = Vec3::Y * 1_265_000.;
     orbit.vel = Vec3::X * 1671.;
     assert!(orbit.stage());

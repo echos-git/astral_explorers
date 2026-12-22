@@ -3,13 +3,13 @@
 //! Only the current contact set needs planetary precision.
 use super::{
     Attitude, Body, Deflection, Gear, LAND_HORIZONTAL, LAND_VERTICAL, PartPose, State, Vec3,
+    impulse::{Motion, friction},
     rotation::Basis,
 };
 use crate::{
     airframe::{Loads, Properties},
     craft::{Instance, Part, RAIL_DEPTH},
     encounter::Piece,
-    inertia::Tensor,
 };
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
@@ -638,7 +638,7 @@ impl Hull {
         };
         let origin = basis.local(position - patch.offset) - props.center;
         let mut motion = Motion {
-            velocity: basis.local(local.v - body.surface_velocity(position)),
+            vel: basis.local(local.v - body.surface_velocity(position)),
             spin: attitude.omega(props.inertia) + basis.local(Vec3::Z * body.angular_speed()),
             inv_mass: props.mass.recip(),
             inv_i: props.inertia.inverse,
@@ -667,8 +667,12 @@ impl Hull {
             }
         }
         for _ in 0..24 {
+            let mut quiet = true;
             for point in &mut self.points {
-                motion.project(point);
+                quiet &= motion.project(point);
+            }
+            if quiet {
+                break;
             }
         }
         let mut result = Contact::default();
@@ -771,35 +775,13 @@ fn supported(points: &[Point], up: Vec3) -> bool {
     nonzero
 }
 
-#[derive(Clone, Copy)]
-struct Motion {
-    velocity: Vec3,
-    spin: Vec3,
-    inv_mass: f64,
-    inv_i: Tensor,
-}
 impl Motion {
-    fn at(&self, arm: Vec3) -> Vec3 {
-        self.velocity + self.spin.cross(arm)
-    }
-    fn rotate(&self, torque: Vec3) -> Vec3 {
-        self.inv_i.apply(torque)
-    }
-    fn apply(&mut self, arm: Vec3, impulse: Vec3) {
-        self.velocity = self.velocity + impulse * self.inv_mass;
-        self.spin = self.spin + self.rotate(arm.cross(impulse));
-    }
     fn point(&self, arm: Vec3, normal: Vec3, feature: &Feature) -> Point {
         let foot = feature.gear == Some(Gear::Deployed);
         let vn = self.at(arm).dot(normal);
-        let axis = arm.cross(normal);
-        let normal_mass = (self.inv_mass + axis.dot(self.rotate(axis))).recip();
-        // Bound both eigenvalues of the tangent inverse mass by its trace
-        // (minus one copy of the isotropic translation). This keeps the
-        // projected disk step dissipative even on a long, asymmetric hull.
-        let r2 = arm.dot(arm);
-        let rotational = r2 * self.inv_i.trace() - arm.dot(self.rotate(arm));
-        let tangent_mass = (self.inv_mass + rotational - axis.dot(self.rotate(axis))).recip();
+        let (n, t) = self.compliance(arm, normal);
+        let normal_mass = n.recip();
+        let tangent_mass = t.recip();
         let normal_limit = if foot { LAND_VERTICAL } else { 2. };
         Point {
             part: feature.part,
@@ -817,22 +799,24 @@ impl Motion {
             separating: vn > 1e-7,
         }
     }
-    fn project(&mut self, p: &mut Point) {
+    fn project(&mut self, p: &mut Point) -> bool {
         let normal_speed = self.at(p.arm).dot(p.normal);
         let push = (p.push + (p.rebound - normal_speed) * p.normal_mass).max(0.);
-        self.apply(p.arm, p.normal * (push - p.push));
+        let dp = push - p.push;
+        self.apply(p.arm, p.normal * dp);
         p.push = push;
 
-        let velocity = self.at(p.arm);
-        let slip = velocity - p.normal * velocity.dot(p.normal);
-        let mut next = p.friction - slip * p.tangent_mass;
-        let limit = p.grip * push;
-        let squared = next.dot(next);
-        if squared > limit * limit {
-            next = next * (limit / squared.sqrt());
-        }
-        self.apply(p.arm, next - p.friction);
+        let next = friction(
+            p.friction,
+            self.at(p.arm),
+            p.normal,
+            p.tangent_mass,
+            p.grip * push,
+        );
+        let ds = next - p.friction;
+        self.apply(p.arm, ds);
         p.friction = next;
+        super::impulse::settled(dp, ds, p.normal_mass, p.tangent_mass)
     }
 }
 

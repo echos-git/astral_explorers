@@ -10,6 +10,8 @@ mod ground;
 use ground::{Ground, Sweep};
 #[path = "guidance.rs"]
 mod guidance;
+#[path = "impulse.rs"]
+mod impulse;
 #[path = "intercept.rs"]
 mod intercept;
 pub use intercept::EncounterStats;
