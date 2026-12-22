@@ -169,6 +169,43 @@ mod tests {
         assert!((rig.body(car).velocity() - v - gravity * h).len() < 1e-11);
     }
 
+    // Independent scalar reference. The guide locks rotation, so use
+    // vertical drop as the independent variable and solve for kinetic
+    // energy and elapsed time up to the first corner touching the bed.
+    // No geometry, time integration or impulse code from the solver.
+    fn ramp_reference() -> (f64, f64, f64) {
+        let speed = 208_f64.sqrt(); // (12, -8) m/s
+        let (dx, dy) = (12. / speed, 8. / speed);
+        let area = 0.02 * dx + 0.04 * dy;
+        let g = 9.81;
+        // 8 kg, starting with 832 J. Dry fall to first immersion,
+        // then 0.1 m of partial wetting. Full displacement is 4 kg.
+        let mut energy: f64 = 832. + 8. * g;
+        let mut time = ((energy / 4.).sqrt() - speed) / (dy * g);
+        let power_per_drop = |h: f64, e: f64| {
+            let fraction = (10. * (h - 1.)).min(1.);
+            let u = (e / 4.).sqrt();
+            let drag = (410. * area * u + 4.6) * u * fraction;
+            g * (8. - 4. * fraction) - drag / dy
+        };
+        let stop = (1.75 - 0.25 * 0.1) * 8. / 11.;
+        for (a, b) in [(1., 1.1), (1.1, stop)] {
+            let dh = (b - a) / 4096.;
+            for j in 0..4096 {
+                let h = a + j as f64 * dh;
+                let mid = energy + 0.5 * dh * power_per_drop(h, energy);
+                energy += dh * power_per_drop(h + 0.5 * dh, mid);
+                time += dh / (dy * (mid / 4.).sqrt());
+            }
+        }
+        let loss = 832. + g * (8. * stop - 4. * (stop - 1.05)) - energy;
+        // Inelastic impact followed by support until 0.5 s. The guide
+        // can supply no impulse along its own axis.
+        let normal = (0.25 * dx + dy) / 1.0625_f64.sqrt();
+        let impulse = (8. * (energy / 4.).sqrt() + 4. * g * dy * (0.5 - time)) / normal;
+        (time, loss, impulse)
+    }
+
     #[test]
     fn t07_water_guide_on_a_wet_ramp() {
         let up = Vec3::Y;
@@ -222,15 +259,18 @@ mod tests {
                 first as f64 / hz as f64
             );
             assert!(first > 0 && work > 0. && impulse > 0. && velocity.len() < 0.001);
-            (work, impulse)
+            (first as f64 / hz as f64, work, impulse)
         };
-        let a = pass(240);
-        let b = pass(480);
-        let c = pass(960);
-        let d = pass(1920);
-        for [x, y, z, r] in [[a.0, b.0, c.0, d.0], [a.1, b.1, c.1, d.1]] {
-            assert!((x - r).abs() > (y - r).abs() && (y - r).abs() > (z - r).abs());
-            assert!((z / r - 1.).abs() < 0.02);
+        let (time, loss, reaction) = ramp_reference();
+        eprintln!("reference {time:.9} s, {loss:.6} J, {reaction:.6} N s");
+        for hz in [240, 480, 960, 1920, 3840, 7680] {
+            let (first, work, impulse) = pass(hz);
+            let dt = 1. / hz as f64;
+            assert!((first - time).abs() <= dt);
+            // First-order error envelope. Partial wetting need not
+            // align with a step, so individual errors may oscillate.
+            assert!((work / loss - 1.).abs() < 0.5 * dt);
+            assert!((impulse / reaction - 1.).abs() < 0.5 * dt);
         }
     }
 }
