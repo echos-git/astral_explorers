@@ -489,7 +489,13 @@ impl Mission {
                     cx,
                     y + 89.,
                     12.,
-                    if f.load_g > flight::SAFE_G { RED } else { MINT },
+                    if f.blacked_out() {
+                        RED
+                    } else if f.load_g > flight::SAFE_G {
+                        AMBER
+                    } else {
+                        MINT
+                    },
                     MONO,
                     format_args!("{:.1}g", f.load_g),
                 );
@@ -505,7 +511,7 @@ impl Mission {
                 if side < 0. { "THR" } else { "LOAD" },
             );
         }
-        let can_wake = !self.paused && f.status == Status::Landed;
+        let can_wake = !self.paused && !f.blacked_out() && f.status == Status::Landed;
         if g.clicked(rect(x - 148., y - 74., 45., 148.)) && (enabled || can_wake) {
             self.hud.dragging = true;
         }
@@ -513,7 +519,7 @@ impl Mission {
             self.warp.cancel();
             f.set_throttle(0.5 + f64::from(((y - g.my) / 126.).clamp(-1., 1.).asin()) / 1.26);
         }
-        if !g.i.down {
+        if !g.i.down || f.blacked_out() {
             self.hud.dragging = false;
         }
         let bx = x - 236.;
@@ -927,10 +933,13 @@ impl Mission {
         g.fill(rect(x + 145., y + 16., 64., 1.), METAL);
         lamp(g, x + 222., y + 15., if f.autopilot { LAMP } else { AMBER });
         well(g, rect(x + 11., y + 29., 222., 43.));
+        let blackout = f.blacked_out() && f.status != Status::Crashed;
         let status = if self.warp == Warp::AtNode {
             "Node reached"
         } else if self.paused {
             "Flight paused"
+        } else if blackout {
+            "Crew blackout"
         } else if matches!(self.warp, Warp::ToNode(_)) {
             "Warp to node"
         } else if f.grounded() && matches!(f.status, Status::Pad | Status::Flying) {
@@ -938,7 +947,14 @@ impl Mission {
         } else {
             f.guidance()
         };
-        g.center(x + 122., y + 40., 16., MINT, MONO, status);
+        g.center(
+            x + 122.,
+            y + 40.,
+            16.,
+            if blackout { RED } else { MINT },
+            MONO,
+            status,
+        );
         let action = rect(x + 11., y + 79., 222., 38.);
         if self.paused {
             if key(g, action, "RESUME    P", true) {
@@ -950,6 +966,8 @@ impl Mission {
             "Paused     P or Space to resume"
         } else if matches!(self.warp, Warp::ToNode(_)) {
             "SPACE   Cancel warp"
+        } else if blackout {
+            "X   Emergency engine cutoff"
         } else if f.status == Status::Landed {
             match (f.stages().len() > 1, f.gear() != Gear::Missing) {
                 (true, true) => "Space   Stage     G   Gear",
@@ -971,6 +989,24 @@ impl Mission {
             "W/S  Pitch   A/D  Yaw   Q/E  Roll"
         };
         g.center(x + 122., y + 79., 12., WHITE, BOLD, hint);
+        if f.crew_strain() >= 0.005 && f.status != Status::Crashed {
+            let color = if blackout { RED } else { AMBER };
+            g.txt(x + 15., y + 100., 11., color, BOLD, "CREW STRAIN");
+            g.right(
+                x + 228.,
+                y + 99.,
+                12.,
+                color,
+                MONO,
+                format_args!("{:.0}%", f.crew_strain() * 100.),
+            );
+            g.fill(rect(x + 15., y + 117., 213., 3.), NIGHT);
+            g.fill(
+                rect(x + 15., y + 117., 213. * f.crew_strain() as f32, 3.),
+                color,
+            );
+            return;
+        }
         g.center(
             x + 122.,
             y + 101.,
@@ -1024,7 +1060,7 @@ impl Mission {
             return Action::Stay;
         }
         if !self.paused() && f.status == Status::Landed {
-            let powered = f.stages().last().unwrap().available_thrust() > 0.;
+            let powered = !f.blacked_out() && f.stages().last().unwrap().available_thrust() > 0.;
             let width = if powered { 426. } else { 278. };
             let r = rect((g.w - width) * 0.5, 88., width, 61.);
             panel(g, r);
@@ -1061,16 +1097,14 @@ impl Mission {
         Action::Stay
     }
     pub(super) fn draw_instruments(&mut self, g: &mut Canvas) -> Action {
-        let enabled = !self.paused() && matches!(self.sim.status, Status::Pad | Status::Flying);
+        let manual = !self.paused() && !self.sim.blacked_out();
+        let enabled = manual && matches!(self.sim.status, Status::Pad | Status::Flying);
         if self.view == View::Pilot && self.sim.status == Status::Flying && !self.sim.grounded() {
             self.trajectory(g);
         }
         self.clock(g);
         self.altimeter(g);
-        self.stages(
-            g,
-            enabled || (!self.paused() && self.sim.status == Status::Landed),
-        );
+        self.stages(g, enabled || (manual && self.sim.status == Status::Landed));
         self.navball(g, enabled);
         if self.view == View::Pilot {
             self.camera_panel(g);

@@ -15,6 +15,8 @@ pub struct Stress {
     pub damage: f64,
     /// Outboard part at the most loaded attachment. Failure takes priority.
     pub part: Option<Part>,
+    /// Highest proper acceleration at a capsule center, in g.
+    pub(crate) cabin_g: f64,
 }
 
 fn vector([x, y, z]: [f32; 3]) -> Vec3 {
@@ -28,6 +30,7 @@ struct Member {
     dry: f64,
     transverse: f64,
     anisotropy: f64,
+    pod: bool,
 }
 
 impl Member {
@@ -40,6 +43,7 @@ impl Member {
             center: vector(pose.center()),
             axis: vector(pose.direction([0., 1., 0.])).normalized(),
             dry: spec.dry,
+            pod: v.part.pod(),
             transverse,
             anisotropy: radius * radius / 2. - transverse,
         }
@@ -206,7 +210,7 @@ impl Stack {
     // Subtract the free rigid acceleration from each applied wrench.
     // Keeping products of inertia here is important for an offset load:
     // the residuals must sum to zero in both force and moment.
-    fn balance(&self, propellant: &[f64; MAX_PARTS], omega: Vec3, loads: &mut [Loads]) {
+    fn balance(&self, propellant: &[f64; MAX_PARTS], omega: Vec3, loads: &mut [Loads]) -> f64 {
         let mut moments = self.dry;
         for (p, &kg) in self.members.iter().zip(propellant) {
             if kg > 0. {
@@ -232,13 +236,18 @@ impl Stack {
         let det = x.dot(yz);
         debug_assert!(det > 0.);
         let alpha = Vec3::new(rhs.dot(yz), rhs.dot(z.cross(x)), rhs.dot(x.cross(y))) * det.recip();
+        let mut cabin_a2 = 0_f64;
         for ((p, load), &kg) in self.members.iter().zip(loads).zip(propellant) {
             let r = p.center - center;
             let m = p.dry + kg;
             let a = acceleration + alpha.cross(r) + omega.cross(omega.cross(r));
+            if p.pod {
+                cabin_a2 = cabin_a2.max(a.dot(a));
+            }
             load.force = load.force - a * m;
             load.torque = load.torque - (p.inertia(alpha) + omega.cross(p.inertia(omega))) * m;
         }
+        cabin_a2.sqrt() / crate::flight::G0
     }
 }
 
@@ -309,9 +318,11 @@ impl Structure {
         let row = stages.len() - 1;
         let stack = &self.stacks[row];
         let loads = &mut loads[..stack.members.len()];
-        stack.balance(&stages[row].loads, omega, loads);
         let mut peak = 0.;
-        let mut stress = Stress::default();
+        let mut stress = Stress {
+            cabin_g: stack.balance(&stages[row].loads, omega, loads),
+            ..Stress::default()
+        };
         // A failed section unloads its neighbors. Accrue damage only
         // through the first failure in this interval, including ties.
         let mut increments = [0.; MAX_PARTS];
@@ -455,6 +466,7 @@ mod tests {
         let stack = frame.stacks.pop().unwrap();
         let mut parts = stack.members;
         parts[0].dry = 1.;
+        parts[0].pod = true;
         parts[1].dry = 1.;
         let spacing = parts[0].center.y - parts[1].center.y;
         frame.stacks.push(Stack::bake(parts, stack.joints));
@@ -476,7 +488,9 @@ mod tests {
             frame.update(&stages, Vec3::ZERO, &mut loads, 0.1);
             assert!((loads[1].force.y + reaction).abs() < 1e-9);
             loads.fill(Loads::default());
-            frame.update(&stages, Vec3::Z * 2., &mut loads, 0.1);
+            let spin = frame.update(&stages, Vec3::Z * 2., &mut loads, 0.1);
+            let radius = spacing * (1. + lower) / (2. + upper + lower);
+            assert!((spin.cabin_g * crate::flight::G0 - 4. * radius).abs() < 1e-9);
             let tension = 4. * spacing * (1. + upper) * (1. + lower) / (2. + upper + lower);
             assert!((loads[1].force.y + tension).abs() < 1e-9);
         }

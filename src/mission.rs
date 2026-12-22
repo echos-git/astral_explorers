@@ -199,6 +199,15 @@ impl Mission {
         if self.paused() || self.sim.status == Status::Crashed {
             return;
         }
+        // The crew can lose manual control without disabling flight
+        // computers, the emergency cutoff or the flight menu.
+        if self.sim.blacked_out() {
+            if g.hit(b'X') {
+                self.warp.cancel();
+                self.sim.set_throttle(0.);
+            }
+            return;
+        }
         let parked = self.sim.status == Status::Landed;
         if g.hit(b'G') {
             self.sim.toggle_gear();

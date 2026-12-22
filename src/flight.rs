@@ -557,6 +557,28 @@ pub enum Hold {
     Retrograde,
     Upright,
 }
+/// One crew for the retained vehicle. Gameplay tuning uses seconds of
+/// simulated time, including the finite impulse response on touchdown.
+#[derive(Debug, Default)]
+struct Crew {
+    strain: f64,
+    blackout: bool,
+}
+
+impl Crew {
+    fn advance(&mut self, g: f64, dt: f64) {
+        if g > SAFE_G {
+            // One second at 10 g over the sustained limit fills the meter.
+            self.strain = (self.strain + dt * ((g - SAFE_G) * 0.1).powi(2)).min(1.);
+            self.blackout |= self.strain >= 1.;
+        } else if self.strain > 0. {
+            // Less relief near the limit. Hysteresis keeps control stable.
+            self.strain = (self.strain - dt * 0.15 * (1. - g / SAFE_G)).max(0.);
+            self.blackout &= self.strain > 0.25;
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Flight {
     pub time: f64,
@@ -573,6 +595,7 @@ pub struct Flight {
     hold: Hold,
     pub peak_g: f64,
     pub load_g: f64,
+    crew: Crew,
     ground: Ground,
     thermal: crate::thermal::Thermal,
     structure: Structure,
@@ -624,6 +647,7 @@ impl Flight {
             hold: Hold::Inertial,
             peak_g: 0.,
             load_g: 0.,
+            crew: Crew::default(),
             stress: Stress::default(),
             touchdown_speed: 0.,
             coast: None,
@@ -638,6 +662,12 @@ impl Flight {
 
     pub fn stages(&self) -> &[Stage] {
         &self.stages
+    }
+    pub fn crew_strain(&self) -> f64 {
+        self.crew.strain
+    }
+    pub fn blacked_out(&self) -> bool {
+        self.crew.blackout
     }
     pub fn gear(&self) -> Gear {
         self.gear
@@ -886,6 +916,15 @@ impl Flight {
         if !self.airframe.has_gear(&self.stages) {
             self.gear = Gear::Missing;
         }
+        if self.crew.strain > 0.
+            && !self
+                .group(self.stages.len() - 1)
+                .instances
+                .iter()
+                .any(|p| p.part.pod())
+        {
+            self.crew = Crew::default();
+        }
         let after = self.airframe.properties(&self.stages);
         // A retained point on a rotating stack has the same position and
         // velocity on both sides of a cut. Its new mass center does not.
@@ -993,6 +1032,7 @@ impl Flight {
         } else {
             target
         };
+        self.crew.advance(VALE_G / G0, until - self.time);
         self.consume(pulse, until - self.time);
         self.time = until;
         self.seat_on_pad();
@@ -1001,12 +1041,13 @@ impl Flight {
         self.step_to(self.time + dt);
     }
     /// Stop at an exact absolute mission time, including fractional maneuver
-    /// epochs. Contact or structural failure can end the flight earlier.
+    /// epochs. Touchdown or loss of the vehicle can stop the step early.
     pub fn step_to(&mut self, target: f64) {
         if !target.is_finite() || target <= self.time {
             return;
         }
         if self.status == Status::Landed {
+            self.crew.advance(self.load_g, target - self.time);
             self.follow_support(target);
             return;
         }
@@ -1129,6 +1170,10 @@ impl Flight {
                     arc.local.v + basis.world(self.attitude.omega(props.inertia).cross(shift));
                 self.attitude.retain_rate(props.inertia, after.inertia);
             }
+            self.crew.advance(self.stress.cabin_g, elapsed);
+            if self.blacked_out() {
+                self.attitude.axes = Vec3::ZERO;
+            }
             self.peak_g = self.peak_g.max(self.load_g);
             let world = arc.world();
             self.time = arc.time;
@@ -1220,6 +1265,23 @@ mod tests {
     fn reference() -> Flight {
         Flight::try_new(&Craft::default()).unwrap()
     }
+    #[test]
+    fn crew_tolerates_a_jolt_but_needs_relief_after_sustained_load() {
+        let mut crew = Crew::default();
+        crew.advance(40., 0.025);
+        assert!(!crew.blackout && (0.29..0.30).contains(&crew.strain));
+        crew.advance(1., 3.);
+        assert_eq!(crew.strain, 0.);
+        for _ in 0..300 {
+            crew.advance(10., 1. / 60.);
+        }
+        assert!(crew.blackout);
+        crew.advance(0., 4.);
+        assert!(crew.blackout);
+        crew.advance(0., 1.);
+        assert!(!crew.blackout);
+    }
+
     fn throttleable() -> Flight {
         let mut c = Craft::default();
         c.set_config(8, crate::craft::Config::default()).unwrap();
