@@ -49,7 +49,7 @@ mod rotation;
 #[path = "splash.rs"]
 mod splash;
 pub use crate::craft::structure::{
-    AttachmentLoad, Deflection, IgnitionLoads, PartPose, Stress, WallBand, WallLoad,
+    AttachmentLoad, Deflection, IgnitionLoads, PartPose, PathLink, Stress, WallBand, WallLoad,
 };
 use crate::{
     airframe::Airframe,
@@ -1008,6 +1008,12 @@ impl Flight {
 
     pub fn attachment_loads(&self) -> impl ExactSizeIterator<Item = AttachmentLoad> + '_ {
         self.structure.reactions(self.physical_row())
+    }
+
+    /// Other links in a loop through the selected attachment, if any.
+    /// Indices apply only to the current attachment_loads snapshot.
+    pub fn alternate_path(&self, index: usize) -> Option<impl Iterator<Item = PathLink> + '_> {
+        self.structure.alternate_path(self.physical_row(), index)
     }
 
     /// Potential bearing surfaces within the retained craft, including

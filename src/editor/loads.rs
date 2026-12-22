@@ -146,13 +146,15 @@ impl Preview {
         }
         let group = report.groups.last().unwrap();
         let [a, b] = slots.map(|i| group.instances[i].part.spec().label);
+        let route = self.loads.alternate_path(self.focus);
+        let path = if route.is_some() { "  /  LOOP" } else { "" };
         g.center(
             glass.cx(),
             y + 4.,
             13.,
             GOLD,
             MONO,
-            format_args!("{kind}  {:02} / {n:02}", self.focus + 1),
+            format_args!("{kind}  {:02} / {n:02}{path}", self.focus + 1),
         );
         g.center(
             glass.cx(),
@@ -170,6 +172,11 @@ impl Preview {
             );
             return;
         };
+        if let Some(route) = route {
+            load_path::trace(g, load, route, group, &[], |p| {
+                visible(p).then(|| point(c, p))
+            });
+        }
         // Both gauges have the same 100% endpoint. Reserve a separate
         // monospaced column even when a fitting is far beyond yield.
         let bar_x = x + 61.;
@@ -278,6 +285,9 @@ mod tests {
         let panel = e.loads.as_ref().unwrap();
         assert_eq!(panel.loads.joints.iter().filter(|l| l.weld).count(), 4);
         assert!(panel.loads.walls.is_empty());
+        let seam = panel.loads.joints.iter().position(|l| l.weld).unwrap();
+        let alternate = panel.loads.alternate_path(seam).unwrap().count();
+        assert!(alternate >= 3);
 
         let mut f = Flight::try_new(&e.craft).unwrap();
         // Match the preview's free, non-rotating load case.
@@ -286,6 +296,7 @@ mod tests {
         f.set_throttle(1.);
         f.step(0.001);
         assert_eq!(panel.loads.joints.len(), f.attachment_loads().len());
+        assert_eq!(f.alternate_path(seam).unwrap().count(), alternate);
         for (a, b) in panel.loads.joints.iter().zip(f.attachment_loads()) {
             assert_eq!(a.slots, b.slots);
             assert!(
@@ -298,6 +309,7 @@ mod tests {
         e.draw(&mut Canvas::new(&mut frame, &input), 0.);
         let panel = e.loads.as_mut().unwrap();
         assert!(panel.loads.joints.iter().all(|l| !l.weld));
+        assert!(panel.loads.alternate_path(0).is_none());
         assert_eq!(panel.loads.walls.len(), 4);
         panel.focus = panel.loads.joints.len();
         let mut frame = Frame::default();

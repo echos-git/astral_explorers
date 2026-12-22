@@ -64,6 +64,26 @@ impl AttachmentLoad {
 pub struct IgnitionLoads {
     pub joints: Vec<AttachmentLoad>,
     pub walls: Vec<WallLoad>,
+    cycles: closure::Cycles,
+}
+
+/// One socket on an alternate structural path, in design coordinates.
+#[derive(Clone, Copy)]
+pub struct PathLink {
+    pub slots: [usize; 2],
+    pub socket: Vec3,
+}
+
+impl IgnitionLoads {
+    pub fn alternate_path(&self, index: usize) -> Option<impl Iterator<Item = PathLink> + '_> {
+        Some(self.cycles.bypass(index)?.map(|i| {
+            let j = &self.joints[i];
+            PathLink {
+                slots: j.slots,
+                socket: j.socket,
+            }
+        }))
+    }
 }
 
 impl Craft {
@@ -92,6 +112,7 @@ impl Craft {
         IgnitionLoads {
             joints: frame.reactions(0).collect(),
             walls: frame.wall_loads(0).collect(),
+            cycles: frame.stacks[0].closure.cycles.clone(),
         }
     }
 }
@@ -666,6 +687,21 @@ impl Structure {
     pub fn deflection(&self, row: usize, slot: usize) -> Option<Deflection> {
         let id = self.stacks[row].members.get(slot)?.id;
         Some(self.pose[id])
+    }
+
+    pub fn alternate_path(
+        &self,
+        row: usize,
+        index: usize,
+    ) -> Option<impl Iterator<Item = PathLink> + '_> {
+        let stack = &self.stacks[row];
+        Some(stack.closure.cycles.bypass(index)?.map(|i| {
+            let j = &stack.joints[i];
+            PathLink {
+                slots: [j.parent, j.child],
+                socket: j.socket,
+            }
+        }))
     }
 
     /// Internal velocity at a material point, in vehicle coordinates.
@@ -1411,6 +1447,29 @@ mod tests {
         let mut frame = Structure::new(&craft, &report);
         let mut stages = report.stages().unwrap();
         assert!(stages[0].outputs[2] > 0.);
+        // A single square. Every side has a three-link bypass,
+        // whereas the motor below is a structural dead end.
+        let mut redundant = 0;
+        for (i, load) in frame.reactions(0).enumerate() {
+            if load.slots.contains(&2) {
+                assert!(frame.alternate_path(0, i).is_none());
+                continue;
+            }
+            let path = frame.alternate_path(0, i).unwrap();
+            let mut odd = 0u64;
+            let mut links = 0;
+            for edge in path {
+                assert!(!edge.slots.iter().all(|slot| load.slots.contains(slot)));
+                for slot in edge.slots {
+                    odd ^= 1 << slot;
+                }
+                links += 1;
+            }
+            assert_eq!(links, 3);
+            assert_eq!(odd, (1 << load.slots[0]) | (1 << load.slots[1]));
+            redundant += 1;
+        }
+        assert_eq!(redundant, 4);
         let mut loads = [Loads::default(); 5];
         loads[4].force = Vec3::Y * 10_000.;
         let mut reload = loads;
@@ -1421,6 +1480,7 @@ mod tests {
         assert!(cuts.components().is_empty());
         frame.cut_feeds(&mut report, 0);
         assert_eq!(frame.detach_failed(&mut report, 0, &cuts), 0);
+        assert!((0..frame.reactions(0).len()).all(|i| frame.alternate_path(0, i).is_none()));
         report.routing.update(0, &mut stages[0]);
         assert_eq!(stages[0].outputs[2], 0.);
         assert!(stages[0].loads[3] > 0. && stages[0].loads[4] > 0.);

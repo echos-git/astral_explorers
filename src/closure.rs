@@ -27,7 +27,47 @@ impl Leg {
 pub(super) struct Closure {
     legs: Vec<Leg>,
     offsets: Vec<usize>,
+    pub cycles: Cycles,
     factor: Factor,
+}
+
+/// Each extra attachment closes one path in the spanning tree. Only
+/// the tree needs to fit in a word, regardless of the number of welds.
+#[derive(Clone, Debug, Default)]
+pub(super) struct Cycles {
+    tree: usize,
+    paths: Vec<u64>,
+}
+
+impl Cycles {
+    /// A tree edge can be bypassed iff some extra link crosses its
+    /// cut. Prefer the shortest such fundamental cycle for display.
+    /// Return its other connections as a set, in stable index order.
+    pub fn bypass(&self, index: usize) -> Option<impl Iterator<Item = usize> + use<>> {
+        let (mut path, extra) = if index < self.tree {
+            let bit = 1 << index;
+            let (i, &mask) = self
+                .paths
+                .iter()
+                .enumerate()
+                .filter(|&(_, &m)| m & bit != 0)
+                .min_by_key(|&(_, &m)| m.count_ones())?;
+            (mask ^ bit, Some(self.tree + i))
+        } else {
+            (*self.paths.get(index - self.tree)?, None)
+        };
+        Some(
+            std::iter::from_fn(move || {
+                if path == 0 {
+                    return None;
+                }
+                let i = path.trailing_zeros() as usize;
+                path &= path - 1;
+                Some(i)
+            })
+            .chain(extra),
+        )
+    }
 }
 
 pub(super) fn packed(x: &[f64]) -> Loads {
@@ -54,13 +94,17 @@ impl Closure {
             descendants[j.parent] |= descendants[j.child];
         }
         let mut shape = Self::default();
+        shape.cycles.tree = tree.len();
+        shape.cycles.paths.reserve_exact(extra.len());
         for link in extra {
             shape.offsets.push(shape.legs.len());
+            let mut mask = 0;
             for (index, j) in tree.iter().enumerate() {
                 let subtree = descendants[j.child];
                 let a = subtree & (1 << link.child) != 0;
                 let b = subtree & (1 << link.parent) != 0;
                 if a != b {
+                    mask |= 1 << index;
                     shape.legs.push(Leg {
                         index,
                         arm: link.socket - j.socket,
@@ -68,6 +112,7 @@ impl Closure {
                     });
                 }
             }
+            shape.cycles.paths.push(mask);
         }
         shape.offsets.push(shape.legs.len());
 

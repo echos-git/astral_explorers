@@ -3,6 +3,8 @@
 pub mod bearing;
 #[path = "handle.rs"]
 pub mod handle;
+#[path = "load_path.rs"]
+pub mod load_path;
 use crate::platform::{self, Frame, Input, Text, Vertex};
 use std::fmt::{Display, Write};
 pub type Color = u32;

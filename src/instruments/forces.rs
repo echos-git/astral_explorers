@@ -257,6 +257,13 @@ impl History {
         }
         self.sample(f.time, peak);
         let selected = hovered.or(worst);
+        let route = selected
+            .filter(|_| bearing.is_none())
+            .and_then(|(i, _, _)| f.alternate_path(i));
+        let looped = route.is_some();
+        if let (Some(cam), Some(route), Some((_, load, _))) = (cam, route, &selected) {
+            load_path::trace(g, load, route, group, f.part_poses(), |p| project(cam, p));
+        }
         let ring = match bearing {
             Some((_, _, p)) => p,
             None => selected.and_then(|(_, _, p)| p),
@@ -309,6 +316,7 @@ impl History {
             return;
         };
         let kind = if load.weld { "WELD" } else { "MOUNT" };
+        let path = if looped { "  LOOP" } else { "" };
         let [a, b] = load.slots.map(|i| group.instances[i].part.spec().label);
         g.txt(
             x,
@@ -316,7 +324,7 @@ impl History {
             12.,
             GOLD,
             MONO,
-            format_args!("{kind} {:02}", index + 1),
+            format_args!("{kind} {:02}{path}", index + 1),
         );
         g.right(end, y + 68., 12., WHITE, BOLD, format_args!("{a} / {b}"));
         for (i, (label, v)) in [("Fitting", load.fitting_ratio), ("Wall", load.wall_ratio)]
