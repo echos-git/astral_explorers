@@ -220,3 +220,64 @@ impl Gear {
         }
     }
 }
+
+/// Find the fastest sustainable stroke. At a fixed linkage pose the
+/// angular impulse limit times requested rate is the work budget.
+/// Each sample returns the response and excess at the requested rate.
+/// The last sample always belongs to the accepted motor setting.
+pub(super) fn limit<T>(
+    full: f64,
+    budget: f64,
+    release: Option<f64>,
+    mut sample: impl FnMut(f64) -> (T, f64),
+) -> (T, f64) {
+    debug_assert!(full > budget && budget >= 0.);
+    let (stopped, mut a) = sample(0.);
+    if a >= 0. {
+        // Passive support can carry more than the driving torque.
+        return (stopped, 0.);
+    }
+    let (mut lo, mut hi) = (0., 1.);
+    let mut b = full - budget;
+    let mut next = release.map_or(0.5, |s| s + (1. - s) * budget / full);
+    for _ in 0..10 {
+        // Below the speed of the rising chassis the feet can be clear
+        // and the resistance identically zero. Use a loaded secant or
+        // bisect this plateau instead of iterating inside it.
+        let (motion, error) = sample(next);
+        if error.abs() <= 1e-6 * budget {
+            return (motion, next);
+        }
+        let mut guess = None;
+        if error > 0. {
+            if b > error {
+                guess = Some(next - error * (hi - next) / (b - error));
+            }
+            hi = next;
+            b = error;
+        } else {
+            lo = next;
+            a = error;
+        }
+        next = guess
+            .filter(|s| *s > lo + (hi - lo) * 1e-9 && *s < hi)
+            .unwrap_or_else(|| {
+                if a <= -budget
+                    && let Some(s) = release
+                    && s < hi
+                {
+                    let estimate = s + (hi - s) * budget / (budget + b);
+                    if estimate > lo + (hi - lo) * 1e-9 {
+                        return estimate;
+                    }
+                }
+                let ratio = if a <= -budget {
+                    0.5
+                } else {
+                    (-a / (b - a)).clamp(0.01, 0.99)
+                };
+                lo + (hi - lo) * ratio
+            });
+    }
+    (sample(lo).0, lo)
+}

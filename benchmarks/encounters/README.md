@@ -141,3 +141,13 @@ For a 0.10 mm crossing during extension, the straight path missed at 60 Hz and h
 The cast evaluates the hinge before body rotation and carries the contact patch at the resolved time. It retains the rigid solver for fixed parts. A load change within one trial uses the mean accepted phase rate, so the endpoint matches the ground solve. The trial still approximates body translation, flex and angular rate between endpoints.
 
 In the separate 168 staging and crash replays, the elapsed simulation time, debris count, impact count and maximum trial count matched before and after. The highest p95 per-tick CPU time was 2.614 ms and the single worst tick was 12.316 ms. These replays check the ordinary path with fixed legs.
+
+### Motor load on a second vehicle
+
+Run `cargo test --locked --lib intercraft::gear_load`. Two parallel vehicles have no initial relative velocity. One has a capsule and four tanks on either side of its gear ring. The other has nine tanks. The foot starts 1 mm away, 0.85 s into extension. The test compares the first 1.042 ms with free motion and follows the push for 200 ms at 60 and 3,840 Hz. In the second case two identical rings push against each other and one reverses under load.
+
+At first touch the shoe matches an opening hull or brakes against an incoming one. Only the subsequent loaded interval can spend motor torque. Sum the angular impulse from all contacts on a ring, including friction. Linked feet run at the most loaded ring's speed. Two driven links pushing directly against each other share a speed reduction. Solve trial speeds from the same incoming motion and charge wear and energy once. A briefly unloaded joint can close a gap within the existing 0.12 mm support tolerance. During a loaded encounter use a 960 Hz clock within the main update.
+
+Before this limit, the first 1.042 ms gave the two vehicles 70.7 kJ of relative kinetic energy. The drive could have supplied at most 0.75 kJ even at peak free speed for the whole interval. With torque limited, that energy was 0.56 J and the 200 ms radial speeds were 2.536 and 2.534 m/s. Continuous actuator load caused no impact notifications. Opposing drives matched their extension to within a millionth of the stroke before reversal.
+
+The two tests exercise free vehicles. The ground solve still handles the normal advance of a planted foot. A simultaneous encounter includes the ground in the impulse solve but the two solvers do not share a continuous motor state within each substep. In the 168 fixed-leg staging and crash replays all event and maximum trial counts matched. Per-thread CPU times reached 2.58 ms for the highest p95 and 11.11 ms for the worst single tick.

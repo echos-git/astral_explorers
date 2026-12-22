@@ -1266,7 +1266,10 @@ fn advance_convex(
         // unit normal. Keep the full skin as a margin near a tangent.
         let gap = pair.gap_until(hint, skin + speed_bound * (end - t));
         hint = Some(gap.normal);
-        if gap.upper <= skin {
+        // A tight link query can bracket its smaller skin at the
+        // simplex tolerance. Keep that witness before the lower
+        // bound vanishes and prevents the next positive step.
+        if gap.upper <= skin || (gap.lower <= skin && gap.upper <= TOL) {
             return gap.hit(t, pair.delta);
         }
         if gap.lower <= 0. {

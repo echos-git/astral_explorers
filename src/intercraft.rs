@@ -19,6 +19,8 @@ pub(super) use compression::{Compression, ContactLoad};
 #[path = "manifold.rs"]
 mod manifold;
 pub(super) use manifold::History;
+#[path = "gear_load.rs"]
+mod gear_load;
 #[path = "swing.rs"]
 mod swing;
 
@@ -493,14 +495,32 @@ impl Constraint {
         let (bn, bt) = motion[b].compliance(point - d, n, self.axes[1]);
         self.normal_mass = (an + bn).recip();
         self.tangent_mass = (at + bt).recip();
+        self.incident(motion, material);
+    }
+
+    fn incident(&mut self, motion: &[Motion], material: Material) {
         self.before = self.relative(motion);
         self.grip = material.grip;
+        let n = self.hit.normal;
         let vn = self.before.dot(n);
         self.rebound = if self.hit.penetration < 0. {
-            (self.hit.penetration / SHORT_IMPACT).min(vn)
+            let closing = self.hit.penetration / SHORT_IMPACT;
+            if self.drive.dot(n) < 0. {
+                closing.max(-0.8 * CLOSING)
+            } else {
+                closing.min(vn)
+            }
         } else {
-            ((-vn - material.cushion) * material.restitution).clamp(0., material.max_return)
+            ((self.closing() - material.cushion) * material.restitution)
+                .clamp(0., material.max_return)
         };
+    }
+
+    fn closing(&self) -> f64 {
+        let normal = self.hit.normal;
+        // A powered shoe advancing under load supplies work. It
+        // does not turn every increment of a push into a new strike.
+        -self.before.dot(normal) + self.drive.dot(normal).min(0.)
     }
 
     fn impulse(&self) -> Vec3 {
@@ -801,6 +821,16 @@ fn solve(
     iterations: usize,
     accounts: &mut Vec<Account>,
 ) {
+    velocities(rows, motion, iterations, accounts);
+    Account::settle(rows, motion, accounts);
+}
+
+fn velocities(
+    rows: &mut [Constraint],
+    motion: &mut [Motion],
+    iterations: usize,
+    accounts: &mut Vec<Account>,
+) {
     if !iterate::<false>(rows, motion, iterations, accounts)
         && rows.len() > 1
         && rows
@@ -809,7 +839,6 @@ fn solve(
     {
         finish_compression(rows, motion, |_| true);
     }
-    Account::settle(rows, motion, accounts);
 }
 
 /// In a tight corner, friction on a later contact can drive an earlier
@@ -1148,6 +1177,7 @@ pub(super) struct Workspace {
     accounts: Vec<Account>,
     motion: Vec<Motion>,
     frames: Vec<manifold::Frame>,
+    motors: gear_load::Motors,
     interrupted: Option<(f64, [u32; 2])>,
 }
 
@@ -1266,7 +1296,7 @@ impl Workspace {
                 velocity,
                 spin,
             };
-            let swinging = s.leg() && stroke.moving();
+            let swinging = s.leg() && stroke.requested();
             if initial != final_pose || swinging {
                 // Transport the exact end center of this piece, including
                 // internal motion around an off-center fitting. The small
@@ -1407,7 +1437,7 @@ impl Workspace {
                     let links = (x.swinging || y.swinging)
                         .then(|| swing::Pair::new([x, y], [&av, &bv], end, ids, dt));
                     let candidate = if let Some(moving) = &links {
-                        moving.first([dt, earliest], initial, finish)
+                        moving.first([dt, earliest], prior, initial, finish)
                     } else {
                         first_contact(
                             &x.path,
@@ -1491,7 +1521,19 @@ impl Workspace {
                     self.contacts
                         .extend(encounter::patch(u, v, hit).map(|point| Constraint {
                             features: [x.feature, y.feature],
-                            ..Constraint::new(ids, slots, Touch { time, ..point })
+                            ..Constraint::new(
+                                ids,
+                                slots,
+                                Touch {
+                                    time,
+                                    penetration: if hit.penetration < 0. {
+                                        hit.penetration
+                                    } else {
+                                        point.penetration
+                                    },
+                                    ..point
+                                },
+                            )
                         }));
                 }
             }
@@ -1616,7 +1658,7 @@ impl Workspace {
         }
     }
 
-    fn resolve(&mut self, world: &mut Flight, dt: f64) {
+    fn resolve(&mut self, world: &mut Flight, dt: f64, sustained: bool) {
         self.motion.clear();
         self.frames.clear();
         for id in 0..=world.debris.len() {
@@ -1692,12 +1734,18 @@ impl Workspace {
                 },
             );
         }
-        for c in &mut self.contacts {
+        self.motors.clear();
+        for (index, c) in self.contacts.iter_mut().enumerate() {
             let [a, b] = c.ids;
             let delta = self.frames[b].pos - self.frames[a].pos;
             if a < count && (self.frames[a].gear.moving() || self.frames[b].gear.moving()) {
-                c.drive = world.collider(b).drive(c.features[1], c.hit.arm_b)
-                    - world.collider(a).drive(c.features[0], c.hit.arm_a);
+                let va = world.collider(a).drive(c.features[0], c.hit.arm_a);
+                let vb = world.collider(b).drive(c.features[1], c.hit.arm_b);
+                self.motors.bind(index, a, c.slots[0], va * -1.);
+                self.motors.bind(index, b, c.slots[1], vb);
+                c.drive = vb - va;
+            } else if a >= count {
+                self.motors.bind(index, b, c.slots[1], c.drive);
             }
             if self.motion[a].mode.active() || self.motion[b].mode.active() {
                 let point = (c.hit.arm_a + c.hit.arm_b + delta) * 0.5;
@@ -1714,10 +1762,13 @@ impl Workspace {
         if self.start_compression(world) {
             return;
         }
+        if self.motors.active() {
+            self.motors.save(&self.motion, &self.frames);
+        }
         // Seed a face impact uniformly. A sequential first iterate on a
         // tall stack would use most of its normal impulse at the first rim.
         let mut seeded = false;
-        if mutual == 4 && self.contacts.len() >= mutual + 3 {
+        if mutual == 4 && self.contacts.len() >= mutual + 3 && !self.motors.active() {
             let [a, b] = self.contacts[0].ids;
             let [fixed, lower] = self.contacts[mutual].ids;
             let (upper, sign) = if a == lower { (b, 1.) } else { (a, -1.) };
@@ -1787,12 +1838,16 @@ impl Workspace {
             }
         }
         let iterations = if self.contacts.len() > mutual { 48 } else { 16 };
-        solve(
-            &mut self.contacts,
-            &mut self.motion,
-            iterations,
-            &mut self.accounts,
-        );
+        if self.motors.active() {
+            self.limit_drives(world, if sustained { dt } else { 0. }, iterations);
+        } else {
+            solve(
+                &mut self.contacts,
+                &mut self.motion,
+                iterations,
+                &mut self.accounts,
+            );
+        }
         if analytical {
             world.manifold.clear();
         } else {
@@ -1831,7 +1886,7 @@ impl Workspace {
             }
             let Some(c) = patch
                 .iter()
-                .filter(|c| c.push > 0. && c.before.dot(c.hit.normal) < -0.25)
+                .filter(|c| c.push > 0. && c.closing() > 0.25)
                 .max_by(|a, b| a.push.total_cmp(&b.push))
             else {
                 continue;
@@ -1843,7 +1898,7 @@ impl Workspace {
                 bodies: c.ids,
                 parts: [a.hull.member(x).0, b.hull.member(y).0],
                 position: a.pos + c.hit.arm_a,
-                closing_speed: -c.before.dot(c.hit.normal),
+                closing_speed: c.closing(),
                 impulse: patch.iter().fold(Vec3::ZERO, |sum, p| sum + p.impulse()),
                 dissipated: patch.iter().map(|p| p.loss).sum(),
             };
@@ -1876,9 +1931,7 @@ impl Workspace {
             // Quiet supports and sliding corrections should not pay for
             // two frame solves. Only an actual approach can start a pulse.
             let share = if patch[0].ids[0] < count
-                && patch
-                    .iter()
-                    .any(|c| c.loss > 1e-6 && c.before.dot(c.hit.normal) < -0.25)
+                && patch.iter().any(|c| c.loss > 1e-6 && c.closing() > 0.25)
             {
                 world.pulse_share(patch)
             } else {
@@ -1902,9 +1955,9 @@ impl Workspace {
                     );
                     continue;
                 }
-                let closing = -c.before.dot(n);
+                let closing = c.closing();
                 let mid = c.mean_for_work(&self.motion);
-                let slip = c.before + n * closing;
+                let slip = c.before - n * c.before.dot(n);
                 let normal_loss = if closing > 2. {
                     (-c.push * n.dot(mid)).max(0.) * (1. - (2. / closing).powi(2))
                 } else {
@@ -2169,7 +2222,7 @@ impl Workspace {
                 phase = Phase::Free;
                 self.reset_proxies(world);
                 if self.simultaneous(world, world, 0.) {
-                    self.resolve(world, 0.);
+                    self.resolve(world, 0., false);
                     phase = Phase::Supported;
                     continue;
                 }
@@ -2185,12 +2238,24 @@ impl Workspace {
                 }
             } else {
                 let mut max_turn = CONTROL_DT;
+                let mut loaded_gear = false;
                 for &pair in &self.pairs {
                     for id in pair {
-                        let rate = world.collider(id).spin.len();
+                        let view = world.collider(id);
+                        loaded_gear |= view.gear.under_load() && !view.rest;
+                        let rate = view.spin.len();
                         if rate * max_turn > 0.12 {
                             max_turn = 0.12 / rate;
                         }
+                    }
+                }
+                if loaded_gear {
+                    // Follow a loaded drive on a shared clock, including
+                    // after a first touch partway through a normal tick.
+                    const STEP: f64 = CONTROL_DT / 16.;
+                    let next = ((start / STEP + 1e-7).floor() + 1.) * STEP;
+                    if next > start && next + 1e-9 < until {
+                        until = next;
                     }
                 }
                 until = until.min(start + max_turn);
@@ -2235,7 +2300,9 @@ impl Workspace {
                                 }
                             }
                             if !self.contacts.is_empty() && world.debris.len() == count {
-                                self.resolve(world, world.time - start);
+                                // A new touch ends the unloaded motion. It cannot
+                                // spend the motor's torque for the preceding gap.
+                                self.resolve(world, world.time - start, t >= dt);
                                 if world.time == start {
                                     debug_assert!(phase != Phase::Supported);
                                     phase = Phase::Supported;
@@ -2480,7 +2547,7 @@ mod tests {
         assert!(!w.contacts.is_empty());
         w.loaded.push(old);
         w.stats.trials = 8;
-        w.resolve(&mut f, 0.0005);
+        w.resolve(&mut f, 0.0005, true);
         assert_eq!(w.contacts.len(), all);
         assert!(w.contacts.iter().any(|c| c.features == previous));
         assert_eq!(f.collision_count, 1);
@@ -2536,7 +2603,7 @@ mod tests {
             assert!(recent.simultaneous(&chain, &chain, 0.));
             assert!(recent.contacts.iter().all(|c| c.ids == [0, 1]));
             let at_hit = [chain.pos, chain.debris[0].pos, chain.debris[1].pos];
-            recent.resolve(&mut chain, 0.0005);
+            recent.resolve(&mut chain, 0.0005, true);
             let back = chain.debris[1].vel.x;
             assert_eq!(back < -0.05, carry, "gap={gap} loaded={loaded} v={back}");
             if carry {
@@ -2555,7 +2622,7 @@ mod tests {
             }
             assert!((p - q).len() < 1e-7 && (l - k).len() < 1e-7 && after <= e);
         }
-        w.resolve(&mut f, 0.);
+        w.resolve(&mut f, 0., false);
         assert!(f.debris[1].vel.x < -0.05);
         let (q, k, after) = conserved(&f, origin);
         assert!((p - q).len() < 1e-7 && (l - k).len() < 1e-7 && after <= e);
@@ -2594,7 +2661,7 @@ mod tests {
         assert_eq!(w.first(&f, &f, CONTROL_DT, false), Ok(CONTROL_DT));
         assert!(!w.contacts.is_empty());
         let before = f.pos;
-        w.resolve(&mut f, CONTROL_DT);
+        w.resolve(&mut f, CONTROL_DT, true);
         assert!(floor(&f, 1) >= -1e-7, "remaining gap {}", floor(&f, 1));
         assert!(f.pos.y - before.y > 0.038);
     }

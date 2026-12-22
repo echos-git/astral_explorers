@@ -1270,43 +1270,7 @@ fn limit_motor(
         let motion = before.support(points, mass, false, speed);
         (motion, resistance(points) - budget)
     };
-    let (stopped, mut a) = sample(points, 0.);
-    if a >= 0. {
-        // Passive support can carry more than the driving torque.
-        return (stopped, 0.);
-    }
-    let (mut lo, mut hi) = (0., 1.);
-    let mut b = full - budget;
-    let mut next = 0.5;
-    for _ in 0..10 {
-        // Below the speed of the rising chassis the feet can be clear
-        // and the resistance identically zero. Use a loaded secant or
-        // bisect this plateau instead of iterating inside it.
-        let (motion, error) = sample(points, next);
-        if error.abs() <= 1e-6 * budget {
-            return (motion, next);
-        }
-        let mut guess = None;
-        if error > 0. {
-            if b > error {
-                guess = Some(next - error * (hi - next) / (b - error));
-            }
-            hi = next;
-            b = error;
-        } else {
-            lo = next;
-            a = error;
-        }
-        next = guess.filter(|s| *s > lo && *s < hi).unwrap_or_else(|| {
-            let ratio = if a <= -budget {
-                0.5
-            } else {
-                (-a / (b - a)).clamp(0.01, 0.99)
-            };
-            lo + (hi - lo) * ratio
-        });
-    }
-    (before.support(points, mass, false, lo), lo)
+    super::gear::limit(full, budget, None, |speed| sample(points, speed))
 }
 
 impl Motion {

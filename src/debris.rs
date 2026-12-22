@@ -371,6 +371,10 @@ impl Debris {
     pub fn gear(&self) -> Gear {
         self.gear
     }
+
+    pub(super) fn limit_gear(&mut self, speed: f64) {
+        self.gear = self.gear.reduced(speed);
+    }
     pub fn center_of_mass(&self) -> Vec3 {
         self.props.center
     }
@@ -564,7 +568,7 @@ impl Debris {
         if self.frame.is_some()
             || self.feed.thrust != 0.
             || self.attitude.momentum != Vec3::ZERO
-            || self.gear.moving()
+            || self.gear.requested()
             || self.thermal.active()
             || self.parked()
         {
@@ -664,7 +668,7 @@ impl Debris {
             let old = arc;
             let transient =
                 contact.is_some() || self.frame.as_deref().is_some_and(Frame::transient);
-            let cap = if transient || self.gear.moving() || force > 0. || old.in_air() {
+            let cap = if transient || self.gear.requested() || force > 0. || old.in_air() {
                 CONTROL_DT
             } else if target - start > 2.
                 && !self.thermal.active()

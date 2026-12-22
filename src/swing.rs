@@ -107,12 +107,39 @@ impl<'a> Pair<'a> {
     pub(super) fn first(
         &self,
         [dt, until]: [f64; 2],
+        prior: impl FnOnce() -> Option<Vec3>,
         initial: impl Fn(Touch) -> Vec3,
         finish: impl Fn(Touch) -> Vec3,
     ) -> Cast {
         let [a, b] = &self.0;
         let (av, aa) = a.bounds(dt);
         let (bv, ba) = b.bounds(dt);
+        // A motor held back at last contact tries to regain its free
+        // rate at the end of this step. Flex can open a small gap in
+        // the meantime. Recheck both witnesses before renewing load.
+        if let Some((first, _)) =
+            encounter::support(a.proxy.path, b.proxy.path, encounter::SUPPORT_BAND)
+            && ((a.proxy.swinging && a.view.gear.under_load())
+                || (b.proxy.swinging && b.view.gear.under_load())
+                || prior().is_some_and(|n| n.dot(first.normal) > 0.995))
+            && initial(first).dot(first.normal) >= -CLOSING
+        {
+            let [x, y] = self.at(dt);
+            if let Some((last, gap)) = encounter::support(x, y, encounter::SUPPORT_BAND)
+                && first.normal.dot(last.normal) > 0.995
+                && finish(last).dot(last.normal) < 0.
+            {
+                return if until < dt {
+                    Cast::Clear
+                } else {
+                    Cast::Hit(Touch {
+                        time: dt,
+                        penetration: -gap,
+                        ..last
+                    })
+                };
+            }
+        }
         let cast = encounter::articulated(
             [&a.proxy.path, &b.proxy.path],
             until,

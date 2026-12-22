@@ -26,7 +26,7 @@ impl Gap {
             return None;
         }
         let v = f.collider(id);
-        if v.spin != Vec3::ZERO || v.gear.moving() {
+        if v.spin != Vec3::ZERO || v.gear.requested() {
             return None;
         }
         let mut reach = f64::NEG_INFINITY;

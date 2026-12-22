@@ -1550,7 +1550,7 @@ impl Flight {
         if self.compression.is_some() {
             return (1., "Vehicle contact");
         }
-        if self.gear.moving() {
+        if self.gear.moving() || (self.gear.stalled() && !self.grounded()) {
             return (1., "Landing gear");
         }
         if self.status == Status::Landed {
@@ -1591,7 +1591,7 @@ impl Flight {
         if self.compression.is_some() {
             return (1., "Vehicle contact");
         }
-        if self.gear.moving() {
+        if self.gear.moving() || (self.gear.stalled() && !self.grounded()) {
             return (1., "Landing gear");
         }
         if self.reaction.busy() {
@@ -1842,7 +1842,7 @@ impl Flight {
                 .map(|index| old.body.time_warp_altitudes()[index])
                 .filter(|&altitude| altitude > 0.);
             let cap = if transient
-                || self.gear.moving()
+                || self.gear.requested()
                 || torque != Vec3::ZERO
                 || force > 0.
                 || old.in_air()
