@@ -20,6 +20,13 @@ flights without the multi-worker replay. No window or graphics device
 is needed. Use the same build for exact comparisons. A physics change
 can legitimately change the contact log.
 
+The five checked-in inputs use the catalogue with per-part shell flex
+introduced at `9fae6a2`. The catalogue stamp covers the whole file,
+including test parts and comments. Regeneration after that change
+altered only the stamp and trailing checksum of each recording. The
+commands, tick counts, touchdown and seven contact groups still match
+the original run.
+
 ## Coverage
 
 | Recording | Tick count | What happens |
