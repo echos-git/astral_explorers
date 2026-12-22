@@ -69,6 +69,17 @@ fn main() {
         });
     }
 
+    let mut descent = Flight::try_new(&welded).unwrap();
+    descent.launch();
+    descent.set_throttle(0.);
+    descent.pos = descent.pos + Vec3::Y * 0.001;
+    descent.vel = descent.body.surface_velocity(descent.pos) - Vec3::Y * 3.;
+    measure("Four welds (first contact tick)", 20, || {
+        f.clone_from(&descent);
+        f.step(1. / 60.);
+        black_box(&f);
+    });
+    assert!(f.touchdown_speed >= 3. && f.stress.damping_loss > 0.);
     let mut pair = Craft::empty();
     for p in [Part::Tank, Part::Split, Part::Tank] {
         pair.insert(p, pair.stack_len()).unwrap();

@@ -6,6 +6,8 @@ mod closure;
 mod factor;
 #[path = "frame.rs"]
 mod frame;
+#[path = "transient.rs"]
+mod transient;
 use super::{Craft, Instance, MAX_PARTS, Part, RAIL_DEPTH, Report};
 use crate::{
     airframe::Loads,
@@ -14,6 +16,8 @@ use crate::{
 };
 use frame::{Compliance, Limits, Section, Set};
 pub use frame::{Deflection, PartPose};
+/// E-folding time of a localized contact impulse in the gameplay shell.
+pub(crate) const PULSE_TIME: f64 = 0.025;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Stress {
@@ -23,6 +27,10 @@ pub struct Stress {
     pub flex: f64,
     /// Recoverable strain energy in the loaded component, in joules.
     pub elastic_energy: f64,
+    /// Kinetic energy relative to bulk motion, in joules.
+    pub vibration_energy: f64,
+    /// Energy removed by viscous strain rates in this interval, in joules.
+    pub damping_loss: f64,
     /// Largest permanent socket displacement, including rim travel.
     pub permanent: f64,
     /// Cumulative work irreversibly spent on the retained connections.
@@ -268,6 +276,7 @@ struct Stack {
     members: Vec<Member>,
     joints: Vec<Joint>,
     closure: closure::Closure,
+    springs: Vec<transient::Spring>,
     dry: Moments,
 }
 
@@ -275,6 +284,8 @@ struct Relief {
     mass: f64,
     center: Vec3,
     inverse: Tensor,
+    acceleration: Vec3,
+    alpha: Vec3,
     cabin_g: f64,
 }
 
@@ -287,6 +298,7 @@ impl Stack {
         let (tree, extra) = joints.split_at(members.len() - 1);
         Self {
             closure: closure::Closure::new(tree, extra),
+            springs: transient::springs(&members, &joints),
             members,
             joints,
             dry,
@@ -325,6 +337,7 @@ impl Stack {
         self.joints[..count].reverse();
         let (tree, extra) = self.links();
         self.closure = closure::Closure::new(tree, extra);
+        self.springs = transient::springs(&self.members, &self.joints);
     }
 
     /// Leaves first, gathering residuals at each center then shifting
@@ -394,6 +407,8 @@ impl Stack {
             mass,
             center,
             inverse,
+            acceleration,
+            alpha,
             cabin_g: cabin_a2.sqrt() / crate::flight::G0,
         }
     }
@@ -460,6 +475,8 @@ pub(crate) struct Structure {
     damage: Vec<f64>,
     scratch: Vec<f64>,
     pose: Vec<Deflection>,
+    rates: Vec<Deflection>,
+    quiet: f64,
     history: Vec<Set>,
     jammed: u64,
 }
@@ -469,6 +486,8 @@ reuse_clone!(Structure {
     damage,
     scratch,
     pose,
+    rates,
+    quiet,
     history,
     jammed,
 });
@@ -590,6 +609,8 @@ impl Structure {
             damage: vec![0.; links],
             scratch: vec![0.; links + 6 * (links - members)],
             pose: vec![Deflection::default(); members],
+            rates: Vec::new(),
+            quiet: 0.,
             history: vec![Set::default(); links],
             jammed: 0,
         }
@@ -617,7 +638,6 @@ impl Structure {
         let row = stages.len() - 1;
         let stack = &self.stacks[row];
         let loads = &mut loads[..stack.members.len()];
-        let mut peak = 0.;
         let relief = stack.balance(&stages[row].loads, omega, loads);
         let mut stress = Stress {
             cabin_g: relief.cabin_g,
@@ -629,23 +649,68 @@ impl Structure {
         let (tree, extra) = stack.links();
         let q = &mut remaining[..6 * extra.len()];
         stack.reactions(loads, &self.history, q);
+        let mut state = Material {
+            history: &mut self.history,
+            damage: &mut self.damage,
+            jammed: &mut self.jammed,
+            increments,
+        };
+        let peak = state.advance(stack, &mut stress, dt, |i, _| stack.wrench(i, loads, q));
+        if !extra.is_empty() && peak > 1. && dt > 0. {
+            // Plastic flow changed compatibility under this very load.
+            stack.closure.apply(tree, loads, q, 1.);
+            stack.closure.enforce(tree, extra, loads, &self.history, q);
+        }
+        stack.flex(
+            relief,
+            &stages[row].loads,
+            (loads, q),
+            &mut self.pose,
+            &mut self.history,
+            &mut stress,
+        );
+        stress
+    }
+}
+
+/// Shared elastic limit, plastic set and failure rules. Dynamic and
+/// static solves differ only in how they recover the socket wrenches.
+struct Material<'a> {
+    history: &'a mut [Set],
+    damage: &'a mut [f64],
+    jammed: &'a mut u64,
+    increments: &'a mut [f64],
+}
+
+impl Material<'_> {
+    fn advance(
+        &mut self,
+        stack: &Stack,
+        stress: &mut Stress,
+        dt: f64,
+        wrench: impl Fn(usize, &[Set]) -> Loads,
+    ) -> f64 {
+        let previous = stress.utilization * stress.utilization;
+        let mut peak = 0.;
         let mut fraction = 1_f64;
         for (i, j) in stack.joints.iter().enumerate() {
-            let load = stack.wrench(i, loads, q);
-            increments[j.id] = 0.;
+            let load = wrench(i, self.history);
+            self.increments[j.id] = 0.;
             let ratio2 = j
                 .ratio_squared(load)
                 .max(j.wall_ratio_squared(load, &stack.members));
             if ratio2 > peak {
                 peak = ratio2;
-                stress.part = Some(j.part);
+                if peak > previous {
+                    stress.part = Some(j.part);
+                }
             }
 
             if ratio2 > 1. {
                 // Finite-duration overstress; twice the yield load uses
                 // the joint's full damage allowance in 350 ms.
                 let delta = (ratio2.sqrt() - 1.).powi(2) * dt / 0.35;
-                increments[j.id] = delta;
+                self.increments[j.id] = delta;
                 let margin = 1. - self.damage[j.id];
                 if delta > margin {
                     fraction = fraction.min(margin / delta);
@@ -654,10 +719,10 @@ impl Structure {
         }
         for (i, j) in stack.joints.iter().enumerate() {
             let damage = &mut self.damage[j.id];
-            let delta = increments[j.id] * fraction;
+            let delta = self.increments[j.id] * fraction;
             *damage += delta;
             if delta > 0. {
-                let mut load = stack.wrench(i, loads, q);
+                let mut load = wrench(i, self.history);
                 if j.reversed {
                     load.force = load.force * -1.;
                     load.torque = load.torque * -1.;
@@ -672,11 +737,11 @@ impl Structure {
                 history.advance(load, elastic - wall, wall, ratios, dt * fraction);
                 let rest = history.rest();
                 if (j.part.gear() || j.part.spec().thrust > 0.)
-                    && self.jammed & (1_u64 << j.id) == 0
+                    && *self.jammed & (1_u64 << j.id) == 0
                     && j.limits.reached(rest, j.limits.jam)
                 {
                     let flag = 1_u64 << j.id;
-                    self.jammed |= flag;
+                    *self.jammed |= flag;
                     stress.seized |= flag;
                 }
                 if j.limits.reached(rest + elastic, j.limits.fracture) {
@@ -693,21 +758,8 @@ impl Structure {
                 }
             }
         }
-        if !extra.is_empty() && peak > 1. && dt > 0. {
-            // Plastic flow changed compatibility under this very load.
-            stack.closure.apply(tree, loads, q, 1.);
-            stack.closure.enforce(tree, extra, loads, &self.history, q);
-        }
-        stack.flex(
-            relief,
-            &stages[row].loads,
-            (loads, q),
-            &mut self.pose,
-            &mut self.history,
-            &mut stress,
-        );
-        stress.utilization = peak.sqrt();
-        stress
+        stress.utilization = stress.utilization.max(peak.sqrt());
+        peak
     }
 }
 

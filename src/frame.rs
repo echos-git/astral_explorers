@@ -149,6 +149,24 @@ pub(super) struct Compliance {
     coupling: Vec3,
 }
 
+/// Block elimination of a socket compliance. Inverting the two
+/// symmetric 3x3 blocks once saves a 6x6 solve on each pulse iteration.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Stiffness {
+    inverse: Tensor,
+    schur: Tensor,
+    coupling: Vec3,
+}
+
+impl Stiffness {
+    pub fn load(self, d: Deflection) -> Loads {
+        let f = self.inverse.apply(d.translation);
+        let torque = self.schur.apply(d.rotation - self.coupling.cross(f));
+        let force = f + self.inverse.apply(self.coupling.cross(torque));
+        Loads { force, torque }
+    }
+}
+
 // n n^T times axial, plus the orthogonal projector times transverse.
 fn directional(n: Vec3, axial: f64, transverse: f64) -> Tensor {
     let mut m = Tensor::default();
@@ -158,6 +176,18 @@ fn directional(n: Vec3, axial: f64, transverse: f64) -> Tensor {
 }
 
 impl Compliance {
+    pub fn stiffness(self) -> Stiffness {
+        let inverse = self.linear.inverse();
+        let c = self.coupling;
+        let schur =
+            Tensor::symmetric(|v| self.angular.apply(v) + c.cross(inverse.apply(c.cross(v))));
+        Stiffness {
+            inverse,
+            schur: schur.inverse(),
+            coupling: c,
+        }
+    }
+
     #[cfg(test)]
     pub(super) fn springs(linear: f64, angular: f64) -> Self {
         Self {

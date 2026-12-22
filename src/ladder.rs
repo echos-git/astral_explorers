@@ -150,3 +150,219 @@ fn all_six_reactions_balance_on_every_cube_after_redundant_cuts() {
         }
     }
 }
+
+use super::transient::{Ends, Mass, Normal, Step};
+
+#[test]
+fn t03_equal_impulse_distinguishes_short_pulse_from_full_period() {
+    // Two free 2 kg sliders, reduced mass 1 kg. The force pair excites
+    // just one axial coordinate and no rigid modes.
+    let stack = ladder();
+    let mut spring = stack.springs[18];
+    spring.k = Compliance::springs(100., 1.).stiffness();
+    let masses = [Mass::new(&stack.members[0], 0.); 2];
+    let history = [Set::default(); 2];
+    let step = Step {
+        masses: &masses,
+        springs: &[spring],
+        history: &history,
+        contact: None,
+        damping: 0.,
+    };
+    for duration in [0.01, std::f64::consts::TAU / 10.] {
+        let mut x = [Deflection::default(); 2];
+        let mut v = x;
+        let mut a = x;
+        let mut peak = 0_f64;
+        let f = [-1., 1.].map(|sign| Loads {
+            force: Vec3::Y * (sign / duration),
+            ..Loads::default()
+        });
+        let h = duration / 512.;
+        for _ in 0..512 {
+            step.acceleration(h, &x, &v, &f, &mut a).unwrap();
+            assert_eq!(step.commit(h, &mut x, &mut v, &a), 0.);
+            peak = peak.max((x[1].translation.y - x[0].translation.y).abs());
+        }
+        let amplitude = (x[1].translation.y - x[0].translation.y)
+            .hypot((v[1].translation.y - v[0].translation.y) / 10.);
+        let angle = 5. * duration;
+        assert!((amplitude - 0.1 * (angle.sin() / angle).abs()).abs() < 2e-6);
+        assert_eq!(amplitude > 0.05, duration < 0.1);
+        if duration > 0.1 {
+            assert!((peak - 0.1 / std::f64::consts::PI).abs() < 1e-6);
+        }
+    }
+}
+
+const CUT: f64 = 0.00025;
+const END: f64 = 0.010;
+const K: f64 = 200_000.;
+const SPHERE: usize = 20;
+const HIT: usize = 10;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Record {
+    peak: f64,
+    impulse: f64,
+    cut_force: f64,
+    sink: f64,
+}
+
+fn impact() -> ([Deflection; 21], [Deflection; 21]) {
+    let mut x = [Deflection::default(); 21];
+    for row in &mut x[10..] {
+        row.translation.x = 0.0005;
+    }
+    let mut v = [Deflection::default(); 21];
+    v[SPHERE].translation.x = 2.;
+    (x, v)
+}
+
+// Independent velocity-Verlet reference. Build the row forces directly
+// from the cube dimensions. No runtime endpoint scatter, compliance,
+// matrix product or iterative solve participates in the reference.
+fn reference(h: f64) -> Record {
+    let (mut x, mut v) = impact();
+    let mut report = Record::default();
+    let cut = (CUT / h).round() as usize;
+    let end = (END / h).round() as usize;
+    for tick in 0..=end {
+        let mut forces = [Loads::default(); 21];
+        let mut bond = |a: usize, b: usize, half: Vec3| {
+            let shear =
+                x[b].translation - x[a].translation - (x[b].rotation + x[a].rotation).cross(half);
+            let angle = x[b].rotation - x[a].rotation;
+            let mut f = shear * K;
+            let mut t = angle * 2000.;
+            if a < 10 && b >= 10 && tick >= cut {
+                if tick > cut {
+                    return;
+                }
+                report.sink += 0.5 * (f.dot(shear) + t.dot(angle));
+                f = f * 0.5;
+                t = t * 0.5;
+            }
+            forces[a].force = forces[a].force + f;
+            forces[b].force = forces[b].force - f;
+            forces[a].torque = forces[a].torque + t + half.cross(f);
+            forces[b].torque = forces[b].torque - t + half.cross(f);
+        };
+        for i in 0..10 {
+            bond(2 * i, 2 * i + 1, Vec3::Y * 0.5);
+            if i != 9 {
+                let arm = Vec3::Z * if i == 4 { 0.51 } else { 0.5 };
+                bond(2 * i, 2 * i + 2, arm);
+                bond(2 * i + 1, 2 * i + 3, arm);
+            }
+        }
+        let load = (x[SPHERE].translation.x - x[HIT].translation.x).max(0.) * K;
+        forces[HIT].force.x += load;
+        forces[SPHERE].force.x -= load;
+        report.peak = report.peak.max(load);
+        let dt = if tick == 0 || tick == end { h * 0.5 } else { h };
+        report.impulse += load * dt;
+        if tick == cut {
+            report.cut_force = load;
+        }
+        for i in 0..21 {
+            // Half the step on either side of the cut sees the
+            // corresponding left/right limit of the coupler force.
+            v[i].translation =
+                v[i].translation + forces[i].force * (dt * if i == SPHERE { 1. } else { 0.5 });
+            v[i].rotation = v[i].rotation + forces[i].torque * (dt * 3.);
+            if tick < end {
+                x[i] = x[i] + v[i] * h;
+            }
+        }
+    }
+    report
+}
+
+#[test]
+fn t04_coupled_impact_before_and_after_the_loaded_cut() {
+    let mut stack = ladder();
+    let mut ball = stack.members[HIT];
+    ball.center.x = -0.55;
+    ball.dry = 1.;
+    ball.id = SPHERE;
+    let masses: Vec<_> = stack
+        .members
+        .iter()
+        .chain([&ball])
+        .map(|m| Mass::new(m, 0.))
+        .collect();
+    let mut history = [Set::default(); 29];
+    let contact = Normal {
+        ends: Ends {
+            a: SPHERE,
+            b: HIT,
+            ra: Vec3::X * 0.05,
+            rb: Vec3::X * (-0.5),
+        },
+        normal: Vec3::X,
+        gap: 0.,
+        stiffness: K,
+    };
+    let (mut x, mut v) = impact();
+    let mut a = [Deflection::default(); 21];
+    let external = [Loads::default(); 21];
+    let mut actual = Record::default();
+    let h = CUT * 0.25;
+    for t in 0..160 {
+        if t == 4 {
+            for link in &stack.springs {
+                let strain = link.elastic(&x, &history);
+                history[link.id].elastic = 0.5 * strain.work(link.k.load(strain));
+            }
+            let released = Release::partition(&stack, &history, |j| j.release.is_some());
+            assert_eq!(released.components(), &[0xffc00]);
+            actual.sink = released.energy;
+            stack.springs.retain(|s| s.id != 10 && s.id != 11);
+            actual.cut_force = K * (x[SPHERE].translation.x - x[HIT].translation.x);
+        }
+        let step = Step {
+            masses: &masses,
+            springs: &stack.springs,
+            history: &history,
+            contact: Some(contact),
+            damping: 0.,
+        };
+        let load = step.acceleration(h, &x, &v, &external, &mut a).unwrap();
+        step.commit(h, &mut x, &mut v, &a);
+        actual.peak = actual.peak.max(load);
+        actual.impulse += h * load;
+    }
+    let mut old = reference(10e-6);
+    let mut expected = reference(5e-6);
+    let error = |a: Record, b: Record| {
+        ((a.peak / b.peak - 1.).abs()).max((a.impulse / b.impulse - 1.).abs())
+    };
+    if error(old, expected) >= 0.001 {
+        old = expected;
+        expected = reference(2.5e-6);
+    }
+    assert!(error(old, expected) < 0.001);
+    assert!(error(actual, expected) < 0.02);
+    assert!(actual.cut_force > 0. && (actual.cut_force - expected.cut_force).abs() < 0.2);
+    assert!((actual.sink - expected.sink).abs() < 1e-4);
+    let separation = (x[SPHERE].translation.x - x[HIT].translation.x).max(0.);
+    let mut energy = actual.sink + 0.5 * K * separation * separation;
+    for link in &stack.springs {
+        let strain = link.elastic(&x, &history);
+        energy += 0.5 * strain.work(link.k.load(strain));
+    }
+    let mut p = Vec3::ZERO;
+    let mut spin = Vec3::ZERO;
+    // Small-displacement angular momentum about the common rest origin.
+    for (i, m) in stack.members.iter().chain([&ball]).enumerate() {
+        energy += masses[i].energy(v[i]);
+        let dp = v[i].translation * m.dry;
+        p = p + dp;
+        spin = spin + m.center.cross(dp) + m.own.apply(v[i].rotation) * m.dry;
+    }
+    eprintln!("T04 {actual:?}, reference {expected:?}, E {energy:.10}, p {p:?}, L {spin:?}");
+    assert!((p - Vec3::X * 2.).len() < 1e-6);
+    assert!((spin - ball.center.cross(Vec3::X * 2.)).len() < 1e-6);
+    assert!((energy - 2.05).abs() < 0.00205);
+}

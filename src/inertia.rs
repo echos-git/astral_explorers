@@ -10,6 +10,17 @@ pub(crate) struct Tensor {
 }
 
 impl Tensor {
+    /// Sample a known symmetric linear map on an orthonormal basis.
+    pub fn symmetric(apply: impl Fn(Vec3) -> Vec3) -> Self {
+        let x = apply(Vec3::X);
+        let y = apply(Vec3::Y);
+        let z = apply(Vec3::Z);
+        Self {
+            diag: Vec3::new(x.x, y.y, z.z),
+            off: Vec3::new(y.z, z.x, x.y),
+        }
+    }
+
     /// Inertia of a unit point mass translated by r.
     pub fn shift(Vec3 { x, y, z }: Vec3) -> Self {
         Self {

@@ -1349,16 +1349,19 @@ impl Flight {
             let torque = self
                 .attitude
                 .torque(burn.air, old.local, old.body, control, force, assisted);
-            let coast_step =
-                if torque != Vec3::ZERO || self.autopilot && burn.force == 0. && self.near_burn() {
-                    CONTROL_DT
-                } else {
-                    2.
-                };
+            let transient = self.ground.transmitting || self.structure.vibrating();
+            let coast_step = if transient
+                || torque != Vec3::ZERO
+                || self.autopilot && burn.force == 0. && self.near_burn()
+            {
+                CONTROL_DT
+            } else {
+                2.
+            };
             let warp_floor = warp_band
                 .map(|index| old.body.time_warp_altitudes()[index])
                 .filter(|&altitude| altitude > 0.);
-            let boundary = arc
+            let mut boundary = arc
                 .advance_to(
                     target.min(self.time + until_empty.min(coast_step)),
                     burn,
@@ -1367,7 +1370,35 @@ impl Flight {
                     warp_floor,
                 )
                 .expect("valid live flight trajectory");
-            let elapsed = arc.time - self.time;
+            let mut elapsed = arc.time - self.time;
+            let dynamic = transient && elapsed > 0.;
+            if dynamic {
+                let (response, accepted) = self.structure.respond(
+                    &self.stages,
+                    self.attitude.omega(props.inertia),
+                    &self.attitude.parts,
+                    &self.ground.pending,
+                    elapsed,
+                    |g, h| self.crew.advance(g, h),
+                );
+                self.stress = response;
+                if accepted < elapsed {
+                    // No propellant, heat, bulk impulse or elapsed time has
+                    // committed yet. Advance the original arc only to the
+                    // accepted fracture or jam, then requery the remainder.
+                    arc = old;
+                    boundary = arc
+                        .advance_to(
+                            self.time + accepted,
+                            burn,
+                            CONTROL_DT,
+                            &self.sweep(props, Some(torque)),
+                            warp_floor,
+                        )
+                        .expect("valid shortened structural interval");
+                    elapsed = arc.time - self.time;
+                }
+            }
             // Only an accepted physical interval changes temperature.
             // Site power includes the local velocity of a rotating fin.
             if old.in_air() {
@@ -1381,23 +1412,26 @@ impl Flight {
                 self.thermal.advance(&self.stages, 0., &[], elapsed);
             }
             let reaction = self.ground.transmit(&mut self.attitude.parts, elapsed);
-            if reaction != Vec3::ZERO
-                || force != 0.
-                || old.in_air()
-                || torque != Vec3::ZERO
-                || self.attitude.momentum != Vec3::ZERO
-            {
-                self.stress = self.structure.update(
-                    &self.stages,
-                    self.attitude.omega(props.inertia),
-                    &mut self.attitude.parts,
-                    elapsed,
-                );
-            } else if self.stress.elastic_energy > 0.
-                || self.stress.cabin_g > 0.
-                || (self.stress.flex > 0. && self.stress.permanent == 0.)
-            {
-                self.stress = self.structure.unloaded(&self.stages);
+            if !dynamic {
+                if reaction != Vec3::ZERO
+                    || force != 0.
+                    || old.in_air()
+                    || torque != Vec3::ZERO
+                    || self.attitude.momentum != Vec3::ZERO
+                {
+                    self.stress = self.structure.update(
+                        &self.stages,
+                        self.attitude.omega(props.inertia),
+                        &mut self.attitude.parts,
+                        elapsed,
+                    );
+                } else if self.stress.elastic_energy > 0.
+                    || self.stress.cabin_g > 0.
+                    || (self.stress.flex > 0. && self.stress.permanent == 0.)
+                {
+                    self.stress = self.structure.unloaded(&self.stages);
+                }
+                self.crew.advance(self.stress.cabin_g, elapsed);
             }
             let (direction, flow) = (burn.direction, burn.flow);
             self.consume(&pulse, elapsed);
@@ -1427,7 +1461,6 @@ impl Flight {
             // A material displacement about the center of mass changes
             // inertia, never the translational state or angular momentum.
             self.update_geometry();
-            self.crew.advance(self.stress.cabin_g, elapsed);
             if self.blacked_out() {
                 self.attitude.axes = Vec3::ZERO;
             }

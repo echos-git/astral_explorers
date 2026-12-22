@@ -60,8 +60,8 @@ pub(super) struct Ground {
     settling: f64,
     touching: bool,
     // Remaining part-local impulse, used only for the structural response.
-    pending: Vec<Loads>,
-    transmitting: bool,
+    pub(super) pending: Vec<Loads>,
+    pub(super) transmitting: bool,
 }
 
 reuse_clone!(Ground {
@@ -124,7 +124,7 @@ impl Ground {
         if !self.transmitting || dt <= 0. {
             return Vec3::ZERO;
         }
-        let fraction = -(-dt / 0.025).exp_m1();
+        let fraction = -(-dt / crate::craft::structure::PULSE_TIME).exp_m1();
         let rate = fraction / dt;
         self.transmitting = false;
         let mut force = Vec3::ZERO;
@@ -704,6 +704,7 @@ mod tests {
         for speed in [1., 4., 9.] {
             let mut f = drop_lander(speed, false);
             assert_eq!(f.status, Status::Flying);
+            assert!(f.stress.vibration_energy > 0. && f.stress.damping_loss > 0.);
             let damage = f.impact_damage()[2];
             assert_eq!(f.impact_damage(), [0, 0, damage]);
             if speed == 1. {
