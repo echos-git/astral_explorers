@@ -109,3 +109,24 @@ and paired runs peaked at 0.012 and 0.109 mm of excess stroke and
 Keep the maxima of 16.50 and 68.18 ms in the wall-time report. The
 slowest paired tick (course 24, tick 1424) took 1.33 ms on a separate
 replay of the same course.
+
+## Thread time
+
+On macOS, append `--cpu` to the stress command. The example samples
+`CLOCK_THREAD_CPUTIME_ID` around each timed interval and reports the
+CPU time of the slowest wall tick as well as the costliest tick by CPU
+time. Intervals over 33.33 ms include both clocks in nanoseconds on
+stderr. The clock calls enclose the wall timer, so small positive and
+negative differences near the timer resolution are normal.
+
+| 48 courses | Thread p50 / p95 / p99 (ms) | Thread max (ms) | Wall max (ms) |
+|---|---:|---:|---:|
+| Solo | 0.087 / 0.200 / 0.682 | 4.02 | 4.03 |
+| Pair | 0.206 / 1.310 / 3.360 | 12.66 | 12.69 |
+
+The first measured run had no intervals above 33.33 ms. It cannot
+explain pauses on earlier runs without thread time. On a second pass
+with `--cpu --restart`, solo course 16 tick 815 took 29.61 ms elapsed and
+0.25 ms CPU. Paired course 36 tick 779 took 31.94 ms elapsed and 0.62 ms
+CPU. The most expensive paired tick by CPU time was a different one
+(course 35 tick 883, 13.20 ms). The per-tick timers exclude reload work.

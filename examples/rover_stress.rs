@@ -3,6 +3,7 @@
 //! --restart to measure a checkpoint and reload once per simulated second.
 //! --trace FILE writes a length-prefixed KTR checkpoint after every tick.
 //! Use - for stdout to pipe directly to cmp. Time runs without trace I/O.
+//! On macOS, add --cpu to record the current thread and report hitches.
 use klone::flight::{
     mechanism::RunningGear,
     road::{BALL, Input, MountState, Pedal, Road},
@@ -13,6 +14,21 @@ use std::{
     time::Instant,
 };
 
+#[cfg(target_os = "macos")]
+fn thread_ns() -> u64 {
+    unsafe extern "C" {
+        fn clock_gettime_nsec_np(clock: u32) -> u64;
+    }
+    // SAFETY: Darwin's CLOCK_THREAD_CPUTIME_ID from <time.h>. This
+    // reads a supported clock on the calling thread with no pointers.
+    unsafe { clock_gettime_nsec_np(16) }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn thread_ns() -> u64 {
+    panic!("--cpu needs macOS");
+}
+
 fn main() {
     let mut state = 0x7fff93ab_u32;
     let mut random = || {
@@ -20,6 +36,8 @@ fn main() {
         state >> 8
     };
     let mut elapsed = Vec::new();
+    let cpu = std::env::args_os().any(|arg| arg == "--cpu");
+    let mut thread = Vec::new();
     let mut saves = Vec::new();
     let mut restores = Vec::new();
     let mut largest = 0;
@@ -71,6 +89,7 @@ fn main() {
                     steering: (random() % 3) as i8 - 1,
                 };
             }
+            let thread_start = cpu.then(thread_ns);
             let start = Instant::now();
             // Alternate broadcast, solo and opposing turns.
             let other = match (i / 83 + course) % 4 {
@@ -85,7 +104,15 @@ fn main() {
                 .unwrap_or_else(|e| panic!("course={course} i={i} {e:?}"));
             let v = rig.view();
             let peer = rig.partner();
-            elapsed.push(start.elapsed().as_nanos() as u64);
+            let wall = start.elapsed().as_nanos() as u64;
+            if let Some(before) = thread_start {
+                let work = thread_ns().checked_sub(before).expect("thread clock");
+                thread.push(work);
+                if wall > 33_333_333 {
+                    eprintln!("hitch course={course} tick={i} wall={wall} cpu={work} ns");
+                }
+            }
+            elapsed.push(wall);
             if let Some(file) = &mut trace {
                 let bytes = rig.checkpoint().unwrap();
                 file.write_all(&(bytes.len() as u32).to_le_bytes()).unwrap();
@@ -157,6 +184,24 @@ fn main() {
         at % 1800,
         elapsed.iter().filter(|&&t| t > 5_000_000).count()
     );
+    if cpu {
+        println!(
+            "slowest wall tick used {:.2} µs of thread CPU time",
+            thread[at] as f64 * 0.001
+        );
+        let (at, _) = thread.iter().enumerate().max_by_key(|(_, t)| *t).unwrap();
+        thread.sort_unstable();
+        let percentile = |p: usize| thread[p * thread.len() / 100] as f64 * 0.001;
+        println!(
+            "thread CPU p50/p95/p99 {:.2}/{:.2}/{:.2} µs, max {:.2} µs course={} tick={}",
+            percentile(50),
+            percentile(95),
+            percentile(99),
+            *thread.last().unwrap() as f64 * 0.001,
+            at / 1800,
+            at % 1800
+        );
+    }
     if restart {
         println!("{} checkpoints, maximum {largest} bytes", saves.len());
         for (name, mut samples) in [("encode", saves), ("restore", restores)] {
