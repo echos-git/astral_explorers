@@ -189,7 +189,23 @@ impl Socket {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct Spring {
+    rest: f64,
+    k: f64,
+    damping: f64,
+    row: usize,
+}
+impl Spring {
+    fn energy(&self, travel: f64) -> f64 {
+        0.5 * self.k * (travel - self.rest).powi(2)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 struct Joint {
+    spring: Option<Spring>,
+    damping_loss: f64,
+    release_loss: f64,
     pair: [usize; 2],
     sockets: [Socket; 2],
     kind: JointKind,
@@ -210,6 +226,9 @@ pub struct Reading {
     pub misalignment: f64,
     pub effort: f64,
     pub motor_work: f64,
+    pub spring_energy: f64,
+    pub damping_loss: f64,
+    pub release_loss: f64,
 }
 
 impl Joint {
@@ -240,6 +259,9 @@ impl Joint {
             misalignment,
             effort: self.effort,
             motor_work: self.motor_work,
+            spring_energy: self.spring.map_or(0., |s| s.energy(travel)),
+            damping_loss: self.damping_loss,
+            release_loss: self.release_loss,
         }
     }
 
@@ -295,6 +317,11 @@ impl Joint {
             lock(Axis::couple(n), spin, turn.dot(n));
             along
         };
+        if let Some(s) = &mut self.spring {
+            s.row = rows.len();
+            let base = Row::new(self.pair, free, state, 0., LOCK);
+            rows.push(base.suspension(self.travel - s.rest, s.k, s.damping, h));
+        }
         let capacity = self.rating * h;
         let (goal, limit) = match self.drive {
             Drive::Off => return,
@@ -372,6 +399,9 @@ impl Mechanism {
             rating,
             drive: Drive::Off,
             attached: true,
+            spring: None,
+            damping_loss: 0.,
+            release_loss: 0.,
             motor_row: None,
             motor_work: 0.,
             effort: 0.,
@@ -379,6 +409,22 @@ impl Mechanism {
         });
         id
     }
+    /// Add a spring and damper to the joint's free coordinate. Linear
+    /// units are N/m and N s/m. Hinge units are N m/rad and N m s/rad.
+    pub fn suspend(&mut self, id: JointId, rest: f64, k: f64, damping: f64) {
+        let j = &mut self.joints[id.0];
+        assert!(j.attached && j.spring.is_none());
+        assert!(
+            rest.is_finite() && k.is_finite() && k > 0. && damping.is_finite() && damping >= 0.
+        );
+        j.spring = Some(Spring {
+            rest,
+            k,
+            damping,
+            row: 0,
+        });
+    }
+
     pub fn command(&mut self, id: JointId, drive: Drive) {
         if let Drive::Rate(x) | Drive::Effort(x) = drive {
             assert!(x.is_finite());
@@ -387,6 +433,9 @@ impl Mechanism {
     }
     pub fn release(&mut self, id: JointId) {
         let joint = &mut self.joints[id.0];
+        if let Some(s) = joint.spring.take() {
+            joint.release_loss += s.energy(joint.travel);
+        }
         joint.attached = false;
         joint.effort = 0.;
         joint.drive = Drive::Off;
@@ -395,7 +444,12 @@ impl Mechanism {
         self.joints[id.0].measure(&self.bodies)
     }
     pub fn energy(&self) -> f64 {
-        self.bodies.iter().map(Rigid::energy).sum()
+        self.bodies.iter().map(Rigid::energy).sum::<f64>()
+            + self
+                .joints
+                .iter()
+                .filter_map(|j| j.spring.map(|s| s.energy(j.travel)))
+                .sum::<f64>()
     }
 
     pub fn step(&mut self, dt: f64, gravity: Vec3) {
@@ -438,6 +492,9 @@ impl Mechanism {
                 j.effort = rows[i].impulse / h;
                 j.motor_work += rows[i].work(motion);
             }
+            if let Some(s) = j.spring {
+                j.damping_loss += s.damping * h * rows[s.row].mean(motion).powi(2);
+            }
             j.travel = j.measure(&self.bodies).travel;
         }
     }
@@ -472,6 +529,43 @@ mod tests {
         rig.release(joint);
         rig.step(0.5, gravity);
         assert!((rig.body(slider).velocity() - Vec3::new(1., -4.905, 0.)).len() < 1e-9);
+    }
+
+    #[test]
+    fn suspension_balances_weight_and_accounts_for_stored_and_dissipated_work() {
+        for damping in [0., 50.] {
+            let mut rig = Mechanism::default();
+            let base = rig.insert(Rigid::fixed(Vec3::ZERO));
+            let carriage = rig.insert(mass(Vec3::ZERO));
+            let joint = rig.connect([base, carriage], JointKind::Slider, Vec3::ZERO, Vec3::Y, 0.);
+            rig.suspend(joint, 0., 1000., damping);
+            let mut worst: f64 = 0.;
+            let mut peak: f64 = 0.;
+            for _ in 0..300 {
+                rig.step(1. / 60., Vec3::Y * (-10.));
+                let state = rig.reading(joint);
+                peak = peak.max(-state.travel);
+                let gravity_work = -state.travel * 10.;
+                worst = worst.max((rig.energy() + state.damping_loss - gravity_work).abs());
+            }
+            let read = rig.reading(joint);
+            eprintln!(
+                "damping {damping}, travel {:.8}, peak {peak:.8}, residual {worst:e}",
+                read.travel
+            );
+            assert!(worst < 1e-10);
+            if damping == 0. {
+                assert!(peak > 0.0199 && peak <= 0.02001);
+            } else {
+                assert!((read.travel + 0.010).abs() < 1e-9);
+                assert!((read.damping_loss - 0.05).abs() < 1e-9);
+                let before = rig.body(carriage).velocity();
+                rig.release(joint);
+                rig.release(joint);
+                assert_eq!(rig.reading(joint).release_loss, read.spring_energy);
+                assert_eq!(rig.body(carriage).velocity(), before);
+            }
+        }
     }
 
     #[test]

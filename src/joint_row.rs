@@ -34,6 +34,7 @@ pub(super) struct Row {
     turn: [Vec3; 2],
     goal: f64,
     effective: f64,
+    softness: f64,
     range: [f64; 2],
     before: f64,
     pub impulse: f64,
@@ -54,10 +55,22 @@ impl Row {
             turn,
             goal,
             effective: response.recip(),
+            softness: 0.,
             range,
             before: axis.speed(a, b),
             impulse: 0.,
         }
+    }
+
+    /// Implicit midpoint Kelvin-Voigt suspension. The spring acts on
+    /// x + h * mean_rate/2 and the damper acts on mean_rate. Substituting
+    /// mean_rate = (start + end)/2 gives one compliant velocity row.
+    pub fn suspension(mut self, x: f64, k: f64, damping: f64, h: f64) -> Self {
+        let resistance = 0.5 * damping + 0.25 * h * k;
+        self.goal = -k * x / resistance - self.before;
+        self.softness = (h * resistance).recip();
+        self.effective = (self.effective.recip() + self.softness).recip();
+        self
     }
 
     #[inline]
@@ -65,8 +78,8 @@ impl Row {
         let [a, b] = self.pair;
         let speed = self.axis.speed(&motion[a], &motion[b]);
         let old = self.impulse;
-        self.impulse =
-            (old + (self.goal - speed) * self.effective).clamp(self.range[0], self.range[1]);
+        self.impulse = (old + (self.goal - speed - self.softness * old) * self.effective)
+            .clamp(self.range[0], self.range[1]);
         let change = self.impulse - old;
         if change == 0. {
             return 0.;
@@ -82,7 +95,11 @@ impl Row {
     /// Signed kinetic work. Use the final projected velocities including
     /// contributions from every other constraint, never intermediate passes.
     pub fn work(&self, motion: &[Motion]) -> f64 {
+        self.impulse * self.mean(motion)
+    }
+
+    pub fn mean(&self, motion: &[Motion]) -> f64 {
         let [a, b] = self.pair;
-        self.impulse * (0.5 * (self.before + self.axis.speed(&motion[a], &motion[b])))
+        0.5 * (self.before + self.axis.speed(&motion[a], &motion[b]))
     }
 }
