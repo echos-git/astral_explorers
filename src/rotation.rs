@@ -118,6 +118,14 @@ pub(super) struct Air<'a> {
     fins: Vec3,
 }
 impl Air<'_> {
+    /// Force ≤ k (|inertial velocity| + offset)². Allow for the
+    /// atmosphere's rotation at the top and for the outer fin strips.
+    pub fn force_bound(self, hull: f64) -> (f64, f64) {
+        let rate = Body::Vale.angular_speed().abs();
+        let offset = rate * (VALE_RADIUS + ATMOSPHERE) + (hull + 3.) * (self.omega.len() + rate);
+        (self.frame.pressure_bound(self.props), offset)
+    }
+
     fn loads(self, s: State, layer: atmosphere::Layer, parts: Option<Readings<'_>>) -> Loads {
         let v = self.basis.local(s.v - Body::Vale.surface_velocity(s.r));
         let omega = self.omega - self.basis.local(Body::Vale.rotation().spin());

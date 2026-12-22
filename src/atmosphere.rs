@@ -89,6 +89,96 @@ mod tests {
         flight::{VALE_RADIUS, Vec3},
     };
     #[test]
+    fn t07_directional_top_grazes_and_brief_entries() {
+        use crate::flight::{Arc, Boundary, Burn, Coast, Shell, State, VALE_MU};
+        let f = Flight::try_new(&Craft::default()).unwrap();
+        let props = f.airframe.properties(&f.stages);
+        let sweep = f.sweep(props, None);
+        let idle = Burn {
+            immersed: None,
+            air: f.attitude.air(&f.airframe, props, f.gear),
+            direction: Vec3::ZERO,
+            force: 0.,
+            mass: f.mass(),
+            flow: 0.,
+        };
+        let top = VALE_RADIUS + ATMOSPHERE;
+        let speed = (VALE_MU / top).sqrt();
+        let at = |v| Arc::new(Body::Vale, 0., Vec3::Y * top, v, None);
+        assert!(at(Vec3::Y * -1.).in_air());
+        assert!(!at(Vec3::Y).in_air());
+        assert!(at(Vec3::X * (speed * 0.9)).in_air()); // apogee
+        assert!(!at(Vec3::X * (speed * 1.1)).in_air()); // perigee
+        let mut circular = at(Vec3::X * speed);
+        for _ in 0..1000 {
+            assert_eq!(
+                circular
+                    .advance_to(circular.time + 2., idle, 2., &sweep, None)
+                    .unwrap(),
+                None
+            );
+            assert!(!circular.in_air());
+        }
+        assert_eq!(circular.coast.unwrap().epoch, 0.);
+
+        // Reflect an outbound ellipse across the line of apsides.
+        // Positive e starts at periapsis. Negative e starts at apoapsis.
+        for (e, offset, half) in [(0.8, 0., 1.), (0.8, -0.05, 1.), (-0.1, 0.0001, 0.1)] {
+            let r = top + offset;
+            let turn = Coast {
+                epoch: 0.,
+                mu: VALE_MU,
+                initial: State {
+                    r: Vec3::Y * r,
+                    v: Vec3::X * (VALE_MU * (1. + e) / r).sqrt(),
+                },
+            };
+            let p = turn.at(half).unwrap();
+            let start = Arc::new(
+                Body::Vale,
+                0.,
+                Vec3::new(-p.r.x, p.r.y, 0.),
+                Vec3::new(p.v.x, -p.v.y, 0.),
+                None,
+            );
+            assert_eq!(start.in_air(), e < 0.);
+            let mut arc = start;
+            let limit = half * 2.;
+            let first = arc.advance_to(limit, idle, limit, &sweep, None).unwrap();
+            if offset == 0. {
+                assert_eq!(first, None);
+                assert_eq!(arc.time, limit);
+                assert_eq!(arc.coast.unwrap().epoch, 0.);
+                continue;
+            }
+            // Independent elliptical time of flight from r=a(1-e cos E).
+            let a = r / (1. - e);
+            let anomaly = 2. * (-offset / (2. * e * a)).sqrt().asin();
+            let span = (anomaly - e * anomaly.sin()) * (a.powi(3) / VALE_MU).sqrt();
+            let shell = Some(Boundary::Radial(Shell::Air));
+            assert_eq!(first, shell);
+            assert_ne!(start.in_air(), arc.in_air());
+            assert!((arc.time - half + span).abs() < 1e-7);
+            let t1 = arc.time;
+            assert_eq!(
+                arc.advance_to(limit, idle, limit, &sweep, None).unwrap(),
+                shell
+            );
+            assert_eq!(start.in_air(), arc.in_air());
+            assert!((arc.time - half - span).abs() < 1e-7);
+            eprintln!(
+                "at {offset:+.4} m crossed at {t1:.9} s and {:.9} s (reference ±{span:.9} s)",
+                arc.time
+            );
+            assert_eq!(
+                arc.advance_to(limit, idle, limit, &sweep, None).unwrap(),
+                None
+            );
+            assert_eq!(arc.time, limit);
+        }
+    }
+
+    #[test]
     fn air_data_tracks_surface_velocity_and_stops_at_the_exosphere() {
         let mut f = Flight::try_new(&Craft::default()).unwrap();
         assert!(f.air_data().unwrap().speed < 1e-7);

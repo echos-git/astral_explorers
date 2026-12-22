@@ -59,6 +59,10 @@ pub const LUNE_G: f64 = LUNE_MU / (LUNE_RADIUS * LUNE_RADIUS);
 pub const LUNE_ORBIT: f64 = 12_000_000.;
 pub const LUNE_SOI: f64 = 2_429_559.;
 pub const ATMOSPHERE: f64 = 70_000.;
+// Ignore roundoff in a coast grazing or riding the atmosphere. At the
+// top these bounds correspond to 0.1 µm and < 2 nm/s respectively.
+const AIR_EDGE: f64 = 1e-7;
+const RADIAL_DOT_EPS: f64 = 1e-3;
 pub const TIME_WARP_RATES: [f64; 8] = [1., 5., 10., 50., 100., 1000., 10_000., 100_000.];
 pub const LAND_VERTICAL: f64 = 6.;
 pub const LAND_HORIZONTAL: f64 = 4.;
@@ -419,6 +423,34 @@ struct Burn<'a> {
     flow: f64,
 }
 impl Burn<'_> {
+    /// A bounce can turn upward motion into downward motion on every
+    /// contact tick. Reject an impossible excursion through the top
+    /// before doing a root search with repeated aerodynamic evaluations.
+    fn can_exit(self, start: State, dt: f64, radius: f64) -> bool {
+        let r = start.r.len();
+        let clearance = (VALE_RADIUS + ATMOSPHERE - r).min(r - 0.5 * VALE_RADIUS);
+        let inverse_mass = (self.mass - self.flow * dt).max(1.).recip();
+        let (k, offset) = if self.immersed.is_some() {
+            (0., 0.)
+        } else {
+            self.air.force_bound(radius)
+        };
+        let applied = self.force * self.direction.len() + self.immersed.map_or(0., Vec3::len);
+        let speed = start.v.len();
+        let mut bound = speed;
+        // All four RK velocities start from v0 with a kick of at most
+        // dt. While their displacements stay within clearance, gravity
+        // is ≤ 4 g. The final displacement is a convex combination.
+        for _ in 0..3 {
+            if dt * bound >= clearance {
+                return true;
+            }
+            let force = applied + k * (bound + offset).powi(2);
+            bound = speed + dt * (4. * VALE_G + force * inverse_mass);
+        }
+        dt * bound >= clearance
+    }
+
     fn proper(self, body: Body, s: State, dt: f64) -> Vec3 {
         let drag = if let Some(force) = self.immersed {
             force
@@ -519,7 +551,16 @@ impl Arc {
             return false;
         }
         let h = self.gap(Shell::Air);
-        h < -1e-6 || (h <= 1e-6 && self.local.r.dot(self.local.v) < 0.)
+        if h.abs() > AIR_EDGE {
+            return h < 0.;
+        }
+        let radial = self.local.r.dot(self.local.v);
+        if radial.abs() > RADIAL_DOT_EPS {
+            return radial < 0.;
+        }
+        // At a turning point d(r·v)/dt = v² - μ/r. An apoapsis on
+        // the boundary stays in air, a periapsis or circle stays out.
+        self.local.v.dot(self.local.v) < (1. - 1e-12) * VALE_MU / (VALE_RADIUS + ATMOSPHERE)
     }
     // Accept an absolute endpoint. Reconstructing it from a duration can
     // skip a maneuver timestamp by one floating-point increment.
@@ -571,18 +612,30 @@ impl Arc {
             }
             let sign = if kind == Shell::Air && air { -1. } else { 1. };
             let gap = |arc: Self| sign * arc.gap(kind);
-            if gap(end) >= 0. {
+            let same_side = if kind == Shell::Air {
+                air == end.in_air()
+            } else {
+                gap(end) >= 0.
+            };
+            if same_side {
                 let inside = match kind {
                     Shell::Air | Shell::WarpAltitude(_)
-                        if warp_floor.is_some()
-                            && !air
-                            && start.local.r.dot(start.local.v) < 0.
-                            && end.local.r.dot(end.local.v) > 0. =>
+                        if sign * start.local.r.dot(start.local.v) < -RADIAL_DOT_EPS
+                            && sign * end.local.r.dot(end.local.v) > RADIAL_DOT_EPS
+                            && (!air
+                                || burn.can_exit(
+                                    start.local,
+                                    end.time - start.time,
+                                    sweep.radius,
+                                )) =>
                     {
-                        // Both endpoints may be clear on a brief pass through the shell.
-                        let periapsis =
-                            start.crossing(end, sample, |arc| -arc.local.r.dot(arc.local.v))?;
-                        (gap(periapsis) < 0.).then_some(periapsis)
+                        // Both endpoints can be clear on a brief dip, or
+                        // both in air on a brief exit. The same test applies
+                        // to debris and predictions without a warp limit.
+                        let turning_point = start
+                            .crossing(end, sample, |arc| -sign * arc.local.r.dot(arc.local.v))?;
+                        let margin = if kind == Shell::Air { AIR_EDGE } else { 0. };
+                        (gap(turning_point) < -margin).then_some(turning_point)
                     }
                     _ => None,
                 };
@@ -1346,7 +1399,13 @@ impl Flight {
         if self.autopilot && self.near_burn() {
             return (1., "Piloting near a burn");
         }
-        let altitude = self.center_altitude();
+        // At the air edge the directional test above already decided
+        // whether the lower band applies. Avoid changing rate on ulps
+        // of radial noise in a circular vacuum orbit.
+        let altitude = match self.body {
+            Body::Vale => self.center_altitude().max(ATMOSPHERE),
+            Body::Lune => self.center_altitude(),
+        };
         let bands = self.body.time_warp_altitudes();
         let index = bands[1..].partition_point(|&floor| altitude >= floor);
         let rate = TIME_WARP_RATES[index];
@@ -2304,12 +2363,19 @@ mod tests {
         ] {
             f.body = body;
             let center = body.center(f.time);
-            f.vel = center.v;
+            // Check each newly available rate while climbing. At rest
+            // exactly on the air edge gravity immediately pulls us in.
+            f.vel = center.v + Vec3::Z;
             for &(altitude, below, at) in bands {
                 f.pos = center.r + Vec3::Z * (body.radius() + altitude - 1.);
                 assert_eq!(f.time_warp_limit().0, below);
                 f.pos = center.r + Vec3::Z * (body.radius() + altitude);
                 assert_eq!(f.time_warp_limit().0, at);
+            }
+            if body == Body::Vale {
+                f.pos = center.r + Vec3::Z * (body.radius() + ATMOSPHERE);
+                f.vel = center.v;
+                assert_eq!(f.time_warp_limit().0, 1.);
             }
         }
     }

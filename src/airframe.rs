@@ -108,6 +108,7 @@ pub struct Flow {
 #[derive(Debug)]
 struct Stack {
     sites: Vec<Site>,
+    pressure_bound: f64,
     seams: std::sync::Arc<[Seam]>,
     shoulders: Vec<Shoulder>,
     sides: std::sync::Arc<[Side]>,
@@ -122,6 +123,7 @@ struct Stack {
 
 reuse_clone!(Stack {
     sites,
+    pressure_bound,
     seams,
     shoulders,
     sides,
@@ -261,11 +263,20 @@ impl Airframe {
                     });
                 }
             }
+            // Bound force per squared maximum local speed, before any
+            // shielding. Half sea-level density times peak wave drag is
+            // below one. The four fins cover 3.2 m² at |Cn| + Cd < 1.4.
+            let pressure_bound = sites
+                .iter()
+                .map(|s| s.fore.max(s.aft) + s.side + if s.gear { 1.25 } else { 0. })
+                .sum::<f64>()
+                + if fins.is_some() { 4.5 } else { 0. };
             let mut shoulders = Vec::new();
             for pair in &seams {
                 pair.update(&mut sites, &mut shoulders);
             }
             frame.stacks.push(Stack {
+                pressure_bound,
                 sides: Side::bake(&sites, group),
                 within_bounds: true,
                 sites,
@@ -446,6 +457,9 @@ impl Airframe {
 
     pub fn has_fins(&self, props: Properties) -> bool {
         self.stacks[props.stack].fins.is_some_and(|f| !f.locked)
+    }
+    pub fn pressure_bound(&self, props: Properties) -> f64 {
+        self.stacks[props.stack].pressure_bound
     }
     pub fn fin_angles(&self, props: Properties, command: Vec3) -> [f32; 4] {
         self.stacks[props.stack].fins.as_ref().map_or([0.; 4], |f| {
