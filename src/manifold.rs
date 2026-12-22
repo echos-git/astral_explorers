@@ -9,6 +9,7 @@ pub(super) struct Frame {
     body: Body,
     rest: bool,
     pub(super) gear: Gear,
+    pub(super) involved: bool,
 }
 
 impl Frame {
@@ -19,6 +20,7 @@ impl Frame {
             body: view.body,
             rest: view.rest,
             gear: view.gear,
+            involved: false,
         }
     }
 }

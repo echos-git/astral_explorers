@@ -77,7 +77,61 @@ impl View<'_> {
     }
 
     fn surface(&self, proxy: &Proxy, arm: Vec3) -> Vec3 {
-        self.spin.cross(arm) + self.internal(proxy.slot, arm) + self.drive(proxy.feature, arm)
+        self.surface_at(proxy.slot, proxy.feature, arm)
+    }
+
+    fn surface_at(&self, slot: usize, feature: u32, arm: Vec3) -> Vec3 {
+        self.spin.cross(arm) + self.internal(slot, arm) + self.drive(feature, arm)
+    }
+
+    // Recover one previous support from its current pose. Discard the
+    // hint when a cut, damage or missing leg has changed the feature.
+    fn contact_piece(&self, feature: u32) -> Option<(Path, usize)> {
+        let solid = self.hull.solids().get((feature >> 8) as usize)?;
+        if self.hull.damage[solid.slot] != feature as u8
+            || (solid.leg() && self.gear == Gear::Missing)
+        {
+            return None;
+        }
+        let shape = self.hull.member_piece(solid, self.gear);
+        let pose = self.hull.pose(solid.slot);
+        Some((
+            Path {
+                piece: placed(shape, pose, self.props.center, self.basis),
+                center: self.pos,
+                velocity: self.vel,
+                spin: self.spin,
+            },
+            solid.slot,
+        ))
+    }
+}
+
+fn placed(shape: encounter::Piece, pose: PartPose, origin: Vec3, basis: Basis) -> encounter::Piece {
+    let moved = if pose == PartPose::IDENTITY {
+        shape
+    } else {
+        shape.deformed(pose)
+    };
+    moved.placed(origin, |p| basis.world(p))
+}
+
+/// A loaded feature can carry a second hit while the bodies are still
+/// together. It lives only across short impacts within one outer step.
+/// Every use has to query the geometry again.
+struct Loaded {
+    ids: [usize; 2],
+    features: [u32; 2],
+    normal: Vec3,
+}
+
+impl From<&Constraint> for Loaded {
+    fn from(c: &Constraint) -> Self {
+        Self {
+            ids: c.ids,
+            features: c.features,
+            normal: c.hit.normal,
+        }
     }
 }
 
@@ -292,6 +346,9 @@ pub(super) struct Constraint {
     features: [u32; 2],
     drive: Vec3,
     axes: [Vec3; 2],
+    // Casts have nonnegative penetration. For a previous support inside
+    // position slop, keep the *signed* depth so both solves can spend
+    // the clearance before resisting further compression.
     hit: Touch,
     before: Vec3,
     normal_mass: f64,
@@ -396,8 +453,12 @@ impl Constraint {
         self.tangent_mass = (at + bt).recip();
         self.before = self.relative(motion);
         self.grip = material.grip;
-        self.rebound = ((-self.before.dot(n) - material.cushion) * material.restitution)
-            .clamp(0., material.max_return);
+        let vn = self.before.dot(n);
+        self.rebound = if self.hit.penetration < 0. {
+            (self.hit.penetration / SHORT_IMPACT).min(vn)
+        } else {
+            ((-vn - material.cushion) * material.restitution).clamp(0., material.max_return)
+        };
     }
 
     fn impulse(&self) -> Vec3 {
@@ -516,7 +577,7 @@ impl Constraint {
         let w = other.relative(motion);
         let closing = -v.dot(self.hit.normal) / a - w.dot(other.hit.normal) / b;
         let speed = -v.dot(top) - w.dot(bottom);
-        if speed <= CLOSING || closing < 0.9 * speed {
+        if speed <= CLOSING || closing < 0.9 * speed || self.rebound < 0. || other.rebound < 0. {
             return;
         }
         let axis = self.axes[1 - i];
@@ -778,6 +839,8 @@ fn slide_end(a: Path, b: Path, h: Touch, relative: Vec3, dt: f64) -> Option<Touc
 const CLOSING: f64 = 0.025;
 // Position error allowed on resting or sliding supports, in metres.
 const SLOP: f64 = 0.00005;
+// An open gap of SLOP can close over this interval below CLOSING.
+const SHORT_IMPACT: f64 = CONTROL_DT / 8.;
 
 /// A small displacement does not imply persistent support. A thin feature
 /// can enter and leave the contact band entirely within one slow step.
@@ -887,7 +950,7 @@ pub(super) struct Workspace {
     solids: Vec<Proxy>,
     contacts: Vec<Constraint>,
     // Sorted body pairs that exerted pressure at this instant.
-    loaded: Vec<[usize; 2]>,
+    loaded: Vec<Loaded>,
     accounts: Vec<Account>,
     motion: Vec<Motion>,
     frames: Vec<manifold::Frame>,
@@ -981,12 +1044,7 @@ impl Workspace {
             let initial = old.hull.pose(s.slot);
             let final_pose = new.hull.pose(s.slot);
             let shape = old.hull.member_piece(s, old.gear);
-            let moved = if initial == PartPose::IDENTITY {
-                shape
-            } else {
-                shape.deformed(initial)
-            };
-            let piece = moved.placed(origin, |p| x.world(p));
+            let piece = placed(shape, initial, origin, x);
             let (offset, radius) = piece.bounds();
             let mut path = Path {
                 piece,
@@ -1160,7 +1218,7 @@ impl Workspace {
                     if slow
                         && hit.time > 0.
                         && hit.time < dt
-                        && self.loaded.binary_search(&ids).is_ok()
+                        && self.loaded.binary_search_by_key(&ids, |p| p.ids).is_ok()
                         && let Some(last) =
                             sliding_support(x.path, y.path, hit, dt, initial(hit), finish)
                     {
@@ -1222,7 +1280,9 @@ impl Workspace {
             }
             // Require a broad face inside the support polygon. A single
             // rim or a side scrape must not lock a vehicle to a planet.
-            let patch = |c: &&Constraint| c.ids == ids && sign * c.hit.normal.dot(up) > 0.9999;
+            let patch = |c: &&Constraint| {
+                c.ids == ids && c.hit.penetration >= 0. && sign * c.hit.normal.dot(up) > 0.9999
+            };
             let footprint = self.contacts[..mutual].iter().filter(patch);
             let arm = |c: &Constraint| if upper == a { c.hit.arm_a } else { c.hit.arm_b };
             if footprint.clone().count() < 3
@@ -1241,6 +1301,63 @@ impl Workspace {
         }
     }
 
+    // If two fragments hit in quick succession, the first can still
+    // be bearing on the common body. Keep the second hit from driving
+    // the first straight back into it. Never wake an unrelated pair.
+    fn supports(&mut self, world: &Flight, dt: f64) {
+        // Let isolated impacts keep their exact timing. Eight trials
+        // per normal update can already cover it at SHORT_IMPACT.
+        if self.stats.trials < 8 || self.loaded.is_empty() || dt <= 0. || dt >= SHORT_IMPACT {
+            return;
+        }
+        let new = self.contacts.len();
+        for p in &self.loaded {
+            let [a, b] = p.ids;
+            if !(self.frames[a].involved || self.frames[b].involved)
+                || self.contacts[..new]
+                    .binary_search_by_key(&p.ids, |c| c.ids)
+                    .is_ok()
+            {
+                continue;
+            }
+            let (va, vb) = (world.collider(a), world.collider(b));
+            let [fa, fb] = p.features;
+            let (Some((x, i)), Some((y, j))) = (va.contact_piece(fa), vb.contact_piece(fb)) else {
+                continue;
+            };
+            self.stats.casts += 1;
+            let Some((mut hit, gap)) = encounter::support(x, y, SLOP) else {
+                continue;
+            };
+            if p.normal.dot(hit.normal) < 0.995 {
+                continue;
+            }
+            // Within the position tolerance allow the initial approach
+            // and enough speed to close the gap. Only resist additional
+            // compression driven by this hit. A separated pair gets one
+            // unilateral limit at its nearest point, never a face patch.
+            if gap > 0. {
+                let v = vb.vel - va.vel + vb.surface_at(j, fb, hit.arm_b)
+                    - va.surface_at(i, fa, hit.arm_a);
+                let vn = v.dot(hit.normal);
+                if vn.abs() > 0.25 {
+                    continue;
+                }
+                hit.penetration = -gap;
+                self.contacts.push(Constraint {
+                    features: p.features,
+                    ..Constraint::new(p.ids, [i, j], hit)
+                });
+                continue;
+            }
+            self.contacts
+                .extend(encounter::patch(x, y, hit).map(|point| Constraint {
+                    features: p.features,
+                    ..Constraint::new(p.ids, [i, j], point)
+                }));
+        }
+    }
+
     fn resolve(&mut self, world: &mut Flight, dt: f64) {
         self.motion.clear();
         self.frames.clear();
@@ -1249,10 +1366,22 @@ impl Workspace {
             self.motion.push(Motion::new(&view));
             self.frames.push(manifold::Frame::new(&view));
         }
+        let direct = self.contacts.len();
+        for c in &self.contacts {
+            for id in c.ids {
+                self.frames[id].involved = true;
+            }
+        }
+        self.supports(world, dt);
+        for c in &self.contacts[direct..] {
+            for id in c.ids {
+                self.frames[id].involved = true;
+            }
+        }
         let mutual = self.contacts.len();
         let count = self.motion.len();
         for id in 0..count {
-            if !self.contacts[..mutual].iter().any(|c| c.ids.contains(&id)) {
+            if !self.frames[id].involved {
                 continue;
             }
             let view = world.collider(id);
@@ -1406,8 +1535,12 @@ impl Workspace {
         // identifies the contact position and the participating parts.
         self.loaded.clear();
         for patch in self.contacts[..mutual].chunk_by(|a, b| a.ids == b.ids) {
-            if patch.iter().any(|c| c.push > 0.) {
-                self.loaded.push(patch[0].ids);
+            if let Some(c) = patch
+                .iter()
+                .filter(|c| c.push > 0.)
+                .max_by(|x, y| x.push.total_cmp(&y.push))
+            {
+                self.loaded.push(c.into());
             }
             let Some(c) = patch
                 .iter()
@@ -1434,6 +1567,9 @@ impl Workspace {
                 world.last_collision = Some(event);
             }
             world.collision_count += 1;
+        }
+        if direct != mutual {
+            self.loaded.sort_unstable_by_key(|p| p.ids);
         }
         // Settle each field exactly once, even for multiple simultaneous
         // contacts. A zero-mass terrain proxy has no internal field.
@@ -1535,7 +1671,12 @@ impl Workspace {
             row.drive = Vec3::ZERO;
             let [a, b] = row.ids;
             row.normal_mass = (self.motion[a].inv_mass + self.motion[b].inv_mass).recip();
-            row.rebound = (row.hit.penetration - SLOP).clamp(0., 0.1);
+            let depth = row.hit.penetration;
+            row.rebound = if depth < 0. {
+                depth
+            } else {
+                (depth - SLOP).clamp(0., 0.1)
+            };
             row.push = 0.;
         }
         // A spacer need not touch the ground yet. The correction can
@@ -1769,7 +1910,7 @@ impl Workspace {
                                 }
                                 // Probe short contact chains only. A second
                                 // static pass seldom pays on long intervals.
-                                if world.time - start < CONTROL_DT / 8. {
+                                if world.time - start < SHORT_IMPACT {
                                     next_phase = Phase::JustHit;
                                 }
                                 until = until.min(start + t);
@@ -1785,7 +1926,7 @@ impl Workspace {
             // feature may appear to cross thousands of times as the
             // accelerated path peels away from that chord.
             let advanced = world.time - start;
-            limit = if advanced < CONTROL_DT / 8. && !self.pairs.is_empty() {
+            limit = if advanced < SHORT_IMPACT && !self.pairs.is_empty() {
                 (advanced * 4.).max((0.25 * limit).clamp(CONTROL_DT / 96., CONTROL_DT / 12.))
             } else {
                 2.
@@ -1885,7 +2026,8 @@ mod tests {
         let trial = w.trial(&f, 0.001, None);
         let fresh = w.first(&f, &trial, 0.001, false).unwrap();
         assert!((fresh - 0.00005).abs() < 1e-6, "{fresh}");
-        w.loaded.push([0, 1]);
+        let c = &w.contacts[0];
+        w.loaded.push(c.into());
         assert_eq!(w.first(&f, &trial, 0.001, false), Ok(0.001));
         assert!(
             w.contacts
@@ -1920,6 +2062,51 @@ mod tests {
         assert_eq!(w.first(&f, &trial, CONTROL_DT, false), Ok(0.));
         assert_eq!(w.contacts.len(), touching);
         assert!(w.contacts.iter().any(|c| c.ids == [0, 2]));
+        // Move the previous support just clear. Only that same loaded
+        // feature within position slop may resist the next impact.
+        let contact = w.contacts.iter().find(|c| c.ids == [0, 2]).unwrap();
+        for (gap, loaded, carry) in [
+            (2e-5, false, false),
+            (2e-5, true, true),
+            (6e-5, true, false),
+            (0.002, true, false),
+        ] {
+            let mut chain = f.clone();
+            let width = f64::from(Part::Tank.spec().width);
+            // Give the right-hand hit enough overlap to spend the gap
+            // in the split position solve as well as the velocity solve.
+            let depth = if carry { 3. * SLOP } else { 0. };
+            chain.debris[0].pos = origin + Vec3::X * (width - depth);
+            chain.debris[1].pos = origin - Vec3::X * (width + gap);
+            let mut recent = Workspace::default();
+            if loaded {
+                recent.loaded.push(contact.into());
+            }
+            recent.stats.trials = 8;
+            recent.candidates(&chain, CONTROL_DT);
+            recent.reset_proxies(&chain);
+            assert!(recent.simultaneous(&chain, &chain, 0.));
+            assert!(recent.contacts.iter().all(|c| c.ids == [0, 1]));
+            let at_hit = [chain.pos, chain.debris[0].pos, chain.debris[1].pos];
+            recent.resolve(&mut chain, 0.0005);
+            let back = chain.debris[1].vel.x;
+            assert_eq!(back < -0.05, carry, "gap={gap} loaded={loaded} v={back}");
+            if carry {
+                let remaining = chain.pos.x - chain.debris[1].pos.x - width;
+                assert!(remaining.abs() < 1e-7, "gap {remaining}");
+            } else {
+                assert_eq!(back, 0.);
+            }
+            assert_eq!(chain.collision_count, 1);
+            let (q, mut k, after) = conserved(&chain, origin);
+            // Compare moments at the impulse positions, before the
+            // separate translation changes the orbital moment arms.
+            for (id, r) in at_hit.into_iter().enumerate() {
+                let v = chain.collider(id);
+                k = k - (v.pos - r).cross(v.vel * v.props.mass);
+            }
+            assert!((p - q).len() < 1e-7 && (l - k).len() < 1e-7 && after <= e);
+        }
         w.resolve(&mut f, 0.);
         assert!(f.debris[1].vel.x < -0.05);
         let (q, k, after) = conserved(&f, origin);
