@@ -1,6 +1,5 @@
-//! One cached forecast, with a fixed map origin for each conic. SOI and
-//! maneuver endpoints belong to both adjacent patches, so no line ever
-//! interpolates across a change of reference frame or velocity.
+//! One cached forecast in the map's shared frame. Adjacent patches keep
+//! separate endpoints so interpolation never spans a change of force or impulse.
 use super::*;
 use astral_explorers::flight::Forecast;
 use map_camera::{CurvePoint, Projection};
@@ -10,7 +9,7 @@ pub(super) struct Track {
     pub data: Forecast,
     pub revision: u64,
     pub points: Vec<Vec3>,
-    centers: Vec<Vec3>,
+    origin: Option<Origin>,
 }
 
 #[derive(Clone, Copy)]
@@ -22,7 +21,7 @@ pub(super) struct Pick {
 
 pub(super) struct Encounter {
     pub body: Body,
-    pub center: Vec3,
+    pub moon: Vec3,
     pub crossing: Vec3,
     pub burns: usize,
 }
@@ -34,7 +33,7 @@ impl Track {
     }
     pub fn invalidate_projection(&mut self) {
         self.revision = self.revision.wrapping_add(1);
-        self.centers.clear();
+        self.origin = None;
     }
     pub fn clear(&mut self) {
         self.revision = self.revision.wrapping_add(1);
@@ -44,73 +43,30 @@ impl Track {
         self.data.impact = None;
         self.data.closed = false;
         self.points.clear();
-        self.centers.clear();
+        self.origin = None;
     }
-    /// Centers of future patches where the primary changes. These are
-    /// map coordinates. No display translation feeds back into flight.
+    /// The sphere is centered on Lune at the crossing, in either direction.
     pub fn encounters(&self) -> impl Iterator<Item = Encounter> + '_ {
-        self.data
-            .patches
-            .windows(2)
-            .enumerate()
-            .filter_map(|(i, pair)| {
-                let old = self.data.samples[pair[0].samples.start].body;
-                let next = &pair[1];
-                let body = self.data.samples[next.samples.start].body;
-                (old != body).then(|| Encounter {
-                    body,
-                    center: self.centers[i + 1],
-                    crossing: self.points[next.samples.start],
-                    burns: next.burns,
-                })
+        self.data.patches.windows(2).filter_map(|pair| {
+            let old = self.data.samples[pair[0].samples.start].body;
+            let next = &pair[1];
+            let s = self.data.samples[next.samples.start];
+            (old != s.body).then(|| Encounter {
+                body: s.body,
+                moon: self.origin.unwrap().center_at(Body::Lune, s.time),
+                crossing: self.points[next.samples.start],
+                burns: next.burns,
             })
+        })
     }
     pub fn layout(&mut self, frame: Reference) {
-        // Every following patch is anchored to the preceding endpoint.
-        // A stationary first focus therefore keeps all local samples valid.
-        let Some(start) = self.data.samples.first() else {
-            return;
-        };
-        let mut center = frame.center(start.body);
-        if self.centers.first() == Some(&center) {
+        if self.origin == Some(frame.origin) {
             return;
         }
-        self.centers.clear();
+        self.origin = Some(frame.origin);
         self.points.clear();
-        let mut previous = start.body;
-        for patch in &self.data.patches {
-            let samples = &self.data.samples[patch.samples.clone()];
-            let first = samples[0];
-            if previous != first.body {
-                // Freeze each new primary at the transition. A translating
-                // focus would distort the conic and detach its apsides.
-                center = *self.points.last().unwrap() - first.local();
-            }
-            // A burn within an encounter inherits its existing focus.
-            previous = first.body;
-            self.centers.push(center);
-            self.points
-                .extend(samples.iter().map(|s| center + s.local()));
-        }
-    }
-    pub fn node_center(&self, index: usize) -> Option<Vec3> {
-        let patch = self
-            .data
-            .patches
-            .iter()
-            .position(|p| p.burns == index + 1)?;
-        Some(self.centers[patch])
-    }
-    pub fn position(&self, index: usize, sample: Sample) -> Vec3 {
-        self.centers[index] + sample.local()
-    }
-    pub fn node_position(&self, index: usize) -> Option<Vec3> {
-        let patch = self.data.patches.iter().find(|p| p.burns == index + 1)?;
-        Some(self.points[patch.samples.start])
-    }
-    pub fn impact(&self) -> Option<Vec3> {
-        self.data.impact?;
-        self.points.last().copied()
+        self.points
+            .extend(self.data.samples.iter().map(|&s| frame.position(s)));
     }
     pub fn forecast_target(
         &mut self,
@@ -154,8 +110,6 @@ impl Track {
     ) {
         let patch = &self.data.patches[index];
         let samples = &self.data.samples[patch.samples.clone()];
-        let center = self.centers[index];
-        let point = |s: Sample| map.sample(s, s.body, center);
         let mut arc = |a: Sample, b: Sample, offset: f64| {
             let shift = |p: CurvePoint| CurvePoint {
                 t: p.t + offset,
@@ -163,8 +117,8 @@ impl Track {
             };
             map.trace(
                 viewport,
-                [point(a), point(b)],
-                |t| a.coast_at(t).map(point),
+                [map.sample(a), map.sample(b)],
+                |t| a.coast_at(t).map(|s| map.sample(s)),
                 |u, v| emit(shift(u), shift(v)),
             );
         };
@@ -178,7 +132,7 @@ impl Track {
         for pair in samples[first..].windows(2) {
             arc(pair[0], pair[1], 0.);
         }
-        if self.data.closed && first > 0 {
+        if self.data.closed && first > 0 && samples[0].body == map.origin.body {
             // The forecast can be several seconds old. Wrap its elapsed
             // prefix into the next revolution instead of drawing a straight
             // line from the cached endpoint back to the moving ship.
@@ -237,7 +191,6 @@ impl Track {
         let map = view.map;
         let mut phase = 0.;
         for (index, patch) in self.data.patches.iter().enumerate() {
-            let center = self.centers[index];
             let color = match path {
                 Path::Pilot if index == 0 => ORBIT,
                 Path::Pilot => PATCH,
@@ -249,7 +202,8 @@ impl Track {
             // keeping the next segment bright and the distant end legible.
             let first = self.data.samples[patch.samples.start].time;
             let start = first.max(view.ship.time);
-            let closed = self.data.closed;
+            let stationary = self.data.samples[patch.samples.start].body == map.origin.body;
+            let closed = self.data.closed && stationary;
             let end = self.data.samples[patch.samples.end - 1].time;
             let span = (end - if closed { first } else { start }).max(1e-6);
             let viewport = rect(0., 0., g.w, g.h);
@@ -259,18 +213,17 @@ impl Track {
             });
             let points = [patch.apsides.apo, patch.apsides.peri].map(|pin| {
                 pin.filter(|s| s.time >= view.ship.time)
-                    .and_then(|s| map.project(center + s.local()).map(|p| (p, s)))
+                    .and_then(|s| map.project(map.origin.position(s)).map(|p| (p, s)))
             });
             if points.iter().any(Option::is_some) {
                 pins.push(apsis_ui::Pair {
                     points,
                     color,
                     primary: color == ORBIT,
-                    compact: patch
-                        .apsides
-                        .apo
-                        .or(patch.apsides.peri)
-                        .is_some_and(|s| map.radius(center, s.local_radius()) < 24.),
+                    stationary,
+                    compact: patch.apsides.apo.or(patch.apsides.peri).is_some_and(|s| {
+                        map.radius(map.origin.center_at(s.body, s.time), s.local_radius()) < 24.
+                    }),
                 });
             }
         }
@@ -367,6 +320,117 @@ mod tests {
     use super::*;
     use crate::platform::{Frame, test_input};
     use astral_explorers::{craft::Craft, flight::VALE_G};
+
+    #[test]
+    fn sphere_crossings_preserve_the_displayed_tangent() {
+        // Lune overtakes a slower craft. Its velocities relative to Vale
+        // and Lune point in opposite directions at both crossings.
+        let v = astral_explorers::flight::lune_vel(0.);
+        for (body, offset) in [(Body::Vale, LUNE_SOI), (Body::Lune, -LUNE_SOI)] {
+            let mut f = Flight::try_new(&Craft::default()).unwrap();
+            f.launch();
+            f.set_throttle(0.);
+            f.body = body;
+            f.pos = lune_pos(0.) + v.normalized() * (offset + 1000.);
+            f.vel = v * 0.5;
+            let mut track = Track::default();
+            track.forecast(&f, &[]);
+            let frame = Reference::new(&f, Focus::Craft);
+            track.layout(frame);
+            let area = rect(210., 105., 925., 500.);
+            let mut camera = MapCamera::default();
+            camera.set_view(15., 25., 16.);
+            let map = camera.view(area, Focus::Craft, frame, &f, &track.points, false);
+            let viewport = rect(0., 0., 1340., 850.);
+            let mut before = None;
+            let mut after = None;
+            track.trace(&map, viewport, 0, f.sample(), |_, b| before = Some(b));
+            track.trace(&map, viewport, 1, f.sample(), |a, _| {
+                after.get_or_insert(a);
+            });
+            let (a, b) = (before.unwrap(), after.unwrap());
+            assert_eq!(a.t, b.t);
+            assert!((a.p - b.p).len() < 1e-6);
+            assert!(
+                (a.v - b.v).len() < 1e-6,
+                "{body:?} at {} s: {:?} -> {:?}",
+                a.t,
+                a.v,
+                b.v
+            );
+
+            let event = track.encounters().next().unwrap();
+            assert!(((event.crossing - event.moon).len() - LUNE_SOI).abs() < 1e-3);
+            let start = track.data.patches[1].samples.start;
+            let time = b.t + 120.;
+            let s = track.data.samples[start].coast_at(time).unwrap();
+            let expected = match body {
+                Body::Vale => s.pos,
+                Body::Lune => s.pos - lune_pos(time),
+            };
+            let mut input = test_input();
+            (input.mx, input.my) = map.project(expected).unwrap();
+            let mut output = Frame::default();
+            let g = Canvas::new(&mut output, &input);
+            let pick = track.pick(&map, &g, &f, 0).unwrap();
+            assert!(pick.distance_sq.sqrt() < 0.08);
+            assert!(
+                (pick.time - time).abs() < 0.1,
+                "{body:?} picked {}",
+                pick.time
+            );
+        }
+    }
+
+    #[test]
+    fn planned_lunar_capture_changes_velocity_only_at_the_burn() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.pos = Vec3::Y * 690_000.;
+        f.vel = Vec3::X * (VALE_G * VALE_RADIUS.powi(2) / 690_000.).sqrt();
+        let initial = f.sample();
+        let mut chart = Chart::default();
+        chart.add_node(Maneuver {
+            time: 930.,
+            prograde: 850.,
+            ..Default::default()
+        });
+        chart.refresh(&f);
+        let peri = chart.planner.track.data.patches[2].apsides.peri.unwrap();
+        assert_eq!(peri.body, Body::Lune);
+        chart.add_node(Maneuver {
+            time: peri.time,
+            prograde: -230.,
+            ..Default::default()
+        });
+
+        // Reuse one prediction while changing between the transfer and
+        // the close-up of the burn. Both patches must meet at the node.
+        let input = test_input();
+        let mut output = Frame::default();
+        for focus in [Focus::Path, Focus::Node, Focus::Path] {
+            chart.select_focus(focus);
+            chart.draw(&mut Canvas::new(&mut output, &input), &f, false);
+            let track = &chart.planner.track;
+            let origin = track.origin.unwrap();
+            let local = focus == Focus::Node;
+            let expected = if local { peri.local() } else { peri.pos };
+            let i = track.data.patches[3].samples.start;
+            assert!((track.points[i] - expected).len() < 1e-3);
+            assert_eq!(track.points[i - 1], track.points[i]);
+            let velocity = |j: usize| origin.velocity(track.data.samples[j]);
+            let entry = track.data.patches[2].samples.start;
+            assert_eq!(velocity(entry - 1), velocity(entry));
+            assert!(((velocity(i) - velocity(i - 1)).len() - 230.).abs() < 1e-6);
+            assert!(chart.pins.iter().any(|pair| {
+                pair.color == PLAN
+                    && pair.stationary == local
+                    && pair.points[0].is_some_and(|(_, s)| s.body == Body::Lune)
+            }));
+        }
+        assert_eq!(f.sample(), initial);
+    }
 
     #[test]
     fn rendezvous_map_refreshes_both_coasts_at_contact() {

@@ -204,7 +204,17 @@ impl Chart {
         }
         self.refresh(f);
         let first_burn = self.planner.preview_start();
-        let mut frame = Reference::new(f, self.focus);
+        let node = self.planner.focus();
+        if self.focus == Focus::Node && node.is_none() {
+            self.select_focus(Focus::Craft);
+        }
+        // Inspect the whole encounter relative to the selected node's body.
+        let reference = match (self.focus, node) {
+            (Focus::Node, Some(s)) => Focus::Body(s.body),
+            _ => self.focus,
+        };
+        let mut frame = Reference::new(f, reference);
+        frame.node = node;
         self.coast.layout(frame);
         if let Some(t) = f.target() {
             let source = (t.instances().len(), t.gear(), t.coast_epoch(), t.parked());
@@ -228,11 +238,7 @@ impl Chart {
             .track
             .encounters()
             .chain(self.coast.encounters())
-            .find_map(|e| (e.body == Body::Lune).then_some(e.center));
-        frame.node = self.planner.focus();
-        if self.focus == Focus::Node && frame.node.is_none() {
-            self.select_focus(Focus::Craft);
-        }
+            .find_map(|e| (e.body == Body::Lune).then_some(e.moon));
         let closed = self.coast.data.closed;
         let fit = if first_burn.is_some() {
             &self.planner.track
@@ -326,8 +332,7 @@ impl Chart {
         frame: Reference,
         map: &map_camera::Projection,
     ) -> Option<(Sample, Color)> {
-        let rendered = frame.rendered(self.focus);
-        map.submit(g, rendered, f);
+        map.submit(g, frame, f);
         if map.overview() {
             if map.draw_overview(g, frame.vale) {
                 self.select_focus(Focus::System);
@@ -338,11 +343,13 @@ impl Chart {
         let here = frame.position(f.sample());
         let ship = map.project(here);
         let disks = [
-            (map.view_point(rendered.vale), VALE_RADIUS),
-            (map.view_point(rendered.lune), LUNE_RADIUS),
+            (map.view_point(frame.vale), VALE_RADIUS),
+            (map.view_point(frame.lune), LUNE_RADIUS),
         ];
         let viewport = rect(0., 0., g.w, g.h);
-        if !frame.lunar && map.scale * LUNE_ORBIT < g.w as f64 * 6. {
+        if (frame.origin.body == Body::Vale || self.focus == Focus::System)
+            && map.scale * LUNE_ORBIT < g.w as f64 * 6.
+        {
             let radial = frame.lune - frame.vale;
             let axes = [map.view_vector(radial), map.view_vector(radial.clockwise())];
             map.circle(viewport, disks[0].0, axes, None, |from, to| {
@@ -354,8 +361,6 @@ impl Chart {
         }
         // The future disc and transition outline can differ between plans.
         // Mark a crossing with a diamond. Leave the label space for apsides.
-        let mut moon = rendered.lune;
-        let mut vale = rendered.vale;
         let encounters = || {
             self.coast.encounters().chain(
                 self.planner
@@ -364,31 +369,28 @@ impl Chart {
                     .filter(|e| first_burn.is_some_and(|burn| e.burns >= burn)),
             )
         };
+        let mut last_moon = None;
         for event in encounters() {
-            let (body, center) = (event.body, event.center);
-            let last = if body == Body::Lune {
-                &mut moon
-            } else {
-                &mut vale
-            };
-            if (center - *last).len() * map.scale > 1.
-                && (center - rendered.center(body)).len() * map.scale > 1.
-            {
-                map.sphere_outline(g, center, body.radius(), false);
+            if last_moon.is_none_or(|last| (event.moon - last).len() * map.scale > 1.) {
+                map.sphere_outline(g, event.moon, LUNE_SOI, true);
+                if (event.moon - frame.lune).len() * map.scale > 1. {
+                    map.sphere_outline(g, event.moon, LUNE_RADIUS, false);
+                }
+                last_moon = Some(event.moon);
             }
-            *last = center;
         }
-        map.sphere_outline(g, moon, LUNE_SOI, true);
+        if last_moon.is_none() {
+            map.sphere_outline(g, frame.lune, LUNE_SOI, true);
+        }
         let view = map_track::View {
             map,
             disks,
             ship: f.sample(),
         };
-        let point = |s| map.sample(s, f.body, frame.center(f.body));
-        let mut last = point(view.ship);
+        let mut last = map.sample(view.ship);
         let mut epoch = f.coast_epoch();
         for &(s, previous_epoch) in self.flown.iter().rev() {
-            let previous = point(s);
+            let previous = map.sample(s);
             if previous.t >= last.t
                 || (previous.p.z >= map.near
                     && last.p.z >= map.near
@@ -402,7 +404,7 @@ impl Chart {
                 [previous, last],
                 |t| {
                     if coasting {
-                        s.coast_at(t).map(point)
+                        s.coast_at(t).map(|s| map.sample(s))
                     } else {
                         None
                     }
@@ -478,13 +480,17 @@ impl Chart {
             tags.reserve(rect(p.0 - 16., p.1 - 16., 32., 32.));
         }
         for impact in [
-            self.coast.impact(),
-            first_burn.and_then(|_| self.planner.track.impact()),
+            self.coast.data.impact,
+            first_burn.and(self.planner.track.data.impact),
         ]
         .into_iter()
         .flatten()
         {
-            if let Some(p) = map.project(impact)
+            let center = frame.origin.center_at(impact.body, impact.time);
+            if (center - frame.center(impact.body)).len() * map.scale > 1. {
+                map.sphere_outline(g, center, impact.body.radius(), false);
+            }
+            if let Some(p) = map.project(frame.position(impact))
                 && ship.is_none_or(|q| distance_sq(p, q) > 1024.)
             {
                 let (x, y) = p;
@@ -510,8 +516,8 @@ impl Chart {
             }
         }
         for (c, r, name) in [
-            (rendered.vale, VALE_RADIUS, "VALE"),
-            (rendered.lune, LUNE_RADIUS, "LUNE"),
+            (frame.vale, VALE_RADIUS, "VALE"),
+            (frame.lune, LUNE_RADIUS, "LUNE"),
         ] {
             if let Some(p) = map.project(c) {
                 let radius = map.radius(c, r);
@@ -543,46 +549,62 @@ impl Radius for Sample {
     }
 }
 
-/// In Lune's frame subtract the moving origin at *each sample's own epoch*.
-/// For an inbound patch anchor that relative conic at the future SOI entry,
-/// so its first point coincides with the last point about Vale.
+/// All tracks share one nonrotating frame, even when gravity changes.
+/// The origin body stays at its map center at every sample's epoch.
+#[derive(Clone, Copy, PartialEq)]
+struct Origin {
+    body: Body,
+    center: Vec3,
+}
+impl Origin {
+    fn position(self, s: Sample) -> Vec3 {
+        match self.body {
+            Body::Vale => s.pos,
+            Body::Lune => self.center + (s.pos - lune_pos(s.time)),
+        }
+    }
+    fn velocity(self, s: Sample) -> Vec3 {
+        match self.body {
+            Body::Vale => s.vel,
+            Body::Lune => s.vel - astral_explorers::flight::lune_vel(s.time),
+        }
+    }
+    fn center_at(self, body: Body, time: f64) -> Vec3 {
+        match (self.body, body) {
+            (Body::Vale, Body::Lune) => lune_pos(time),
+            (Body::Lune, Body::Vale) => self.center - lune_pos(time),
+            _ => self.center,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Reference {
     vale: Vec3,
     lune: Vec3,
-    lunar: bool,
+    origin: Origin,
     entry: Option<Vec3>,
-    node: Option<(Vec3, Vec3, Body)>,
+    node: Option<Sample>,
 }
 impl Reference {
     fn new(f: &Flight, focus: Focus) -> Self {
-        let lunar = match focus {
-            Focus::Body(body) => body == Body::Lune,
-            Focus::System => false,
-            _ => f.body == Body::Lune,
+        let body = match focus {
+            Focus::Body(body) => body,
+            _ => f.body,
         };
         let now = lune_pos(f.time);
+        let lunar = body == Body::Lune && focus != Focus::System;
+        let lune = if lunar { Vec3::ZERO } else { now };
         Self {
             vale: if lunar { Vec3::ZERO - now } else { Vec3::ZERO },
-            lune: if lunar { Vec3::ZERO } else { now },
-            lunar,
+            lune,
+            origin: Origin {
+                body,
+                center: if body == Body::Lune { lune } else { Vec3::ZERO },
+            },
             node: None,
             entry: None,
         }
-    }
-    fn rendered(self, focus: Focus) -> Self {
-        // In node focus, draw the moon at the predicted encounter so a
-        // close-up can be inspected against its surface.
-        let mut rendered = self;
-        if let Some((_, center, body)) = self.node
-            && focus == Focus::Node
-        {
-            match body {
-                Body::Lune => rendered.lune = center,
-                Body::Vale => rendered.vale = center,
-            }
-        }
-        rendered
     }
     fn center(self, body: Body) -> Vec3 {
         match body {
@@ -591,7 +613,7 @@ impl Reference {
         }
     }
     fn position(self, s: Sample) -> Vec3 {
-        self.center(s.body) + s.local()
+        self.origin.position(s)
     }
 }
 

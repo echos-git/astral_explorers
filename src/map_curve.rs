@@ -11,17 +11,10 @@ pub struct CurvePoint {
 
 impl Projection {
     /// Express both the point and its tangent relative to the same primary.
-    pub fn sample(&self, s: Sample, primary: Body, center: Vec3) -> CurvePoint {
-        let (p, v) = match primary {
-            Body::Vale => (s.pos, s.vel),
-            Body::Lune => (
-                s.pos - lune_pos(s.time),
-                s.vel - astral_explorers::flight::lune_vel(s.time),
-            ),
-        };
+    pub fn sample(&self, s: Sample) -> CurvePoint {
         CurvePoint {
-            p: self.view_point(center + p),
-            v: self.view_vector(v),
+            p: self.view_point(self.origin.position(s)),
+            v: self.view_vector(self.origin.velocity(s)),
             t: s.time,
         }
     }
@@ -128,6 +121,10 @@ mod tests {
 
     fn projection() -> Projection {
         Projection {
+            origin: Origin {
+                body: Body::Vale,
+                center: Vec3::ZERO,
+            },
             right: Vec3::X,
             up: Vec3::Y,
             forward: Vec3::Z,

@@ -64,7 +64,7 @@ impl Chart {
                 && !(self.planner.active()
                     && (g.over(node_controls::PANEL) || g.over(planner::FOCUS_BUTTON)))
                 && self.planner.pressed_node(g, area, map).is_none()
-                && let Some(body) = map.pick_body(cursor, frame.rendered(self.focus))
+                && let Some(body) = map.pick_body(cursor, frame)
             {
                 self.body_menu = Some(BodyMenu::new(body, cursor, area));
             }

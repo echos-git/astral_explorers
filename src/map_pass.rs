@@ -160,17 +160,16 @@ impl Passes {
             };
             let hot = g.over(row(g.w, i));
             // A node edit between the two layers can rebuild the track
-            // before the new patch anchors are laid out on the next frame.
+            // before the updated path is laid out on the next frame.
             if hot != foreground
-                || revisions[0] != track.revision
+                || *revisions != [track.revision, target.revision]
                 || pass.steady
                 || pass.at[0].time == pass.window[1]
                 || !hot && pass.at[0].time == pass.window[0]
             {
                 continue;
             }
-            let at = |t: &Track, k: usize| t.position(pass.patches[k], pass.at[k]);
-            let (a, b) = (at(track, 0), at(target, 1));
+            let [a, b] = pass.at.map(|s| map.origin.position(s));
             let (u, v) = (map.project(a), map.project(b));
             if hot
                 && ((a - b).len() - pass.range).abs() < 0.01

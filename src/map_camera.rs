@@ -33,11 +33,11 @@ impl Framing {
             frame.lune
         };
         if focus == Focus::Node
-            && let Some((node, center, _)) = frame.node
+            && let Some(node) = frame.node
         {
             return Self {
-                center,
-                radius: 1.7 * (node - center).len().max(500.),
+                center: frame.center(node.body),
+                radius: 1.7 * node.local_radius().max(500.),
             };
         }
         if focus == Focus::System {
@@ -81,7 +81,7 @@ impl Framing {
         if let Some(entry) = frame.entry {
             include(primary, flight.body.radius());
             include(entry, LUNE_SOI);
-        } else if frame.lunar {
+        } else if frame.origin.body == Body::Lune {
             let t = (flight.altitude() / (3. * LUNE_RADIUS))
                 .clamp(0., 1.)
                 .powi(2);
@@ -102,7 +102,7 @@ impl Framing {
             radius = radius
                 .max((entry - center).len() + LUNE_SOI)
                 .max((primary - center).len() + flight.body.radius());
-        } else if frame.lunar {
+        } else if frame.origin.body == Body::Lune {
             radius = radius.max((hi - lo).len() * 0.455);
         }
         Self { center, radius }
@@ -218,9 +218,9 @@ impl MapCamera {
         // zoom cannot drive the eye through the primary at the pivot.
         let lens = self.zoom.max(1.);
         let target = if focus == Focus::Node
-            && let Some((node, _, _)) = frame.node
+            && let Some(node) = frame.node
         {
-            framing.center + (node - framing.center) * (1. - 1. / lens)
+            framing.center + (frame.position(node) - framing.center) * (1. - 1. / lens)
         } else if focus == Focus::Path && lens > 1. {
             framing.center + (frame.position(f.sample()) - framing.center) * (1. - 1. / lens)
         } else {
@@ -238,6 +238,7 @@ impl MapCamera {
                     v.dot(v) * scale * scale < 400.
                 });
         Projection {
+            origin: frame.origin,
             right,
             up,
             forward,
@@ -253,6 +254,7 @@ impl MapCamera {
 }
 
 pub(super) struct Projection {
+    pub origin: Origin,
     right: Vec3,
     up: Vec3,
     forward: Vec3,

@@ -5,6 +5,7 @@ pub(super) struct Pair {
     pub points: [Option<(Point, Sample)>; 2],
     pub color: Color,
     pub primary: bool,
+    pub stationary: bool,
     pub compact: bool,
 }
 
@@ -92,7 +93,10 @@ pub(super) fn draw(
         }
     }
     let (i, p, event, row, near_ship, pair) = hover?;
-    if let [Some((a, _)), Some((b, _))] = pair.points {
+    // Only a stationary primary lies on the line joining both epochs.
+    if pair.stationary
+        && let [Some((a, _)), Some((b, _))] = pair.points
+    {
         apsidal_line(g, tags, a, b);
     }
     g.ring(p.0, p.1, if near_ship { 21. } else { 10. }, 1.6, WHITE);

@@ -80,11 +80,9 @@ impl Planner {
         Some((self.selected, *self.nodes.get(self.selected)?))
     }
 
-    pub fn focus(&self) -> Option<(Vec3, Vec3, Body)> {
+    pub fn focus(&self) -> Option<Sample> {
         let i = self.selected.checked_sub(self.first)?;
-        let position = self.track.node_position(i)?;
-        let center = self.track.node_center(i)?;
-        Some((position, center, self.track.data.nodes[i].sample.body))
+        Some(self.track.data.nodes.get(i)?.sample)
     }
     pub fn active(&self) -> bool {
         !self.nodes.is_empty()
@@ -172,7 +170,7 @@ impl Planner {
         let state = self.track.data.nodes.get(index)?;
         Marker::new(
             map,
-            self.track.node_position(index)?,
+            map.origin.position(state.sample),
             state,
             i == self.selected,
         )
