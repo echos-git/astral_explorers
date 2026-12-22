@@ -84,6 +84,8 @@ pub(crate) struct Pad {
     pub stiffness: f64,
     /// Dashpot coefficient in N·s/m divided by this interval in seconds.
     pub damping_rate: f64,
+    /// Compression in metres at which the full dashpot engages.
+    pub rise: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -99,12 +101,27 @@ impl Pad {
         // On a closing chord the dashpot acts for the compressed part
         // only. Integrate over the whole chord, including a crossing from
         // positive clearance. It can never pull on an opening face.
-        let compression = (self.gap.min(0.) - end).max(0.);
+        // The coefficient rises linearly to its full value at the
+        // specified depth. Use the difference of its primitives for
+        // the mean, so a step crossing either kink spends only its
+        // compressed fraction. A zero rise gives a constant dashpot.
+        let rise = self.rise;
+        let integrated = |gap: f64| {
+            let depth = (-gap).max(0.);
+            if depth < rise {
+                0.5 * depth * depth / rise
+            } else {
+                depth - 0.5 * rise
+            }
+        };
+        let compression = (integrated(end) - integrated(self.gap)).max(0.);
         let damping = self.damping_rate * compression;
-        let slope = if compression > 0. {
-            self.damping_rate
-        } else {
+        let slope = if compression == 0. {
             0.
+        } else if -end < rise {
+            self.damping_rate * (-end / rise)
+        } else {
+            self.damping_rate
         };
         let pressure = Pressure {
             force: elastic + damping,
@@ -175,6 +192,7 @@ fn t04_damped_pad_returns_only_the_stored_energy() {
             drift: speed * h,
             stiffness: omega * omega,
             damping_rate: 2. * omega / h,
+            rise: 0.,
         };
         let [press] = body.couple(body, [pad]).unwrap();
         let next = speed + h * press.force;

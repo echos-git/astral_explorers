@@ -595,6 +595,12 @@ impl Debris {
         self.step_loaded(target, terrain, None);
     }
 
+    pub(super) fn surface_inverse_mass(&self, port: crate::craft::structure::Port) -> Option<f64> {
+        let frame = self.frame.as_ref()?;
+        let fuel = self.feed.amounts(port.slot)?.into_iter().sum();
+        Some(frame.structure.surface_inverse_mass(0, fuel, port))
+    }
+
     pub(super) fn surface_response(
         &self,
         port: crate::craft::structure::Port,

@@ -506,7 +506,7 @@ pub(crate) fn cap_disk(a: Path, b: Path, h: Touch) -> Option<Disk> {
     let d = gap - n * gap.dot(n);
     let distance = d.len();
     let r = ra.min(rb).min((ra + rb - distance) * 0.5);
-    if r < 1e-4 || (na + nb).len() * (r + distance) > 0.00018 || gap.dot(n) > 0.00018 {
+    if r < 1e-4 || (na + nb).len() * (r + distance) > 0.00018 {
         return None;
     }
     let along = if distance > 1e-8 {
@@ -531,6 +531,9 @@ pub(crate) fn cap_disk(a: Path, b: Path, h: Touch) -> Option<Disk> {
 /// Leave a tilted rim or an edge graze as a single witness.
 fn cap_patch(a: Path, b: Path, h: Touch) -> Option<[Touch; 4]> {
     let disk = cap_disk(a, b, h)?;
+    if disk.gap > 0.00018 {
+        return None;
+    }
     let along = disk.along;
     let side = disk.normal.cross(along);
     let delta = b.center - a.center + (b.velocity - a.velocity) * h.time;

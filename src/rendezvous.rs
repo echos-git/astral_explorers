@@ -193,6 +193,41 @@ mod tests {
         assert!(direct.direction().dot(end.bearing) > 0.9999);
     }
 
+    #[test]
+    fn t04_pressure_survives_the_first_wave_down_a_long_stack() {
+        let ship = Craft::decode(&format!("KSP6 0 Aa{}Da", "Ba".repeat(14))).unwrap();
+        let mut f = Flight::try_new(&ship).unwrap();
+        f.rendezvous_test(&ship, Approach::Closing).unwrap();
+        f.time_warp_to(60., 10.);
+        let t = f.time;
+        let mut fine = f.clone();
+        let mut pressure_until = t;
+        for i in 1..=6 {
+            f.step_to(t + i as f64 * CONTROL_DT);
+            if f.compression.is_some() {
+                pressure_until = f.time;
+            }
+        }
+        // The first few milliseconds can reverse the skin while the
+        // rest of the column is still carrying load toward the contact.
+        assert!(pressure_until - t >= 0.06);
+        assert!(f.compression.is_none());
+        assert!(f.relative_motion().unwrap().closing < 0.);
+        for i in 1..=6 * 192 {
+            fine.step_to(t + i as f64 * (CONTROL_DT / 192.));
+        }
+        let a = f.last_collision.unwrap();
+        let b = fine.last_collision.unwrap();
+        eprintln!(
+            "T04 long columns {:.4} vs {:.4} N·s, {:.4} vs {:.4} J",
+            a.impulse.x, b.impulse.x, a.dissipated, b.dissipated
+        );
+        assert_eq!((f.collision_count, fine.collision_count), (1, 1));
+        assert_eq!(a.time, t);
+        assert!((a.impulse - b.impulse).len() < 0.001 * b.impulse.len());
+        assert!((a.dissipated - b.dissipated).abs() < 0.005 * b.dissipated);
+    }
+
     // Compare momentum changes to an unopposed copy on the same orbit.
     // A small partial step has both a load and remaining closing velocity.
     // Neither an input nor a stage cut may apply that impulse again.

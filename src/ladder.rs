@@ -508,6 +508,7 @@ fn partitioned<const N: usize>(
                 drift: 0.,
                 stiffness: K,
                 damping_rate: 0.,
+                rise: 0.,
             }),
         )
         .unwrap();

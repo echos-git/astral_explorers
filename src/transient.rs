@@ -707,6 +707,14 @@ impl Structure {
 }
 
 impl Structure {
+    /// Normal acceleration of just the struck member per newton at
+    /// first touch, before its neighbours have had time to react.
+    pub(crate) fn surface_inverse_mass(&self, row: usize, fuel: f64, port: bridge::Port) -> f64 {
+        let mass = Mass::new(&self.stacks[row].members[port.slot], fuel);
+        let unit = port.load(1.);
+        mass.acceleration(unit).work(unit)
+    }
+
     /// Normal compliance seen from a moving surface, including rigid
     /// translation and angular motion. Input v holds only vibration.
     /// The caller adds the relative drift of the two moving frames.

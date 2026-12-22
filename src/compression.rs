@@ -32,7 +32,9 @@ impl ContactLoad {
 // mass so similar approaches have comparable duration and indentation.
 const OMEGA: f64 = 80.;
 pub(super) const STEP: f64 = CONTROL_DT / 64.;
-const MAX_DURATION: f64 = 0.05;
+// The fastest local damping time is 0.25 ms. Large stacks can carry
+// axial waves for much longer than a nominal collision duration.
+const MAX_LOCAL_RATE: f64 = 4000.;
 
 #[derive(Debug, Clone, Copy)]
 pub(in crate::flight) struct Compression {
@@ -41,6 +43,7 @@ pub(in crate::flight) struct Compression {
     topology: u64,
     stiffness: f64,
     damper: f64,
+    slip_limit: f64,
     // Energy still compressed between the two skins. On a handoff
     // that removes this spring it must leave with the contact.
     pub(super) stored: f64,
@@ -90,7 +93,7 @@ impl Compression {
         });
         let relative = b.vel - a.vel + b.spin.cross(arms[1]) - a.spin.cross(arms[0]);
         let drift = relative.dot(n);
-        if (relative - n * drift).len() > 0.02 {
+        if (relative - n * drift).len() > self.slip_limit {
             return None;
         }
         // Every other shape must be safely behind this common plane at
@@ -160,12 +163,13 @@ impl Workspace {
         }
         let [a, b] = c.ids.map(|id| world.collider(id));
         let reduced = (a.props.mass.recip() + b.props.mass.recip()).recip();
-        let pulse = Compression {
+        let mut pulse = Compression {
             features: c.features,
             normal: c.hit.normal,
             topology: world.topology,
             stiffness: reduced * OMEGA * OMEGA,
             damper: 8. * reduced * OMEGA,
+            slip_limit: 0.02,
             stored: 0.,
         };
         if !pulse.eligible(world)
@@ -181,6 +185,24 @@ impl Workspace {
         if face.gap.abs() > 1e-6 || face.drift >= -0.25 {
             return false;
         }
+        // The whole-vehicle damping scale can reverse the light
+        // surface twice before its first elastic wave reaches a tank.
+        // Bound the initial rate by the two local point masses, using
+        // each member's actual rotation arm and current fill.
+        let [left, right] = face.ports;
+        let row = world.physical_row();
+        let a_inv =
+            world
+                .structure
+                .surface_inverse_mass(row, world.stages[row].loads[left.slot], left);
+        let Some(b_inv) = world.debris[0].surface_inverse_mass(right) else {
+            return false;
+        };
+        pulse.damper = pulse.damper.min(MAX_LOCAL_RATE / (a_inv + b_inv));
+        // Once loaded, allow the slight spin from a displaced centre
+        // of pressure. Bound lateral speed by 5% of the initial approach
+        // while still testing actual disk overlap and tilt at every step.
+        pulse.slip_limit = pulse.slip_limit.max(0.05 * closing);
         let event = Collision {
             time: world.time,
             bodies: c.ids,
@@ -228,6 +250,7 @@ impl Compression {
             drift: face.drift * h,
             stiffness: self.stiffness,
             damping_rate: self.damper / h,
+            rise: 0.0005,
         };
         let [pressure] = left.couple(right, [pad])?;
         let force = face.normal * pressure.force;
@@ -248,8 +271,7 @@ impl Workspace {
     /// Accept one finite interval or discard the trial in full. The
     /// command clock and any pending release always get the next turn.
     pub(super) fn compress(&mut self, world: &mut Flight, pulse: Compression, target: f64) -> bool {
-        let event = world.last_collision.expect("compression owns a pair event");
-        if !pulse.eligible(world) || world.time - event.time >= MAX_DURATION {
+        if !pulse.eligible(world) {
             return false;
         }
         let Some(face) = pulse.face(world) else {
