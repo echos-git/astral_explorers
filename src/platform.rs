@@ -28,7 +28,7 @@ pub struct Input {
     pub released: bool,
     pub right_down: bool,
     pub right_pressed: bool,
-    pub release_control: bool,
+    pub press_control: bool,
     pub keys: [u8; 256],
     pub hits: [u8; 256],
     /// Input-only callback on loss of keyboard focus. No drawable needed.
@@ -342,7 +342,7 @@ pub(crate) fn test_input() -> Input {
         released: false,
         right_down: false,
         right_pressed: false,
-        release_control: false,
+        press_control: false,
         keys: [0; 256],
         hits: [0; 256],
         focus_lost: false,

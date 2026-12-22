@@ -57,8 +57,8 @@ fn tiles(parts: &[Part], page: usize) -> impl ExactSizeIterator<Item = (usize, P
 }
 
 fn control(g: &Canvas) -> bool {
-    if g.i.released {
-        g.i.release_control
+    if g.i.pressed {
+        g.i.press_control
     } else {
         g.i.keys[crate::platform::CONTROL] != 0
     }
@@ -73,18 +73,18 @@ fn part_tile(panel: Rect, j: usize, count: usize) -> Rect {
         TILE_PITCH - 4.,
     )
 }
-#[derive(Clone, Copy)]
+// A pickup is a draft. Only the second click may change the design or history.
 struct Grip {
     source: Source,
-    start: Option<(f32, f32)>,
+    lifted: Option<Box<Candidate>>,
     turns: u8,
     tilt: [i16; 3],
 }
 impl Grip {
-    fn pressed(g: &Canvas, source: Source) -> Self {
+    fn new(source: Source, lifted: Option<Box<Candidate>>) -> Self {
         Self {
             source,
-            start: Some((g.mx, g.my)),
+            lifted,
             turns: 0,
             tilt: [0; 3],
         }
@@ -289,6 +289,36 @@ impl Editor {
             }
         }
     }
+    fn pick_up(&mut self, index: usize) {
+        match self.craft.parked(index, [0; 3], 0) {
+            Ok((craft, id)) => {
+                if self.craft.is_mount(index) {
+                    self.tools.grab_ring(self.craft.copies(index));
+                }
+                let lifted = Candidate {
+                    report: craft.check(),
+                    craft,
+                    index: id,
+                    lift: 0.,
+                };
+                self.grip = Some(Grip::new(Source::Existing(index), Some(Box::new(lifted))));
+            }
+            Err(reason) => self.notify(reason),
+        }
+    }
+
+    fn discard_held(&mut self) {
+        if let Some(Source::Existing(i)) = self.grip.as_ref().map(|g| g.source) {
+            self.remove(i);
+        } else {
+            self.grip = None;
+        }
+    }
+
+    fn lifted(&self) -> Option<&Candidate> {
+        self.grip.as_ref()?.lifted.as_deref()
+    }
+
     fn keys(&mut self, g: &Canvas, parts: &[Part]) {
         if g.hit(b'Z') {
             self.history(true)
@@ -300,8 +330,9 @@ impl Editor {
             self.right_click = None;
             self.stage_drag = None;
             self.handle = None;
-            self.selected = None;
-            self.grip = None;
+            if self.grip.take().is_none() {
+                self.selected = None;
+            }
             self.tools.tool = Tool::Place;
             return;
         }
@@ -311,15 +342,19 @@ impl Editor {
         if g.hit(b'C') {
             self.orbit = spatial::Orbit::default();
         }
-        if let Some(grip) = &mut self.grip {
-            grip.rotate_input(g);
-            return;
-        }
         if control(g)
             && g.hit(b'D')
             && let Some(i) = self.selected
         {
             self.duplicate(g, i);
+            return;
+        }
+        if let Some(grip) = &mut self.grip {
+            if g.hit(8) || g.hit(127) {
+                self.discard_held();
+            } else {
+                grip.rotate_input(g);
+            }
             return;
         }
         if self.tools.tool == Tool::Rotate
@@ -359,7 +394,8 @@ impl Editor {
         let x = r.right() - 70.;
         let prev = rect(x - 48., r.y + 6., 25., 26.);
         let next = rect(x + 23., r.y + 6., 25., 26.);
-        if pages > 1 {
+        let holding = self.grip.is_some();
+        if pages > 1 && !holding {
             if g.clicked(prev) {
                 self.catalogue_page = (self.catalogue_page + pages - 1) % pages;
             } else if g.clicked(next) {
@@ -369,7 +405,14 @@ impl Editor {
         let visible = tiles(parts, self.catalogue_page);
         let count = visible.len();
         r.h += TILE_PITCH * count.div_ceil(2) as f32;
+        let discard = holding && g.over(r);
+        if discard && g.i.pressed {
+            self.discard_held();
+        }
         panel(g, r);
+        if discard {
+            g.line((r.x, r.y + 1.), (r.right(), r.y + 1.), 2., AMBER);
+        }
         g.txt(r.x + 13., r.y + 10., 14., WHITE, BOLD, "PARTS");
         if pages > 1 {
             key(g, prev, "<", false);
@@ -387,7 +430,7 @@ impl Editor {
         for (j, p) in visible {
             let tile = part_tile(r, j, count);
             let wide = tile.w > 100.;
-            let hot = g.over(tile);
+            let hot = !holding && g.over(tile);
             let c = if hot { AMBER } else { WHITE };
             if hot {
                 bevel(g, tile, 3., AMBER, AMBER);
@@ -430,9 +473,9 @@ impl Editor {
             } else {
                 g.center(tile.cx(), tile.y + 51., 13., c, BOLD, p.spec().label);
             }
-            if g.clicked(tile) {
+            if !holding && g.clicked(tile) {
                 self.tools.tool = Tool::Place;
-                self.grip = Some(Grip::pressed(g, Source::New(p)));
+                self.grip = Some(Grip::new(Source::New(p), None));
             }
             if hot && self.grip.is_none() {
                 tooltip = Some((p, tile.y));
@@ -442,9 +485,13 @@ impl Editor {
             r.cx(),
             r.bottom() - 24.,
             12.,
-            STEEL,
+            if discard { AMBER } else { STEEL },
             NORMAL,
-            "Click to fit or drag to place",
+            match self.grip.as_ref().map(|g| g.source) {
+                Some(Source::Existing(_)) => "Click here to delete",
+                Some(Source::New(_)) => "Click here to cancel",
+                None => "Click to pick up",
+            },
         );
         tooltip
     }
@@ -508,35 +555,22 @@ impl Editor {
         {
             return Some(edit);
         }
-        let size = self.report.size;
         let inside = g.over(work) && !over_tools && self.stage_drag.is_none();
-        if let Some(grip) = &mut self.grip {
-            let source = grip.source;
-            if let Some((x, y)) = grip.start
-                && (x - g.mx).hypot(y - g.my) > 6.
-            {
-                grip.start = None;
-                if let Source::Existing(i) = source
-                    && self.craft.is_mount(i)
-                {
-                    self.tools.grab_ring(self.craft.copies(i));
-                }
-            }
-            let dragging = grip.start.is_none();
-            if dragging && inside {
+        if let Some(grip) = &self.grip {
+            let size = self
+                .lifted()
+                .map_or(self.report.size, |edit| edit.report.size);
+            if inside {
                 let camera = spatial::bay_camera(bay, &self.orbit, size);
-                let grip = *grip;
-                let candidate = self.drag_target(g, work, &camera, grip).or_else(|error| {
-                    if let Source::Existing(i) = source {
-                        let mut edit = self
-                            .park_candidate(g, bay, i, grip.turns)
+                let candidate: Result<_, &str> = self
+                    .placement_target(g, work, &camera, grip)
+                    .or_else(|error| {
+                        let lifted = grip.lifted.as_deref().ok_or(error)?;
+                        let mut edit = Self::park_candidate(g, &camera, lifted, grip.turns)
                             .map_err(|_| error)?;
-                        grip.orient(&mut edit.craft, edit.index)?;
+                        grip.orient(&mut edit.craft, edit.index, false)?;
                         Ok(edit)
-                    } else {
-                        Err(error)
-                    }
-                });
+                    });
                 match candidate {
                     Ok(edit) => {
                         let parked = edit.craft.is_floating(edit.index);
@@ -546,7 +580,7 @@ impl Editor {
                             &self.orbit,
                             &edit.craft,
                             &edit.report,
-                            if parked { edit.report.size } else { size },
+                            size,
                             edit.lift,
                         );
                         self.balance.markers(g, &view, &edit.report, edit.lift);
@@ -560,13 +594,13 @@ impl Editor {
                                 13.,
                                 WHITE,
                                 BOLD,
-                                "Release to park in the bay",
+                                "Click to park in the bay",
                             );
                         } else {
                             let base_drop = edit.report.size.axial - size.axial - edit.lift;
                             spatial::preview(g, edit.index, edit.lift, base_drop);
                         }
-                        if g.i.released {
+                        if g.i.pressed {
                             self.commit(edit.craft, edit.report, Some(edit.index));
                             return None;
                         }
@@ -576,33 +610,35 @@ impl Editor {
                         let y = work.y + 87.;
                         g.rounded(rect(work.cx() - 163., y - 13., 326., 26.), 6., 0x1b1715ec);
                         g.center(work.cx(), y - 8., 13., AMBER, BOLD, reason);
-                        if g.i.released {
-                            self.notify(reason)
-                        }
                     }
                 }
             }
-            if g.i.released {
-                self.grip = None;
-                match source {
-                    Source::New(p) if !dragging => self.auto_add(p, control(g)),
-                    Source::Existing(i) if dragging && g.mx < LEFT && g.over(bay) => self.remove(i),
-                    _ => {}
-                }
+            // No target, including over the part selector. The lifted group
+            // follows the cursor and must not reappear at its old socket.
+            if let Some(edit) = self.lifted() {
+                let mut visible = edit.craft.floating_instances(size.axial);
+                visible.retain(|v| v.index != edit.index);
+                visible.extend_from_slice(edit.report.instances());
+                let camera = spatial::bay(g, bay, &self.orbit, &visible, size);
+                self.balance.markers(g, &camera, &edit.report, 0.);
+            } else {
+                let camera =
+                    floating::draw_bay(g, bay, &self.orbit, &self.craft, &self.report, size, 0.);
+                self.balance.markers(g, &camera, &self.report, 0.);
             }
+            return None;
         }
         let size = self.report.size;
         let height = size.height();
         let camera = floating::draw_bay(g, bay, &self.orbit, &self.craft, &self.report, size, 0.);
         self.balance.markers(g, &camera, &self.report, 0.);
         self.part_click(g, &camera, inside);
-        let hover =
-            if inside && self.grip.is_none() && !g.i.right_down && (!g.i.down || g.i.pressed) {
-                camera.pick(g)
-            } else {
-                None
-            };
-        let transforming = self.tools.tool != Tool::Place && self.grip.is_none();
+        let hover = if inside && !g.i.right_down && (!g.i.down || g.i.pressed) {
+            camera.pick(g)
+        } else {
+            None
+        };
+        let transforming = self.tools.tool != Tool::Place;
         let grabbed = transforming
             && self
                 .selected
@@ -611,8 +647,8 @@ impl Editor {
         if g.i.pressed && inside && !grabbed {
             self.selected = hover;
             self.copy = hover.map_or(0, |index| self.closest_copy(g, &camera, index));
-            if g.i.down && !transforming {
-                self.grip = hover.map(|index| Grip::pressed(g, Source::Existing(index)));
+            if !transforming && let Some(index) = hover {
+                self.pick_up(index);
             }
         }
         spatial::highlight(g, self.selected, hover);
@@ -627,7 +663,7 @@ impl Editor {
                 14.,
                 MUTED,
                 NORMAL,
-                "Click or drag a stack part to begin",
+                "Pick up a stack part to begin",
             );
         } else if self.balance.loads
             && show_ruler
@@ -970,8 +1006,8 @@ impl Editor {
         // open specification panel, including its floating height label.
         let preview = self.in_bay(g, bay, hover.is_none());
         self.balance.switches(g, &self.report);
-        self.telemetry(g, preview.as_ref());
-        let had_selection = self.selected.is_some() && preview.is_none();
+        self.telemetry(g, preview.as_ref().or_else(|| self.lifted()));
+        let had_selection = self.selected.is_some() && preview.is_none() && self.grip.is_none();
         self.stages(g, preview.as_ref());
         // A tall stage rack can occupy the inspector's space until selection.
         // The press that opened it must not also actuate a newly exposed key.
@@ -993,8 +1029,6 @@ impl Editor {
             info(g, part, y.max(Tools::bounds(g.w).bottom() + 6.));
         }
         if let Some(grip) = &self.grip
-            && grip.start.is_none()
-            && g.i.down
             && g.over(bay)
             && preview.is_none()
         {
@@ -1156,7 +1190,7 @@ mod tests {
             e,
             Input {
                 pressed: true,
-                down: true,
+                released: true,
                 mx: 65. + 92. * (j % 2) as f32,
                 my: TOP + 90. + TILE_PITCH * (j / 2) as f32,
                 ..test_input()
@@ -1164,17 +1198,30 @@ mod tests {
         );
         assert!(matches!(e.grip.as_ref().unwrap().source,Source::New(p) if p==part));
     }
+    fn place(e: &mut Editor, (mx, my): (f32, f32), ctrl: bool, click: bool) -> Frame {
+        let mut input = Input {
+            mx,
+            my,
+            pressed: click,
+            released: click,
+            press_control: ctrl,
+            ..test_input()
+        };
+        // Control may change again between the placement click and render.
+        input.keys[platform::CONTROL] = u8::from(ctrl != click);
+        draw(e, input)
+    }
+
     fn drag(e: &mut Editor, (mx, my): (f32, f32), ctrl: bool, release: bool) -> Frame {
         let mut i = Input {
             mx,
             my,
             down: !release,
             released: release,
-            release_control: ctrl,
+
             ..test_input()
         };
-        // Exercise a modifier change between mouse-up and the next frame.
-        i.keys[platform::CONTROL] = u8::from(ctrl != release);
+        i.keys[platform::CONTROL] = u8::from(ctrl);
         draw(e, i)
     }
 
@@ -1220,32 +1267,96 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_is_sampled_at_drop_and_an_invalid_drop_leaves_history_intact() {
+    fn placement_waits_for_a_second_press_even_after_releasing_on_a_node() {
+        let mut e = Editor::default();
+        let at = camera(&e).socket(7.35);
+        grab(&mut e, Split);
+        let mut release = Input {
+            mx: at.0,
+            my: at.1,
+            released: true,
+            ..test_input()
+        };
+        release.keys[platform::CONTROL] = 1;
+        assert_eq!(draw(&mut e, release).scene[11], 3.);
+        assert_eq!(place(&mut e, at, true, false).scene[11], 3.);
+        assert!(e.undo.is_empty() && e.grip.is_some());
+        place(&mut e, at, true, true);
+        assert_eq!(e.craft.part(3), Some(Split));
+        assert!(e.grip.is_none());
+        assert_eq!(e.undo.len(), 1);
+    }
+
+    #[test]
+    fn hovering_the_catalogue_keeps_the_entire_pair_lifted_until_click_or_escape() {
+        let mut e = Editor::default();
+        let cam = camera(&e);
+        let [x, y, z] = e
+            .report
+            .instances()
+            .iter()
+            .find(|v| v.part == Booster)
+            .unwrap()
+            .center();
+        let at = cam.project(x, -y, z);
+        let tile = (65., TOP + 90.);
+        for cancel in [true, false] {
+            place(&mut e, at, false, true);
+            assert_eq!(e.selected, Some(8));
+            for _ in 0..2 {
+                let mut frame = place(&mut e, tile, false, false);
+                let input = Input {
+                    mx: at.0,
+                    my: at.1,
+                    ..test_input()
+                };
+                assert_eq!(cam.pick(&mut Canvas::new(&mut frame, &input)), None);
+                assert!(frame.texts.iter().any(|t| t.text == "Click here to delete"));
+                assert_eq!(e.craft, Craft::default());
+                assert!(e.undo.is_empty());
+            }
+            if cancel {
+                keypress(&mut e, 27, false);
+                assert_eq!(e.craft, Craft::default());
+                assert!(e.undo.is_empty());
+            } else {
+                place(&mut e, tile, false, true);
+                assert_eq!(e.craft, Craft::default().removed(8).unwrap());
+                assert_eq!(e.undo.len(), 1);
+                e.history(true);
+                assert_eq!(e.craft, Craft::default());
+            }
+            assert!(e.grip.is_none());
+        }
+    }
+
+    #[test]
+    fn ctrl_is_sampled_at_click_and_an_invalid_drop_leaves_history_intact() {
         let mut e = Editor::default();
         let at = camera(&e).socket(7.35); // between gear and Pico
         grab(&mut e, Split);
-        let preview = drag(&mut e, at, true, false);
+        let preview = place(&mut e, at, true, false);
         assert_eq!(preview.scene[11], 3.);
         assert!(preview.texts.iter().any(|t| t.text == "PREVIEW"));
         assert_eq!(e.craft, Craft::default());
-        drag(&mut e, at, false, true);
+        place(&mut e, at, false, true);
         assert_eq!(e.craft, Craft::default());
         assert!(e.undo.is_empty());
 
-        grab(&mut e, Split);
-        assert_eq!(drag(&mut e, at, false, false).scene[11], -1.);
-        drag(&mut e, at, true, true);
+        assert!(e.grip.is_some());
+        assert_eq!(place(&mut e, at, false, false).scene[11], -1.);
+        place(&mut e, at, true, true);
         assert_eq!(e.craft.part(3), Some(Split));
         assert_eq!(e.report.groups.len(), 3);
         keypress(&mut e, b'Z', false);
         assert_eq!(e.craft, Craft::default());
         grab(&mut e, Engine);
-        drag(&mut e, at, true, true);
+        place(&mut e, at, true, true);
         assert_eq!(e.craft, Craft::default());
         keypress(&mut e, b'Y', false);
         assert_eq!(e.report.groups.len(), 3);
         grab(&mut e, Tank);
-        drag(&mut e, (360., 420.), false, true);
+        place(&mut e, (360., 420.), false, true);
         assert_eq!(e.craft.count(), 11);
     }
 
@@ -1271,7 +1382,7 @@ mod tests {
             .unwrap();
         let at = camera(&e).project(b.x, (b.depth + b.bottom()) * 0.5, b.z);
         grab(&mut e, Radial);
-        drag(&mut e, at, true, true);
+        place(&mut e, at, true, true);
         assert_eq!(e.report.groups.len(), 3);
         assert_eq!(e.report.groups[2].count, 4);
         assert_eq!(e.report.mass, 30090.);
@@ -1290,7 +1401,7 @@ mod tests {
         let a = 47f32.to_radians();
         let at = camera(&e).project(1.7 * a.sin(), 3.53, 1.7 * a.cos());
         grab(&mut e, Radial);
-        drag(&mut e, at, false, true);
+        place(&mut e, at, false, true);
         let rail = e.selected.unwrap();
         assert_eq!(e.craft.copies(rail), 4);
         assert_eq!(e.craft.degrees(rail), 45);
@@ -1299,7 +1410,7 @@ mod tests {
         let at = camera(&e).project(v.x, v.depth + 0.8, v.z);
         keypress(&mut e, b'X', false); // Attachments inherit the rail symmetry.
         grab(&mut e, Tank);
-        drag(&mut e, at, false, true);
+        place(&mut e, at, false, true);
         assert_eq!(e.report.groups.len(), 2);
         assert_eq!(e.craft.count(), 9);
         let tanks = e.craft.clone();
@@ -1311,7 +1422,7 @@ mod tests {
             .unwrap();
         let at = camera(&e).project(tank.x, tank.bottom(), tank.z);
         grab(&mut e, Engine);
-        drag(&mut e, at, false, true);
+        place(&mut e, at, false, true);
         assert_eq!(e.craft.count(), 13);
         assert_eq!(e.report.groups[1].stage.thrust, 260000.);
         keypress(&mut e, b'2', true);
@@ -1338,15 +1449,14 @@ mod tests {
         let at = camera(&e).project(1.7 * a.sin(), 2.64, 1.7 * a.cos());
         keypress(&mut e, b'R', false);
         grab(&mut e, Tank);
-        drag(&mut e, at, false, true);
+        place(&mut e, at, false, true);
         assert_eq!(e.craft.count(), 1);
         keypress(&mut e, b'R', false);
         keypress(&mut e, b'F', false);
-        grab(&mut e, Tank);
-        let preview = drag(&mut e, at, false, false);
+        let preview = place(&mut e, at, false, false);
         assert_eq!(preview.scene[11], 1.);
         keypress(&mut e, 27, false);
-        drag(&mut e, at, false, true);
+        place(&mut e, at, false, false);
         assert_eq!(e.craft.count(), 1);
         grab(&mut e, Tank);
         let mut held = Input {
@@ -1357,7 +1467,7 @@ mod tests {
         };
         held.hits[b'E' as usize] = 1;
         draw(&mut e, held);
-        drag(&mut e, at, false, true);
+        place(&mut e, at, false, true);
         assert_eq!(e.craft.degrees(1), 47);
         // An oversized Atlas in the side column must not jump to the core.
         keypress(&mut e, b'8', false);
@@ -1422,7 +1532,7 @@ mod tests {
             draw(&mut e, held);
             assert!(e.notice.is_none());
         }
-        drag(&mut e, point, false, true);
+        place(&mut e, point, false, true);
         assert_eq!(e.craft.degrees(0), 15);
         assert_eq!(e.craft.pose(0).unwrap().rotation, [0, 0, 90]);
         keypress(&mut e, b'G', false);

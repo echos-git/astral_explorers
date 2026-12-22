@@ -96,33 +96,27 @@ impl Editor {
     }
 
     pub(super) fn park_candidate(
-        &self,
         g: &Canvas,
-        bay: Rect,
-        index: usize,
+        camera: &Camera,
+        lifted: &Candidate,
         turns: u8,
     ) -> Result<Candidate, &'static str> {
-        let camera = spatial::bay_camera(bay, &self.orbit, self.report.size);
+        let size = lifted.report.size;
         let (origin, ray) = camera.ray(g.mx, g.my);
-        if self
+        if lifted
             .report
             .instances()
             .iter()
             .any(|&part| over_hull(origin, ray, part))
-            || self
+            || lifted
                 .craft
-                .floating_instances(self.report.size.axial)
+                .floating_instances(size.axial)
                 .into_iter()
-                .any(|v| v.index != index && over_hull(origin, ray, v))
+                .any(|v| v.index != lifted.index && over_hull(origin, ray, v))
         {
-            return Err("Drag into clear space to detach");
+            return Err("Move into clear space to detach");
         }
-        let (mut craft, index) = self.craft.parked(index, [0; 3], turns)?;
-        let report = craft.check();
-        let size = report.size;
-        // Recompute the camera after detaching. Shortening the main stack
-        // changes the framing and mustn't move the drop away from the mouse.
-        let camera = spatial::bay_camera(bay, &self.orbit, size);
+        let (mut craft, index) = lifted.craft.parked(lifted.index, [0; 3], turns)?;
         let point = camera.bay_point(g.mx, g.my, size.height() * 0.5);
         let origin = craft
             .floating_instances(0.)
@@ -137,7 +131,7 @@ impl Editor {
         Ok(Candidate {
             craft,
             index,
-            report,
+            report: lifted.report.clone(),
             lift: 0.,
         })
     }
@@ -157,23 +151,20 @@ mod tests {
         )
     }
 
-    fn drag(e: &mut Editor, from: (f32, f32), to: (f32, f32), ctrl: bool) {
+    fn move_part(e: &mut Editor, from: (f32, f32), to: (f32, f32), ctrl: bool) {
         let mut frame = Frame::default();
-        for ((mx, my), pressed, released) in
-            [(from, true, false), (to, false, false), (to, false, true)]
-        {
+        for ((mx, my), pressed) in [(from, true), (to, false), (to, true)] {
             let mut input = Input {
                 mx,
                 my,
                 pressed,
-                released,
-                down: !released,
-                release_control: ctrl,
+                released: pressed,
+                press_control: ctrl,
                 ..test_input()
             };
             input.keys[crate::platform::CONTROL] = u8::from(ctrl);
             e.draw(&mut Canvas::new(&mut frame, &input), 0.);
-            if pressed {
+            if (mx, my) == from {
                 assert!(e.grip.is_some(), "nothing picked at {from:?}");
             }
         }
@@ -191,7 +182,7 @@ mod tests {
             .unwrap();
         let start = camera(&e).socket((core.depth + core.bottom()) * 0.5);
         let drop = (937., 315.);
-        drag(&mut e, start, drop, false);
+        move_part(&mut e, start, drop, false);
         let i = e.selected.unwrap();
         assert_eq!(e.craft.floating_part(i), Some(Part::Core));
         assert_eq!(e.craft.floating_count(), 3);
@@ -206,7 +197,7 @@ mod tests {
             .center();
         let child = camera(&e).project(x, -y, z);
         let moved = (370., 400.);
-        drag(&mut e, child, moved, false);
+        move_part(&mut e, child, moved, false);
         assert_eq!(e.selected, Some(i));
         let parked = e.craft.clone();
         let [x, y, z] = e.craft.floating_instances(e.report.size.axial)[0].center();
@@ -220,7 +211,7 @@ mod tests {
                 .unwrap()
                 .depth,
         );
-        drag(&mut e, moved, seam, true);
+        move_part(&mut e, moved, seam, true);
         assert_eq!(e.craft, c);
         e.history(true);
         assert_eq!(e.craft, parked);
@@ -233,13 +224,14 @@ mod tests {
         let mut e = Editor::default();
         let pod = camera(&e).socket(2.1);
         let occupied = camera(&e).socket(7.35);
-        drag(&mut e, pod, occupied, false);
+        move_part(&mut e, pod, occupied, false);
         assert_eq!(e.craft, Craft::default());
         assert!(e.undo.is_empty());
+        assert!(e.grip.take().is_some());
         let parked = (375., 340.);
-        drag(&mut e, pod, parked, false);
+        move_part(&mut e, pod, parked, false);
         assert_eq!(e.craft.floating_count(), 1);
-        drag(&mut e, parked, (75., 195.), false);
+        move_part(&mut e, parked, (75., 195.), false);
         assert_eq!(e.craft, Craft::default().removed(0).unwrap());
         e.history(true);
         assert_eq!(e.craft.floating_count(), 1);
@@ -254,13 +246,13 @@ mod tests {
         let center = camera(&e).socket(Part::Tank.spec().height * 0.5);
         let left = (345., 274.);
         let right = (955., 301.);
-        drag(&mut e, center, left, false);
+        move_part(&mut e, center, left, false);
         assert!(e.craft.is_empty() && e.report.stages().is_err());
-        drag(&mut e, left, right, false);
+        move_part(&mut e, left, right, false);
         assert_eq!(e.craft.floating_count(), 1);
         assert_eq!(e.report.mass, 0.);
         let pad = camera(&e).socket(0.);
-        drag(&mut e, right, pad, false);
+        move_part(&mut e, right, pad, false);
         assert_eq!(e.craft, c);
     }
 
@@ -283,7 +275,7 @@ mod tests {
                 .find(|v| v.part == Part::Booster)
                 .unwrap(),
         );
-        drag(&mut e, start, booster, true);
+        move_part(&mut e, start, booster, true);
         assert!(!e.craft.is_floating(id));
         let inserted = e.selected.unwrap();
         assert_eq!(e.craft.part(inserted), Some(Part::Radial));

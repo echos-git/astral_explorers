@@ -249,7 +249,7 @@ pub(super) struct Candidate {
 }
 
 impl Editor {
-    // Click and number shortcuts prefer a free rail, then an axial end.
+    // Number shortcuts prefer a free rail, then an axial end.
     // Ctrl can request a seam at the selection or above the tail engine.
     fn automatic(&self, p: Part, ctrl: bool) -> Result<(Craft, usize), &'static str> {
         use Placement::*;
@@ -306,7 +306,7 @@ impl Editor {
             })
             .map_err(|e| {
                 if p.inline() && last > 0 && c.part(last).unwrap().motor() {
-                    "Drag to a node or Ctrl to insert"
+                    "Aim at a node or Ctrl to insert"
                 } else {
                     e
                 }
@@ -346,16 +346,18 @@ impl Editor {
         self.apply(self.automatic(p, ctrl))
     }
 
-    pub(super) fn drag_target(
+    pub(super) fn placement_target(
         &self,
         g: &mut Canvas,
         work: Rect,
         camera: &Camera,
-        mut grip: Grip,
+        grip: &Grip,
     ) -> Result<Candidate, &'static str> {
         use Placement::*;
-        let source = grip.source;
-        let craft = &self.craft;
+        let (craft, report, source) = match grip.lifted.as_deref() {
+            Some(edit) => (&edit.craft, &edit.report, Source::Existing(edit.index)),
+            None => (&self.craft, &self.report, grip.source),
+        };
         let p = craft.held_part(source).ok_or("Missing part")?;
         let ctrl = control(g);
         let nodes = self.tools.nodes(p, ctrl);
@@ -364,7 +366,7 @@ impl Editor {
         let mut target = None;
         let mut surface = None;
         let cursor = (g.mx, g.my);
-        for &v in self.report.instances() {
+        for &v in report.instances() {
             let mut socket = |x: f32, y: f32, point: Placement, color: Color| {
                 if !work.has(x, y) {
                     return;
@@ -388,8 +390,7 @@ impl Editor {
                     let local_y = if top { 0. } else { -v.part.spec().height };
                     let (x, y) = project(camera, v.point([0., local_y, 0.]));
                     let color = if top
-                        && self
-                            .report
+                        && report
                             .instances()
                             .iter()
                             .any(|u| u.column == v.column && u.depth < v.depth)
@@ -438,7 +439,7 @@ impl Editor {
                 let hot = (g.mx - x).hypot(g.my - y) < 64.;
                 marker(g, x, y, MINT, hot);
                 if !hot {
-                    return Err("Drop on the center node to start");
+                    return Err("Click the center node to start");
                 }
             }
             First
@@ -457,28 +458,16 @@ impl Editor {
             });
         };
         let (mut next, index) = craft.placed_rotated(source, target, ctrl, grip.turns)?;
-        if matches!(target, Rail(_) | UnderRing(_)) {
-            grip.tilt[1] += i16::from(grip.turns) * 15;
-        }
-        grip.orient(&mut next, index)?;
-        if next == *craft {
-            return Err("Already attached here");
-        }
+        grip.orient(&mut next, index, matches!(target, Rail(_) | UnderRing(_)))?;
+        // Keep the target joint in place when a whole column is added above it.
+        let old_height = report.size.axial;
         let report = next.check();
-        // Preserve the target's screen position while adding above the nose
-        // or moving a piece from above the target.
         let lift = match target {
             First => report.size.axial * 0.5,
-            Node { index: at, top } if at < craft.stack_len() => {
-                let slot = at + usize::from(!top);
-                if slot == 0 {
-                    p.spec().height
-                } else if matches!(source, Source::Existing(from) if from < slot) {
-                    -p.spec().height
-                } else {
-                    0.
-                }
-            }
+            Node {
+                index: 0,
+                top: true,
+            } => report.size.axial - old_height,
             _ => 0.,
         };
         let kind = match target {

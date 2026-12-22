@@ -9,7 +9,7 @@
 
 typedef struct {
     float w,h,dt,x,y,scroll;
-    bool down,pressed,released,rightDown,rightPressed,releaseControl;
+    bool down,pressed,released,rightDown,rightPressed,pressControl;
     uint8_t keys[256],hits[256];
     bool focusLost;
     bool pilotChanged;
@@ -213,13 +213,13 @@ static unsigned keyIndex(NSEvent *e){
     NSPoint mouse=[self convertPoint:e.locationInWindow fromView:nil];
     _controls->x=mouse.x;_controls->y=self.bounds.size.height-mouse.y;
     _controls->down=true;_controls->pressed=true;
+    // flagsChanged: may run again before the next render callback.
+    _controls->pressControl=(e.modifierFlags&NSEventModifierFlagControl)!=0;
 }
 -(void)mouseUp:(NSEvent*)e{
     if(!_controls)return;
     _controls->down=false;
     _controls->released=true;
-    // flagsChanged: may run again before the next render callback.
-    _controls->releaseControl=(e.modifierFlags&NSEventModifierFlagControl)!=0;
 }
 -(void)rightMouseDown:(NSEvent*)e{if(_controls){_controls->rightDown=true;_controls->rightPressed=true;}}
 -(void)rightMouseUp:(NSEvent*)e{if(_controls)_controls->rightDown=false;}
@@ -663,7 +663,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
 -(void)windowDidChangeOcclusionState:(NSNotification*)n {[_continuousView requestFrame];}
 -(void)windowDidResize:(NSNotification*)n {[_continuousView requestFrame];}
 -(void)windowDidResignKey:(NSNotification*)n {
-    memset(input.keys,0,sizeof(input.keys));input.down=false;input.rightDown=false;input.released=true;input.releaseControl=false;
+    memset(input.keys,0,sizeof(input.keys));input.down=false;input.rightDown=false;input.released=true;input.pressControl=false;
     // A minimized window may not draw again for minutes. Release held
     // controls on the independent writer even without another drawable.
     if(!_profile && !_drawing && !_failed && _continuousView){

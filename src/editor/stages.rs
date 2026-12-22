@@ -16,6 +16,7 @@ pub(super) struct Drag {
 
 impl Editor {
     pub(super) fn stages(&mut self, g: &mut Canvas, preview: Option<&Candidate>) {
+        let preview = preview.or_else(|| self.grip.as_ref()?.lifted.as_deref());
         let (craft, report, selected) = match preview {
             Some(edit) => (&edit.craft, &edit.report, Some(edit.index)),
             None => (&self.craft, &self.report, self.selected),
