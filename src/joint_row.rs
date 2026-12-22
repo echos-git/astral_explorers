@@ -99,7 +99,13 @@ impl Row {
     }
 
     pub fn mean(&self, motion: &[Motion]) -> f64 {
+        0.5 * (self.before + self.speed(motion))
+    }
+    pub fn speed(&self, motion: &[Motion]) -> f64 {
         let [a, b] = self.pair;
-        0.5 * (self.before + self.axis.speed(&motion[a], &motion[b]))
+        self.axis.speed(&motion[a], &motion[b])
+    }
+    pub fn initial(&self) -> f64 {
+        self.before
     }
 }

@@ -201,8 +201,60 @@ impl Spring {
     }
 }
 
+const SKIN: f64 = 1e-9;
+
+#[derive(Clone, Copy, Debug)]
+struct Stops {
+    low: f64,
+    high: f64,
+    row: usize,
+}
+impl Stops {
+    fn range(self, x: f64) -> [f64; 2] {
+        if x <= self.low + SKIN {
+            [0., f64::INFINITY]
+        } else if x >= self.high - SKIN {
+            [f64::NEG_INFINITY, 0.]
+        } else {
+            [0.; 2]
+        }
+    }
+    fn closing(self, x: f64, rate: f64) -> bool {
+        (x <= self.low + SKIN && rate < -1e-8) || (x >= self.high - SKIN && rate > 1e-8)
+    }
+    /// First encounter for the constant-acceleration trial. A reversal
+    /// can touch a stop even if both sampled endpoints are in bounds.
+    fn duration(self, x: f64, start: f64, end: f64, h: f64) -> f64 {
+        let mut until = h;
+        for (direction, gap) in [(1., self.high - x), (-1., x - self.low)] {
+            if gap <= SKIN {
+                continue;
+            }
+            let speed = direction * start;
+            let accel = direction * (end - start) / h;
+            if speed <= 0. && accel <= 0. {
+                continue;
+            }
+            let discriminant = speed * speed + 2. * gap * accel;
+            if discriminant < 0. {
+                continue;
+            }
+            let root = discriminant.sqrt();
+            let time = if speed >= 0. {
+                2. * gap / (speed + root)
+            } else {
+                (root - speed) / accel
+            };
+            until = until.min(time);
+        }
+        until
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Joint {
+    stops: Option<Stops>,
+    stop_loss: f64,
     spring: Option<Spring>,
     damping_loss: f64,
     release_loss: f64,
@@ -229,6 +281,7 @@ pub struct Reading {
     pub spring_energy: f64,
     pub damping_loss: f64,
     pub release_loss: f64,
+    pub stop_loss: f64,
 }
 
 impl Joint {
@@ -262,12 +315,37 @@ impl Joint {
             spring_energy: self.spring.map_or(0., |s| s.energy(travel)),
             damping_loss: self.damping_loss,
             release_loss: self.release_loss,
+            stop_loss: self.stop_loss,
         }
+    }
+
+    /// Check the actual sockets at this instant, never the trial's
+    /// predicted half-step levers. A resting assembly can be rotating.
+    fn strikes_stop(&self, bodies: &[Rigid]) -> bool {
+        let Some(s) = self.stops else {
+            return false;
+        };
+        if self.travel > s.low + SKIN && self.travel < s.high - SKIN {
+            return false;
+        }
+        let [a, b] = self.pair.map(|i| &bodies[i]);
+        let n = a.direction(self.sockets[0].axis);
+        let speed = match self.kind {
+            JointKind::Hinge => (b.spin - a.spin).dot(n),
+            JointKind::Slider => {
+                let p = b.point(self.sockets[1].local);
+                let at = |item: &Rigid| item.velocity + item.spin.cross(p - item.center);
+                (at(b) - at(a)).dot(n)
+            }
+        };
+        s.closing(self.travel, speed)
     }
 
     fn emit(&mut self, bodies: &[Rigid], state: &[Motion], rows: &mut Vec<Row>, h: f64) {
         self.motor_row = None;
-        self.effort = 0.;
+        if h > 0. {
+            self.effort = 0.;
+        }
         if !self.attached {
             return;
         }
@@ -292,15 +370,10 @@ impl Joint {
             arms[1] + swing * half,
         ];
         let middle = |d| (d + left.spin.cross(d) * half).normalized();
+        let gain = if h > 0. { -0.25 / h } else { 0. };
         let mut lock = |start: Axis, mid: Axis, error: f64| {
             let turn = mid.speed(left, right) - start.speed(left, right);
-            rows.push(Row::new(
-                self.pair,
-                mid,
-                state,
-                -0.25 * error / h - turn,
-                LOCK,
-            ));
+            rows.push(Row::new(self.pair, mid, state, gain * error - turn, LOCK));
         };
         for d in [u, v] {
             let nd = middle(d);
@@ -317,22 +390,35 @@ impl Joint {
             lock(Axis::couple(n), spin, turn.dot(n));
             along
         };
-        if let Some(s) = &mut self.spring {
-            s.row = rows.len();
-            let base = Row::new(self.pair, free, state, 0., LOCK);
-            rows.push(base.suspension(self.travel - s.rest, s.k, s.damping, h));
-        }
-        let capacity = self.rating * h;
-        let (goal, limit) = match self.drive {
-            Drive::Off => return,
-            Drive::Effort(request) => {
-                let impulse = (request * h).clamp(-capacity, capacity);
-                (0., [impulse; 2])
+        // A zero-duration projection removes incoming motion without
+        // applying gravity, drive, damping or stabilization impulses.
+        if h > 0. {
+            if let Some(s) = &mut self.spring {
+                s.row = rows.len();
+                let base = Row::new(self.pair, free, state, 0., LOCK);
+                rows.push(base.suspension(self.travel - s.rest, s.k, s.damping, h));
             }
-            Drive::Rate(request) => (request, [-capacity, capacity]),
-        };
-        self.motor_row = Some(rows.len());
-        rows.push(Row::new(self.pair, free, state, goal, limit));
+            let capacity = self.rating * h;
+            let motor = match self.drive {
+                Drive::Off => None,
+                Drive::Effort(request) => Some((0., [(request * h).clamp(-capacity, capacity); 2])),
+                Drive::Rate(request) => Some((request, [-capacity, capacity])),
+            };
+            if let Some((goal, limit)) = motor {
+                self.motor_row = Some(rows.len());
+                rows.push(Row::new(self.pair, free, state, goal, limit));
+            }
+        }
+        if let Some(stops) = &mut self.stops {
+            stops.row = rows.len();
+            rows.push(Row::new(
+                self.pair,
+                free,
+                state,
+                0.,
+                stops.range(self.travel),
+            ));
+        }
     }
 }
 
@@ -399,6 +485,8 @@ impl Mechanism {
             rating,
             drive: Drive::Off,
             attached: true,
+            stops: None,
+            stop_loss: 0.,
             spring: None,
             damping_loss: 0.,
             release_loss: 0.,
@@ -409,6 +497,15 @@ impl Mechanism {
         });
         id
     }
+    /// Set hard bounds in metres or unwrapped radians relative to the
+    /// installation pose. Both inward directions remain free to move.
+    pub fn limit(&mut self, id: JointId, low: f64, high: f64) {
+        let joint = &mut self.joints[id.0];
+        assert!(joint.attached && low.is_finite() && high.is_finite() && high - low > 2. * SKIN);
+        assert!((low..=high).contains(&joint.travel));
+        joint.stops = Some(Stops { low, high, row: 0 });
+    }
+
     /// Add a spring and damper to the joint's free coordinate. Linear
     /// units are N/m and N s/m. Hinge units are N m/rad and N m s/rad.
     pub fn suspend(&mut self, id: JointId, rest: f64, k: f64, damping: f64) {
@@ -436,6 +533,7 @@ impl Mechanism {
         if let Some(s) = joint.spring.take() {
             joint.release_loss += s.energy(joint.travel);
         }
+        joint.stops = None;
         joint.attached = false;
         joint.effort = 0.;
         joint.drive = Drive::Off;
@@ -460,7 +558,36 @@ impl Mechanism {
         }
     }
 
-    fn advance(&mut self, h: f64, gravity: Vec3) {
+    fn advance(&mut self, dt: f64, gravity: Vec3) {
+        if self.joints.iter().any(|j| j.strikes_stop(&self.bodies)) {
+            self.impact();
+        }
+        let mut remaining = dt;
+        while remaining > 0. {
+            let mut h = remaining;
+            loop {
+                self.solve(h, gravity);
+                let mut earliest = h;
+                let Scratch { motion, rows } = &self.scratch;
+                for j in &self.joints {
+                    if let Some(s) = j.stops {
+                        let r = &rows[s.row];
+                        earliest =
+                            earliest.min(s.duration(j.travel, r.initial(), r.speed(motion), h));
+                    }
+                }
+                if earliest < h - 1e-13 {
+                    h = earliest;
+                } else {
+                    break;
+                }
+            }
+            self.commit(h);
+            remaining -= h;
+        }
+    }
+
+    fn solve(&mut self, h: f64, gravity: Vec3) {
         let Scratch { motion, rows } = &mut self.scratch;
         motion.clear();
         motion.extend(self.bodies.iter().map(Rigid::motion));
@@ -484,9 +611,28 @@ impl Mechanism {
                 break;
             }
         }
+    }
+
+    fn impact(&mut self) {
+        self.solve(0., Vec3::ZERO);
+        let Scratch { motion, rows } = &self.scratch;
+        for (body, m) in self.bodies.iter_mut().zip(motion.iter()) {
+            body.velocity = m.vel;
+            body.spin = m.spin;
+        }
+        for joint in &mut self.joints {
+            if let Some(stops) = joint.stops {
+                joint.stop_loss -= rows[stops.row].work(motion);
+            }
+        }
+    }
+
+    fn commit(&mut self, h: f64) {
+        let Scratch { motion, rows } = &self.scratch;
         for (body, m) in self.bodies.iter_mut().zip(motion.iter()) {
             body.integrate(m, h);
         }
+        let mut impact = false;
         for j in &mut self.joints {
             if let Some(i) = j.motor_row {
                 j.effort = rows[i].impulse / h;
@@ -496,6 +642,10 @@ impl Mechanism {
                 j.damping_loss += s.damping * h * rows[s.row].mean(motion).powi(2);
             }
             j.travel = j.measure(&self.bodies).travel;
+            impact |= j.strikes_stop(&self.bodies);
+        }
+        if impact {
+            self.impact();
         }
     }
 }
@@ -529,6 +679,53 @@ mod tests {
         rig.release(joint);
         rig.step(0.5, gravity);
         assert!((rig.body(slider).velocity() - Vec3::new(1., -4.905, 0.)).len() < 1e-9);
+    }
+
+    #[test]
+    fn stroke_events_stop_and_reverse_without_phantom_motor_work() {
+        for kind in [JointKind::Hinge, JointKind::Slider] {
+            let mut rig = Mechanism::default();
+            let a = rig.insert(Rigid::fixed(Vec3::ZERO));
+            let size = if kind == JointKind::Hinge {
+                6_f64.sqrt()
+            } else {
+                0.1
+            };
+            let b = rig.insert(Rigid::block(Vec3::ZERO, Vec3::new(size, size, size), 1.));
+            let id = rig.connect([a, b], kind, Vec3::ZERO, Vec3::X, 18.);
+            rig.limit(id, -0.05, 0.13);
+            rig.command(id, Drive::Effort(18.));
+            rig.step(0.3, Vec3::ZERO);
+            let forward = rig.reading(id);
+            eprintln!("{kind:?} forward {forward:?}");
+            assert!((forward.travel - 0.13).abs() < 1e-9 && rig.energy() < 1e-14);
+            assert!((forward.stop_loss - 18. * 0.13).abs() < 1e-8);
+            assert!((forward.motor_work - forward.stop_loss).abs() < 1e-9);
+            rig.command(id, Drive::Rate(3.));
+            rig.step(0.1, Vec3::ZERO);
+            assert_eq!(rig.reading(id).motor_work, forward.motor_work);
+            rig.command(id, Drive::Effort(-18.));
+            rig.step(0.3, Vec3::ZERO);
+            let reverse = rig.reading(id);
+            assert!((reverse.travel + 0.05).abs() < 1e-9 && rig.energy() < 1e-14);
+            assert!((reverse.stop_loss - 18. * 0.31).abs() < 1e-8);
+            assert!((reverse.motor_work - reverse.stop_loss).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn driven_lever_reaches_its_stop_with_the_correct_work() {
+        let mut rig = Mechanism::default();
+        let a = rig.insert(Rigid::fixed(Vec3::ZERO));
+        let b = rig.insert(Rigid::block(Vec3::X * 0.4, Vec3::new(0.8, 0.05, 0.05), 1.));
+        let id = rig.connect([a, b], JointKind::Hinge, Vec3::ZERO, Vec3::Z, 1.);
+        rig.limit(id, -1., 0.45);
+        rig.command(id, Drive::Effort(1.));
+        rig.step(0.5, Vec3::ZERO);
+        let read = rig.reading(id);
+        eprintln!("lever {read:?}, E {}", rig.energy());
+        assert!((read.travel - 0.45).abs() < 1e-6 && read.error < 2e-5);
+        assert!((read.motor_work - read.stop_loss).abs() < 0.00045 && rig.energy() < 1e-6);
     }
 
     #[test]
