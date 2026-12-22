@@ -1,4 +1,5 @@
 //! Optional mixed-control stress run. No graphics or pacing.
+//! Run with a course count followed by "pair" for two vehicles.
 use klone::flight::{
     mechanism::RunningGear,
     road::{BALL, Input, MountState, Pedal, Road},
@@ -21,8 +22,14 @@ fn main() {
     let runs = std::env::args()
         .nth(1)
         .map_or(24, |n| n.parse::<usize>().unwrap());
+    let paired = std::env::args().nth(2).as_deref() == Some("pair");
+    assert!(runs > 0);
     for course in 0..runs {
-        let mut rig = Road::new([0., -7., 7.][course % 3]);
+        let mut rig = if paired {
+            Road::paired()
+        } else {
+            Road::new([0., -7., 7.][course % 3])
+        };
         let mut command = Input {
             pedal: Pedal::Forward,
             steering: 0,
@@ -42,41 +49,53 @@ fn main() {
                 };
             }
             let start = Instant::now();
-            rig.tick(command)
+            // Alternate broadcast, solo and opposing turns.
+            let other = match (i / 83 + course) % 4 {
+                0 => Input {
+                    steering: -command.steering,
+                    ..command
+                },
+                2 => Input::default(),
+                _ => command,
+            };
+            rig.drive(command, other)
                 .unwrap_or_else(|e| panic!("course={course} i={i} {e:?}"));
             let v = rig.view();
+            let peer = rig.partner();
             elapsed.push(start.elapsed().as_nanos() as u64);
-            assert!(v.frame.center.len().is_finite() && v.motor_work.is_finite());
-            peak_speed = peak_speed.max(v.speed.abs());
-            worst_height = worst_height.max(v.frame.center.y.abs());
-            assert!(
-                v.ball.center.y >= BALL - 0.0002,
-                "ball {course} {i} {:?}",
-                v.ball
-            );
-            for w in v.wheels {
-                let height = if w.mount == MountState::Detached {
-                    detached += 1;
-                    let axis = w.pose.ahead.cross(w.pose.up);
-                    RunningGear::WIDTH * 0.5 * axis.y.abs()
-                        + RunningGear::RADIUS * axis.x.hypot(axis.z)
-                } else {
-                    RunningGear::RADIUS
-                };
-                let depth = height - w.pose.center.y;
-                floor_depth = floor_depth.max(depth);
-                assert!(depth < 0.0002, "wheel {course} {i} depth={depth} {w:?}");
-                peak_spin = peak_spin.max(w.spin.abs());
-                worst_travel = worst_travel.max(w.stroke.abs());
+            for v in std::iter::once(v).chain(peer) {
+                assert!(v.frame.center.len().is_finite() && v.motor_work.is_finite());
+                peak_speed = peak_speed.max(v.speed.abs());
+                worst_height = worst_height.max(v.frame.center.y.abs());
+                assert!(
+                    v.ball.center.y >= BALL - 0.0002,
+                    "ball {course} {i} {:?}",
+                    v.ball
+                );
+                for w in v.wheels {
+                    let height = if w.mount == MountState::Detached {
+                        detached += 1;
+                        let axis = w.pose.ahead.cross(w.pose.up);
+                        RunningGear::WIDTH * 0.5 * axis.y.abs()
+                            + RunningGear::RADIUS * axis.x.hypot(axis.z)
+                    } else {
+                        RunningGear::RADIUS
+                    };
+                    let depth = height - w.pose.center.y;
+                    floor_depth = floor_depth.max(depth);
+                    assert!(depth < 0.0002, "wheel {course} {i} depth={depth} {w:?}");
+                    peak_spin = peak_spin.max(w.spin.abs());
+                    worst_travel = worst_travel.max(w.stroke.abs());
+                }
+                assert!(
+                    v.frame.center.y > -0.1
+                        && v.frame.center.y < 5.
+                        && v.speed.abs() < 30.
+                        && v.frame.center.x.abs() < 56.
+                        && v.frame.center.z.abs() < 17.,
+                    "{course} {i} {v:?}"
+                );
             }
-            assert!(
-                v.frame.center.y > -0.1
-                    && v.frame.center.y < 5.
-                    && v.speed.abs() < 30.
-                    && v.frame.center.x.abs() < 56.
-                    && v.frame.center.z.abs() < 17.,
-                "{course} {i} {v:?}"
-            );
         }
         if course % 10 == 9 {
             eprintln!("ran {} courses", course + 1);

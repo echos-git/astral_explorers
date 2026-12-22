@@ -119,15 +119,34 @@ pub struct Telemetry {
 
 pub struct Road {
     rig: Mechanism,
+    lead: Vehicle,
+    partner: Option<Box<Vehicle>>,
+    ball: BodyId,
+    time: f64,
+    dt: f64,
+}
+
+struct Vehicle {
     rover: RunningGear,
     mounts: [Bracket; 4],
-    ball: BodyId,
     pairs: Vec<[ContactId; 4]>,
-    time: f64,
     distance: f64,
     work: f64,
     power: f64,
-    dt: f64,
+}
+
+fn chassis() -> Piece {
+    Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, RunningGear::DECK * 0.5)
+}
+
+fn rim() -> Piece {
+    Piece::tapered(
+        Vec3::ZERO,
+        Vec3::Z,
+        RunningGear::WIDTH,
+        RunningGear::RADIUS,
+        RunningGear::RADIUS,
+    )
 }
 
 impl Default for Road {
@@ -140,53 +159,128 @@ impl Road {
     /// Lane offset in metres. The start line spans every test surface.
     pub fn new(lane: f64) -> Self {
         assert!(lane.abs() <= 13.);
+        Self::start(Vec3::Z * lane, None)
+    }
+
+    /// Two separate chassis share the course and test weight. The
+    /// partner starts on smooth concrete alongside the step lane.
+    pub fn paired() -> Self {
+        Self::start(Vec3::ZERO, Some(Vec3::Z * -3.4))
+    }
+
+    fn start(start: Vec3, peer: Option<Vec3>) -> Self {
         let mut rig = Mechanism::default();
-        let rover = RunningGear::install(&mut rig, Vec3::Z * lane, 0., VALE_G);
+        let mut lead = Vehicle::install(&mut rig, start);
+        let mut partner = peer.map(|p| Box::new(Vehicle::install(&mut rig, p)));
+        let ball = rig.insert(Rigid::sphere(Vec3::new(17., BALL, 0.5), BALL, BALL_KG));
+        let ball_shape = Piece::sphere(Vec3::ZERO, BALL);
+        for &slab in COURSE {
+            let base = rig.insert(Rigid::fixed(slab.center).rotated(Vec3::Z * slab.tilt));
+            let shape = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, slab.size * 0.5);
+            let mu = slab.grip();
+            rig.collide([base, ball], [shape, ball_shape], mu);
+            lead.surface(&mut rig, base, shape, mu);
+            if let Some(other) = partner.as_mut() {
+                other.surface(&mut rig, base, shape, mu);
+            }
+        }
+        lead.surface(&mut rig, ball, ball_shape, 0.5);
+        if let Some(other) = partner.as_mut() {
+            other.surface(&mut rig, ball, ball_shape, 0.5);
+            // A rounded rolling witness overstates wheel width by a
+            // factor of three. Use the finite disk for mutual contact,
+            // which remains valid after either suspension breaks.
+            for (left, a) in lead.hull() {
+                for (right, b) in other.hull() {
+                    rig.collide([left, right], [a, b], 0.65);
+                }
+            }
+        }
+        Self {
+            rig,
+            lead,
+            partner,
+            ball,
+            time: 0.,
+            dt: 0.,
+        }
+    }
+
+    /// A shared control group fans out pilot intent, never impulses.
+    pub fn tick(&mut self, input: Input) -> Result<(), Unresolved> {
+        self.drive(input, input)
+    }
+
+    /// Both commands take effect on the same tick boundary. Units with
+    /// no pilot coast. All controls use the same pre-step observations.
+    pub fn drive(&mut self, lead: Input, partner: Input) -> Result<(), Unresolved> {
+        let before = self.lead.command(&mut self.rig, lead);
+        let other = self
+            .partner
+            .as_ref()
+            .map(|b| b.command(&mut self.rig, partner));
+        let result = self.rig.step(TICK, Vec3::Y * (-VALE_G));
+        self.dt = result.map_or_else(|e| e.elapsed, |_| TICK);
+        self.time += self.dt;
+        let mut released = self.lead.accept(&mut self.rig, before, self.dt);
+        if let (Some(peer), Some(start)) = (&mut self.partner, other) {
+            released |= peer.accept(&mut self.rig, start, self.dt);
+        }
+        if released {
+            self.rig.refit();
+        }
+        result
+    }
+
+    pub fn view(&self) -> Telemetry {
+        self.lead.view(self)
+    }
+    pub fn partner(&self) -> Option<Telemetry> {
+        self.partner.as_ref().map(|v| v.view(self))
+    }
+}
+
+impl Vehicle {
+    fn install(rig: &mut Mechanism, start: Vec3) -> Self {
+        let rover = RunningGear::install(rig, start, 0., VALE_G);
+        let origin = super::mechanism::Origin::new(start);
+        rig.recenter(rover.frame, origin);
+        for w in rover.wheels {
+            rig.recenter(w.disk, origin);
+        }
         let mounts = std::array::from_fn(|i| {
             let hub = RunningGear::hub(i);
             let axis = Vec3::Z * hub.z.signum();
             let root = Vec3::X * hub.x + axis * (RunningGear::DECK.z * 0.5);
             Bracket::new(root, hub, axis, 0.044)
         });
-        let mut pairs = Vec::with_capacity(COURSE.len() + 1);
-        let ball = rig.insert(Rigid::sphere(Vec3::new(17., BALL, 0.50), BALL, BALL_KG));
-        let ball_shape = Piece::sphere(Vec3::ZERO, BALL);
-        let shell = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, RunningGear::DECK * 0.5);
-        let tread = RunningGear::tread();
-        for &slab in COURSE {
-            let base = rig.insert(Rigid::fixed(slab.center).rotated(Vec3::Z * slab.tilt));
-            let shape = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, slab.size * 0.5);
-            let mu = slab.grip();
-            rig.collide([base, ball], [shape, ball_shape], mu);
-            rig.collide([base, rover.frame], [shape, shell], mu);
-            pairs.push(
-                rover
-                    .wheels
-                    .map(|w| rig.collide([base, w.disk], [shape, tread], mu)),
-            );
-        }
-        rig.collide([ball, rover.frame], [ball_shape, shell], 0.5);
-        pairs.push(
-            rover
-                .wheels
-                .map(|w| rig.collide([ball, w.disk], [ball_shape, tread], 0.5)),
-        );
         Self {
-            rig,
             rover,
             mounts,
-            ball,
-            pairs,
-            time: 0.,
+            pairs: Vec::with_capacity(COURSE.len() + 1),
             distance: 0.,
             work: 0.,
             power: 0.,
-            dt: 0.,
         }
     }
 
-    pub fn tick(&mut self, input: Input) -> Result<(), Unresolved> {
-        let body = self.rig.body(self.rover.frame);
+    fn surface(&mut self, rig: &mut Mechanism, body: BodyId, shape: Piece, grip: f64) {
+        rig.collide([body, self.rover.frame], [shape, chassis()], grip);
+        let tread = RunningGear::tread();
+        self.pairs.push(
+            self.rover
+                .wheels
+                .map(|w| rig.collide([body, w.disk], [shape, tread], grip)),
+        );
+    }
+
+    fn hull(&self) -> impl Iterator<Item = (BodyId, Piece)> {
+        std::iter::once((self.rover.frame, chassis()))
+            .chain(self.rover.wheels.map(|w| (w.disk, rim())))
+    }
+
+    fn command(&self, rig: &mut Mechanism, input: Input) -> Vec3 {
+        let body = rig.body(self.rover.frame);
         let before = body.center();
         let speed = body.velocity().dot(body.direction(Vec3::X));
         // Keep lateral acceleration manageable as speed rises. Coasting
@@ -198,7 +292,7 @@ impl Road {
             Pedal::Crawl => Drive::Rate(-1. / RunningGear::RADIUS),
             Pedal::Forward | Pedal::Reverse => Drive::Off,
         };
-        self.rover.command(&mut self.rig, curvature, command);
+        self.rover.command(rig, curvature, command);
         if matches!(input.pedal, Pedal::Forward | Pedal::Reverse) {
             // Torque falls to zero at the unloaded shaft speed. Read each
             // actual wheel, so an airborne or sliding tire cannot run away.
@@ -207,44 +301,40 @@ impl Road {
             } else {
                 1.
             };
-            let frame_spin = self.rig.body(self.rover.frame).spin();
+            let frame_spin = rig.body(self.rover.frame).spin();
             for wheel in self.rover.wheels {
-                let disk = self.rig.body(wheel.disk);
+                let disk = rig.body(wheel.disk);
                 let omega = (disk.spin() - frame_spin).dot(disk.direction(Vec3::Z));
                 let torque = sign * 32. * ((32. - omega * sign) / 8.).clamp(0., 1.);
-                self.rig.command(wheel.drive, Drive::Effort(torque));
+                rig.command(wheel.drive, Drive::Effort(torque));
             }
         }
         for (mount, wheel) in self.mounts.iter().zip(self.rover.wheels) {
             if matches!(mount.state, MountState::Disabled | MountState::Detached) {
-                self.rig.command(wheel.drive, Drive::Off);
+                rig.command(wheel.drive, Drive::Off);
             }
         }
-        let result = self.rig.step(TICK, Vec3::Y * (-VALE_G));
-        self.dt = result.map_or_else(|e| e.elapsed, |_| TICK);
-        self.time += self.dt;
-        self.react();
-        self.distance += (self.rig.body(self.rover.frame).center() - before).len();
+        before
+    }
+    fn accept(&mut self, rig: &mut Mechanism, before: Vec3, dt: f64) -> bool {
+        let released = self.react(rig, dt);
+        self.distance += (rig.body(self.rover.frame).center() - before).len();
         let work = self
             .rover
             .wheels
             .iter()
             .map(|w| {
-                let r = self.rig.reading(w.drive);
+                let r = rig.reading(w.drive);
                 r.motor_work + r.steering_work
             })
             .sum::<f64>();
-        self.power = if self.dt > 0. {
-            (work - self.work) / self.dt
-        } else {
-            0.
-        };
+        self.power = if dt > 0. { (work - self.work) / dt } else { 0. };
         self.work = work;
-        result
+        released
     }
 
-    fn react(&mut self) {
-        let frame = self.rig.body(self.rover.frame);
+    fn react(&mut self, rig: &mut Mechanism, dt: f64) -> bool {
+        let frame = rig.body(self.rover.frame);
         let x = frame.direction(Vec3::X);
         let y = frame.direction(Vec3::Y);
         let z = x.cross(y);
@@ -260,56 +350,46 @@ impl Road {
                 continue;
             }
             let old = mount.set();
-            let r = self.rig.reaction(wheel.drive);
-            mount.respond(on_frame(r.support), on_frame(r.impact), self.dt);
+            let r = rig.reaction(wheel.drive);
+            mount.respond(on_frame(r.support), on_frame(r.impact), dt);
             if mount.state == MountState::Detached {
-                self.rig.release(wheel.drive);
+                rig.release(wheel.drive);
                 released = true;
                 // Now free to tumble. Use the real disk width for
                 // side contacts and let the rover roll over the wheel.
-                let disk = Piece::tapered(
-                    Vec3::ZERO,
-                    Vec3::Z,
-                    RunningGear::WIDTH,
-                    RunningGear::RADIUS,
-                    RunningGear::RADIUS,
-                );
+                let disk = rim();
                 for pairs in &self.pairs {
-                    self.rig.reshape(pairs[i], wheel.disk, disk);
+                    rig.reshape(pairs[i], wheel.disk, disk);
                 }
-                let shell = Piece::cuboid(Vec3::ZERO, Vec3::X, Vec3::Y, RunningGear::DECK * 0.5);
-                self.rig
-                    .collide([self.rover.frame, wheel.disk], [shell, disk], 0.75);
+                let shell = chassis();
+                rig.collide([self.rover.frame, wheel.disk], [shell, disk], 0.75);
                 for (j, peer) in self.rover.wheels.iter().enumerate() {
                     if j != i && self.mounts[j].state != MountState::Detached {
-                        self.rig
-                            .collide([peer.disk, wheel.disk], [disk, disk], 0.75);
+                        rig.collide([peer.disk, wheel.disk], [disk, disk], 0.75);
                     }
                 }
             } else if old != mount.set() {
-                self.rover.bend(&mut self.rig, i, mount.set());
+                self.rover.bend(rig, i, mount.set());
             }
         }
-        if released {
-            self.rig.refit();
-        }
+        released
     }
 
-    pub fn view(&self) -> Telemetry {
-        let frame = self.rig.body(self.rover.frame);
+    fn view(&self, road: &Road) -> Telemetry {
+        let frame = road.rig.body(self.rover.frame);
         let wheels = std::array::from_fn(|i| {
             let w = self.rover.wheels[i];
-            let disk = self.rig.body(w.disk);
+            let disk = road.rig.body(w.disk);
             let mut impulse = 0.;
             let mut slip = 0_f64;
             for ids in &self.pairs {
-                let c = self.rig.contact(ids[i]);
+                let c = road.rig.contact(ids[i]);
                 if c.impulse.y > 0. {
                     impulse += c.impulse.y;
                     slip = slip.max(c.slip);
                 }
             }
-            let drive = self.rig.reading(w.drive);
+            let drive = road.rig.reading(w.drive);
             Tire {
                 mount: self.mounts[i].state,
                 peak: self.mounts[i].peak,
@@ -321,17 +401,17 @@ impl Road {
                 },
                 effort: drive.effort,
                 spin: disk.spin().dot(disk.direction(Vec3::Z)),
-                support: if self.dt > 0. { impulse / self.dt } else { 0. },
+                support: if road.dt > 0. { impulse / road.dt } else { 0. },
                 slip,
             }
         });
         Telemetry {
             frame: Pose::new(frame),
             wheels,
-            ball: Pose::new(self.rig.body(self.ball)),
+            ball: Pose::new(road.rig.body(road.ball)),
             speed: frame.velocity().dot(frame.direction(Vec3::X)),
             distance: self.distance,
-            time: self.time,
+            time: road.time,
             motor_work: self.work,
             power: self.power,
         }
@@ -341,6 +421,78 @@ impl Road {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn convoy_controls_share_a_tick_and_leave_both_frames_free() {
+        let go = Input {
+            pedal: Pedal::Forward,
+            steering: 0,
+        };
+        let stop = Input {
+            pedal: Pedal::Brake,
+            steering: 0,
+        };
+        let mut road = Road::paired();
+        for _ in 0..140 {
+            road.tick(go).unwrap();
+        }
+        let lead = road.view();
+        let other = road.partner().unwrap();
+        assert_eq!(lead.time, other.time);
+        assert!(lead.motor_work > 0. && other.motor_work > 0.);
+        assert!((other.frame.center.x - lead.frame.center.x).abs() > 0.01);
+        for _ in 0..100 {
+            road.drive(stop, go).unwrap();
+        }
+        let a = road.view();
+        let b = road.partner().unwrap();
+        eprintln!(
+            "independent speeds {:.3} {:.3} m/s, separation {:.3} m",
+            a.speed,
+            b.speed,
+            (a.frame.center - b.frame.center).len()
+        );
+        assert!(a.speed.abs() < 0.05 && b.speed > 7.);
+        assert_eq!(a.ball.center, b.ball.center);
+
+        // Drive into the unpowered unit on an unobstructed lane.
+        // Without an actual impact the latter cannot move horizontally.
+        let mut road = Road::start(Vec3::Z * 11., Some(Vec3::new(3., 0., 11.)));
+        for _ in 0..100 {
+            road.drive(go, Input::default()).unwrap();
+        }
+        let a = road.view();
+        let b = road.partner().unwrap();
+        eprintln!(
+            "after push {:.3} {:.3} m, {:.3} {:.3} m/s",
+            a.frame.center.x, b.frame.center.x, a.speed, b.speed
+        );
+        let readings = road
+            .partner
+            .as_ref()
+            .unwrap()
+            .rover
+            .wheels
+            .map(|w| road.rig.reading(w.drive));
+        eprintln!(
+            "work {} J steering {:?} drive {:?}",
+            b.motor_work,
+            readings.map(|r| r.steering_work),
+            readings.map(|r| r.motor_work)
+        );
+        assert!(b.frame.center.x > 4. && b.speed > 1.);
+        assert!(
+            readings
+                .iter()
+                .all(|r| r.motor_work == 0. && r.effort == 0.)
+        );
+        assert_eq!(
+            b.motor_work,
+            readings.iter().map(|r| r.steering_work).sum::<f64>()
+        );
+        assert!(b.frame.center.x - a.frame.center.x > 1.5);
+    }
+
     #[test]
     fn drive_the_course() {
         for (lane, pedal, ticks) in [
