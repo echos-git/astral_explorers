@@ -784,6 +784,56 @@ fn iterate<const POSITION: bool>(
     }
 }
 
+/// With too little clearance, translating a body away from one wall
+/// drives it farther through the other wall of the same assembly. The
+/// two unilateral rows then have no solution. Split only the excess
+/// over the available space evenly. This is the translation with the
+/// smallest worst overlap. Keep the velocity and damage solves intact.
+fn center_wedges(pair: &mut [Constraint]) {
+    // Inspect up to three distinct compression axes per body pair,
+    // keeping cost linear even in a dense pile. Other directions keep
+    // their ordinary unilateral limits. Opposite means parallel within
+    // rotation roundoff, not the sloping faces of a taper.
+    const PARALLEL: f64 = 1. - 1e-12;
+    let mut seen = [Vec3::ZERO; 3];
+    let mut used = 0;
+    for i in 0..pair.len() {
+        let n = pair[i].hit.normal;
+        if pair[i].hit.penetration <= SLOP
+            || seen[..used].iter().any(|v| v.dot(n).abs() >= PARALLEL)
+        {
+            continue;
+        }
+        let mut front = pair[i].hit.penetration;
+        let mut back = f64::NEG_INFINITY;
+        for c in &*pair {
+            let dot = n.dot(c.hit.normal);
+            let depth = c.hit.penetration;
+            if dot >= PARALLEL {
+                front = front.max(depth);
+            } else if dot <= -PARALLEL && depth >= 0. {
+                back = back.max(depth);
+            }
+        }
+        if front + back > 2. * SLOP {
+            let correction = ((front - back) * 0.5).clamp(-0.1, 0.1);
+            for c in &mut *pair {
+                let dot = n.dot(c.hit.normal);
+                if dot.abs() >= PARALLEL && c.hit.penetration >= 0. {
+                    c.rebound = c
+                        .rebound
+                        .min(if dot > 0. { correction } else { -correction });
+                }
+            }
+        }
+        seen[used] = n;
+        used += 1;
+        if used == seen.len() {
+            break;
+        }
+    }
+}
+
 struct Proxy {
     path: Path,
     feature: u32,
@@ -1678,6 +1728,11 @@ impl Workspace {
                 (depth - SLOP).clamp(0., 0.1)
             };
             row.push = 0.;
+        }
+        for pair in self.contacts[..mutual].chunk_by_mut(|a, b| a.ids == b.ids) {
+            if pair.len() > 1 {
+                center_wedges(pair);
+            }
         }
         // A spacer need not touch the ground yet. The correction can
         // spend its remaining clearance, but pushing it through the pad

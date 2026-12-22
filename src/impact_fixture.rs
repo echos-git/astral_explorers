@@ -264,6 +264,50 @@ fn t05_two_carts_share_one_half_joule_across_the_whole_patch() {
 }
 
 #[test]
+fn t05_opposite_walls_share_only_unavoidable_overlap() {
+    // A loose part inside four walls of one assembly, 6.7 mm too
+    // wide along X and 3.6 mm along Y. A duplicate witness on the
+    // shallower Y wall must not move the part away from the midpoint.
+    let wall = |normal: Vec3, depth: f64| {
+        let mut c = centered(0, 1);
+        c.hit.normal = normal;
+        c.hit.penetration = depth;
+        c.rebound = (depth - SLOP).max(0.);
+        c.normal_mass = 1. / 1.25;
+        c
+    };
+    let mut rows = [
+        wall(Vec3::X, 0.0067),
+        wall(Vec3::X * (-1.), 0.),
+        wall(Vec3::Y, 0.00355),
+        wall(Vec3::Y * (-1.), 0.00005),
+        wall(Vec3::Y * (-1.), 0.),
+    ];
+    for _ in 0..2 {
+        let mut bodies = [mover(1., 0.), mover(0.25, 0.)];
+        center_wedges(&mut rows);
+        iterate::<true>(&mut rows, &mut bodies, 12, &mut Vec::new());
+        let [a, b] = bodies.map(|m| m.vel);
+        assert!((b - a - Vec3::new(0.00335, 0.00175, 0.)).len() < 1e-12);
+        assert!((a + b * 4.).len() < 1e-12);
+        rows.reverse();
+        for c in &mut rows {
+            c.rebound = (c.hit.penetration - SLOP).max(0.);
+            c.push = 0.;
+        }
+    }
+    // A tapered opening still has a free direction. Leave its
+    // constraints unchanged, even with the same penetration depths.
+    let mut taper = [
+        wall(Vec3::X, 0.0067),
+        wall(Vec3::new(-1., 0.01, 0.).normalized(), 0.),
+    ];
+    center_wedges(&mut taper);
+    assert_eq!(taper[0].rebound, 0.0067 - SLOP);
+    assert_eq!(taper[1].rebound, 0.);
+}
+
+#[test]
 fn t05_light_spacer_stays_centered_then_leaves_a_released_support() {
     // A trapped spacer with a vibration on the right support. Test a
     // fixed floor and a free support. With inclined normal rows, static
