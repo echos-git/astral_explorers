@@ -7,6 +7,8 @@ use klone::flight::{self, Body, Gear, Hold, Reference, Status};
 use std::f32::consts::PI;
 #[path = "instruments/jets.rs"]
 mod jets;
+#[path = "instruments/sas.rs"]
+mod sas;
 #[path = "instruments/skin.rs"]
 mod skin;
 #[path = "instruments/trajectory.rs"]
@@ -540,38 +542,25 @@ impl Mission {
         }
         g.f.scene[80..83].copy_from_slice(&[x, y, r + 1.]);
         skin::ball_rim(g, x, y);
-        let velocity = f.reference_velocity();
-        if velocity.len() > 0.1 {
-            let v = velocity.normalized();
-            let retro = v.dot(forward) < 0.;
-            let v = if retro { v * -1. } else { v };
+        // Show the visible end of the velocity axis, plus the selected
+        // plane or radial axis when the pilot asks to track one.
+        for &(positive, negative, color) in &sas::AXES {
+            if positive != Hold::Prograde && ![positive, negative].contains(&f.hold()) {
+                continue;
+            }
+            let Some(v) = f.hold_direction(positive) else {
+                continue;
+            };
+            let (mode, v) = if v.dot(forward) < 0. {
+                (negative, v * -1.)
+            } else {
+                (positive, v)
+            };
             let (vx, vy) = (v.dot(right) as f32, v.dot(top) as f32);
             let k = (r + 1.).min((r - 8.) / vx.hypot(vy));
-            let mx = x + vx * k;
-            let my = y - vy * k;
-            for (color, width) in [(0x16210fff, 4.), (GLOW, 2.)] {
-                g.ring(mx, my, 7.5, width, color);
-                for theta in [0., PI, if retro { PI * 0.5 } else { -PI * 0.5 }] {
-                    g.line(
-                        radial(mx, my, 7., theta),
-                        radial(mx, my, 13., theta),
-                        width,
-                        color,
-                    );
-                }
-                if retro {
-                    for sign in [-1., 1.] {
-                        g.line(
-                            (mx - 5., my + sign * 5.),
-                            (mx + 5., my - sign * 5.),
-                            width,
-                            color,
-                        );
-                    }
-                } else {
-                    g.circle(mx, my, width * 0.85, color);
-                }
-            }
+            let (mx, my) = (x + vx * k, y - vy * k);
+            sas::symbol(g, mx, my, 13., mode, 0x10151aff, 4.);
+            sas::symbol(g, mx, my, 13., mode, color, 2.);
         }
         if let Some((_, dv)) = self.chart.target()
             && f.status == Status::Flying
@@ -594,6 +583,7 @@ impl Mission {
             }
             g.circle(x, y, w * 0.72, color);
         }
+        let velocity = f.reference_velocity();
         let speed = rect(x - 89., y - 132., 178., 34.);
         panel(g, speed.inset(-2.));
         well(g, speed.inset(4.));
@@ -706,29 +696,10 @@ impl Mission {
         if !g.i.down || f.blacked_out() {
             self.hud.dragging = false;
         }
-        let bx = x - 236.;
-        g.rounded(rect(bx, y - 76., 88., 152.), 6., 0x1d2429df);
-        let auto = rect(bx + 7., y - 69., 74., 32.);
-        if key(g, auto, "PILOT  H", f.autopilot) && enabled {
-            input = Some(Command::Autopilot);
-        }
-        for (i, (mode, label)) in [
-            (Hold::Prograde, "PRO +"),
-            (Hold::Retrograde, "RET -"),
-            (Hold::Upright, "UP"),
-        ]
-        .into_iter()
-        .enumerate()
+        if let Some(command) = sas::controls(g, x, y, f)
+            && enabled
         {
-            if key(
-                g,
-                rect(bx + 7., y - 32. + i as f32 * 34., 74., 30.),
-                label,
-                f.hold() == mode,
-            ) && enabled
-            {
-                input = Some(Command::Hold(mode));
-            }
+            input = Some(command);
         }
         let bx = x + 148.;
         g.rounded(rect(bx, y - 76., 88., 152.), 6., 0x1d2429df);
@@ -987,7 +958,7 @@ impl Mission {
         }
     }
 
-    fn attitude(&mut self, g: &mut Canvas, enabled: bool) {
+    fn attitude(&mut self, g: &mut Canvas) {
         let (x, y) = (g.w - 244., g.h - 46.);
         panel(g, rect(x, y, 252., 51.));
         if key(g, rect(x + 7., y + 7., 55., 32.), "DATA", self.hud.data) {
@@ -1001,23 +972,12 @@ impl Mission {
             "PILOT ACTIVE"
         } else {
             match f.hold() {
-                Hold::Prograde => "HOLD PRO",
-                Hold::Retrograde => "HOLD RET",
-                Hold::Upright => "HOLD UP",
                 Hold::Inertial if f.sas() => "RATE DAMPING",
-                Hold::Inertial => "SAS OFF",
+                Hold::Inertial => "MANUAL",
+                mode => sas::name(mode),
             }
         };
-        g.center(x + 115., y + 16., 11., SILVER, BOLD, mode);
-        if key(
-            g,
-            rect(x + 168., y + 7., 69., 32.),
-            "SAS  T",
-            live && f.sas(),
-        ) && enabled
-        {
-            self.command(Command::Sas);
-        }
+        g.center(x + 153., y + 15., 12., SILVER, BOLD, mode);
     }
 
     // Normal telemetry stays tucked away until requested. Heat, structural
@@ -1431,7 +1391,7 @@ impl Mission {
                 ("Drag / C", "Orbit / reset view"),
                 ("Scroll", "Zoom"),
                 ("Speed display", "Change reference"),
-                ("PRO / RET / UP", "Direction hold"),
+                ("SAS symbols", "Direction hold"),
                 ("Click path", "Add maneuver in map"),
                 ("Right-click node", "Shift orbit / delete"),
                 ("1 / X", "Slide program / cut"),
@@ -1511,7 +1471,7 @@ impl Mission {
             if self.run.sim.has_rcs() {
                 self.jets(g, manual && self.run.sim.status != Status::Crashed);
             }
-            self.attitude(g, enabled);
+            self.attitude(g);
         }
         self.status_panel(g);
         self.toolbar(g);

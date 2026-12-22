@@ -694,6 +694,10 @@ pub enum Hold {
     Inertial,
     Prograde,
     Retrograde,
+    Normal,
+    AntiNormal,
+    RadialOut,
+    RadialIn,
     Upright,
 }
 /// One crew for the retained vehicle. Gameplay tuning uses seconds of
@@ -1062,16 +1066,28 @@ impl Flight {
         self.autopilot = false;
         self.hold = hold;
     }
-    fn stabilize(&mut self) {
-        let vector = match self.hold {
-            Hold::Inertial => return,
-            Hold::Upright => self.up(),
-            Hold::Prograde => self.reference_velocity(),
-            Hold::Retrograde => self.reference_velocity() * -1.,
+    /// Unit pointing target for both the navball and the attitude servo.
+    /// Without a reliable direction, SAS damps spin until the axis returns.
+    pub fn hold_direction(&self, hold: Hold) -> Option<Vec3> {
+        let vector = match hold {
+            Hold::Inertial => return None,
+            Hold::Upright => return Some(self.up()),
+            Hold::Prograde | Hold::Retrograde => self.reference_velocity(),
+            Hold::Normal | Hold::AntiNormal => self.up().cross(self.reference_velocity()),
+            Hold::RadialOut | Hold::RadialIn => {
+                // Match the maneuver basis. Radial out lies in the orbital
+                // plane perpendicular to prograde, even during a climb.
+                let v = self.reference_velocity();
+                v.normalized().cross(self.up().cross(v))
+            }
         };
-        if vector.len() > 0.1 {
-            self.point_to(vector);
+        // Normal and radial magnitudes are the transverse speed in m/s.
+        let speed = vector.len();
+        if speed <= 0.1 {
+            return None;
         }
+        let reverse = matches!(hold, Hold::Retrograde | Hold::AntiNormal | Hold::RadialIn);
+        Some(vector * if reverse { -1. / speed } else { 1. / speed })
     }
     pub fn vertical_speed(&self) -> f64 {
         self.arc().local.v.dot(self.up())
@@ -1545,7 +1561,7 @@ impl Flight {
                     break;
                 }
             } else {
-                self.stabilize();
+                self.attitude.aim = self.hold_direction(self.hold);
             }
             let row = self.stages.len() - 1;
             let assisted = !lost && self.sas();
@@ -2302,6 +2318,58 @@ mod tests {
         assert_eq!(f.mass(), 4000.);
         assert!(!f.stage());
     }
+    #[test]
+    fn sas_axes_follow_the_primary_and_selected_velocity_reference() {
+        let mut f = reference();
+        f.body = Body::Lune;
+        f.time = 320.;
+        let r = Vec3::Y * (LUNE_RADIUS + 100_000.);
+        f.pos = lune_pos(f.time) + r;
+        f.vel = lune_vel(f.time) + Vec3::new(3., 4., 0.);
+        f.reference = Reference::Orbit;
+        for (positive, negative, expected) in [
+            (Hold::Prograde, Hold::Retrograde, Vec3::new(0.6, 0.8, 0.)),
+            (Hold::Normal, Hold::AntiNormal, Vec3::Z * -1.),
+            (Hold::RadialOut, Hold::RadialIn, Vec3::new(-0.8, 0.6, 0.)),
+        ] {
+            assert!((f.hold_direction(positive).unwrap() - expected).len() < 1e-12);
+            assert!((f.hold_direction(negative).unwrap() + expected).len() < 1e-12);
+        }
+        assert_eq!(f.hold_direction(Hold::Upright), Some(Vec3::Y));
+        // The rotating surface moves east faster than this vehicle does.
+        f.reference = Reference::Surface;
+        assert!(f.hold_direction(Hold::Normal).unwrap().z > 0.999);
+        let rest = lune_vel(f.time) + f.body.surface_velocity(r);
+        f.vel = rest;
+        assert_eq!(f.hold_direction(Hold::Prograde), None);
+        f.vel = rest + Vec3::Y * 120.;
+        assert!(f.hold_direction(Hold::Prograde).unwrap().y > 0.999);
+        assert_eq!(f.hold_direction(Hold::Normal), None);
+        assert_eq!(f.hold_direction(Hold::RadialOut), None);
+    }
+
+    #[test]
+    fn sas_rotates_to_orbital_targets_until_manual_steering() {
+        let mut f = throttleable();
+        f.orbit_test();
+        for mode in [
+            Hold::Normal,
+            Hold::RadialIn,
+            Hold::AntiNormal,
+            Hold::RadialOut,
+        ] {
+            f.set_hold(mode);
+            f.step(15.);
+            assert!(
+                f.direction().dot(f.hold_direction(mode).unwrap()) > 0.999,
+                "{mode:?}"
+            );
+        }
+        f.steer(1., 0., 0.);
+        assert_eq!(f.hold(), Hold::Inertial);
+        assert_eq!(f.coast_epoch(), Some(0.));
+    }
+
     #[test]
     fn torque_free_spin_and_damped_recovery() {
         let mut f = throttleable();
