@@ -5,6 +5,8 @@ mod assembly;
 mod save;
 mod sequence;
 mod staging;
+#[path = "structure.rs"]
+pub(crate) mod structure;
 pub const MAX_STAGES: usize = 32;
 use crate::flight::{G0, Stage, VALE_G};
 pub use assembly::{Placement, Source};
@@ -255,6 +257,18 @@ pub struct Instance {
     pub firing: bool,
 }
 impl Instance {
+    /// Body-axis transforms shared by attachment and surface bakes.
+    pub fn direction(self, [x, y, z]: [f32; 3]) -> [f32; 3] {
+        let (s, c) = self.angle.sin_cos();
+        [c * x + s * z, y, c * z - s * x]
+    }
+    pub fn point(self, local: [f32; 3]) -> [f32; 3] {
+        let [x, y, z] = self.direction(local);
+        [self.x + x, y - self.depth, self.z + z]
+    }
+    pub fn center(self) -> [f32; 3] {
+        self.point([0., -self.part.spec().height * 0.5, 0.])
+    }
     pub fn bottom(self) -> f32 {
         self.depth + self.part.spec().height
     }

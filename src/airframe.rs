@@ -37,6 +37,13 @@ impl Loads {
     }
 }
 
+pub struct Flow {
+    pub density: f64,
+    pub velocity: Vec3,
+    pub omega: Vec3,
+    pub fins: Vec3,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 struct Moments {
     mass: f64,
@@ -85,10 +92,12 @@ struct Site {
     aft: f64,
     side: f64,
     gear: bool,
+    thrust_share: f64,
 }
 
 #[derive(Debug)]
 struct Fins {
+    site: usize,
     y: f64,
     radial: [Vec3; 4],
 }
@@ -165,12 +174,18 @@ impl Airframe {
                     aft: 0.73 * disk,
                     side: side_cd * height * radius * 2.,
                     gear: part == Gear,
+                    thrust_share: if instance.firing {
+                        spec.thrust / group.stage.thrust
+                    } else {
+                        0.
+                    },
                 });
                 if part == Gear {
                     feet = Some(feet.map_or(top - 2.99, |y| y.min(top - 2.99)));
                 }
                 if part == Main && instance.column == 0 && instance.exposed {
                     fins = Some(Fins {
+                        site: i,
                         y: top - height + 1.05,
                         radial: std::array::from_fn(|j| {
                             radial(f64::from(instance.angle) + FRAC_PI_4 + j as f64 * FRAC_PI_2)
@@ -236,6 +251,28 @@ impl Airframe {
         })
     }
 
+    /// Keep the aggregate drive and the structural inputs consistent.
+    /// The command part carries the wheel couple. Share the remaining
+    /// steering torque among the same nozzles that supply thrust.
+    pub fn drive(
+        &self,
+        props: Properties,
+        parts: &mut [Loads],
+        force: f64,
+        wheel: Vec3,
+        steering: Vec3,
+    ) {
+        parts[0].torque = parts[0].torque + wheel;
+        if force != 0. {
+            for (part, site) in parts.iter_mut().zip(&self.stacks[props.stack].sites) {
+                if site.thrust_share > 0. {
+                    part.force = part.force + Vec3::Y * (force * site.thrust_share);
+                    part.torque = part.torque + steering * site.thrust_share;
+                }
+            }
+        }
+    }
+
     /// Air-relative velocity at each part includes the spin of the vehicle.
     /// Weight axial and cross-flow areas by squared direction cosines.
     /// No node or geometry lookups are needed in the integration loop.
@@ -243,30 +280,40 @@ impl Airframe {
         &self,
         props: Properties,
         gear: Gear,
-        density: f64,
-        velocity: Vec3,
-        omega: Vec3,
-        fins: Vec3,
+        flow: Flow,
+        mut parts: Option<&mut [Loads]>,
     ) -> Loads {
+        let Flow {
+            density,
+            velocity,
+            omega,
+            fins,
+        } = flow;
         let mut result = Loads::default();
         if density <= 0. {
             return result;
         }
         let stack = &self.stacks[props.stack];
         let half_rho = 0.5 * density;
-        for site in &stack.sites {
+        for (i, site) in stack.sites.iter().enumerate() {
             let arm = site.center - props.center;
             let v = velocity + omega.cross(arm);
             let speed_sq = v.dot(v);
             if speed_sq == 0. {
                 continue;
             }
-            let axial = if v.y >= 0. { site.fore } else { site.aft };
-            let mut pressure_area = axial * v.y * v.y + site.side * (v.x * v.x + v.z * v.z);
+            let along = v.y;
+            let axial = if along >= 0. { site.fore } else { site.aft };
+            let mut pressure_area =
+                axial * along * along + site.side * (speed_sq - along * along).max(0.);
             if site.gear && gear == Gear::Deployed {
                 pressure_area += 1.25 * speed_sq;
             }
-            result.apply(arm, v * (-half_rho * pressure_area / speed_sq.sqrt()));
+            let force = v * (-half_rho * pressure_area / speed_sq.sqrt());
+            result.apply(arm, force);
+            if let Some(sites) = &mut parts {
+                sites[i].force = force;
+            }
         }
         if let Some(tail) = &stack.fins {
             for r in tail.radial {
@@ -282,7 +329,12 @@ impl Airframe {
                 // drag together. The slope softens toward broadside flow.
                 let incidence = v.dot(normal) / speed_sq.sqrt();
                 let cn = incidence * (2.3 - 1.15 * incidence * incidence);
-                result.apply(arm, normal * (-half_rho * FIN_AREA * speed_sq * cn));
+                let force = normal * (-half_rho * FIN_AREA * speed_sq * cn);
+                result.apply(arm, force);
+                if let Some(sites) = &mut parts {
+                    sites[tail.site]
+                        .apply(arm - (stack.sites[tail.site].center - props.center), force);
+                }
             }
         }
         result
@@ -303,9 +355,19 @@ mod tests {
         let frame = Airframe::new(&bare);
         let bare_props = frame.properties(&bare.stages().unwrap());
         let drag = |a: &Airframe, p| {
-            -a.loads(p, Gear::Stowed, 2., Vec3::Y, Vec3::ZERO, Vec3::ZERO)
-                .force
-                .y
+            -a.loads(
+                p,
+                Gear::Stowed,
+                Flow {
+                    density: 2.,
+                    velocity: Vec3::Y,
+                    omega: Vec3::ZERO,
+                    fins: Vec3::ZERO,
+                },
+                None,
+            )
+            .force
+            .y
         };
         let frontal = drag(&frame, bare_props);
         for count in [1, 2] {
@@ -353,9 +415,19 @@ mod tests {
                 stages.pop();
             }
             let p = a.properties(&stages);
-            -a.loads(p, Gear::Stowed, 2., direction, Vec3::ZERO, Vec3::ZERO)
-                .force
-                .dot(direction)
+            -a.loads(
+                p,
+                Gear::Stowed,
+                Flow {
+                    density: 2.,
+                    velocity: direction,
+                    omega: Vec3::ZERO,
+                    fins: Vec3::ZERO,
+                },
+                None,
+            )
+            .force
+            .dot(direction)
         };
         let mut c = Craft::default();
         let fore = drag(&c, Vec3::Y, false);
@@ -378,8 +450,18 @@ mod tests {
         let mut stages = report.stages().unwrap();
         let a = Airframe::new(&report);
         let torque = |p, rho, command| {
-            a.loads(p, Gear::Stowed, rho, Vec3::Y * 100., Vec3::ZERO, command)
-                .torque
+            a.loads(
+                p,
+                Gear::Stowed,
+                Flow {
+                    density: rho,
+                    velocity: Vec3::Y * 100.,
+                    omega: Vec3::ZERO,
+                    fins: command,
+                },
+                None,
+            )
+            .torque
         };
         let p = a.properties(&stages);
         for command in [Vec3::X, Vec3::Y, Vec3::Z] {

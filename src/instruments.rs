@@ -719,7 +719,31 @@ impl Mission {
     fn attitude(&mut self, g: &mut Canvas, enabled: bool) {
         let f = &mut self.sim;
         let (x, y) = (g.w - 244., g.h - 256.);
-        panel(g, rect(x, y, 252., 122.));
+        panel(g, rect(x, y - 30., 252., 152.));
+        well(g, rect(x + 11., y - 23., 222., 25.));
+        let stress = f.stress;
+        let c = if stress.utilization >= 1. {
+            RED
+        } else if stress.utilization >= 0.8 {
+            AMBER
+        } else {
+            MINT
+        };
+        g.txt(x + 19., y - 17., 10., SILVER, BOLD, "JOINT");
+        if let Some(part) = stress.part {
+            g.txt(x + 64., y - 18., 11., WHITE, NORMAL, part.spec().title);
+        }
+        g.right(
+            x + 224.,
+            y - 19.,
+            13.,
+            c,
+            MONO,
+            format_args!("{:.0}%", stress.utilization * 100.),
+        );
+        if stress.damage > 0. {
+            g.fill(rect(x + 12., y - 2., 220. * stress.damage as f32, 3.), RED);
+        }
         let live = matches!(f.status, Status::Pad | Status::Flying);
         let damping = live && f.sas();
         if key(g, rect(x + 151., y + 8., 82., 32.), "SAS  T", damping) && enabled {
@@ -895,7 +919,7 @@ impl Mission {
             )
         } else if f.status == Status::Crashed {
             (
-                if f.damage >= 1. {
+                if f.stress.damage >= 1. {
                     "Structural failure"
                 } else {
                     "Surface impact"
@@ -920,8 +944,11 @@ impl Mission {
         } else {
             let (label, speed) = if f.status == Status::Landed {
                 ("Contact", f.touchdown_speed)
-            } else if f.damage >= 1. {
-                ("Surface speed", f.surface_velocity().len())
+            } else if f.stress.damage >= 1. {
+                (
+                    f.stress.part.map_or("Joint", |p| p.spec().title),
+                    f.surface_velocity().len(),
+                )
             } else {
                 ("Impact", f.surface_velocity().len())
             };

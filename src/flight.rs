@@ -6,9 +6,10 @@ mod guidance;
 mod prediction;
 #[path = "rotation.rs"]
 mod rotation;
+pub use crate::craft::structure::Stress;
 use crate::{
     airframe::Airframe,
-    craft::{Craft, MAX_PARTS},
+    craft::{Craft, MAX_PARTS, structure::Structure},
 };
 pub use prediction::{Apsides, Forecast, Maneuver, NodeState, Patch, Sample};
 use rotation::{Air, Attitude};
@@ -508,7 +509,8 @@ pub struct Flight {
     hold: Hold,
     pub peak_g: f64,
     pub load_g: f64,
-    pub damage: f64,
+    structure: Structure,
+    pub stress: Stress,
     pub touchdown_speed: f64,
     stage_capacity: f64,
     pad_mass: f64,
@@ -540,14 +542,15 @@ impl Flight {
             },
             stages,
             throttle: 0.,
-            attitude: Attitude::default(),
+            attitude: Attitude::new(craft.count()),
+            structure: Structure::new(craft, &report),
             airframe,
             autopilot: false,
             reference: Reference::Auto,
             hold: Hold::Inertial,
             peak_g: 0.,
             load_g: 0.,
-            damage: 0.,
+            stress: Stress::default(),
             touchdown_speed: 0.,
             coast: None,
             guide: guidance::Guidance::default(),
@@ -769,6 +772,10 @@ impl Flight {
         }
         let before = self.airframe.properties(&self.stages).inertia;
         let released = self.stages.pop().unwrap();
+        self.stress = Stress {
+            damage: self.structure.damage(&self.stages),
+            ..Stress::default()
+        };
         if self.airframe.leg_reach(&self.stages).is_none() {
             self.gear = Gear::Missing;
         }
@@ -829,7 +836,7 @@ impl Flight {
         match self.status {
             Status::Pad => "On the pad",
             Status::Landed => "Touchdown",
-            Status::Crashed if self.damage >= 1. => "Structural failure",
+            Status::Crashed if self.stress.damage >= 1. => "Structural failure",
             Status::Crashed => "Hard landing",
             Status::Flying if !self.autopilot => "Manual flight",
             Status::Flying if self.stages.last().unwrap().fuel <= 0. => "Fuel exhausted",
@@ -935,6 +942,23 @@ impl Flight {
                 )
                 .expect("valid live flight trajectory");
             let elapsed = arc.time - self.time;
+            if force != 0.
+                || old.in_air()
+                || torque != Vec3::ZERO
+                || self.attitude.momentum != Vec3::ZERO
+            {
+                self.stress = self.structure.update(
+                    &self.stages,
+                    self.attitude.omega(props.inertia),
+                    &mut self.attitude.parts,
+                    elapsed,
+                );
+            } else {
+                self.stress = Stress {
+                    damage: self.stress.damage,
+                    ..Stress::default()
+                };
+            }
             let left = (fuel - burn.flow * elapsed).max(0.);
             let empty = left <= 1e-8;
             Self::set_fuel(&mut self.stages, if empty { 0. } else { left });
@@ -959,16 +983,14 @@ impl Flight {
                 );
             }
             self.peak_g = self.peak_g.max(self.load_g);
-            self.damage =
-                (self.damage + (self.load_g - SAFE_G).max(0.).powi(2) * elapsed / 4.).min(1.);
             let world = arc.world();
             self.time = arc.time;
             self.pos = world.r;
             self.vel = world.v;
             self.body = arc.body;
             self.coast = arc.coast;
-            if self.damage >= 1. || boundary == Some(Boundary::Ground) {
-                self.status = if self.damage >= 1.
+            if self.stress.damage >= 1. || boundary == Some(Boundary::Ground) {
+                self.status = if self.stress.damage >= 1.
                     || self.foot_clearance() <= 0.
                     || self.vertical_speed().abs() > LAND_VERTICAL
                     || self.horizontal_speed().abs() > LAND_HORIZONTAL

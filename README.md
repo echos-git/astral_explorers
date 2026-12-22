@@ -67,7 +67,9 @@ The simulation advances three-dimensional unpowered vacuum coasts from a fixed K
 
 Each part samples its own air-relative velocity, including spin. Adjacent axial faces shield one another over the area they share. The tapered pod and booster noses have lower drag than blunt exposed faces. Side area, uncovered shoulders, deployed gear and exposed engine bases still contribute. A center-stack Atlas carries four movable fins with 15° maximum deflection. Their forces and turning moments depend on airflow, so the fins have no authority in vacuum.
 
-The MVP uses stack nodes, tank-wall mounts, a load limit and spherical contact surfaces. Terrain relief is visual. Dropped stages leave the simulation and craft do not interact.
+**JOINT** shows the most heavily loaded attachment and its percentage of yield. The red strip records accumulated joint damage. Axial force, shear, bending and twist come from the location of engines, air loads and steering, the current fuel distribution and the craft’s spin. A brief overload can leave damage. A failed joint ends the mission. The separate **LOAD** gauge measures acceleration in g.
+
+The MVP uses rigid stack and radial attachments with local damage and spherical contact surfaces. Terrain relief is visual. Dropped stages leave the simulation and craft do not interact.
 
 Run `cargo run --release -- --mission` to fly without a window. To render a single Metal frame, use `target/release/klone --capture target/transfer.png map 1500` after a release build. The [architecture](ARCHITECTURE.md), [coordinates](design/coordinates.md), [simulation rules](design/simulation.md), [validation plan](design/validation.md) and [work plan](WORK_PLAN.md) describe longer-term targets.
 

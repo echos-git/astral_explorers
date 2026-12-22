@@ -2,7 +2,7 @@
 //! X points right, Y through the nose, Z out of the vehicle's front.
 //! Controller outputs are torques, never direct changes of attitude.
 use super::*;
-use crate::airframe::{Airframe, Loads, Properties};
+use crate::airframe::{Airframe, Flow, Loads, Properties};
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Basis {
@@ -61,9 +61,12 @@ pub(super) struct Attitude {
     pub fins: Vec3,
     pub drag: f64,
     pub aero_force: Vec3,
+    // Live control tick only. Forecasts and intermediate RK stages cannot
+    // overwrite these part-local loads or advance structural damage.
+    pub parts: Vec<Loads>,
 }
-impl Default for Attitude {
-    fn default() -> Self {
+impl Attitude {
+    pub fn new(count: usize) -> Self {
         Self {
             basis: Basis {
                 right: Vec3::X,
@@ -76,6 +79,7 @@ impl Default for Attitude {
             fins: Vec3::ZERO,
             drag: 0.,
             aero_force: Vec3::ZERO,
+            parts: vec![Loads::default(); count],
         }
     }
 }
@@ -90,18 +94,27 @@ pub(super) struct Air<'a> {
     fins: Vec3,
 }
 impl Air<'_> {
-    fn loads(self, s: State) -> Loads {
+    fn loads(self, s: State, parts: Option<&mut [Loads]>) -> Loads {
         let density = air_density(s.r.len() - VALE_RADIUS);
         if density == 0. {
             return Loads::default();
         }
         let v = self.basis.local(s.v - Body::Vale.surface_velocity(s.r));
         let omega = self.omega - self.basis.local(Vec3::Z * -Body::Vale.angular_speed());
-        self.frame
-            .loads(self.props, self.gear, density, v, omega, self.fins)
+        self.frame.loads(
+            self.props,
+            self.gear,
+            Flow {
+                density,
+                velocity: v,
+                omega,
+                fins: self.fins,
+            },
+            parts,
+        )
     }
     pub fn force(self, s: State) -> Vec3 {
-        self.basis.world(self.loads(s).force)
+        self.basis.world(self.loads(s, None).force)
     }
 }
 
@@ -174,8 +187,9 @@ impl Attitude {
         force: f64,
         assisted: bool,
     ) -> Vec3 {
+        self.parts.fill(Loads::default());
         let loads = if body == Body::Vale {
-            air.loads(state)
+            air.loads(state, Some(&mut self.parts))
         } else {
             Loads::default()
         };
@@ -201,6 +215,13 @@ impl Attitude {
         } else {
             control
         };
+        let cap = authority(force);
+        let wheel = diag(
+            authority(0.),
+            Vec3::new(motors.x / cap.x, motors.y / cap.y, motors.z / cap.z),
+        );
+        air.frame
+            .drive(air.props, &mut self.parts, force, wheel, motors - wheel);
         self.basis.world(motors + external)
     }
     pub fn integrate(&mut self, torque: Vec3, i: Vec3, dt: f64) {
@@ -235,7 +256,7 @@ mod tests {
         let report = craft.check();
         let frame = Airframe::new(&report);
         let props = frame.properties(&report.stages().unwrap());
-        let mut attitude = Attitude::default();
+        let mut attitude = Attitude::new(craft.count());
         let air = attitude.air(&frame, props, Gear::Missing);
         let mut torque = |force, assisted| {
             attitude.torque(

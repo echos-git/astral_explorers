@@ -8,10 +8,9 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 **Also active · 31, 32.** Three-axis assembly tools, detached parts and flight instrument styling.
 
-1. **14** · Replace whole-vehicle acceleration damage with local attachment loads, yield and failure.
-2. **15, 20, 22** · Give the craft a physical footprint, resolve impacts and support it on the rotating surface.
-3. **21, 22, 42** · Couple impact loads to the structure, then improve air and heat within the single-craft mission. Keep **23** running as a regression check.
-4. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
+1. **15, 20, 22** · Give the craft a physical footprint, resolve impacts and support it on the rotating surface.
+2. **21, 22, 42** · Couple impact loads to the structure, then improve air and heat within the single-craft mission. Keep **23** running as a regression check.
+3. Return to the remaining foundations and expanded scenarios in [dependency order](WORK_PLAN.md). Intercraft work, online play and Vulkan remain outside the single-craft MVP.
 
 ## Status and next exit check
 
@@ -26,9 +25,9 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 | 11 | Open | Two moving shapes, thin targets and unresolved outcomes T02. |
 | 12 | Open | Certified intercept windows, revision invalidation and warp frontier T02. |
 | 13 | Partial | [Explicit stage actions](src/craft/staging.rs) and separate radial releases with shared fuel. Add independent weld and resource edges T03–04. |
-| 14 | Active | Local load recovery first. Full frame, permanent deformation and transient oracle T03 remain. |
-| 15 | Partial | Rotating spherical bodies. Check contact geometry, support and terrain revision T07. |
-| 20 | Open | Start with hull and gear against ground. Convex pairs, persistent manifolds and residual time T05 remain. |
+| 14 | Partial | [Local attachment reactions and overstress damage](src/structure.rs) for single-path stacks and radial mounts. Full frame, permanent deformation and transient oracle T03 remain. |
+| 15 | Active | Rotating spherical bodies. Check contact geometry, support and terrain revision T07. |
+| 20 | Active | Start with hull and gear against ground. Convex pairs, persistent manifolds and residual time T05 remain. |
 | 21 | Open | Couple transient loads and contact. Verify loaded cuts and fragment accounting T04. |
 | 22 | Partial | Per-site drag, fuel flow and thrust limits in [airframe](src/airframe.rs) and flight. Add physical support, heat and cutoff checks T01, T06, T07. |
 | 23 | Partial | Guided ascent through lunar touchdown via `cargo run --release -- --mission`. Add event replay, encounters and checkpoint restore. |
@@ -51,3 +50,5 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 - **Baseline · 73b1aba** — The original single-craft build landed on Lune at 1.50 m/s. This establishes the playable route, without qualifying the expanded work-plan checks.
 
 - **13, 31 · Stage editing and separation.** `cargo test` exercises independent booster pairs, blank stages, launch cuts, dragging, undo and save. All 35 tests passed. `cargo run -- --mission` landed at 1.50 m/s. Automatic staging remains the default. General resource graphs and weld loads remain open.
+
+- **14 · Attachment loads.** `cargo test structure::tests` checks inertial relief, spin, off-axis bending, fuel change, symmetry and stage retention. Uniform acceleration gives zero internal load. A 16 N localized force on the 1 kg member of a 1 + 3 kg pair transfers 12 N. `cargo run -- --mission` still lands at 1.50 m/s. The JOINT gauge shows yield utilization separately from vehicle acceleration. Strengths are gameplay values.
