@@ -328,7 +328,10 @@ impl Run {
         } else {
             f.step_to(stop);
         }
-        if (was_flying && f.status != Status::Flying) || impacts != f.collision_count {
+        if (was_flying && f.status != Status::Flying)
+            || impacts != f.collision_count
+            || f.encounters.limited
+        {
             self.warp = Warp::REALTIME;
             return true;
         }

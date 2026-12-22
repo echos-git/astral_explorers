@@ -19,7 +19,7 @@ enum Support {
 
 /// Rest in the rotating frame. Always evaluate from the same epoch,
 /// so a long warp and many short steps agree.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Parked {
     epoch: f64,
     position: Vec3,
@@ -77,6 +77,14 @@ reuse_clone!(Ground {
 });
 
 impl Ground {
+    pub(super) fn stationary(&self) -> Option<Parked> {
+        if let Support::Parked(p) = self.support {
+            Some(p)
+        } else {
+            None
+        }
+    }
+
     pub fn on_pad(&self) -> bool {
         matches!(self.support, Support::Pad)
     }

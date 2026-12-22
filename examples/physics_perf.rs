@@ -2,7 +2,7 @@
 //! Median CPU costs for fixed live ticks and reusable presentation buffers.
 use klone::{
     craft::{Craft, Part},
-    flight::Flight,
+    flight::{Flight, Vec3},
 };
 use std::{hint::black_box, time::Instant};
 
@@ -46,6 +46,32 @@ fn main() {
     });
     pilot.stage();
     scenario("Kestrel after staging", &pilot);
+    let mut pair = Craft::empty();
+    for p in [Part::Tank, Part::Split, Part::Tank] {
+        pair.insert(p, pair.stack_len()).unwrap();
+    }
+    let mut orbit = Flight::try_new(&pair).unwrap();
+    orbit.launch();
+    orbit.set_throttle(0.);
+    orbit.pos = Vec3::Y * 1_265_000.;
+    orbit.vel = Vec3::X * 1671.;
+    assert!(orbit.stage());
+    // Separate laterally before establishing the two reference conics.
+    orbit.pos.z = 2_000.;
+    measure("Two coasters (1 s, rolling warp windows)", 200, || {
+        let end = orbit.time + 1.;
+        orbit.time_warp_to(end, 1000.);
+        assert_eq!(orbit.time, end);
+        black_box(&orbit);
+    });
+    println!("rolling window {:?}", orbit.encounters);
+    measure("Two coasters (1,000 s)", 4, || {
+        let end = orbit.time + 1000.;
+        orbit.time_warp_to(end, 100_000.);
+        assert_eq!(orbit.time, end);
+        black_box(&orbit);
+    });
+    println!("long window {:?}", orbit.encounters);
 
     let mut column = Craft::empty();
     for i in 0..64 {

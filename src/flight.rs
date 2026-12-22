@@ -10,6 +10,9 @@ mod ground;
 use ground::{Ground, Sweep};
 #[path = "guidance.rs"]
 mod guidance;
+#[path = "intercept.rs"]
+mod intercept;
+pub use intercept::EncounterStats;
 #[path = "intercraft.rs"]
 mod intercraft;
 pub use intercraft::Collision;
@@ -256,7 +259,7 @@ impl Stage {
         if self.fuel > 0. { self.thrust } else { 0. }
     }
 }
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct State {
     r: Vec3,
     v: Vec3,
@@ -271,7 +274,7 @@ impl State {
 }
 
 /// Immutable-epoch universal variable Kepler propagation, including radial flight.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct Coast {
     epoch: f64,
     initial: State,
@@ -671,6 +674,7 @@ pub struct Flight {
     supports: Vec<intercraft::SupportLink>,
     pub last_collision: Option<Collision>,
     pub collision_count: u64,
+    pub encounters: EncounterStats,
     pad_mass: f64,
     gear: Gear,
     coast: Option<Coast>,
@@ -707,6 +711,7 @@ reuse_clone!(Flight {
     supports,
     last_collision,
     collision_count,
+    encounters,
     pad_mass,
     gear,
     coast,
@@ -749,6 +754,7 @@ impl Flight {
             supports: Vec::new(),
             last_collision: None,
             collision_count: 0,
+            encounters: EncounterStats::default(),
             airframe,
             autopilot: false,
             reference: Reference::Auto,
@@ -1214,6 +1220,7 @@ impl Flight {
         }
     }
     fn advance_to(&mut self, target: f64, warp_band: Option<usize>) {
+        self.encounters = EncounterStats::default();
         if !target.is_finite() || target <= self.time {
             return;
         }

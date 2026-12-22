@@ -182,6 +182,16 @@ impl Debris {
 
     pub(super) fn collider(&self) -> intercraft::View<'_> {
         intercraft::View {
+            coast: if let Motion::Free(c) = self.motion {
+                c
+            } else {
+                None
+            },
+            stationary: if let Motion::Rest(p) = self.motion {
+                Some(p)
+            } else {
+                None
+            },
             hull: &self.hull,
             basis: self.attitude.basis,
             props: self.props,

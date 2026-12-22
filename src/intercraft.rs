@@ -30,6 +30,8 @@ pub(super) struct Strike {
 }
 
 pub(super) struct View<'a> {
+    pub coast: Option<Coast>,
+    pub stationary: Option<ground::Parked>,
     pub hull: &'a Hull,
     pub props: Properties,
     pub basis: Basis,
@@ -117,7 +119,7 @@ impl Flight {
 }
 
 impl Flight {
-    fn collider(&self, id: usize) -> View<'_> {
+    pub(super) fn collider(&self, id: usize) -> View<'_> {
         if id != 0 {
             return self.debris[id - 1].collider();
         }
@@ -129,6 +131,8 @@ impl Flight {
         let rest = self.grounded() && self.thrust() == 0.;
         let basis = self.attitude.basis;
         View {
+            coast: self.coast,
+            stationary: self.ground.stationary(),
             hull,
             props,
             basis,
@@ -336,6 +340,8 @@ struct Proxy {
 
 #[derive(Default)]
 pub(super) struct Workspace {
+    index: intercept::Index,
+    stats: EncounterStats,
     trial: Option<Box<Flight>>,
     tracks: Vec<Track>,
     pairs: Vec<[usize; 2]>,
@@ -362,6 +368,7 @@ impl Clone for Workspace {
 
 impl Workspace {
     fn candidates(&mut self, world: &Flight, dt: f64) {
+        self.stats.batches += 1;
         self.tracks.clear();
         self.pairs.clear();
         for id in 0..=world.debris.len() {
@@ -379,6 +386,7 @@ impl Workspace {
                     continue;
                 }
                 if sphere_window(b.pos - a.pos, b.vel - a.vel, a.radius + b.radius, dt).is_some() {
+                    self.stats.candidates += 1;
                     self.pairs.push([a.id.min(b.id), a.id.max(b.id)]);
                 }
             }
@@ -474,6 +482,7 @@ impl Workspace {
                     } else {
                         encounter::sweep
                     };
+                    self.stats.casts += 1;
                     let mut hit = match query(x.path, y.path, earliest) {
                         Cast::Clear => continue,
                         Cast::Unresolved(t) => {
@@ -809,8 +818,12 @@ impl Workspace {
     }
 
     pub fn advance(&mut self, world: &mut Flight, target: f64, warp: Option<usize>) {
+        use intercept::Screen;
+        self.stats = EncounterStats::default();
+        let mut budget = if warp.is_some() { 4096 } else { usize::MAX };
         let mut limit = 2_f64;
         let mut repeated = 0;
+        let mut local_through = world.time;
         while world.time < target && world.status != Status::Pad {
             if world.status == Status::Crashed && world.wreck.is_none() {
                 world.advance_wreck(world.time);
@@ -821,8 +834,40 @@ impl Workspace {
             let start = world.time;
             let count = world.debris.len();
             let impacts = world.collision_count;
+            if warp.is_some()
+                && (self.stats.trials >= 128
+                    || self.stats.batches >= 2048
+                    || self.stats.casts >= 16384)
+            {
+                self.stats.limited = true;
+                break;
+            }
             let mut until = target.min(start + limit);
-            self.candidates(world, until - start);
+            let mut local = true;
+            if start >= local_through && limit >= CONTROL_DT {
+                match self
+                    .index
+                    .screen(world, target, &mut self.stats, &mut budget)
+                {
+                    Screen::ClearTo(t) => {
+                        until = t;
+                        local = false;
+                    }
+                    Screen::Local => local_through = start + 0.25,
+                    Screen::Limit(t) => {
+                        if t > start {
+                            world.unopposed(t, warp);
+                        }
+                        self.stats.limited = true;
+                        break;
+                    }
+                }
+            }
+            if local {
+                self.candidates(world, until - start);
+            } else {
+                self.pairs.clear();
+            }
             if self.pairs.is_empty() {
                 world.unopposed(until, warp);
             } else {
@@ -839,6 +884,7 @@ impl Workspace {
                 if until <= start {
                     break;
                 }
+                self.stats.trials += 1;
                 let mut trial = if let Some(mut trial) = self.trial.take() {
                     trial.as_mut().clone_from(world);
                     trial
@@ -851,6 +897,7 @@ impl Workspace {
                 // changes the pair set immediately. At an end-of-step
                 // fracture, keep retrying the preceding intact interval.
                 if trial.debris.len() != count && dt > 1e-6 {
+                    self.stats.refinements += 1;
                     self.trial = Some(trial);
                     limit = dt * 0.5;
                     continue;
@@ -860,9 +907,11 @@ impl Workspace {
                 } else {
                     match self.first(world, &trial, dt) {
                         Err(safe) => {
+                            self.stats.refinements += 1;
                             self.trial = Some(trial);
                             limit = safe.max(dt * 0.5).min(dt * 0.9);
                             if start + limit <= start || limit < 1e-10 {
+                                self.stats.limited = true;
                                 break;
                             }
                             continue;
@@ -881,6 +930,7 @@ impl Workspace {
                                     if repeated >= 16
                                         || warp.is_some() && impacts != world.collision_count
                                     {
+                                        self.stats.limited = repeated >= 16;
                                         break;
                                     }
                                     continue;
@@ -907,6 +957,7 @@ impl Workspace {
                 break;
             }
         }
+        world.encounters = self.stats;
     }
 }
 
@@ -996,5 +1047,36 @@ mod tests {
                 .iter()
                 .all(|piece| piece.impact_damage()[1] > 0 && piece.time == g.time)
         );
+    }
+
+    #[test]
+    fn warp_reuses_only_a_matching_clear_interval_and_stops_before_unresolved_work() {
+        let mut f = crossing(2000.);
+        f.time_warp_to(0.1, 1000.);
+        f.time_warp_to(0.2, 1000.);
+        assert_eq!(f.time, 0.2);
+        assert_eq!(f.encounters.cache_hits, 1);
+        assert_eq!(f.encounters.casts, 0);
+        // A new crossing appears inside that previously clear horizon.
+        let mut incoming = crossing(0.).debris.remove(0);
+        incoming.time = f.time;
+        incoming.pos = f.pos + Vec3::X * 100.;
+        f.debris.push(incoming);
+        f.time_warp_to(1., 1000.);
+        assert_eq!(f.encounters.invalidations, 1);
+        assert_eq!(f.last_collision.unwrap().bodies, [0, 2]);
+        assert!((0.2..0.206).contains(&f.time));
+        // Two nearby but separated parallel coasters must not lock up the
+        // worker even if the requested interval spans 100,000x warp.
+        let mut close = crossing(4.);
+        close.debris[0].pos = close.pos + Vec3::Z * 4.;
+        close.debris[0].vel = close.vel;
+        close.time_warp_to(1600., 100_000.);
+        assert!(close.encounters.limited && close.time > 1. && close.time < 3.);
+        assert!(close.last_collision.is_none());
+        let prefix = close.time;
+        close.step(CONTROL_DT);
+        assert_eq!(close.time, prefix + CONTROL_DT);
+        assert_eq!(close.coast_epoch(), Some(0.));
     }
 }

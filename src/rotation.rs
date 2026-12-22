@@ -5,7 +5,7 @@ use super::*;
 use crate::airframe::{Airframe, Flow, Loads, Properties};
 use crate::inertia::Inertia;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Basis {
     pub right: Vec3,
     pub nose: Vec3,
