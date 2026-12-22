@@ -2,8 +2,9 @@
 //! tick at 60 Hz, or --all covers the wider sweep. Each runs four ways.
 //! cargo run --release --example wreck_perf -- 60
 //! cargo run --release --example wreck_perf -- --all
+//! cargo run --release --example wreck_perf -- --scale 60
 use klone::{
-    craft::{Craft, Part, Placement, Source},
+    craft::{Craft, Part, Placement, SYMMETRY, Source},
     flight::Flight,
 };
 use std::{env, time::Instant};
@@ -14,7 +15,7 @@ const RELEASES: &[usize] = &[
     115, 120, 125, 135, 145, 150, 160, 170, 180, 210, 240, 270, 300,
 ];
 
-fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool) {
+fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool, copies: u8) {
     let mut flight = Flight::try_new(craft).unwrap();
     flight.launch();
     let mut times = [0.; TICKS];
@@ -57,23 +58,25 @@ fn replay(craft: &Craft, release: usize, powered: bool, tilt: bool) {
     }
     times.sort_unstable_by(f64::total_cmp);
     println!(
-        "{release},{powered},{tilt},{:.6},{},{},{:.4},{:.4},{:.4},{peak:.4},{worst},{trials},{casts},{max_trials}",
+        "{release},{powered},{tilt},{:.6},{},{},{:.4},{:.4},{:.4},{peak:.4},{worst},{trials},{casts},{max_trials},{copies},{}",
         flight.time,
         flight.debris().len(),
         flight.collision_count,
         times[TICKS / 2],
         times[TICKS * 95 / 100],
-        times[TICKS * 99 / 100]
+        times[TICKS * 99 / 100],
+        craft.count()
     );
 }
 
 fn main() -> Result<(), &'static str> {
-    let mut args = env::args().skip(1);
-    let usage = "Use --all or a staging tick from 1 through 894";
+    let mut args = env::args().skip(1).peekable();
+    let usage = "Use --all, [TICK] or --scale [TICK], with TICK from 1 through 894";
+    let scale = args.next_if(|s| s == "--scale").is_some();
     let selected;
     let releases = match args.next().as_deref() {
         None => &[60][..],
-        Some("--all") => RELEASES,
+        Some("--all") if !scale => RELEASES,
         Some(n) => {
             let t = n.parse::<usize>().map_err(|_| usage)?;
             if !(1..TICKS - 5).contains(&t) {
@@ -86,16 +89,29 @@ fn main() -> Result<(), &'static str> {
     if args.next().is_some() {
         return Err(usage);
     }
-    let (craft, _) = Craft::default()
-        .placed(Source::New(Part::Radial), Placement::UnderRing(8), true)
-        .unwrap();
     println!(
-        "stage_tick,powered,steer,elapsed_s,debris,hits,median_ms,p95_ms,p99_ms,max_ms,worst_tick,trials_at_worst,casts_at_worst,max_trials"
+        "stage_tick,powered,steer,elapsed_s,debris,hits,median_ms,p95_ms,p99_ms,max_ms,worst_tick,trials_at_worst,casts_at_worst,max_trials,boosters,initial_parts"
     );
-    for &release in releases {
-        for powered in [false, true] {
-            for steer in [false, true] {
-                replay(&craft, release, powered, steer);
+    let ring: &[u8] = if scale { &SYMMETRY } else { &[2] };
+    for &copies in ring {
+        let mut core = Craft::default().removed(8)?;
+        let boosters = core.attach(
+            Part::Booster,
+            6,
+            90,
+            Part::Core.spec().wall_offset_cm,
+            copies,
+        )?;
+        let (craft, _) = core.placed(
+            Source::New(Part::Radial),
+            Placement::UnderRing(boosters),
+            true,
+        )?;
+        for &release in releases {
+            for powered in [false, true] {
+                for steer in [false, true] {
+                    replay(&craft, release, powered, steer, copies);
+                }
             }
         }
     }
