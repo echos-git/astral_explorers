@@ -272,6 +272,13 @@ pub(super) struct Sweep<'a> {
     pub radius: f64,
 }
 
+/// The nonsmooth terrain term can be removed from a shorter
+/// interval only when all five paths are clear of corners.
+struct Stencil {
+    speed: f64,
+    other_rate: f64,
+}
+
 impl<'a> Sweep<'a> {
     pub fn new(
         hull: &'a Hull,
@@ -323,7 +330,7 @@ impl<'a> Sweep<'a> {
             // leave no time for support impulses or a subsequent release.
             return Ok((end, (b < 0.).then_some(Boundary::Ground)));
         }
-        let envelope = self.envelope(start, end, a.min(b.abs()) < contact::SKIN);
+        let (envelope, stencil) = self.envelope(start, end, a.min(b.abs()) < contact::SKIN);
         if b < 0.
             && self.torque.is_some()
             && let Some(check) = self.hull.rechecking(start.time, a)
@@ -344,7 +351,7 @@ impl<'a> Sweep<'a> {
                     probe = sample(start.time + h)?;
                     gap = self.gap(probe, probe.time - start.time);
                     if envelope.rate > 0. {
-                        bound = self.envelope(start, probe, true);
+                        bound = self.envelope(start, probe, true).0;
                     }
                 }
                 // The lower chord lies at most e/4 below the lower
@@ -368,8 +375,21 @@ impl<'a> Sweep<'a> {
                 return Ok((at, Some(Boundary::Ground)));
             }
         }
-        let event = envelope.search((start.time, a), (end.time, b), |time| {
-            Ok::<_, InvalidCoast>(self.gap(sample(time)?, time - start.time))
+        let event = envelope.search((start.time, a), (end.time, b), |time, half, bound| {
+            let arc = sample(time)?;
+            let gap = self.gap(arc, time - start.time);
+            if let Some(s) = &stencil
+                && bound.rate > s.other_rate
+            {
+                let up = arc.local.r.normalized();
+                let fixed = arc.body.rotation().carry(up, -time);
+                let floor = self.terrain.levels(arc.body, up, time).floor;
+                let travel = s.speed * half;
+                if crate::terrain::smooth_stencil(fixed, travel, Some(floor)) {
+                    bound.rate = s.other_rate;
+                }
+            }
+            Ok::<_, InvalidCoast>(gap)
         })?;
         match event {
             Reach::Clear => Ok((end, None)),
@@ -381,7 +401,7 @@ impl<'a> Sweep<'a> {
         }
     }
 
-    fn envelope(&self, start: Arc, end: Arc, near: bool) -> Envelope {
+    fn envelope(&self, start: Arc, end: Arc, near: bool) -> (Envelope, Option<Stencil>) {
         let dt = end.time - start.time;
         let body = start.body;
         let up = start.local.r.normalized();
@@ -426,11 +446,11 @@ impl<'a> Sweep<'a> {
         if body == Body::Vale {
             let site = fixed - Vec3::Y;
             if site.len() * body.radius() + run + 2. < crate::terrain::APRON {
-                return envelope;
+                return (envelope, None);
             }
             let solid = self.torque.is_some() && self.attitude.water.is_some();
             if !solid && self.terrain.surface(body, up, start.time).material < -(run + 2.) {
-                return envelope;
+                return (envelope, None);
             }
             let (corners, bend) = crate::terrain::vale_bounds(fixed, run + 2.);
             // Curve of the terrain itself plus acceleration along
@@ -447,14 +467,23 @@ impl<'a> Sweep<'a> {
             if near && rate > 0. && run < 4. {
                 let last = body.rotation().carry(end.local.r.normalized(), -end.time);
                 let half = 0.5 * run + 0.25 * dt * dt * accel;
-                if crate::terrain::smooth_stencil((fixed + last).normalized(), half) {
+                if crate::terrain::smooth_stencil((fixed + last).normalized(), half, None) {
                     rate = 0.;
                 }
             }
+            // A long search near an actual crease can spend its
+            // entire budget on a smooth stretch before the crease.
+            // At each split enclose the subarc about its sampled
+            // midpoint. Preserve motor stops and leave edited terrain
+            // on the original bound.
+            let stencil = (near && rate > 0. && run < 4. && extra == 0.).then_some(Stencil {
+                speed: across + accel * dt,
+                other_rate: envelope.rate,
+            });
             envelope.rate += rate * scale * across;
             envelope.curvature +=
                 scale * (bend * (across + spin).powi(2) + terrain_slope(body) * accel);
-            return envelope;
+            return (envelope, stencil);
         }
 
         // Lunar relief is smooth away from the elevation clamp.
@@ -465,7 +494,7 @@ impl<'a> Sweep<'a> {
         } else {
             envelope.rate += terrain_slope(body) * scale * across;
         }
-        envelope
+        (envelope, None)
     }
 
     pub fn gap(&self, arc: Arc, dt: f64) -> f64 {
@@ -1498,6 +1527,73 @@ mod tests {
     }
 
     #[test]
+    fn t07_crossing_a_crease_on_one_slope_sample() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Tank, 0).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        let sweep = f.sweep(f.airframe.properties(&f.stages), None);
+        let dt = 0.00651;
+        // A slope sample on the west side crosses a crease at
+        // about 3.6 ms, as in the one-booster crash. Both endpoints
+        // are clear. The first two passes clip the ridge.
+        for (h, crosses) in [(0.00267, true), (0.00269, true), (0.00270, false)] {
+            let mut a = f.arc();
+            let mut b = a;
+            b.time = dt;
+            let xyz = Vec3::new(-1160.03445, VALE_RADIUS, -1.73773);
+            let v = Vec3::new(-137.955, 0., -2.32);
+            for (arc, gap) in [(&mut a, 5.35e-6), (&mut b, h)] {
+                let point = xyz + v * (arc.time - 0.5 * dt);
+                let up = arc.body.rotation().carry(point.normalized(), arc.time);
+                arc.local.r = up * VALE_RADIUS;
+                for _ in 0..3 {
+                    arc.local.r = arc.local.r + up * (gap - sweep.gap(*arc, arc.time));
+                }
+            }
+            a.local.v = (b.local.r - a.local.r) * dt.recip();
+            b.local.v = a.local.v;
+            let sample = |t| {
+                let mut arc = a;
+                arc.time = t;
+                arc.local.r = a.local.r + a.local.v * t;
+                arc
+            };
+            let gap = |t| sweep.gap(sample(t), t);
+            let (mut lo, mut hi) = (0., 0.0035);
+            assert!(gap(lo) > 0. && gap(dt) > 0.);
+            assert_eq!(gap(hi) < 0., crosses);
+            // Independently bracket the incoming root on the
+            // approach to the ridge.
+            if crosses {
+                for _ in 0..32 {
+                    let mid = (lo + hi) * 0.5;
+                    if gap(mid) > 0. {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+            }
+            let step = |start| {
+                sweep
+                    .advance(start, b, |t| Ok(sample(t)), &mut None)
+                    .unwrap()
+            };
+            let (mut at, mut hit) = step(a);
+            if hit.is_none() && at.time < dt {
+                (at, hit) = step(at);
+            }
+            if crosses {
+                assert_eq!(hit, Some(Boundary::Ground));
+                assert!((at.time - hi).abs() < 1e-6);
+            } else {
+                assert!(hit.is_none() && at.time == dt);
+            }
+        }
+    }
+
+    #[test]
     fn t07_shallow_pass_between_terrain_creases() {
         let mut craft = Craft::empty();
         craft.insert(Part::Tank, 0).unwrap();
@@ -1520,8 +1616,8 @@ mod tests {
         }
         a.local.v = (b.local.r - a.local.r) * dt.recip();
         b.local.v = a.local.v;
-        assert!(sweep.envelope(a, b, false).rate > 0.);
-        assert_eq!(sweep.envelope(a, b, true).rate, 0.);
+        assert!(sweep.envelope(a, b, false).0.rate > 0.);
+        assert_eq!(sweep.envelope(a, b, true).0.rate, 0.);
         let sample = |t| {
             let mut arc = a;
             arc.time = t;

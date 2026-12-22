@@ -31,7 +31,7 @@ impl Envelope {
         self,
         start: (f64, f64),
         end: (f64, f64),
-        mut gap: impl FnMut(f64) -> Result<f64, E>,
+        mut gap: impl FnMut(f64, f64, &mut Self) -> Result<f64, E>,
     ) -> Result<Reach, E> {
         debug_assert!(start.1 > 0. && end.0 > start.0);
         let a = Point {
@@ -51,7 +51,7 @@ impl Envelope {
         b: Point,
         first: f64,
         budget: &mut u32,
-        gap: &mut impl FnMut(f64) -> Result<f64, E>,
+        gap: &mut impl FnMut(f64, f64, &mut Self) -> Result<f64, E>,
     ) -> Result<Reach, E> {
         let dt = b.t - a.t;
         // At fraction u, each site's clearance is bounded below by the
@@ -89,12 +89,15 @@ impl Envelope {
         } else {
             *budget -= 1;
         }
+        // The sampled midpoint can certify a tighter bound over
+        // both children. A sibling of this interval keeps its own.
+        let mut local = self;
         let m = Point {
             t: mid,
-            gap: gap(mid)?,
+            gap: gap(mid, (mid - a.t).max(b.t - mid), &mut local)?,
         };
-        match self.visit(a, m, first, budget, gap)? {
-            Reach::Clear => self.visit(m, b, first, budget, gap),
+        match local.visit(a, m, first, budget, gap)? {
+            Reach::Clear => local.visit(m, b, first, budget, gap),
             stop => Ok(stop),
         }
     }
@@ -117,7 +120,7 @@ mod tests {
             let time = |t| if reverse { hi - (t - lo) } else { t };
             let gap = |t| z - ridge(time(t));
             let result = bounds
-                .search((lo, gap(lo)), (hi, gap(hi)), |t| Ok::<_, ()>(gap(t)))
+                .search((lo, gap(lo)), (hi, gap(hi)), |t, _, _| Ok::<_, ()>(gap(t)))
                 .unwrap();
             match result {
                 Reach::Touch(t) => Some(time(t)),
@@ -157,7 +160,7 @@ mod tests {
                     },
                     start,
                     &mut 12,
-                    &mut |t| Ok::<_, ()>(gap(t)),
+                    &mut |t, _, _| Ok::<_, ()>(gap(t)),
                 )
                 .unwrap()
             {
