@@ -756,6 +756,30 @@ fn first_contact(
     exact
 }
 
+/// The normal travel of a loaded slider must fit in the support band.
+/// Keep direct approaches and opening surfaces on the ordinary hit path.
+fn sliding_support(
+    a: Path,
+    b: Path,
+    hit: Touch,
+    dt: f64,
+    relative: Vec3,
+    end: impl Fn(Touch) -> Vec3,
+) -> Option<Touch> {
+    const SPEED: f64 = 0.20;
+    let vn = -relative.dot(hit.normal);
+    if !(CLOSING..SPEED).contains(&vn)
+        || vn * dt > encounter::SUPPORT_BAND
+        || relative.dot(relative) <= 4. * vn * vn
+    {
+        return None;
+    }
+    let last = encounter::bounded_slide(a, b, hit, dt)?;
+    (-SPEED..0.)
+        .contains(&end(last).dot(last.normal))
+        .then_some(last)
+}
+
 #[derive(Default)]
 pub(super) struct Workspace {
     index: intercept::Index,
@@ -766,6 +790,8 @@ pub(super) struct Workspace {
     ranges: Vec<Range<usize>>,
     solids: Vec<Proxy>,
     contacts: Vec<Constraint>,
+    // Sorted body pairs that exerted pressure at this instant.
+    loaded: Vec<[usize; 2]>,
     accounts: Vec<Account>,
     motion: Vec<Motion>,
     frames: Vec<manifold::Frame>,
@@ -987,19 +1013,15 @@ impl Workspace {
                     }
                     let slow = (v.len() + x.rotation_speed + y.rotation_speed) * dt < 0.018;
                     self.stats.casts += 1;
-                    let hit = match first_contact(
-                        &x.path,
-                        &y.path,
-                        dt,
-                        earliest,
-                        slow,
-                        |h| dv + bv.surface(y, h.arm_b) - av.surface(x, h.arm_a),
-                        |h| {
-                            let after = end.collider(b);
-                            let before = end.collider(a);
-                            after.vel - before.vel + after.surface(y, h.arm_b)
-                                - before.surface(x, h.arm_a)
-                        },
+                    let initial = |h: Touch| dv + bv.surface(y, h.arm_b) - av.surface(x, h.arm_a);
+                    let finish = |h: Touch| {
+                        let after = end.collider(b);
+                        let before = end.collider(a);
+                        after.vel - before.vel + after.surface(y, h.arm_b)
+                            - before.surface(x, h.arm_a)
+                    };
+                    let mut hit = match first_contact(
+                        &x.path, &y.path, dt, earliest, slow, initial, finish,
                     ) {
                         Cast::Clear => continue,
                         Cast::Unresolved(t) => {
@@ -1012,8 +1034,7 @@ impl Workspace {
                             // stack is a load, not another impact. Limit
                             // travel under it to the support band and
                             // recast every other feature as usual.
-                            let v = dv + bv.surface(y, t.arm_b) - av.surface(x, t.arm_a);
-                            let speed = -v.dot(t.normal);
+                            let speed = -initial(t).dot(t.normal);
                             if speed * dt > encounter::SUPPORT_BAND {
                                 support_limit = support_limit.min(0.000119 / speed);
                                 continue;
@@ -1036,6 +1057,22 @@ impl Workspace {
                         }
                         Cast::Hit(t) => t,
                     };
+                    // A load on one surface can keep reopening a nearby
+                    // edge by micrometres. Keep fresh encounters at their
+                    // first hit. Rejoin a sliding pair only when it pushed
+                    // at the start of this interval and is still closing.
+                    if slow
+                        && hit.time > 0.
+                        && hit.time < dt
+                        && self.loaded.binary_search(&ids).is_ok()
+                        && let Some(last) =
+                            sliding_support(x.path, y.path, hit, dt, initial(hit), finish)
+                    {
+                        if earliest < dt {
+                            continue;
+                        }
+                        hit = last;
+                    }
                     if hit.time < earliest - 1e-10 {
                         self.contacts.clear();
                     }
@@ -1271,7 +1308,11 @@ impl Workspace {
         // All rows from one body pair are contiguous. Keep a single
         // event with the full impulse and loss. The strongest point
         // identifies the contact position and the participating parts.
+        self.loaded.clear();
         for patch in self.contacts[..mutual].chunk_by(|a, b| a.ids == b.ids) {
+            if patch.iter().any(|c| c.push > 0.) {
+                self.loaded.push(patch[0].ids);
+            }
             let Some(c) = patch
                 .iter()
                 .filter(|c| c.push > 0. && c.before.dot(c.hit.normal) < -0.25)
@@ -1499,6 +1540,7 @@ impl Workspace {
     pub fn advance(&mut self, world: &mut Flight, target: f64, warp: Option<usize>) {
         use intercept::Screen;
         self.stats = EncounterStats::default();
+        self.loaded.clear();
         let mut budget = if warp.is_some() { 4096 } else { usize::MAX };
         let mut limit = 2_f64;
         #[derive(Clone, Copy, PartialEq)]
@@ -1653,6 +1695,9 @@ impl Workspace {
                 2.
             };
             phase = next_phase;
+            if phase == Phase::Free || count != world.debris.len() {
+                self.loaded.clear();
+            }
             if count != world.debris.len() {
                 continue;
             }
@@ -1730,6 +1775,31 @@ mod tests {
         assert_eq!(f.debris[0].impact_damage(), [0, 100]);
         f.step(CONTROL_DT);
         assert!(f.time > event.time && f.debris[0].time == f.time);
+    }
+
+    #[test]
+    fn t05_only_a_loaded_slider_can_defer_a_shallow_second_touch() {
+        let mut f = crossing(0.);
+        let width = f64::from(Part::Tank.spec().width);
+        f.vel = Vec3::ZERO;
+        f.debris[0].pos = f.pos + Vec3::X * (width + 0.000003);
+        f.debris[0].vel = Vec3::new(-0.06, 0., 0.8);
+        let mut w = Workspace::default();
+        w.candidates(&f, 0.004);
+        let trial = w.trial(&f, 0.001, None);
+        let fresh = w.first(&f, &trial, 0.001, false).unwrap();
+        assert!((fresh - 0.00005).abs() < 1e-6, "{fresh}");
+        w.loaded.push([0, 1]);
+        assert_eq!(w.first(&f, &trial, 0.001, false), Ok(0.001));
+        assert!(
+            w.contacts
+                .iter()
+                .any(|c| c.hit.penetration > 0. && c.hit.penetration < encounter::SUPPORT_BAND)
+        );
+        // Four milliseconds of this approach would exceed the band.
+        let longer = w.trial(&f, 0.004, None);
+        let deep = w.first(&f, &longer, 0.004, false).unwrap();
+        assert!((deep - fresh).abs() < 1e-6);
     }
 
     #[test]

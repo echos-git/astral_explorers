@@ -1027,6 +1027,28 @@ pub(crate) fn graze(a: Path, b: Path, normal: Vec3, dt: f64, slop: f64) -> Optio
 /// Maximum gap for prospective support, in metres.
 pub(crate) const SUPPORT_BAND: f64 = 0.00012;
 
+/// A second contact on a loaded, sliding pair may join the support
+/// solve at the end of the chord. Require an actual hit at both the
+/// swept instant and the end. The overlap along one fixed plane is
+/// bounded by its endpoint maximum plus the rotation chord error.
+pub(crate) fn bounded_slide(a: Path, b: Path, hit: Touch, dt: f64) -> Option<Touch> {
+    let n = hit.normal;
+    let first = a.overlap(b, n);
+    if first.abs() > SUPPORT_BAND {
+        return None;
+    }
+    let (x, y) = (a.at(dt), b.at(dt));
+    let curvature = a.piece.curvature(a.spin) + b.piece.curvature(b.spin);
+    if first.max(x.overlap(y, n)) + 0.125 * dt * dt * curvature > SUPPORT_BAND {
+        return None;
+    }
+    let Sweep::Hit(last) = sweep(x, y, 0.) else {
+        return None;
+    };
+    (n.dot(last.normal) > 0.995 && last.penetration <= SUPPORT_BAND)
+        .then_some(Touch { time: dt, ..last })
+}
+
 /// Early candidate band for slow close neighbours. The flight solver
 /// confirms contact on the end pose before accepting a resting constraint.
 pub(crate) fn neighbour(a: Path, b: Path, duration: f64) -> Sweep {
