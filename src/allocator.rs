@@ -11,6 +11,11 @@ use std::cmp::Ordering;
 
 const ROWS: usize = 7;
 const EPS: f64 = 1e-11;
+// A projected unit of thrust can couple through microradians of
+// deflection. Do not invert that noise into a million-fold basis change.
+// Retain the full physical columns when reconstructing the residual.
+const PIVOT_MIN: f64 = 1e-6;
+const BOUND_EPS: f64 = 1e-10;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Allocation {
@@ -38,6 +43,12 @@ impl Variable {
         }
     }
 
+    // Physical nozzles, six errors, supply slack, six opposite errors.
+    fn error_tier(self, jets: usize) -> Option<usize> {
+        let row = self.id.checked_sub(jets)? % ROWS;
+        (row < 6).then_some(row / 3)
+    }
+
     fn write(self, distance: f64, outputs: &mut [f64]) {
         // Slack and error variables have IDs outside the output slice.
         if let Some(out) = outputs.get_mut(self.id) {
@@ -59,6 +70,23 @@ struct Column {
 }
 
 impl Column {
+    // Price a direction in units of the largest variable movement.
+    // Reversing the same edge through a different entering variable
+    // then sees the same cost tolerance, even for a nearly flat edge.
+    fn improves(&self, matched: bool) -> bool {
+        // If there is no remaining discrepancy, do not spend fuel
+        // reducing a sub-pivot gradient. Bounds can discard that tiny
+        // row while still opening two opposing valves to full power.
+        if matched && self.cost[2] >= 0. && self.cost[0] > -PIVOT_MIN && self.cost[1] > -PIVOT_MIN {
+            return false;
+        }
+        let scale = self.factors.iter().fold(1.0_f64, |a, x| a.max(x.abs()));
+        self.cost
+            .into_iter()
+            .find(|v| v.abs() > EPS * scale)
+            .is_some_and(|v| v < 0.)
+    }
+
     fn reverse(&mut self) {
         self.variable.reversed = !self.variable.reversed;
         for x in &mut self.factors {
@@ -168,11 +196,15 @@ impl Mixer {
         let mut exhausted = true;
         while iterations < budget {
             // Switch to Bland's order on a run of zero-length pivots.
+            let matched = rhs
+                .iter()
+                .zip(&basic)
+                .all(|(&x, v)| x < BOUND_EPS || v.error_tier(jets.len()).is_none());
             let mut entering = None;
-            let mut best = [0.; 3];
+            let mut best = [f64::INFINITY; 3];
             let mut smallest = usize::MAX;
             for (i, c) in columns.iter().enumerate() {
-                if compare(c.cost, [0.; 3]) != Ordering::Less {
+                if !c.improves(matched) {
                     continue;
                 }
                 let order = if degenerate >= ROWS {
@@ -191,21 +223,38 @@ impl Mixer {
                 break;
             };
             let pivot = columns[j];
-            let mut limit = pivot.variable.upper;
-            let mut leave = None;
-            let mut id = pivot.variable.id;
+            // Two-pass ratio test. Among rows whose bounds are reached
+            // within the primal tolerance, prefer the largest pivot.
+            // A near-zero cross-axis deflection and a unit coefficient
+            // often both constrain the first step to exactly zero.
+            let mut relaxed = pivot.variable.upper;
+            let mut travel = [f64::INFINITY; ROWS];
             for (i, &k) in pivot.factors.iter().enumerate() {
-                let travel = if k > EPS {
-                    rhs[i] / k
-                } else if k < -EPS {
-                    (basic[i].upper - rhs[i]) / -k
+                let room = if k > PIVOT_MIN {
+                    rhs[i]
+                } else if k < -PIVOT_MIN {
+                    basic[i].upper - rhs[i]
                 } else {
                     continue;
                 }
                 .max(0.);
-                if travel < limit || travel == limit && basic[i].id < id {
-                    limit = travel;
+                let scale = k.abs().recip();
+                travel[i] = room * scale;
+                relaxed = relaxed.min((room + BOUND_EPS) * scale);
+            }
+            let mut limit = pivot.variable.upper;
+            let mut leave = None;
+            let mut strength = 0.;
+            let mut id = pivot.variable.id;
+            for (i, &steps) in travel.iter().enumerate() {
+                if steps > relaxed || !steps.is_finite() {
+                    continue;
+                }
+                let gain = pivot.factors[i].abs();
+                if gain > strength || gain == strength && basic[i].id < id {
+                    limit = steps;
                     id = basic[i].id;
+                    strength = gain;
                     leave = Some(i);
                 }
             }
@@ -233,6 +282,13 @@ impl Mixer {
             }
             rhs[r] = limit;
             basic[r] = pivot.variable;
+            // With every discrepancy of a tier nonbasic, its value
+            // is exactly zero. Its reduced costs are exactly its raw
+            // costs. Clear accumulated cancellation before optimizing
+            // the next tier so roundoff cannot spend extra propellant.
+            let locked = outgoing
+                .error_tier(jets.len())
+                .filter(|&t| basic.iter().all(|v| v.error_tier(jets.len()) != Some(t)));
             columns[j] = Column {
                 variable: outgoing,
                 factors: unit,
@@ -241,6 +297,9 @@ impl Mixer {
             let inverse = divisor.recip();
             for col in &mut *columns {
                 col.eliminate(&pivot, r, inverse);
+                if let Some(t) = locked {
+                    col.cost[t] = f64::from(col.variable.error_tier(jets.len()) == Some(t));
+                }
             }
         }
         for c in columns.iter() {
@@ -406,5 +465,32 @@ mod tests {
             }
         }
         eprintln!("matched {count} constrained two-jet solutions");
+    }
+
+    #[test]
+    fn t06_deflected_ring_keeps_a_balanced_pair() {
+        let mut mixer = Mixer::default();
+        // Two opposite pairs at two stations. A few microradians of
+        // elastic tilt should not call for two more opposing burns.
+        for tilt in [1e-10, 1e-9, 1e-8, 1e-7, 1e-6, 2e-6, 1e-5, 1e-4] {
+            let mut jets = Vec::new();
+            for y in [1.11, -1.59] {
+                for d in [Vec3::Z, Vec3::X, Vec3::Z * (-1.), Vec3::X * (-1.)] {
+                    let arm = Vec3::Y * y + d * 1.595;
+                    let axis = (d * (-1.) + Vec3::Y * (tilt * d.x * y) + Vec3::Z * (tilt * tilt))
+                        .normalized();
+                    jets.push(Jet::new(arm, axis, 4000., 0.0004));
+                }
+            }
+            let request = Wrench {
+                force: Vec3::X * 4106.,
+                torque: Vec3::ZERO,
+            };
+            let mut out = [0.; 8];
+            let r = mixer.allocate(&jets, request, Priority::Attitude, f64::INFINITY, &mut out);
+            eprintln!("tilt {tilt} flow {:.9} iterations {}", r.flow, r.iterations);
+            assert!(!r.exhausted && (r.flow - 1.6424).abs() < 1e-5);
+            assert!(r.residual.force.len() < 0.05 && r.residual.torque.len() < 0.05);
+        }
     }
 }
