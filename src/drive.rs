@@ -279,7 +279,7 @@ impl Track {
             sent: Input::default(),
             menu: false,
             crawl: false,
-            files: files::Files::default(),
+            files: files::Files::new("Track"),
         }
     }
     fn input(&mut self, keys: Input, select: Option<Target>) {

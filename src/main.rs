@@ -1,5 +1,6 @@
 //! Astral Explorers • first playable lunar expedition
 mod chart;
+mod checkpoint_jobs;
 mod clouds;
 mod draw;
 mod editor;

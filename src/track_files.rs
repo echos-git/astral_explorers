@@ -1,33 +1,15 @@
 //! The editor owns the checkpoint directory and the active worker.
 //! The only communication with a file job is its own one-shot mailbox.
 use super::{Command, Display, Input, Lane, Track, TrackCamera, Trial, Visible, Worker, save};
+pub(super) use crate::checkpoint_jobs::Notice;
 use std::{
     io,
-    path::{Path, PathBuf},
-    sync::mpsc::{self, Receiver, SyncSender, TryRecvError},
-    thread,
+    sync::mpsc::{self, SyncSender},
 };
-
+pub(super) type Files = crate::checkpoint_jobs::Files<Change>;
 pub(super) type Reply = SyncSender<io::Result<Vec<u8>>>;
 
-#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Notice {
-    #[default]
-    Ready,
-    Saving,
-    Loading,
-    Saved(u64),
-    Loaded(u64),
-    Error(&'static str),
-}
-
-impl Notice {
-    pub fn busy(self) -> bool {
-        matches!(self, Self::Saving | Self::Loading)
-    }
-}
-
-enum Change {
+pub(super) enum Change {
     Saved(u64),
     Replace {
         generation: u64,
@@ -38,81 +20,6 @@ enum Change {
     },
 }
 
-pub(super) struct Files {
-    dir: Option<PathBuf>,
-    pending: Option<Receiver<io::Result<Change>>>,
-    pub notice: Notice,
-}
-
-impl Default for Files {
-    fn default() -> Self {
-        let dir = std::env::var_os("HOME")
-            .filter(|v| !v.is_empty())
-            .map(|home| {
-                PathBuf::from(home).join("Library/Application Support/Astral Explorers/Track")
-            });
-        Self {
-            dir,
-            pending: None,
-            notice: Notice::Ready,
-        }
-    }
-}
-
-impl Files {
-    fn fail(&mut self, error: io::Error) {
-        eprintln!("Track checkpoint failed ({error})");
-        self.notice = Notice::Error(match error.kind() {
-            io::ErrorKind::NotFound => "No saved run found",
-            io::ErrorKind::InvalidData => "Damaged or incompatible save",
-            io::ErrorKind::WouldBlock => "Save in use by another session",
-            _ if self.notice == Notice::Saving => "Could not save this run",
-            _ => "Could not load the saved run",
-        });
-    }
-
-    fn start(
-        &mut self,
-        action: Notice,
-        job: impl FnOnce(&Path) -> io::Result<Change> + Send + 'static,
-    ) {
-        let Some(dir) = self.dir.clone() else {
-            self.notice = Notice::Error("No home folder for track saves");
-            return;
-        };
-        let (send, receive) = mpsc::sync_channel(1);
-        self.notice = action;
-        let task = thread::Builder::new()
-            .name("track-storage".into())
-            .spawn(move || {
-                let _ = send.send(job(&dir));
-            });
-        match task {
-            Ok(_) => self.pending = Some(receive),
-            Err(e) => self.fail(e),
-        }
-    }
-
-    pub fn cancel_load(&mut self) {
-        // A load abandoned by the player cannot publish into a later
-        // pause or the next run. A save may finish while driving.
-        if self.notice == Notice::Loading {
-            self.pending = None;
-            self.notice = Notice::Ready;
-        }
-    }
-
-    fn poll(&mut self) -> Option<io::Result<Change>> {
-        let result = match self.pending.as_ref()?.try_recv() {
-            Ok(result) => result,
-            Err(TryRecvError::Empty) => return None,
-            Err(TryRecvError::Disconnected) => Err(io::Error::other("file worker stopped")),
-        };
-        self.pending = None;
-        Some(result)
-    }
-}
-
 impl Track {
     pub(super) fn save_run(&mut self) {
         if !self.menu || self.view.blocked || self.files.notice.busy() {
@@ -120,7 +27,7 @@ impl Track {
         }
         let (reply, record) = mpsc::sync_channel(1);
         self.worker.send(Command::Checkpoint(self.camera, reply));
-        self.files.start(Notice::Saving, move |dir| {
+        self.files.start(Notice::Saving, move |dir, _| {
             let bytes = record
                 .recv()
                 .map_err(|_| io::Error::other("track retired"))??;
@@ -133,8 +40,11 @@ impl Track {
             return;
         }
         let session = self.world + 1;
-        self.files.start(Notice::Loading, move |dir| {
+        self.files.start(Notice::Loading, move |dir, progress| {
             let (generation, run) = save::load(dir, session)?;
+            if !progress.update(1, 1) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
             // Start in private so a failed thread creation cannot retire
             // the live run. The new worker parks until the player resumes.
             let view = Visible::new(run.trial.display());
@@ -187,6 +97,8 @@ mod tests {
     use astral_explorers::checkpoint::CheckpointStore;
     use std::{
         fs,
+        path::Path,
+        thread,
         time::{Duration, Instant},
     };
 
@@ -409,12 +321,19 @@ mod tests {
         t.save_run();
         assert_eq!(t.files.notice, Notice::Ready);
         t.view.blocked = false;
+        t.files.dir = Some(std::env::temp_dir());
         let (send, receive) = mpsc::sync_channel(1);
-        t.files.pending = Some(receive);
-        t.files.notice = Notice::Loading;
+        let (done, stopped) = mpsc::sync_channel(1);
+        let timeout = Duration::from_secs(5);
+        t.files.start(Notice::Loading, move |_, progress| {
+            receive.recv_timeout(timeout).unwrap();
+            done.send(progress.update(0, 1)).unwrap();
+            Err(io::ErrorKind::NotFound.into())
+        });
         t.open(false);
         t.open(true);
-        assert!(send.send(Err(io::ErrorKind::NotFound.into())).is_err());
+        send.send(()).unwrap();
+        assert!(!stopped.recv_timeout(timeout).unwrap());
         t.poll_files();
         assert_eq!(t.world, 1);
         assert_eq!(t.files.notice, Notice::Ready);
