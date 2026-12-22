@@ -53,7 +53,7 @@ const NIGHT: Color = 0x0c141bff;
 const GLOW: Color = 0xc8ff48ff;
 const SILVER: Color = 0xd1dee7ff;
 const SLATE: Color = 0x233441ff;
-pub(super) const HELP: Rect = rect(14., 118., 302., 509.);
+pub(super) const HELP: Rect = rect(14., 118., 302., 532.);
 
 #[derive(Default)]
 pub(super) struct Instruments {
@@ -1166,6 +1166,58 @@ impl Mission {
         );
         well(g, rect(x + 11., y + 29., 222., 43.));
         let blackout = f.blacked_out() && f.status != Status::Crashed;
+        if let Some(notice) = self.loader.notice
+            && !blackout
+            && !self.paused()
+            && f.status == Status::Flying
+        {
+            use super::pilot_file::Notice;
+            let (title, text, color) = match notice {
+                Notice::Reading => ("Loading pilot", "X   Cancel request", MINT),
+                Notice::Selected => ("File selected", "2   Run selected file", MINT),
+                Notice::Busy => ("Loader busy", "Wait for the previous read", AMBER),
+                Notice::Drop => ("Select a pilot", "Drop one .pilot file here", AMBER),
+                Notice::File => ("Load failed", "Could not read this file", RED),
+                Notice::Invalid(e) => ("File rejected", e.fault.message(), RED),
+            };
+            g.center(x + 122., y + 40., 16., color, MONO, title);
+            g.center(x + 122., y + 79., 12., WHITE, BOLD, text);
+            let continuing = if self.run.computer.active() {
+                "PROGRAM LIVE"
+            } else if f.autopilot {
+                "PILOT LIVE"
+            } else {
+                "MANUAL"
+            };
+            if let Notice::Invalid(e) = notice
+                && e.line != 0
+            {
+                g.center(
+                    x + 122.,
+                    y + 101.,
+                    11.,
+                    AMBER,
+                    MONO,
+                    format_args!("LINE {}    {continuing}", e.line),
+                );
+            } else if let Some(name) =
+                g.i.pilot_file()
+                    .and_then(|p| p.file_name())
+                    .and_then(|v| v.to_str())
+            {
+                g.center(
+                    x + 122.,
+                    y + 101.,
+                    11.,
+                    SILVER,
+                    MONO,
+                    format_args!("{name:.27}"),
+                );
+            } else {
+                g.center(x + 122., y + 101., 11., SILVER, MONO, continuing);
+            }
+            return;
+        }
         let status = if self.run.warp == Warp::AtNode {
             "Node reached"
         } else if self.run.paused {
@@ -1302,7 +1354,9 @@ impl Mission {
             if self.run.warp == Warp::AtNode {
                 "Blue diamond    Maneuver direction"
             } else if f.has_rcs() && f.status == Status::Flying {
-                "1  Slide program     X  Cut"
+                "1   Slide      2   Run file      X   Cut"
+            } else if f.status == Status::Flying {
+                "Drop .pilot file    2   Run    X   Cut"
             } else {
                 "Drag  Orbit     Scroll  Zoom     C  Reset"
             },
@@ -1337,6 +1391,7 @@ impl Mission {
                 ("Click path", "Add maneuver in map"),
                 ("Right-click node", "Shift orbit / delete"),
                 ("1 / X", "Slide program / cut"),
+                ("Drop .pilot / 2", "Select / run or reload"),
             ]
             .iter()
             .enumerate()

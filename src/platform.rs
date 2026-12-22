@@ -33,6 +33,20 @@ pub struct Input {
     pub hits: [u8; 256],
     /// Input-only callback on loss of keyboard focus. No drawable needed.
     pub focus_lost: bool,
+    pub pilot_changed: bool,
+    pub pilot_path: [u8; 1024],
+}
+impl Input {
+    pub fn pilot_file(&self) -> Option<&std::path::Path> {
+        use std::{ffi::CStr, os::unix::ffi::OsStrExt};
+        if self.pilot_path[0] == 0 {
+            return None;
+        }
+        let path = CStr::from_bytes_until_nul(&self.pilot_path).ok()?;
+        Some(std::path::Path::new(std::ffi::OsStr::from_bytes(
+            path.to_bytes(),
+        )))
+    }
 }
 #[derive(Clone, Copy)]
 #[repr(C)]
@@ -102,7 +116,8 @@ struct Packet {
 }
 // Keep the packet, vertex strides and event layout checked at build time.
 const _: () = {
-    assert!(size_of::<Input>() == 544);
+    assert!(size_of::<Input>() == 1568);
+    assert!(std::mem::offset_of!(Input, pilot_path) == 544);
     assert!(size_of::<Packet>() == 496);
     assert!(std::mem::offset_of!(Packet, flex) == 480);
     assert!(klone::craft::MAX_PARTS <= 64);
@@ -317,5 +332,7 @@ pub(crate) fn test_input() -> Input {
         keys: [0; 256],
         hits: [0; 256],
         focus_lost: false,
+        pilot_changed: false,
+        pilot_path: [0; 1024],
     }
 }

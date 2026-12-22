@@ -35,6 +35,8 @@ pub(crate) mod drive;
 mod physics_worker;
 #[path = "pilot.rs"]
 mod pilot;
+#[path = "pilot_file.rs"]
+mod pilot_file;
 use physics_worker::{Visible, Worker};
 use pilot::{Command, Run, Sticks, Warp, WarpMode};
 
@@ -62,6 +64,7 @@ impl physics_worker::Simulation for Run {
 pub struct Mission {
     pub run: Visible<Run>,
     worker: Option<Worker<Run>>,
+    loader: pilot_file::Loader,
     sticks: Sticks,
     // Fixed at launch. Losing a jet while holding I must never turn
     // a translation command into main throttle.
@@ -81,6 +84,7 @@ impl Mission {
             translation_keys: sim.has_rcs(),
             run: Visible::new(Run::new(sim)),
             worker: None,
+            loader: Default::default(),
             sticks: Sticks::default(),
             view: View::Pilot,
             menu: false,
@@ -117,6 +121,7 @@ impl Mission {
     }
 
     fn command(&mut self, command: Command) {
+        self.loader.on_input(&command);
         if let Some(worker) = &self.worker {
             worker.send(command);
         } else {
@@ -328,6 +333,7 @@ impl Mission {
     ) -> Action {
         self.refresh(frame_stats.as_mut());
         self.keys(g);
+        self.pilot_files(g.i);
         // A click can cancel or edit the target. Let the controls handle it
         // before a high-warp frame could advance past the requested stop.
         if self.worker.is_none()

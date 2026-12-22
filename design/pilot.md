@@ -16,6 +16,14 @@ else
 end
 ```
 
+## Select and run a file
+
+Drop one `.pilot` file onto the game window in the bay or in flight. This selects a path until you choose another or quit. In flight, release the sticks and press **2** to load or reload. The source is read and compiled on a separate thread. Valid code starts at a control tick with fresh memory and elapsed time zero. You can save from an external text editor and rerun. Press **X** to withdraw the request and cut active controls.
+
+If a file fails to load or compile, the current controls remain in effect. A runtime error clears program outputs and disarms jet assistance. The flight computer shows the reason and source line when available. Direct steering, manual throttle, toggling flight assistance, warping to a node and assembly changes revoke program control. Active samples run at 60 Hz. A wait permits normal warp up to the wake instant.
+
+Press **1** on a craft with jets for the built-in slide. [Settle](../examples/settle.pilot) is a second example that uses angular rates to brake a spin. Its gains are tuned for the Vernier.
+
 ## Timing and storage
 
 The whole file runs from the top on each active control tick. All sensors and memory reads see the same start-of-tick state. Commands start neutral. Later writes to the same channel replace earlier ones. A successful tick can publish one complete command and eight new numbers. An error publishes neither. No file access, network, graphics, system clock or random generator is available to the script.

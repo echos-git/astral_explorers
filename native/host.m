@@ -12,6 +12,8 @@ typedef struct {
     bool down,pressed,released,rightDown,rightPressed,releaseControl;
     uint8_t keys[256],hits[256];
     bool focusLost;
+    bool pilotChanged;
+    char pilotPath[1024];
 } Input;
 typedef struct {
     uint32_t first,count;
@@ -31,7 +33,7 @@ typedef struct {
     const void *terrain; size_t patchCount;
     const float (*flex)[8]; size_t flexCount;
 } Packet;
-_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && sizeof(Packet)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Input)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && sizeof(Packet)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
 _Static_assert(offsetof(Packet,debris)==448 && sizeof(DebrisDraw)==64 && offsetof(DebrisDraw,pose)==8 && offsetof(DebrisDraw,flexStart)==56, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
@@ -168,6 +170,27 @@ static unsigned keyIndex(NSEvent *e){
     }];
 }
 -(BOOL)acceptsFirstResponder{return YES;}
+// Selecting a file never executes it. Retain the path in the host-owned
+// input record so an atomic editor save can be picked up by the next run.
+-(NSURL*)pilotURL:(id<NSDraggingInfo>)sender {
+    NSArray *urls=[sender.draggingPasteboard readObjectsForClasses:@[NSURL.class]
+        options:@{NSPasteboardURLReadingFileURLsOnlyKey:@YES}];
+    NSURL *url=urls.count==1?urls.firstObject:nil;
+    return [url.pathExtension.lowercaseString isEqualToString:@"pilot"]?url:nil;
+}
+-(NSDragOperation)draggingEntered:(id<NSDraggingInfo>)sender {
+    return _controls && [self pilotURL:sender] ?
+        sender.draggingSourceOperationMask & NSDragOperationCopy : NSDragOperationNone;
+}
+-(BOOL)performDragOperation:(id<NSDraggingInfo>)sender {
+    NSURL *url=[self pilotURL:sender];
+    char path[sizeof(_controls->pilotPath)]={0};
+    if(!_controls || ![url getFileSystemRepresentation:path maxLength:sizeof(path)])return NO;
+    memcpy(_controls->pilotPath,path,sizeof(path));
+    _controls->pilotChanged=true;
+    [self requestFrame];
+    return YES;
+}
 -(void)keyDown:(NSEvent*)e{unsigned k=keyIndex(e); if(!k||!_controls)return;
     if(!_controls->keys[k]){
         _controls->hits[k]=1;
@@ -395,6 +418,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(!_callback(_context,&input,&p,_adv))return NO;
     if(sample){sample->encoded=CACurrentMediaTime();sample->patches=p.patchCount;}
     memset(input.hits,0,sizeof(input.hits));
+    input.pilotChanged=false;
     input.pressed=false; input.released=false; input.rightPressed=false;input.scroll=0;
     // Commands retain these immutable buffers, so a new craft can replace both
     // without waiting for previous frames to leave the GPU.
@@ -679,7 +703,10 @@ bool kl_run(void *ctx,Callback callback,const char *title,uint32_t width,uint32_
         window.title=name;
         window.contentMinSize=NSMakeSize(1050,680);
         GameView *view=[[GameView alloc]initWithFrame:rect device:device];
-        if(!profile)view.controls=&renderer->input;
+        if(!profile){
+            view.controls=&renderer->input;
+            [view registerForDraggedTypes:@[NSPasteboardTypeFileURL]];
+        }
         view.clearDepth=0.;
         view.depthStencilPixelFormat=MTLPixelFormatDepth32Float;
         view.colorPixelFormat=MTLPixelFormatBGRA8Unorm;view.sampleCount=samples;

@@ -1,0 +1,16 @@
+# Brake rotation with the jets using body angular rates in rad/s.
+# Spin up manually in the Vernier with SAS off, release steering and run.
+# The reaction wheels take over on completion if SAS was on at activation.
+if elapsed >= 20 || !has_jets
+    stop
+end
+let rate = sqrt(wx * wx + wy * wy + wz * wz)
+if rate < 0.0001
+    stop
+end
+# More inertia about the two transverse axes than along the stack.
+let gain = mass * 5.4
+priority turn
+tx = clamp(-gain * wx, -4500, 4500)
+ty = clamp(-mass * 1.8 * wy, -4500, 4500)
+tz = clamp(-gain * wz, -4500, 4500)

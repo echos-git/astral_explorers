@@ -108,6 +108,9 @@ impl Game {
             }
             c.f.scene[18] = self.clouds as u8 as f32;
         } else {
+            if input.pilot_changed {
+                self.editor.notify("Pilot selected  /  Fly then press 2");
+            }
             match self.editor.draw(&mut c, self.elapsed) {
                 Some(Destination::Flight(from)) => self.start_flight(from),
                 Some(Destination::Track) => self.screen = Screen::Track(Box::default()),
@@ -192,10 +195,18 @@ fn main() -> Result<(), &'static str> {
             }
             if !matches!(
                 mode.as_str(),
-                "" | "bay" | "pad" | "flight" | "map" | "entry" | "splash" | "jets" | "slide"
+                "" | "bay"
+                    | "pad"
+                    | "flight"
+                    | "map"
+                    | "entry"
+                    | "splash"
+                    | "jets"
+                    | "slide"
+                    | "program"
             ) {
                 return Err(
-                    "Unknown view. Use bay, pad, flight, entry, splash, jets, slide, track or map",
+                    "Unknown view. Use bay, pad, flight, entry, splash, jets, slide, program, track or map",
                 );
             }
             if mode == "bay"
@@ -234,7 +245,7 @@ fn main() -> Result<(), &'static str> {
             if !mode.is_empty() && mode != "bay" {
                 let departure = match mode.as_str() {
                     "splash" => Departure::Splash,
-                    "jets" | "slide" => {
+                    "jets" | "slide" | "program" => {
                         game.editor.load_jets();
                         Departure::Orbit
                     }
@@ -250,6 +261,9 @@ fn main() -> Result<(), &'static str> {
                         m.preview_translation();
                     } else if mode == "slide" {
                         m.slide_program();
+                    } else if mode == "program" {
+                        let file = args.next().ok_or("Expected a pilot file path")?;
+                        m.capture_program(std::path::Path::new(&file));
                     } else if mode != "splash" {
                         m.run.sim.launch();
                     }
@@ -268,7 +282,7 @@ fn main() -> Result<(), &'static str> {
                             "entry" => 52.,
                             "splash" => 5.,
                             "jets" => 1.,
-                            "slide" => 6.,
+                            "slide" | "program" => 6.,
                             _ => 115.,
                         },
                     )?;
@@ -283,7 +297,7 @@ fn main() -> Result<(), &'static str> {
             let mut args = args.peekable();
             if matches!(
                 mode.as_str(),
-                "flight" | "entry" | "map" | "pad" | "splash" | "jets" | "slide"
+                "flight" | "entry" | "map" | "pad" | "splash" | "jets" | "slide" | "program"
             ) {
                 let number = |s: String| {
                     s.parse::<f64>()
@@ -381,7 +395,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--jets]|pad|flight|entry|splash|jets|slide|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
+                "Usage: klone [--mission | --capture PATH [bay [--welds|--loads|--jets]|pad|flight|entry|splash|jets|slide|program FILE|map] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node]]"
             );
             std::process::exit(2)
         }
