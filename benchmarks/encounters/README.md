@@ -295,3 +295,9 @@ The five recorded flights and nine contact groups matched byte for byte. The [cr
 Run `cargo test --locked --lib t02_reversing_spin`. The last case puts two neighbours on opposite sides of the turning tank. One end reaches across 0.328 mm at 3 ms and the other across 0.283 mm at 2.5 ms. At `43d8bd0` testing the later hit first reduced the rotational allowance to 0.126 mm. Even with the 0.12 mm support band, the bounding box rejected the closer neighbour. Traversing in reverse found the correct 2.5 ms contact.
 
 The displacement term *k t (1 − t/D)* for a trial of length *D* peaks at *k D/4*. Cutting the search off at *T < D* only justifies reducing the uniform rotation and linear motion by *T/D*. Retain the full deviation for translation and rotation in the [box check](../../src/intercraft.rs). Both orders now select the nearer tank within 1 µs. The wider bound retained all 168 crash histories and the five mission files.
+
+## Resuming an approach near the floor
+
+Run `cargo test --locked --lib t07_clear_prefix`. In a 2 ms interval the clearance in metres is *g − 5 t (0.002 − t)*, with *g* about 50 nm. The part is clear at both ends. The [sweep](../../src/ground.rs) used to treat the 100 nm tolerance for accepting a response as proof of support at the beginning of the interval. At `52302c2` this missed the entire crossing. Sweep positive gaps above the 1 nm tangent resolution unless the surface carried load at the preceding endpoint. Keep the existing tolerance for applying an impulse to a predicted touch. The first root agrees within 50 ns.
+
+Of 168 crash histories, 103 changed. The one-booster powered straight run released at tick 60 now diverges at tick 823, before the costly terrain sweep at 858. Its new peak of 1.97 ms does not time that earlier workload. One full run took 19.62 s of thread CPU with a highest scenario p99 of 3.62 ms and a peak of 7.18 ms. Seven scenarios exceeded 5 ms on at least one tick.

@@ -315,7 +315,10 @@ impl<'a> Sweep<'a> {
         }
         let a = self.gap(start, 0.);
         let b = self.measure(end, dt, endpoint);
-        if self.hull.in_contact(start.time, a) {
+        // A prefix returned by the ground search may end close to
+        // first touch. A positive gap above its 1 nm resolution still
+        // needs a sweep even inside the response tolerance.
+        if a <= trace::RESOLUTION || self.hull.carrying_load(start.time, a) {
             // Already in the manifold. A zero-duration first touch would
             // leave no time for support impulses or a subsequent release.
             return Ok((end, (b < 0.).then_some(Boundary::Ground)));
@@ -1462,6 +1465,36 @@ mod tests {
                 assert!(hit.is_none() && at.time == end.time);
             }
         }
+    }
+
+    #[test]
+    fn t07_clear_prefix_inside_response_tolerance_still_needs_a_sweep() {
+        let mut craft = Craft::empty();
+        craft.insert(Part::Tank, 0).unwrap();
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        let sweep = f.sweep(f.airframe.properties(&f.stages), None);
+        // A previous search stopped with 50 nm still clear. Turn
+        // through the apron and out again between clear endpoints.
+        let mut a = f.arc();
+        let up = a.local.r.normalized();
+        a.local.r = a.local.r + up * (5e-8 - sweep.gap(a, 0.));
+        let gap = sweep.gap(a, 0.);
+        assert!(gap > 1e-9 && gap < 1e-7);
+        let dt = 0.002;
+        let sample = |t: f64| {
+            let mut arc = a;
+            arc.time = t;
+            arc.local.r = a.local.r - up * (5. * t * (dt - t));
+            arc.local.v = up * (5. * (2. * t - dt));
+            arc
+        };
+        let (at, hit) = sweep
+            .advance(sample(0.), sample(dt), |t| Ok(sample(t)), &mut None)
+            .unwrap();
+        let first = (dt - (dt * dt - 0.8 * gap).sqrt()) * 0.5;
+        assert_eq!(hit, Some(Boundary::Ground));
+        assert!((at.time - first).abs() < 5e-8);
     }
 
     #[test]

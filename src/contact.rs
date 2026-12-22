@@ -840,8 +840,8 @@ impl Hull {
 
     /// Use the manifold margin only to maintain a real, consecutive
     /// contact. Neither a close flyby nor a new shape can claim it.
-    pub fn in_contact(&self, time: f64, gap: f64) -> bool {
-        gap <= 1e-7 || gap <= SKIN && (time - self.last_push).abs() <= 1e-9
+    pub fn carrying_load(&self, time: f64, gap: f64) -> bool {
+        gap <= SKIN && (time - self.last_push).abs() <= 1e-9
     }
 
     /// A predicted touch can withdraw as the structure advances to
@@ -1018,7 +1018,7 @@ impl Hull {
         // the motor can resume as soon as the load comes off.
         let gear = stroke.with_speed(1.);
         *actuator = gear;
-        if !self.in_contact(time - dt, gap) {
+        if gap > 1e-7 && !self.carrying_load(time - dt, gap) {
             // A short loss of contact on an elastic frame must not
             // accelerate the feet away from a descending vehicle.
             if gap < 0.01 {

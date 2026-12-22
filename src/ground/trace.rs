@@ -1,6 +1,9 @@
 //! Front-to-back search of the gap between a moving hull and the surface.
 //! Only two scalar endpoints per level are needed, even with a spinning craft.
 
+/// Maximum unobserved depth at a numerical tangent, in metres.
+pub(super) const RESOLUTION: f64 = 1e-9;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Reach {
     Clear,
@@ -66,7 +69,7 @@ impl Envelope {
             }
             // A true tangent need never give a negative sample. Reduce
             // the maximum possible miss to 1 nm before counting a touch.
-            if e <= 4e-9 {
+            if e <= 4. * RESOLUTION {
                 return Ok(Reach::Touch(if a.gap < b.gap { a.t } else { b.t }));
             }
         } else if (b.gap == 0. && e <= a.gap) || dt <= 1e-13 {
