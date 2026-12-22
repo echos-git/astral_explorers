@@ -169,7 +169,7 @@ impl Craft {
                 continue;
             }
             let root = r.stack.get(r.anchor).ok_or("Missing radial root")?;
-            if root.part.booster() && r.stack.len() == 1 && root.turn == 0 {
+            if (root.part.booster() || root.part.jet()) && r.stack.len() == 1 && root.turn == 0 {
                 continue;
             }
             if !root.part.tank()

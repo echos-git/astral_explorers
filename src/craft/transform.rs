@@ -161,6 +161,16 @@ impl Instance {
             let [x, y, z] = yaw([x, cx * y - sx * z, sx * y + cx * z], (sy, cy));
             rotate(mount.axes, [cz * x - sz * y, sz * x + cz * y, z])
         });
+        // A wall jet exhausts along the socket's outward normal. Its
+        // thrust is -Z before the ordinary offset/rotate tools. Snap
+        // cardinal axes lost to f32 angle conversion so the allocator
+        // does not see a fictitious lever arm on a radial nozzle.
+        let axes = if self.part.jet() {
+            let [x, y, z] = axes;
+            [x, z.map(|v| -v), y].map(|axis| axis.map(|v| if v.abs() < 6e-7 { 0. } else { v }))
+        } else {
+            axes
+        };
         let moved = rotate(mount.axes, self.pose.offset.map(|cm| f32::from(cm) * 0.01));
         let [dx, dy, dz] = std::array::from_fn(|i| mount.shift[i] + moved[i]);
         let half = self.part.spec().height * 0.5;

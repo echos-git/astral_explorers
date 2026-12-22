@@ -17,6 +17,7 @@ pub enum Profile {
     Adapter { top_width: f32 },
     Rail,
     Booster,
+    Jet,
 }
 use Profile::*;
 
@@ -89,10 +90,15 @@ impl Spec {
         } else {
             assert!(self.fuel == 0.);
         }
-        if matches!(self.profile, Engine { .. } | Booster) {
+        if matches!(self.profile, Engine { .. } | Booster | Jet) {
             assert!(self.thrust.is_finite() && self.thrust > 0.);
             assert!(self.isp.is_finite() && self.isp > 0.);
-            assert!(self.crush_depth >= 0. && self.crush_depth < self.height - 0.51);
+            let base = if matches!(self.profile, Jet) {
+                0.2
+            } else {
+                0.51
+            };
+            assert!(self.crush_depth >= 0. && self.crush_depth < self.height - base);
         } else {
             assert!(self.thrust == 0. && self.isp == 0. && self.crush_depth == 0.);
         }
@@ -120,8 +126,12 @@ impl Spec {
                 assert!(self.height > 0.24 && top_width > 0. && top_width <= self.width);
             }
             Rail => assert!(self.height >= 1. && self.width >= 0.44),
+            Jet => assert!(self.height == 0.52 && self.width == 0.52),
         }
-        self.stageable = matches!(self.profile, Engine { .. } | Booster | Rail | Separator);
+        self.stageable = matches!(
+            self.profile,
+            Engine { .. } | Booster | Jet | Rail | Separator
+        );
         self
     }
 }
@@ -201,6 +211,9 @@ impl Part {
     pub fn booster(self) -> bool {
         matches!(self.spec().profile, Booster)
     }
+    pub fn jet(self) -> bool {
+        matches!(self.spec().profile, Jet)
+    }
     pub fn pod(self) -> bool {
         matches!(self.spec().profile, Pod)
     }
@@ -208,7 +221,7 @@ impl Part {
         matches!(self.spec().profile, Legs)
     }
     pub fn surface(self) -> bool {
-        matches!(self.spec().profile, Tank { .. } | Booster | Rail)
+        matches!(self.spec().profile, Tank { .. } | Booster | Jet | Rail)
     }
     pub fn inline(self) -> bool {
         matches!(
@@ -217,7 +230,7 @@ impl Part {
         )
     }
     pub fn axial(self) -> bool {
-        !matches!(self.spec().profile, Booster | Rail)
+        !matches!(self.spec().profile, Booster | Jet | Rail)
     }
     pub fn stageable(self) -> bool {
         self.spec().stageable

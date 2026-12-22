@@ -326,6 +326,57 @@ mod tests {
     }
 
     #[test]
+    fn t06_vernier_vehicle_drives_every_axis_from_the_tank() {
+        let text = include_str!("../examples/vernier.craft");
+        let craft = Craft::decode(text).unwrap();
+        assert_eq!(craft.encode(), text.trim());
+        assert_eq!(craft.count(), 19);
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.ground.release();
+        f.pos = Vec3::Y * (VALE_RADIUS + 100_000.);
+        f.vel = Vec3::X * (Body::Vale.mu() / f.pos.len()).sqrt();
+        f.set_rcs(true);
+        let mut worst = 0.0_f64;
+        for axis in [Vec3::X, Vec3::Y, Vec3::Z] {
+            for s in [-1., 1.] {
+                for turn in [false, true] {
+                    let mut flight = f.clone();
+                    let mut ask = Wrench::default();
+                    if turn {
+                        ask.torque = axis * (3000. * s);
+                    } else {
+                        ask.force = axis * (flight.mass() * s);
+                    }
+                    flight.request_rcs(Some(ask)).unwrap();
+                    let mut cost = 0.0_f64;
+                    let mut iters = 0;
+                    let mut maxerr = 0.0_f64;
+                    for _ in 0..120 {
+                        flight.step(1. / 60.);
+                        let b = flight.rcs_allocation().unwrap();
+                        let err = b.residual.force.len().max(b.residual.torque.len());
+                        cost = cost.max(b.flow);
+                        assert!(!b.exhausted && b.flow > 0.);
+                        iters = iters.max(b.iterations);
+                        maxerr = maxerr.max(err);
+                    }
+                    worst = worst.max(maxerr);
+                    eprintln!(
+                        "target {:?} turn {turn:?}, max {maxerr:.9}, flow {cost:.6}, pivots {iters}",
+                        axis * s
+                    );
+                    assert!(cost < if turn { 0.90 } else { 1.612 });
+                    assert!(flight.propellants(1).unwrap()[0] < f.propellants(1).unwrap()[0]);
+                    assert_eq!(flight.engine_output(2), 0.);
+                }
+            }
+        }
+        assert!(worst < 0.01, "{worst}");
+    }
+
+    #[test]
     fn t06_rcs_shared_valve_orbit_and_separation() {
         let mut f = orbit(EngineRole::Shared, true, 100, 0);
         let mass = f.mass();

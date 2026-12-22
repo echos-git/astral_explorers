@@ -349,6 +349,11 @@ impl Hull {
                     ring(2.79, r);
                     ring(h, 1.25);
                 }
+                Profile::Jet => {
+                    ring(0., r);
+                    ring(0.2, r);
+                    ring(h, 0.164);
+                }
                 Profile::Booster => {
                     ring(0., 0.);
                     ring(0.26, 0.215);

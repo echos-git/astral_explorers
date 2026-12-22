@@ -55,6 +55,11 @@ impl Config {
     pub fn for_part(part: Part) -> Self {
         Self {
             solid: part.spec().solid,
+            role: if part.jet() {
+                EngineRole::Reaction
+            } else {
+                EngineRole::Main
+            },
             ..Self::default()
         }
     }

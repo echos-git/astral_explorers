@@ -75,6 +75,7 @@ enum Profile {
     },
     Rail {},
     Booster {},
+    Jet {},
 }
 
 impl Profile {
@@ -88,6 +89,7 @@ impl Profile {
             Self::Adapter { top_width } => format!("Adapter {{ top_width: {top_width:?} }}"),
             Self::Rail {} => "Rail".into(),
             Self::Booster {} => "Booster".into(),
+            Self::Jet {} => "Jet".into(),
         }
     }
 }

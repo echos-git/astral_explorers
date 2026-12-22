@@ -44,7 +44,9 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 
 ## Fly with reaction control
 
-Right-click a liquid engine in assembly and set its role. Activate its stage and arm **RCS**. Translation commands up to 1 m/s² along each vehicle axis. **Attitude first** minimizes moment error before movement error. A single side jet may stay shut if firing it would cause a spin. **Move first** accepts that spin to reach the requested acceleration. SAS and the steering keys can also use the jets. The main throttle still controls **Shared** engines when RCS is off.
+Use the arrows at the top of the parts list to open page 2. Drag a **Vernier** onto a tank. Each 4 kN jet points its exhaust outward and defaults to RCS. Aim with **Rotate**. A local X rotation of +90° gives forward thrust and −90° reverse. Fit pairs fore and aft of the mass center to translate without turning. A radial decoupler must have crossfeed enabled for a jet on the rail to use the tank. The [Vernier example](examples/vernier.craft) has 16 jets around a T-22.
+
+You can also right-click any liquid engine in assembly and set its role. Activate its stage and arm **RCS**. Translation commands up to 1 m/s² along each vehicle axis. **Attitude first** minimizes moment error before movement error. A single side jet may stay shut if firing it would cause a spin. **Move first** accepts that spin to reach the requested acceleration. SAS and the steering keys can also use the jets. The main throttle still controls **Shared** engines when RCS is off.
 
 **UNMET** shows the magnitudes of the remaining jet force and moment demands before wheel and fin assistance. **JET LIMIT** lights above 1 N or 1 N·m. Jets need both liquid resources, a clear feed and an active stage. Their display shows the last integration interval. A held key stays assigned to translation even after the last jet drops.
 

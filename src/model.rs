@@ -279,6 +279,11 @@ fn part(g: &mut Canvas, spec: &Spec, y: f32) {
             }
         }
         Profile::Booster => booster(g, y),
+        Profile::Jet => {
+            band(g, 0., y, w, 0.2, DARK);
+            band(g, 0., y + 0.04, w, 0.09, PAINT);
+            bell(g, 0., y + 0.2, 0.328, h - 0.2);
+        }
     }
 }
 pub fn icon(g: &mut Canvas, p: Part, x: f32, y: f32, size: f32) {
@@ -290,10 +295,10 @@ pub fn icon(g: &mut Canvas, p: Part, x: f32, y: f32, size: f32) {
         Profile::Adapter { top_width } => (0., spec.height, spec.width.max(top_width)),
         _ => (0., spec.height, spec.width),
     };
-    let min_size = if matches!(spec.profile, Profile::Rail) {
-        1.8
-    } else {
-        2.92
+    let min_size = match spec.profile {
+        Profile::Jet => 0.72,
+        Profile::Rail => 1.8,
+        _ => 2.92,
     };
     let scale = size / width.max(bottom - top).max(min_size);
     if size > 40. {

@@ -28,7 +28,7 @@ impl Field {
             Profile::Booster if config.solid => &[Fuel, Limit],
             Profile::Booster => &[Fuel, Oxidizer, Priority, Limit],
             Profile::Tank { .. } => &[Fuel, Oxidizer, Priority],
-            Profile::Engine { .. } => &[Limit],
+            Profile::Engine { .. } | Profile::Jet => &[Limit],
             _ => &[],
         }
     }
@@ -378,7 +378,7 @@ impl Editor {
         }
         let note = match part.spec().profile {
             Profile::Booster if config.solid => "Fixed burn until empty",
-            Profile::Booster | Profile::Engine { .. } => match config.role {
+            Profile::Booster | Profile::Jet | Profile::Engine { .. } => match config.role {
                 EngineRole::Main => "Main throttle only",
                 EngineRole::Reaction => "Reaction control only",
                 EngineRole::Shared => "Main throttle and RCS",

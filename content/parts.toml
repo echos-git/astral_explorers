@@ -148,6 +148,24 @@ label = "Radial dec."
 title = "Radial decoupler"
 kind = "Drop rail / tank surface"
 
+[[parts]]
+name = "Jet"
+code = "J"
+profile = { shape = "jet" }
+height = 0.52
+width = 0.52
+label = "Vernier"
+title = "Vernier jet"
+kind = "RCS / tank surface"
+dry = 16.0
+thrust = 4000.0
+isp = 260.0
+crush_depth = 0.09
+impact = 24_000.0
+heat_limit = 1250.0
+face_cd = 0.58
+side_cd = 0.54
+
 # Test-only fixtures exercise additional shapes and non-ASCII save codes.
 
 [[test_parts]]

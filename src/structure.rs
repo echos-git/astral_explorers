@@ -302,6 +302,11 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
             // The wall fitting has a smaller effective footprint than the
             // full bore of an axial coupling.
             const FITTING: f64 = 0.8;
+            let fitting = if start < end && parts[anchor].part.jet() {
+                0.23
+            } else {
+                FITTING
+            };
             if let Some(part) = ring.rail
                 && start < end
             {
@@ -312,7 +317,7 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
                     first,
                     vector(rail.direction([0., 0., 1.])),
                     vector(rail.point(p)),
-                    FITTING,
+                    fitting,
                 );
             }
             let angle = f32::from(ring.degrees).to_radians()
@@ -324,7 +329,11 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
                 ring.host,
                 vector(host.direction([s, 0., c])),
                 vector(host.point([skin * s, y, skin * c])),
-                FITTING,
+                if ring.rail.is_some() {
+                    FITTING
+                } else {
+                    fitting
+                },
             );
             first = end;
         }

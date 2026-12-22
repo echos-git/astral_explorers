@@ -1049,6 +1049,7 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
             match p.spec().profile {
                 Profile::Booster if p.spec().solid => "Right-click to switch to liquid",
                 Profile::Booster => "Right-click to switch to solid",
+                Profile::Jet => "Rotate to aim the exhaust",
                 Profile::Separator | Profile::Rail => "Right-click to set crossfeed",
                 _ => "Right-click a part to configure",
             },

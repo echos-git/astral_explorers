@@ -711,6 +711,22 @@ fn generate(
         };
         let rim = h - crush;
         match spec.profile {
+            Profile::Jet => {
+                b.sides = 16;
+                if !plume {
+                    b.lathe(&[
+                        (0., 0., IRON),
+                        (0., r, INK),
+                        (0.045, r, STEEL),
+                        (0.052, r - 0.012, HULL),
+                        (0.125, r - 0.012, COPPER),
+                        (0.166, r - 0.012, INK),
+                        (0.2, 0.205, STEEL),
+                        (0.2, 0., 0),
+                    ]);
+                }
+                b.nozzle([0., -rim, 0.], rim - 0.2, 0.164, plume);
+            }
             Profile::Booster => {
                 b.sides = 32;
                 if !plume {
