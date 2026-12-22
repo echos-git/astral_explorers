@@ -563,16 +563,7 @@ mod tests {
         launch.set_sas(false);
         launch.set_throttle(1.);
         let dt = CONTROL_DT;
-        let reach = |v: View<'_>, n: Vec3| {
-            v.hull
-                .solids()
-                .iter()
-                .enumerate()
-                .filter_map(|(i, _)| v.contact_piece((i as u32) << 8))
-                .map(|(p, _)| p.piece.support(n).dot(n))
-                .fold(0., f64::max)
-        };
-        let span = |g: &Flight| reach(g.collider(0), Vec3::X * -1.) + reach(g.collider(1), Vec3::X);
+        let span = |g: &Flight| g.collider(0).reach(Vec3::X * -1.) + g.collider(1).reach(Vec3::X);
         for running in [false, true] {
             let mut f = launch.clone();
             if running {

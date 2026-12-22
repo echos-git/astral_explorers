@@ -353,3 +353,14 @@ The regression includes a different part reaching the ground before or after the
 A diagnostic build enabled the change only at tick 366. All 366 prior digests matched `06260ce`. Median elapsed time over five runs fell from 8.47 to 4.54 ms with 63 vehicle trials and 555 casts in both. With the search active from launch, 123 of 168 crash histories changed. All advanced. Worst per-scenario p99 was 3.55 ms of thread CPU. The straight powered eight-booster run at release 60 exceeded 5 ms on its worst tick at 5.26 ms. Five recordings and all nine contact groups matched through 80 scheduled runs and 88 restores.
 
 After integrating `3d92846`, all 168 crashes advanced again. The worst p99 was 3.70 ms and the same eight-booster tick peaked at 5.26 ms.
+
+## Collision at engine cutoff
+
+Run `cargo test --locked --lib t02_cutoff_inside`. In a 100 km orbit a tank and motor approach a second tank. The fuel lasts half of a 60 Hz tick, about 8.33 ms. Test three starting gaps and run each with the motor on the pilot and on the released vehicle. Compare one tick, a manual split at depletion and 16 equal subdivisions. Both vehicles must reach the end with exactly one collision.
+
+For the 3.526 mm gap at `53d0ad1`, using one accelerating chord through burnout placed contact at 11.785 ms. Splitting at exhaustion brought it to 10.450 ms. The remaining error came from about 26 µm of tank compression. The structure lost that deflection at the first unloaded step while the sweep spread it across 8.33 ms. Shortening the transition gave 10.416238 ms against 10.416231 ms at finer steps. The other gaps hit at about 4.256 ms under power and 8.334 ms during unloading.
+
+- The [common sweep](../../src/intercraft.rs) ends at the earliest fuel-source change of a candidate. A [released assembly](../../src/debris.rs) already knows this time. The [pilot](../../src/flight.rs) clips the sweep when mixing the actual main and reaction demands. A clear interval needs no new global stop.
+- An assembly that loses its static deflection on entering a coast sweeps through its change of shape. Keep that transition within 1 µs, shortening it for relative translation and spin above 500 m/s. This approximates the existing static unloading law. It does not assign a material propagation speed.
+
+On `1a9fa33` with the fix, all six single-step contact times matched the explicit split. All 151,200 crash tick digests matched the unmodified build. The highest scenario p99 was 3.55 ms of thread CPU and the peak was 5.26 ms at tick 213 on the powered straight eight-booster run released at tick 60. Five mission files and nine groups matched across 80 scheduled runs and 88 restores.

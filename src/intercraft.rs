@@ -92,6 +92,17 @@ impl View<'_> {
         self.spin.cross(arm) + self.internal(slot, arm) + self.drive(feature, arm)
     }
 
+    #[cfg(test)]
+    pub(super) fn reach(&self, n: Vec3) -> f64 {
+        self.hull
+            .solids()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, _)| self.contact_piece((i as u32) << 8))
+            .map(|(p, _)| p.piece.support(n).dot(n))
+            .fold(0., f64::max)
+    }
+
     // Recover one previous support from its current pose. Discard the
     // hint when a cut, damage or missing leg has changed the feature.
     fn contact_piece(&self, feature: u32) -> Option<(Path, usize)> {
@@ -1058,6 +1069,7 @@ struct BodySweep {
     free: Option<rotation::FreeSpin>,
     drift: Vec3,
     ground: f64,
+    unloads: bool,
 }
 
 struct Proxy {
@@ -1519,6 +1531,11 @@ impl Workspace {
             bend,
             free,
             ground: new.hull.onset(),
+            // A static elastic deflection disappears on the first
+            // unloaded step, regardless of the length of that step.
+            unloads: !old.hull.poses().is_empty()
+                && new.hull.poses().is_empty()
+                && new.coast.is_some_and(|c| c.epoch == start.time),
             drift: if projected {
                 Vec3::ZERO
             } else {
@@ -1603,6 +1620,17 @@ impl Workspace {
             let bv = start.collider(b);
             let d = bv.pos - av.pos;
             let dv = bv.vel - av.vel;
+            if self.sweeps[a].unloads || self.sweeps[b].unloads {
+                // Sweep the recoil itself, then use the relaxed geometry
+                // on the coast. Keep the transition within 1 µs and aim
+                // for at most half a millimetre of relative rigid motion.
+                let tip = |v: &View<'_>| v.spin.len() * v.hull.radius(v.props.center);
+                let speed = dv.len() + tip(&av) + tip(&bv);
+                let t = start.time + (0.0005 / speed.max(500.));
+                if t > start.time && t < end.time {
+                    return Err(t - start.time);
+                }
+            }
             // For constant acceleration the departure from the chord
             // is drift * t * (1 - t/dt), largest at the midpoint.
             let drift = self.sweeps[b].drift - self.sweeps[a].drift;
@@ -2330,13 +2358,23 @@ impl Workspace {
         }
     }
 
-    fn trial(&mut self, world: &Flight, mut target: f64, warp: Option<usize>) -> Box<Flight> {
+    fn trial(&mut self, world: &Flight, target: f64, warp: Option<usize>) -> Box<Flight> {
+        self.trial_until(world, VehicleStep::Free(target), warp)
+    }
+
+    fn trial_until(
+        &mut self,
+        world: &Flight,
+        step: VehicleStep<'_>,
+        warp: Option<usize>,
+    ) -> Box<Flight> {
         let mut trial = self.snapshot(world);
-        while let Some(earlier) = trial.unopposed(target, warp) {
-            assert!(earlier > world.time && earlier < target);
+        trial.advance_loaded(step, warp);
+        while let Some(earlier) = trial.advance_pieces() {
+            assert!(earlier > world.time && earlier < trial.time);
             self.stats.refinements += 1;
             trial.as_mut().clone_from(world);
-            target = earlier;
+            trial.advance_vehicle(earlier, warp);
         }
         trial
     }
@@ -2480,6 +2518,12 @@ impl Workspace {
                 for &pair in &self.pairs {
                     for id in pair {
                         let view = world.collider(id);
+                        if id != 0 && view.thrust > 0. {
+                            let change = world.debris[id - 1].feed_change();
+                            if change > start {
+                                until = until.min(change);
+                            }
+                        }
                         loaded_gear |= view.gear.under_load() && !view.rest;
                         let rate = view.spin.len();
                         if rate * max_turn > 0.12 {
@@ -2501,7 +2545,14 @@ impl Workspace {
                     break;
                 }
                 self.stats.trials += 1;
-                let mut trial = self.trial(world, until, warp);
+                // Pairs are sorted. Only a local pilot encounter needs
+                // to stop at the first actual fuel source change.
+                let step = if self.pairs[0][0] == 0 {
+                    VehicleStep::Sweep(&mut until)
+                } else {
+                    VehicleStep::Free(until)
+                };
+                let mut trial = self.trial_until(world, step, warp);
                 let dt = trial.time - start;
                 // A stage released at the beginning of this interval
                 // changes the pair set immediately. At an end-of-step

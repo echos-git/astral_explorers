@@ -898,6 +898,14 @@ impl Crew {
     }
 }
 
+/// A collision sweep needs a single thrust interval. Free advancement
+/// can integrate several, and coupled contact supplies its own load.
+enum VehicleStep<'a> {
+    Free(f64),
+    Sweep(&'a mut f64),
+    Contact(f64, &'a intercraft::ContactLoad),
+}
+
 #[derive(Debug)]
 pub struct Flight {
     pub time: f64,
@@ -1922,15 +1930,15 @@ impl Flight {
     }
 
     fn advance_vehicle(&mut self, target: f64, warp_band: Option<usize>) {
-        self.advance_loaded(target, warp_band, None);
+        self.advance_loaded(VehicleStep::Free(target), warp_band);
     }
 
-    fn advance_loaded(
-        &mut self,
-        target: f64,
-        warp_band: Option<usize>,
-        contact: Option<&intercraft::ContactLoad>,
-    ) {
+    fn advance_loaded(&mut self, step: VehicleStep<'_>, warp_band: Option<usize>) {
+        let (mut target, contact, mut sweep) = match step {
+            VehicleStep::Free(t) => (t, None, None),
+            VehicleStep::Sweep(end) => (*end, None, Some(end)),
+            VehicleStep::Contact(t, load) => (t, Some(load), None),
+        };
         let bodies = self.debris.len();
         let burning = self.layout.routing.ruptures(self.stages.len() - 1).count();
         if self.ground.stationary().is_some() {
@@ -1969,6 +1977,16 @@ impl Flight {
             let row = self.stages.len() - 1;
             let assisted = !lost && self.sas();
             let pulse = self.motor_pulse(row, assisted);
+            // The mixed pulse includes the actual jet demands. Clip
+            // both clocks here, without running the mixer twice. A
+            // sub-ULP remainder is debited by consume at this epoch.
+            if let Some(end) = &mut sweep {
+                let change = self.time + pulse.duration;
+                if change > self.time && change < target {
+                    target = change;
+                    **end = change;
+                }
+            }
             let e = self.circuit(Some(&pulse.outputs));
             self.attitude.wheel_limit = e.wheels * e.wheel_scale();
             let force = pulse.thrust;

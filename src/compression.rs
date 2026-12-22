@@ -398,7 +398,7 @@ impl Workspace {
                 return false;
             };
             let mut trial = self.snapshot(world);
-            trial.advance_loaded(end, None, Some(&plan.loads[0]));
+            trial.advance_loaded(VehicleStep::Contact(end, &plan.loads[0]), None);
             if trial.time != end || trial.topology != world.topology || trial.debris.len() != 1 {
                 self.trial = Some(trial);
                 return false;

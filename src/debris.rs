@@ -286,6 +286,10 @@ impl Debris {
                 || self.thermal.active() && self.instances[0].part.spec().fuel > 0.)
     }
 
+    pub(super) fn feed_change(&self) -> f64 {
+        self.time + self.feed.duration
+    }
+
     pub(super) fn can_interrupt(&self) -> bool {
         !self.parked() && (self.frame.is_some() || self.feed.masses().any(|kg| kg > 0.))
     }
@@ -1063,5 +1067,62 @@ impl Flight {
             self.debris.push(piece);
         }
         retained
+    }
+}
+
+#[test]
+fn t02_cutoff_inside_an_encounter() {
+    let orbit = |code| {
+        let mut f = Flight::try_new(&Craft::decode(code).unwrap()).unwrap();
+        f.orbit_test();
+        f.set_sas(false);
+        f
+    };
+    let mut rocket = orbit("KSP7 0 BaDa");
+    rocket.set_throttle(1.);
+    let full = rocket.layout.routing.pulse(0, 1.);
+    rocket.consume(&full, full.duration - CONTROL_DT * 0.5);
+    let pulse = rocket.layout.routing.pulse(0, 1.);
+    let cutoff = pulse.duration;
+    let scale = pulse.thrust / rocket.mass() * cutoff.powi(2);
+    assert!((cutoff - 0.5 * CONTROL_DT).abs() < 1e-12);
+    let target = orbit("KSP7 0 Ba");
+    let release = |f: &Flight| {
+        let mask = (1 << f.layout.instances().len()) - 1;
+        Debris::split(f, f.airframe.properties(&f.stages), mask)
+    };
+    let span = rocket.collider(0).reach(Vec3::X) + target.collider(0).reach(Vec3::X * -1.);
+    for released in [false, true] {
+        let (pilot, other, sign) = if released {
+            (&target, &rocket, -1.)
+        } else {
+            (&rocket, &target, 1.)
+        };
+        let mut launch = pilot.clone();
+        launch.debris.push(release(other));
+        // Strike under power, during recoil, then on the coast.
+        for fraction in [0.125, 0.5, 0.75] {
+            launch.debris[0].pos = launch.pos + Vec3::X * (sign * (span + fraction * scale));
+            let mut fine = launch.clone();
+            for i in 1..=16 {
+                fine.step_to(CONTROL_DT * f64::from(i) / 16.);
+            }
+            let mut split = launch.clone();
+            split.step_to(cutoff);
+            split.step_to(CONTROL_DT);
+            let mut one = launch.clone();
+            one.step_to(CONTROL_DT);
+            assert_eq!(one.time, CONTROL_DT);
+            assert_eq!(one.debris[0].time, one.time);
+            assert!(!one.encounters.limited && one.collision_count == 1);
+            let hit = one.last_collision.unwrap();
+            assert_eq!(hit.time, split.last_collision.unwrap().time);
+            assert!((hit.time - fine.last_collision.unwrap().time).abs() < 1e-6);
+            match fraction {
+                0.125 => assert!(hit.time < cutoff),
+                0.5 => assert!((cutoff..=cutoff + 1e-6).contains(&hit.time)),
+                _ => assert!(hit.time > cutoff + 1e-6),
+            }
+        }
     }
 }
