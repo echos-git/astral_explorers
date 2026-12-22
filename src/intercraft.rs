@@ -1360,12 +1360,16 @@ impl Workspace {
         if self.stats.trials < 8 || self.loaded.is_empty() || dt <= 0. || dt >= SHORT_IMPACT {
             return;
         }
+        // Fresh casts are ordered by body pair, then solid indices.
+        // A corner can have two different features on the same pair.
+        // Retain the previous one unless this cast already covered it.
         let new = self.contacts.len();
+        debug_assert!(self.contacts.is_sorted_by_key(|c| (c.ids, c.features)));
         for p in &self.loaded {
             let [a, b] = p.ids;
             if !(self.frames[a].involved || self.frames[b].involved)
                 || self.contacts[..new]
-                    .binary_search_by_key(&p.ids, |c| c.ids)
+                    .binary_search_by_key(&(p.ids, p.features), |c| (c.ids, c.features))
                     .is_ok()
             {
                 continue;
@@ -1429,6 +1433,15 @@ impl Workspace {
             }
         }
         let mutual = self.contacts.len();
+        if self.contacts[direct..].iter().any(|c| {
+            self.contacts[..direct]
+                .binary_search_by_key(&c.ids, |row| row.ids)
+                .is_ok()
+        }) {
+            // Reunite a newly struck face with its previous support so
+            // event accounting and split corrections see the whole pair.
+            self.contacts.sort_unstable_by_key(|c| c.ids);
+        }
         let count = self.motion.len();
         for id in 0..count {
             if !self.frames[id].involved {
@@ -2093,6 +2106,45 @@ mod tests {
         let longer = w.trial(&f, 0.004, None);
         let deep = w.first(&f, &longer, 0.004, false).unwrap();
         assert!((deep - fresh).abs() < 1e-6);
+    }
+
+    #[test]
+    fn t05_new_contact_on_the_same_assembly_keeps_the_loaded_face() {
+        // Two parallel two-tank stacks meet at several locations.
+        // One of the faces was loaded just before the next hit.
+        let mut craft = Craft::empty();
+        for p in [Part::Tank, Part::Tank, Part::Split, Part::Tank, Part::Tank] {
+            craft.insert(p, craft.stack_len()).unwrap();
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.ground.release();
+        f.attitude.momentum = Vec3::ZERO;
+        assert!(f.stage());
+        let origin = Vec3::Y * 1_265_000.;
+        f.pos = origin;
+        f.vel = Vec3::ZERO;
+        f.debris[0].pos = origin + Vec3::X * (f64::from(Part::Tank.spec().width) - 0.00001);
+        f.debris[0].vel = Vec3::X * (-0.8);
+        let (p, l, e) = conserved(&f, origin);
+        let mut w = Workspace::default();
+        w.candidates(&f, CONTROL_DT);
+        w.reset_proxies(&f);
+        assert!(w.simultaneous(&f, &f, 0.));
+        let old = Loaded::from(&w.contacts[0]);
+        let previous = old.features;
+        let all = w.contacts.len();
+        w.contacts.retain(|c| c.features != previous);
+        assert!(!w.contacts.is_empty());
+        w.loaded.push(old);
+        w.stats.trials = 8;
+        w.resolve(&mut f, 0.0005);
+        assert_eq!(w.contacts.len(), all);
+        assert!(w.contacts.iter().any(|c| c.features == previous));
+        assert_eq!(f.collision_count, 1);
+        let (q, k, after) = conserved(&f, origin);
+        assert!((p - q).len() < 1e-7 && (l - k).len() < 1e-7 && after <= e);
     }
 
     #[test]
