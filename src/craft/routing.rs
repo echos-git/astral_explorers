@@ -24,6 +24,48 @@ struct Site {
     isolated: bool,
 }
 
+/// One commanded valve fraction per physical slot. Main-only engines
+/// never read the reaction command. A shared valve takes exactly one
+/// setting from the allocator, which includes the throttle request.
+#[derive(Clone, Copy)]
+pub(crate) struct Valves<'a> {
+    pub main: f64,
+    pub reaction: &'a [f64],
+}
+
+impl Valves<'_> {
+    fn direct(main: f64) -> Self {
+        Self {
+            main,
+            reaction: &[],
+        }
+    }
+
+    fn get(self, slot: usize, site: &Site) -> f64 {
+        if site.solid {
+            1.
+        } else if site.role.reaction()
+            && let Some(&fraction) = self.reaction.get(slot)
+        {
+            fraction
+        } else if site.role.main() {
+            self.main
+        } else {
+            0.
+        }
+    }
+}
+
+impl Site {
+    fn limit(self, row: usize) -> f64 {
+        if self.isolated || self.ignition.is_none_or(|at| at < row) {
+            0.
+        } else {
+            self.thrust * (1. - 0.01 * f64::from(self.loss))
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Routing {
     sites: Vec<Site>,
@@ -204,7 +246,7 @@ impl ReleasedFeed {
             .iter()
             .enumerate()
             .map(|(i, p)| (i, &p.site, &p.tank));
-        let burn = Routing::schedule(0, 1., connected);
+        let burn = Routing::schedule(0, Valves::direct(1.), connected);
         self.thrust = burn.thrust;
         self.flow = burn.flow;
         self.duration = burn.duration;
@@ -370,7 +412,7 @@ impl Routing {
     /// Capture the engine commands before the next row ignites or the
     /// pilot throttle changes. Each result has its own supplies even
     /// where a severed crossfeed used to connect them.
-    pub(crate) fn release(&self, row: usize, slots: u64, throttle: f64) -> ReleasedFeed {
+    pub(crate) fn release(&self, row: usize, slots: u64, valves: Valves<'_>) -> ReleasedFeed {
         let mut lines = Vec::with_capacity(slots.count_ones() as usize);
         for (slot, (id, site)) in self.connected(row).enumerate() {
             if slots & (1 << slot) == 0 {
@@ -379,7 +421,8 @@ impl Routing {
             let mut site = *site;
             site.ignition = site.ignition.filter(|&event| event >= row);
             if !site.solid {
-                site.thrust *= throttle;
+                site.thrust *= valves.get(slot, &site);
+                site.role = EngineRole::Main;
             }
             lines.push(Line {
                 site,
@@ -399,16 +442,14 @@ impl Routing {
 
     fn calculate(&self, row: usize, tanks: &Tanks, throttle: f64) -> Pulse {
         let connected = self.connected(row).map(|(id, site)| (id, site, &tanks[id]));
-        Self::schedule(row, throttle, connected)
+        Self::schedule(row, Valves::direct(throttle), connected)
     }
 
-    fn schedule<'a>(
-        row: usize,
-        throttle: f64,
-        connected: impl Iterator<Item = (usize, &'a Site, &'a [f64; 3])> + Clone,
-    ) -> Pulse {
+    fn supply<'a>(
+        connected: impl Iterator<Item = (usize, &'a Site, &'a [f64; 3])>,
+    ) -> [Circuit; MAX_PARTS] {
         let mut circuits = [Circuit::default(); MAX_PARTS];
-        for (_, p, tank) in connected.clone() {
+        for (_, p, tank) in connected {
             if p.isolated {
                 continue;
             }
@@ -416,6 +457,48 @@ impl Routing {
                 pool.add(p.rank, tank[k]);
             }
         }
+        circuits
+    }
+
+    pub(crate) fn has_reaction(&self, row: usize) -> bool {
+        self.connected(row).any(|(_, s)| s.role.reaction())
+    }
+    pub(crate) fn reaction_limit(&self, row: usize) -> f64 {
+        self.connected(row)
+            .filter(|(_, s)| s.role.reaction())
+            .map(|(_, s)| s.limit(row))
+            .sum()
+    }
+
+    /// Enumerate armed reaction jets once, in current physical order.
+    /// A circuit can deliver its full rate until an exact tank boundary.
+    pub(crate) fn reaction_sites(&self, row: usize, mut visit: impl FnMut(usize, bool, f64, f64)) {
+        let supplies = Self::supply(self.connected(row).map(|(i, p)| (i, p, &self.tanks[i])));
+        for (slot, (_, site)) in self.connected(row).enumerate() {
+            if !site.role.reaction() {
+                continue;
+            }
+            let max = site.limit(row);
+            if max > 0. && supplies[site.network].usable() > EMPTY {
+                visit(slot, site.role.main(), max, (site.isp * G0).recip());
+            }
+        }
+    }
+
+    pub(crate) fn commanded(&self, row: usize, valves: Valves<'_>) -> Pulse {
+        Self::schedule(
+            row,
+            valves,
+            self.connected(row).map(|(i, p)| (i, p, &self.tanks[i])),
+        )
+    }
+
+    fn schedule<'a>(
+        row: usize,
+        valves: Valves<'_>,
+        connected: impl Iterator<Item = (usize, &'a Site, &'a [f64; 3])> + Clone,
+    ) -> Pulse {
+        let mut circuits = Self::supply(connected.clone());
         let mut burn = Pulse {
             rates: [[0.; 3]; MAX_PARTS],
             outputs: [0.; MAX_PARTS],
@@ -426,7 +509,8 @@ impl Routing {
             usable: 0.,
         };
         for (i, (id, p, tank)) in connected.clone().enumerate() {
-            if p.isolated || !p.role.main() || p.ignition.is_none_or(|at| at < row) {
+            let limit = p.limit(row);
+            if limit <= 0. {
                 continue;
             }
             let circuit = &mut circuits[p.network];
@@ -434,8 +518,7 @@ impl Routing {
             if available <= EMPTY {
                 continue;
             }
-            let force =
-                p.thrust * (1. - 0.01 * f64::from(p.loss)) * if p.solid { 1. } else { throttle };
+            let force = limit * valves.get(i, p);
             if force <= 0. {
                 continue;
             }

@@ -133,7 +133,7 @@ impl Debris {
         } else {
             (f.group(row), row)
         };
-        let feed = f.layout.routing.release(source, mask, f.throttle);
+        let feed = f.layout.routing.release(source, mask, f.valves());
         before.center = center;
         let parent = Parent {
             instances: &group.instances,

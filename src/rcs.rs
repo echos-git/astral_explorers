@@ -1,0 +1,436 @@
+//! Reaction control. User fractions are in vehicle axes. The allocator
+//! runs after staging and before scheduling any propellant debit.
+use super::{Flight, Pulse, Status, Vec3};
+use crate::{
+    control::{Allocation, Jet, Mixer, Priority, Wrench},
+    craft::routing::Valves,
+};
+
+#[derive(Debug, Default)]
+struct Workspace {
+    jets: Vec<Jet>,
+    ports: Vec<(usize, f64)>,
+    newtons: Vec<f64>,
+    mixer: Mixer,
+}
+
+// Scratch contains no accepted commands. A trial builds fresh columns
+// from its own geometry, and snapshot publication need not copy them.
+impl Clone for Workspace {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+    fn clone_from(&mut self, _: &Self) {}
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Reaction {
+    enabled: bool,
+    priority: Priority,
+    axes: Vec3,
+    request: Option<Wrench>,
+    supply: Option<f64>,
+    mask: u64,
+    last: Option<Allocation>,
+    fractions: Vec<f64>,
+    outputs: Vec<f64>,
+    delivered: f64,
+    work: Workspace,
+}
+
+reuse_clone!(Reaction {
+    enabled,
+    priority,
+    axes,
+    request,
+    supply,
+    mask,
+    last,
+    fractions,
+    outputs,
+    delivered,
+    work,
+});
+
+impl Reaction {
+    fn invalidate(&mut self) {
+        self.mask = 0;
+        self.last = None;
+        self.fractions.clear();
+        self.outputs.clear();
+    }
+    pub fn busy(&self) -> bool {
+        self.enabled
+            && (self.axes != Vec3::ZERO || self.request.is_some_and(|r| r != Wrench::default()))
+    }
+    pub fn delivered(&self) -> Option<f64> {
+        self.last.map(|_| self.delivered)
+    }
+    pub fn mask(&self) -> u64 {
+        self.mask
+    }
+
+    pub fn release(&mut self) {
+        self.axes = Vec3::ZERO;
+        self.request = None;
+        self.invalidate();
+    }
+}
+
+impl Flight {
+    pub fn has_rcs(&self) -> bool {
+        self.layout.routing.has_reaction(self.stages.len() - 1)
+    }
+    /// Reserve room for an impending jet impulse even before this
+    /// interval's first allocation. Never reuse a clean coast certificate
+    /// solely because the preceding tick had zero thrust.
+    pub(super) fn thrust_bound(&self) -> f64 {
+        if !self.rcs()
+            || self.status != Status::Flying
+            || !self.reaction.busy() && !self.sas() && self.attitude.axes == Vec3::ZERO
+        {
+            return self.thrust();
+        }
+        let row = self.stages.len() - 1;
+        self.main_thrust() + self.layout.routing.reaction_limit(row)
+    }
+    pub fn rcs(&self) -> bool {
+        self.reaction.enabled
+    }
+    pub fn rcs_priority(&self) -> Priority {
+        self.reaction.priority
+    }
+    /// Requested jet wrench and shortfall refer to the last integrated
+    /// interval. Read engine_output for the valve at an exact cutoff.
+    pub fn rcs_allocation(&self) -> Option<Allocation> {
+        self.reaction.last
+    }
+    pub fn translation(&self) -> Vec3 {
+        self.reaction.axes
+    }
+    pub fn set_rcs(&mut self, on: bool) {
+        self.reaction.enabled = on && self.status != Status::Crashed;
+        if !self.reaction.enabled {
+            self.reaction.release();
+        }
+    }
+    pub fn set_rcs_priority(&mut self, priority: Priority) {
+        self.reaction.priority = priority;
+    }
+
+    /// Optional combined flow cap in kg/s over jet-controlled ports.
+    /// Individual circuits still stop independently at their exact cutoffs.
+    pub fn set_rcs_supply(&mut self, kg_per_second: Option<f64>) -> Result<(), &'static str> {
+        if kg_per_second.is_some_and(|r| !r.is_finite() || r < 0.) {
+            return Err("Expected nonnegative RCS supply");
+        }
+        self.reaction.supply = kg_per_second;
+        Ok(())
+    }
+
+    /// Manual translation, up to 1 m/s² per axis. X points right, Y
+    /// through the nose and Z follows the vehicle's right-handed frame.
+    pub fn translate(&mut self, axes: Vec3) {
+        if !axes.dot(axes).is_finite() || self.status == Status::Crashed || self.blacked_out() {
+            return;
+        }
+        self.reaction.axes = if self.reaction.enabled {
+            Vec3::new(
+                axes.x.clamp(-1., 1.),
+                axes.y.clamp(-1., 1.),
+                axes.z.clamp(-1., 1.),
+            )
+        } else {
+            Vec3::ZERO
+        };
+        if self.reaction.axes != Vec3::ZERO {
+            self.reaction.request = None;
+            self.set_autopilot(false);
+            self.wake();
+        }
+    }
+
+    /// Explicit jet demand for the controller. Force is additional to
+    /// main throttle. Torque is the desired total propulsive moment.
+    pub fn request_rcs(&mut self, demand: Option<Wrench>) -> Result<(), &'static str> {
+        if demand.is_some_and(|w| {
+            !w.force.dot(w.force).is_finite() || !w.torque.dot(w.torque).is_finite()
+        }) {
+            return Err("Expected finite reaction force and moment");
+        }
+        if demand.is_some() && (!self.rcs() || self.status == Status::Crashed || self.blacked_out())
+        {
+            return Err("Reaction control unavailable");
+        }
+        self.reaction.request = demand;
+        self.reaction.axes = Vec3::ZERO;
+        if self.reaction.busy() {
+            self.wake();
+        }
+        Ok(())
+    }
+
+    /// Delivered newtons in current physical slot order, including RCS.
+    pub fn engine_output(&self, slot: usize) -> f64 {
+        if !matches!(self.status, Status::Flying | Status::Crashed) {
+            return 0.;
+        }
+        self.reaction.outputs.get(slot).copied().unwrap_or_else(|| {
+            self.stages
+                .last()
+                .unwrap()
+                .engine_output(slot, self.throttle)
+        })
+    }
+    pub fn jet_controlled(&self, slot: usize) -> bool {
+        slot < u64::BITS as usize && self.reaction.mask & (1 << slot) != 0
+    }
+
+    pub(super) fn valves(&self) -> Valves<'_> {
+        Valves {
+            main: self.throttle,
+            reaction: &self.reaction.fractions,
+        }
+    }
+
+    pub(super) fn refresh_valves(&mut self) {
+        if self.reaction.last.is_some() {
+            let pulse = self
+                .layout
+                .routing
+                .commanded(self.stages.len() - 1, self.valves());
+            self.reaction.delivered = pulse.thrust;
+            let out = &mut self.reaction.outputs;
+            let n = out.len();
+            out.copy_from_slice(&pulse.outputs[..n]);
+        }
+    }
+
+    pub(super) fn motor_pulse(&mut self, row: usize, assisted: bool) -> Pulse {
+        let routing = &self.layout.routing;
+        self.reaction.invalidate();
+        if !self.rcs()
+            || (!assisted && !self.reaction.busy() && self.attitude.axes == Vec3::ZERO)
+            || !self.has_rcs()
+        {
+            return routing.pulse(row, self.throttle);
+        }
+
+        let props = self.airframe.properties(&self.stages);
+        let stage = &self.stages[row];
+        let count = self.layout.groups[row].instances.len();
+        let omega = self.attitude.omega(props.inertia);
+        let damping = assisted
+            && (self.attitude.aim.is_some()
+                || self.attitude.axes != Vec3::ZERO
+                || omega.dot(omega) > 1e-24);
+        let target = self.reaction.request.unwrap_or_else(|| Wrench {
+            force: self.reaction.axes * props.mass,
+            torque: if damping {
+                self.attitude.servo(props.inertia, self.main_thrust())
+            } else {
+                props.inertia.body.apply(self.attitude.axes)
+            },
+        });
+        let r = &mut self.reaction;
+        let w = &mut r.work;
+        w.jets.clear();
+        w.ports.clear();
+        let mut demand = target;
+        routing.reaction_sites(row, |slot, shared, limit, cost| {
+            let (point, axis) = self.airframe.nozzle(row, slot);
+            if shared {
+                demand.force = demand.force + axis * (limit * self.throttle);
+            }
+            r.mask |= 1 << slot;
+            w.ports.push((slot, limit));
+            w.jets
+                .push(Jet::new(point - props.center, axis, limit, cost));
+        });
+        // Main-only and solid motors are fixed inputs. A shared motor
+        // contributes its throttle request above and has no fixed output.
+        for i in 0..count {
+            let fixed = stage.engine_output(i, self.throttle);
+            if fixed > 0. && r.mask & (1 << i) == 0 {
+                let (p, axis) = self.airframe.nozzle(row, i);
+                demand.torque = demand.torque - (p - props.center).cross(axis * fixed);
+            }
+        }
+        w.newtons.resize(w.jets.len(), 0.);
+        let allocation = w.mixer.allocate(
+            &w.jets,
+            demand,
+            r.priority,
+            r.supply.unwrap_or(f64::INFINITY),
+            &mut w.newtons,
+        );
+        r.fractions.resize(count, 0.);
+        for (&(slot, limit), &output) in w.ports.iter().zip(&w.newtons) {
+            r.fractions[slot] = (output / limit).clamp(0., 1.);
+        }
+        r.last = Some(allocation);
+        let burn = routing.commanded(
+            row,
+            Valves {
+                main: self.throttle,
+                reaction: &r.fractions,
+            },
+        );
+        r.outputs.extend_from_slice(&burn.outputs[..count]);
+        r.delivered = burn.thrust;
+        burn
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        craft::{Craft, EngineRole, Part},
+        flight::{Body, G0, VALE_RADIUS},
+    };
+
+    fn orbit(role: EngineRole, staged: bool, fuel: u8, angle: i16) -> Flight {
+        let mut craft = Craft::empty();
+        for p in [Part::Capsule, Part::Split, Part::Tank, Part::Engine] {
+            if p == Part::Split && !staged {
+                continue;
+            }
+            let slot = craft.stack_len();
+            craft.insert(p, slot).unwrap();
+            let mut c = craft.config(slot).unwrap();
+            if p == Part::Engine {
+                c.role = role;
+                let mut pose = craft.pose(slot).unwrap();
+                pose.rotation[2] = angle;
+                craft.set_pose(slot, pose).unwrap();
+            }
+            if p == Part::Tank {
+                c.fuel = fuel;
+                c.oxidizer = fuel;
+            }
+            craft.set_config(slot, c).unwrap();
+        }
+        let mut f = Flight::try_new(&craft).unwrap();
+        f.launch();
+        f.set_throttle(0.);
+        f.ground.release();
+        f.pos = Vec3::Y * (VALE_RADIUS + 100_000.);
+        f.vel = Vec3::X * (Body::Vale.mu() / f.pos.len()).sqrt();
+        f.step(1.);
+        assert_eq!(f.coast_epoch(), Some(0.));
+        f.set_rcs(true);
+        f
+    }
+
+    #[test]
+    fn t06_rcs_shared_valve_orbit_and_separation() {
+        let mut f = orbit(EngineRole::Shared, true, 100, 0);
+        let mass = f.mass();
+        let request = |newtons| {
+            Some(Wrench {
+                force: Vec3::Y * newtons,
+                torque: Vec3::ZERO,
+            })
+        };
+        // Sideways thrust is impossible. Do not rebase the conic or
+        // consume fuel for a command that the hardware cannot deliver.
+        f.translate(Vec3::X);
+        f.step(0.5);
+        let miss = f.rcs_allocation().unwrap();
+        assert_eq!(f.coast_epoch(), Some(0.));
+        assert_eq!(f.mass(), mass);
+        assert_eq!(miss.residual.force, Vec3::X * -mass);
+
+        f.set_throttle(0.5);
+        f.request_rcs(request(50_000.)).unwrap();
+        f.step(0.1);
+        let full = f.rcs_allocation().unwrap();
+        assert_eq!(f.coast_epoch(), None);
+        assert_eq!(f.engine_output(3), 65_000.);
+        assert!((full.residual.force.y + 17_500.).abs() < 1e-7);
+        f.set_rcs_supply(Some(12.)).unwrap();
+        f.step(0.1);
+        let capped = f.rcs_allocation().unwrap();
+        let expected = 12. * 330. * G0;
+        assert!((capped.achieved.force.y - expected).abs() < 1e-7);
+        assert!((f.engine_output(3) - expected).abs() < 1e-7);
+        assert!((mass - f.mass() - 0.1 * (65_000. / (330. * G0) + 12.)).abs() < 1e-7);
+        assert!(f.stage());
+        assert!(f.rcs_allocation().is_none() && !f.reaction.busy());
+        let d = &f.debris()[0];
+        let actual = d.engine_output(2);
+        eprintln!(
+            "shared {:.1} N, deficit {:.1} N, capped {:.4} N, cut {actual:.4} N, spent {:.6} kg",
+            full.achieved.force.y,
+            -full.residual.force.y,
+            capped.achieved.force.y,
+            mass - f.mass() - d.mass()
+        );
+        assert!((actual - expected).abs() < 1e-7);
+        assert_eq!(f.engine_output(0), 0.);
+        f.set_throttle(0.);
+        f.set_rcs(false);
+        let mut stage = f.debris()[0].clone();
+        let before = stage.mass();
+        stage.step_to(f.time + 0.25);
+        assert!((before - stage.mass() - 3.).abs() < 1e-7);
+    }
+
+    #[test]
+    fn t06_rcs_translation_depletes_on_its_own_clock() {
+        let mut f = orbit(EngineRole::Reaction, false, 1, 0);
+        let initial = f.mass();
+        let reserve = f.propellants(1).unwrap().iter().sum::<f64>();
+        f.set_throttle(1.);
+        f.step(0.1);
+        assert_eq!(initial, f.mass());
+        f.translate(Vec3::Y);
+        f.step(0.01);
+        assert!((f.engine_output(2) - initial).abs() < 1e-8);
+        assert!(f.under_thrust() && f.time_warp_limit().0 == 1.);
+        let expected = f.time + f.propellants(1).unwrap().iter().sum::<f64>() * 330. * G0 / 65_000.;
+        f.request_rcs(Some(Wrench {
+            force: Vec3::Y * 100_000.,
+            torque: Vec3::ZERO,
+        }))
+        .unwrap();
+        f.step_to(expected);
+        assert!(!f.under_thrust() && f.engine_output(2) == 0.);
+        f.step(3.);
+        eprintln!(
+            "RCS-only {reserve:.6} kg   expected {expected:.9} actual {:?} s",
+            f.coast_epoch()
+        );
+        assert!((f.coast_epoch().unwrap() - expected).abs() < 1e-9 && !f.under_thrust());
+        assert_eq!(f.engine_output(2), 0.);
+        assert!((initial - f.mass() - reserve).abs() < 1e-7);
+    }
+
+    #[test]
+    fn t06_rcs_unpaired_side_jet_obeys_priority_and_applies_moment_once() {
+        let mut f = orbit(EngineRole::Reaction, false, 100, -90);
+        f.set_sas(false);
+        f.translate(Vec3::X);
+        f.step(0.1);
+        let hold = f.rcs_allocation().unwrap();
+        assert_eq!(hold.achieved, Wrench::default());
+        assert_eq!(f.coast_epoch(), Some(0.));
+        f.set_rcs_priority(Priority::Translation);
+        let initial = f.angular_momentum();
+        let basis = f.attitude.basis;
+        let mass = f.mass();
+        let dt = 0.001;
+        f.step(dt);
+        let move_jet = f.rcs_allocation().unwrap();
+        let impulse = basis.world(move_jet.achieved.torque) * dt;
+        let measured = f.angular_momentum() - initial;
+        eprintln!(
+            "side jet {mass:.2} N, moment {:.2} N m, predicted {impulse:?}, measured {measured:?}",
+            move_jet.achieved.torque.z
+        );
+        assert!(move_jet.residual.force.len() < mass * 1e-6);
+        assert!(move_jet.achieved.torque.z > mass * 0.5);
+        assert!((impulse - measured).len() < impulse.len() * 1e-5);
+    }
+}

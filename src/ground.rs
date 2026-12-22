@@ -591,6 +591,7 @@ impl Flight {
             self.gear = Gear::Missing;
         }
         self.check_control();
+        self.refresh_valves();
         self.ground.settling = 0.;
     }
 

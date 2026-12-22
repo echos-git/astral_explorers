@@ -29,6 +29,8 @@ mod intercraft;
 pub use intercraft::Collision;
 #[path = "prediction.rs"]
 mod prediction;
+#[path = "rcs.rs"]
+mod rcs;
 #[path = "rotation.rs"]
 mod rotation;
 #[path = "splash.rs"]
@@ -667,6 +669,7 @@ pub struct Flight {
     pub status: Status,
     stages: Vec<Stage>,
     pub throttle: f64,
+    reaction: rcs::Reaction,
     attitude: Attitude,
     airframe: Airframe,
     pub autopilot: bool,
@@ -709,6 +712,7 @@ reuse_clone!(Flight {
     status,
     stages,
     throttle,
+    reaction,
     attitude,
     airframe,
     autopilot,
@@ -764,6 +768,7 @@ impl Flight {
             },
             stages,
             throttle: 0.,
+            reaction: rcs::Reaction::default(),
             attitude: Attitude::new(craft.count()),
             thermal: crate::thermal::Thermal::new(&report, &structure),
             structure,
@@ -845,6 +850,7 @@ impl Flight {
                     });
                 }
             }
+            self.refresh_valves();
         }
     }
 
@@ -925,6 +931,9 @@ impl Flight {
         self.layout.routing.consume(burn, dt);
         for (row, stage) in self.stages.iter_mut().enumerate() {
             self.layout.routing.update(row, stage);
+        }
+        if dt == burn.duration {
+            self.refresh_valves();
         }
     }
     pub fn fuel_fraction(&self) -> f64 {
@@ -1151,6 +1160,7 @@ impl Flight {
     }
     fn after_cut(&mut self, before: crate::airframe::Properties, seated: bool, carry: Momentum) {
         self.attitude.water = None;
+        self.reaction.release();
         // Recover the pre-cut mass distribution of the retained members
         // before their internal elastic strain unloads.
         self.update_geometry();
@@ -1252,6 +1262,9 @@ impl Flight {
     }
 
     pub fn time_warp_limit(&self) -> (f64, &'static str) {
+        if self.reaction.busy() {
+            return (1., "Reaction controls");
+        }
         if self.in_atmosphere() {
             return (1., "Inside atmosphere");
         }
@@ -1305,9 +1318,14 @@ impl Flight {
             _ => self.guided_label(),
         }
     }
-    fn thrust(&self) -> f64 {
+    fn main_thrust(&self) -> f64 {
         let s = self.stages.last().unwrap();
         s.solid_thrust + (s.thrust - s.solid_thrust) * self.throttle
+    }
+    fn thrust(&self) -> f64 {
+        self.reaction
+            .delivered()
+            .unwrap_or_else(|| self.main_thrust())
     }
     /// The pad can support an ignited vehicle until the engines lift its
     /// weight. An inert stack stays fixed in the rotating surface frame.
@@ -1373,6 +1391,7 @@ impl Flight {
     // Losing the pilot disables new commands. The same physical graph
     // keeps moving, burning and breaking, even with no other craft nearby.
     fn lose_control(&mut self) {
+        self.set_rcs(false);
         self.status = Status::Crashed;
         self.autopilot = false;
         self.hold = Hold::Inertial;
@@ -1403,13 +1422,15 @@ impl Flight {
                 self.stabilize();
             }
             let row = self.stages.len() - 1;
-            let pulse = self.layout.routing.pulse(row, self.throttle);
+            let assisted = !lost && self.sas();
+            let pulse = self.motor_pulse(row, assisted);
             let force = pulse.thrust;
             if warp_band.is_some() && force > 0. {
                 break;
             }
             let mass = self.mass();
-            self.airframe.set_outputs(row, &pulse.outputs);
+            self.airframe
+                .set_mixed_outputs(row, &pulse.outputs, self.reaction.mask());
             let axis = self.airframe.thrust_axis(row);
             if self.grounded()
                 && force * axis.y
@@ -1425,8 +1446,11 @@ impl Flight {
                 }
                 self.ground.release();
             }
-            let assisted = !lost && self.sas();
-            let control = self.attitude.controls(props.inertia, force, assisted);
+            let control = self.attitude.controls(
+                props.inertia,
+                self.airframe.steering_thrust(props, force),
+                assisted,
+            );
             let air = self.attitude.air(&self.airframe, props, self.gear);
             let mut arc = self.arc();
             let old = arc;
@@ -1580,6 +1604,7 @@ impl Flight {
             self.update_geometry();
             if self.blacked_out() {
                 self.attitude.axes = Vec3::ZERO;
+                self.reaction.release();
             }
             self.peak_g = self.peak_g.max(self.load_g);
             let world = arc.world();

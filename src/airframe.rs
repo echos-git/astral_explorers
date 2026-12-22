@@ -114,6 +114,8 @@ struct Stack {
     within_bounds: bool,
     thrust_moment: Vec3,
     thrust_axis: Vec3,
+    reaction_mask: u64,
+    steering_share: f64,
     has_gear: bool,
     fins: Option<Fins>,
 }
@@ -126,6 +128,8 @@ reuse_clone!(Stack {
     within_bounds,
     thrust_moment,
     thrust_axis,
+    reaction_mask,
+    steering_share,
     has_gear,
     fins,
 });
@@ -269,6 +273,8 @@ impl Airframe {
                 shoulders,
                 thrust_moment: Vec3::ZERO,
                 thrust_axis: Vec3::ZERO,
+                reaction_mask: 0,
+                steering_share: 1.,
                 fins,
                 has_gear,
             });
@@ -368,6 +374,18 @@ impl Airframe {
     /// Keep moments per newton so a partial integration step can scale the
     /// bulk and member forces together without changing their distribution.
     pub fn set_outputs(&mut self, row: usize, outputs: &[f64; MAX_PARTS]) {
+        self.set_mixed_outputs(row, outputs, 0);
+    }
+    pub fn nozzle(&self, row: usize, slot: usize) -> (Vec3, Vec3) {
+        let port = &self.stacks[row].sites[slot];
+        (port.center, port.axis)
+    }
+    pub fn set_mixed_outputs(
+        &mut self,
+        row: usize,
+        outputs: &[f64; MAX_PARTS],
+        reaction_mask: u64,
+    ) {
         let stack = &mut self.stacks[row];
         let thrust: f64 = outputs[..stack.sites.len()].iter().sum();
         let scale = if thrust > 0. { thrust.recip() } else { 0. };
@@ -382,6 +400,23 @@ impl Airframe {
         }
         stack.thrust_axis = axis * scale;
         stack.thrust_moment = moment * scale;
+        stack.reaction_mask = reaction_mask;
+        stack.steering_share = if reaction_mask == 0 {
+            1.
+        } else {
+            stack
+                .sites
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| reaction_mask & (1 << i) == 0)
+                .map(|(_, site)| site.thrust_share)
+                .sum()
+        };
+    }
+    /// A jet that's already steering with its actual lever arm does
+    /// not also generate a fictitious differential engine couple.
+    pub fn steering_thrust(&self, props: Properties, force: f64) -> f64 {
+        self.stacks[props.stack].steering_share * force
     }
 
     /// Available delta-v is an ideal forecast at design alignment.
@@ -434,10 +469,18 @@ impl Airframe {
     ) {
         parts[0].torque = parts[0].torque + wheel;
         if force != 0. {
-            for (part, site) in parts.iter_mut().zip(&self.stacks[props.stack].sites) {
+            let stack = &self.stacks[props.stack];
+            let steering = if stack.steering_share > 0. {
+                steering * stack.steering_share.recip()
+            } else {
+                Vec3::ZERO
+            };
+            for (i, (part, site)) in parts.iter_mut().zip(&stack.sites).enumerate() {
                 if site.thrust_share > 0. {
                     part.force = part.force + site.axis * (force * site.thrust_share);
-                    part.torque = part.torque + steering * site.thrust_share;
+                    if stack.reaction_mask & (1 << i) == 0 {
+                        part.torque = part.torque + steering * site.thrust_share;
+                    }
                 }
             }
         }

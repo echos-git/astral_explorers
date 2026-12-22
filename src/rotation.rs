@@ -188,6 +188,17 @@ impl Attitude {
             self.fins = Vec3::ZERO;
             return Vec3::ZERO;
         }
+        let demand = self.servo(i, force);
+        self.fins = clamp(Vec3::new(
+            demand.x / capacity.x,
+            demand.y / capacity.y,
+            demand.z / capacity.z,
+        ));
+        demand
+    }
+    pub fn servo(&self, i: Inertia, force: f64) -> Vec3 {
+        let capacity = authority(force);
+        let omega = self.omega(i);
         let desired = if let Some(goal) = self.aim {
             let local = self.basis.local(goal);
             let error = Vec3::Y.cross(local);
@@ -203,13 +214,7 @@ impl Attitude {
         } else {
             self.axes * 0.95
         };
-        let demand = i.body.apply((desired - omega) * 11.) + omega.cross(i.body.apply(omega));
-        self.fins = clamp(Vec3::new(
-            demand.x / capacity.x,
-            demand.y / capacity.y,
-            demand.z / capacity.z,
-        ));
-        demand
+        i.body.apply((desired - omega) * 11.) + omega.cross(i.body.apply(omega))
     }
     pub fn torque(
         &mut self,
@@ -260,11 +265,11 @@ impl Attitude {
             )
         };
         let external = loads.torque + air.frame.thrust_torque(air.props, force);
+        let cap = authority(air.frame.steering_thrust(air.props, force));
         let motors = if assisted {
             // Counter aerodynamic and off-axis thrust moments within the
             // same actuator budget as manual steering.
             let v = control - external;
-            let cap = authority(force);
             Vec3::new(
                 v.x.clamp(-cap.x, cap.x),
                 v.y.clamp(-cap.y, cap.y),
@@ -273,7 +278,6 @@ impl Attitude {
         } else {
             control
         };
-        let cap = authority(force);
         let wheel = diag(
             authority(0.),
             Vec3::new(motors.x / cap.x, motors.y / cap.y, motors.z / cap.z),

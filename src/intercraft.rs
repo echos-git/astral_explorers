@@ -175,7 +175,7 @@ impl Flight {
                 basis.world(self.attitude.omega(props.inertia))
             },
             rest,
-            thrust: self.thrust(),
+            thrust: self.thrust_bound(),
         }
     }
 
