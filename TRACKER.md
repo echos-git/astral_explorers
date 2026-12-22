@@ -47,6 +47,8 @@ One row per work-plan ID. **Active** means someone is implementing a defined sli
 
 ## Verification log
 
+- **30 · Flight capture history.** `target/release/klone --capture target/flight-forces.png flight 42 --camera free 1.25 --loads --aero` showed the previous 12 seconds of sampled peak loads and a 33.1% current maximum, with drag arrows clear of the axial joints. Capture sampling runs at eight frames per second. Full T08 remains open.
+
 - **22, 30 · Flight air forces.** `cargo test --locked aerodynamic_loads` reconstructs total aerodynamic force and moment before and after a cut. `cargo test --locked --bin klone instruments::forces` passed three checks for independent toggles, staging, overload history and air loads on the pad, during ascent and in vacuum. `cargo run --release -- --capture target/flight-forces.png flight 42 --loads --aero` showed 46.55 kN drag and 613.79 N lift. Full T06, T07 and T08 remain open.
 
 - **31 · VAB overload bars.** `cargo test --locked --bin klone editor::loads` passed both checks. Text remained clear of both full bars at 118.5% and 12345.6% of yield. The wet ignition comparison still matched the flight solve. Full T03 remains open.

@@ -28,6 +28,15 @@ impl Mission {
         self.hud.forces.aero = true;
     }
 
+    pub(crate) fn record_capture_load(&mut self) {
+        let f = &self.run.sim;
+        let peak = f
+            .attachment_loads()
+            .map(|a| a.utilization())
+            .fold(0., f64::max);
+        self.hud.forces.history.sample(f.time, peak);
+    }
+
     pub(crate) fn show_loads(&mut self) {
         self.hud.forces.loads = true;
     }

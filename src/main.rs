@@ -202,6 +202,7 @@ fn main() -> Result<(), &'static str> {
         Some("--capture") => {
             let path = args.next().ok_or("--capture requires a PNG path")?;
             let mode = args.next().unwrap_or_default();
+            let mut args = args.collect::<Vec<_>>().into_iter();
             if mode == "track" {
                 return drive::capture(
                     &path,
@@ -305,8 +306,14 @@ fn main() -> Result<(), &'static str> {
                             _ => 115.,
                         },
                     )?;
+                    // Headless flight has no intermediate draw calls. Sample
+                    // at the same tick cadence for any requested load trace.
+                    let trace = args.as_slice().iter().any(|arg| arg == "--loads");
                     while m.run.sim.time < stop && m.run.sim.status == Status::Flying {
                         m.advance(0.125);
+                        if trace && stop - m.run.sim.time <= 12. {
+                            m.record_capture_load();
+                        }
                     }
                 }
             }
