@@ -62,37 +62,7 @@ static void prepare(Renderer *r,NSUInteger width,BOOL five,uint64_t revision){
     }
 }
 
-static id<MTLTexture> target(id<MTLDevice> dev,MTLPixelFormat format,NSUInteger w,NSUInteger samples){
-    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
-        width:w height:96 mipmapped:NO];
-    d.usage=MTLTextureUsageRenderTarget;
-    d.storageMode=MTLStorageModeShared;
-    if(samples>1){
-        d.storageMode=MTLStorageModePrivate;
-        d.textureType=MTLTextureType2DMultisample;
-        d.sampleCount=samples;
-    }
-    id<MTLTexture> texture=[dev newTextureWithDescriptor:d];
-    require(texture!=nil,"test target allocation");
-    return texture;
-}
-
-static MTLRenderPassDescriptor *passFor(Renderer *r,NSUInteger width){
-    MTLRenderPassDescriptor *pass=[MTLRenderPassDescriptor renderPassDescriptor];
-    MTLRenderPassColorAttachmentDescriptor *color=pass.colorAttachments[0];
-    MTLRenderPassDepthAttachmentDescriptor *depth=pass.depthAttachment;
-    color.texture=target(r->_device,MTLPixelFormatBGRA8Unorm,width,r->_samples);
-    depth.texture=target(r->_device,MTLPixelFormatDepth32Float,width,r->_samples);
-    color.loadAction=MTLLoadActionDontCare;
-    depth.loadAction=MTLLoadActionClear;depth.clearDepth=0;
-    if(r->_samples>1){
-        color.resolveTexture=target(r->_device,color.texture.pixelFormat,width,1);
-        depth.resolveTexture=target(r->_device,depth.texture.pixelFormat,width,1);
-        depth.depthResolveFilter=MTLMultisampleDepthResolveFilterSample0;
-        color.storeAction=depth.storeAction=MTLStoreActionMultisampleResolve;
-    }else color.storeAction=depth.storeAction=MTLStoreActionStore;
-    return pass;
-}
+#import "targets.h"
 
 static void check(MTLRenderPassDescriptor *pass,BOOL five){
     id<MTLTexture> depth=pass.depthAttachment.resolveTexture?:pass.depthAttachment.texture;
@@ -184,7 +154,7 @@ static void exercise(id<MTLDevice> dev,NSString *code,NSUInteger samples){
         r->_buffers[i]=[dev newBufferWithLength:Four options:MTLResourceStorageModeShared];
         require(r->_buffers[i].length==Four,"initial four-slot capacity");
     }
-    MTLRenderPassDescriptor *a=passFor(r,192),*b=passFor(r,208),*c=passFor(r,224);
+    MTLRenderPassDescriptor *a=passFor(r,192,96),*b=passFor(r,208,96),*c=passFor(r,224,96);
     // An explicit GPU wait prevents a lucky early completion from hiding
     // a premature buffer reuse. Never depend on dispatch timing or sleeps.
     id<MTLSharedEvent> start=[dev newSharedEvent];

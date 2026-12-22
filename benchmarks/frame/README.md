@@ -116,6 +116,26 @@ preserved every guard. All correct records passed and all 65,536 swapped
 records were detected. The 2,342 background, 602 near-only, 526 far-only
 and 626 overlapping pixels had exact depth and zero channel error.
 
+### Camera motion near Lune
+
+The same `t08_metal` run uses [lunar.m](lunar.m) and the production
+flight camera to draw [Vernier](../../examples/vernier.craft) at
+T+24,000 s, roughly 67 km above Lune. The camera and craft travel
+together across a single-precision rounding boundary at a distance
+of over 12,000 km from the inertial origin. The CPU check also runs
+with `cargo test --frozen --bin klone t08_centimeter`. It checks the
+pilot sight line, the camera-relative basis and translation, and the
+centimeter of motion relative to the ground.
+
+Only the hull writes depth. Compare sample zero of every pixel in
+3456 × 2234 Depth32Float, with the production 4× MSAA pipeline and
+reversed depth. All 267,649 covered pixels stayed in place on the M3
+Max with Metal validation enabled. As a negative control, rounding the
+two absolute vehicle positions to single precision before differencing
+them gave a one-meter step. With the camera still moving accurately
+this changed 230,880 pixels and shifted the centroid 118.239 pixels
+vertically.
+
 ### Upload buffers and resizing
 
 The same command also builds [turnover.m](turnover.m) with the game host.

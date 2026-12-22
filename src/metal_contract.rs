@@ -150,7 +150,7 @@ fn metal_helper(name: &str, extra_shader: &str) -> (Command, PathBuf) {
     let mut compiler = Command::new("clang");
     compiler.args(["-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc"]);
     compiler.args(["-framework", "Foundation", "-framework", "Metal"]);
-    if name == "turnover" {
+    if matches!(name, "turnover" | "lunar") {
         // This fixture also compiles the AppKit host and its callbacks.
         compiler.args(["-fblocks", "-Wno-unused-parameter"]);
         for framework in [
@@ -174,6 +174,101 @@ fn metal_helper(name: &str, extra_shader: &str) -> (Command, PathBuf) {
     let mut command = Command::new(program);
     command.arg(shader);
     (command, dir)
+}
+
+// Co-translate the camera and the craft across a rounding boundary at
+// planetary distance. A premature conversion of the craft origin to f32
+// jumps by one metre here, even though the motion is only one centimetre.
+fn lunar_views() -> (super::Frame, [super::Scene; 3]) {
+    use crate::{
+        draw::{Canvas, rect},
+        spatial::{FlightCamera, pilot},
+    };
+    use klone::{
+        craft::Craft,
+        flight::{Body, Flight, LUNE_RADIUS, Vec3, lune_pos},
+    };
+
+    let craft = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
+    let mut f = Flight::try_new(&craft).unwrap();
+    f.orbit_test();
+    f.body = Body::Lune;
+    f.time = 24_000.;
+    let center = lune_pos(f.time) + Vec3::Y * (LUNE_RADIUS + 67_000.);
+    let low = center.y as f32;
+    let mid = (f64::from(low) + f64::from(low.next_up())) * 0.5;
+    let (before, after) = (mid - 0.005, mid + 0.005);
+    let rounded_step = after as f32 - before as f32;
+    assert_eq!(rounded_step, 1.);
+    let mut input = super::test_input();
+    [input.width, input.height] = [1728., 1117.];
+    input.dt = 0.;
+    let mut frame = super::Frame::default();
+    let mut camera = FlightCamera::default();
+    camera.set_view("free", 1.4).unwrap();
+    let mut view = |y| {
+        f.pos = Vec3 { y, ..center };
+        let mut g = Canvas::new(&mut frame, &input);
+        let area = rect(0., 77., g.w, g.h - 330.);
+        g.scene(1, area, 0.);
+        let group = f.group(f.stages().len() - 1);
+        let cam = pilot(&mut g, area, &mut camera, group, &f);
+        (cam.project(0., 0., 0.), frame.scene)
+    };
+    let (tip_a, a) = view(before);
+    let (tip_b, b) = view(after);
+    assert_eq!(tip_a, tip_b);
+    assert_eq!(a[20..35], b[20..35], "camera basis and projection");
+    assert_eq!(a[56..68], b[56..68], "eye-relative model transform");
+    let motion = (a[84] - b[84]).hypot(a[85] - b[85]);
+    assert!((motion - 0.01).abs() < 0.00004, "ground moved {motion} m");
+    assert!(frame.model.opaque_count > 0);
+    assert_eq!(b[68], 0., "unpowered test");
+    let mut early = b;
+    // Leave camera tracking in double precision, but replace the true
+    // subject displacement with the displacement of the rounded origins.
+    early[57] += rounded_step - (after - before) as f32;
+    (frame, [a, b, early])
+}
+
+#[test]
+fn t08_centimeter_motion_near_lune() {
+    lunar_views();
+}
+
+#[test]
+#[ignore = "needs a Metal device and the macOS SDK"]
+fn t08_metal_centimeter_motion_near_lune() {
+    let (frame, scenes) = lunar_views();
+    let model = &frame.model;
+    let hull = &model.mesh.vertices[..];
+    let indices = &model.mesh.indices[..model.opaque_count];
+    let flex = &model.flex[..model.active_flex];
+    let mut bytes = Vec::new();
+    for n in [hull.len(), indices.len(), flex.len()] {
+        bytes.extend(u32::try_from(n).unwrap().to_ne_bytes());
+    }
+    // No terrain, debris or interface. Only the vehicle writes depth.
+    for v in hull {
+        for x in v.pos.into_iter().chain(v.normal) {
+            bytes.extend(x.to_ne_bytes());
+        }
+        bytes.extend(v.color.to_ne_bytes());
+        bytes.extend(v.part.to_ne_bytes());
+    }
+    for i in indices {
+        bytes.extend(i.to_ne_bytes());
+    }
+    for x in flex.iter().flatten().chain(scenes.iter().flatten()) {
+        bytes.extend(x.to_ne_bytes());
+    }
+    let (mut helper, dir) = metal_helper("lunar", "");
+    let mut child = helper.stdin(Stdio::piped()).spawn().unwrap();
+    let written = child.stdin.take().unwrap().write_all(&bytes);
+    let status = child.wait().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(status.success(), "Metal lunar helper exited with {status}");
+    written.unwrap();
 }
 
 #[test]
