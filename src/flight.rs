@@ -35,6 +35,9 @@ pub use intercraft::Collision;
 #[cfg(test)]
 #[path = "orbit_fixture.rs"]
 mod orbit_fixture;
+#[path = "orbital_state.rs"]
+mod orbital_state;
+pub use orbital_state::OrbitalState;
 #[path = "phase.rs"]
 mod phase;
 #[path = "prediction.rs"]
@@ -160,7 +163,10 @@ fn mean_motion() -> f64 {
     (VALE_MU / LUNE_ORBIT.powi(3)).sqrt()
 }
 pub fn lune_pos(time: f64) -> Vec3 {
-    let (x, y) = (guidance::PHASE + time * mean_motion()).sin_cos();
+    lune_at_angle(guidance::PHASE + time * mean_motion())
+}
+fn lune_at_angle(angle: f64) -> Vec3 {
+    let (x, y) = angle.sin_cos();
     Vec3 { x, y, z: 0. } * LUNE_ORBIT
 }
 pub fn lune_vel(time: f64) -> Vec3 {
@@ -360,26 +366,32 @@ fn stumpff(z: f64) -> (f64, f64) {
 }
 impl Coast {
     fn at(self, time: f64) -> Option<State> {
-        let State { r: r0, v: v0 } = self.initial;
+        self.initial
+            .propagated(self.mu, phase::Pair::sum(time, -self.epoch))
+    }
+}
+impl State {
+    fn propagated(self, mu: f64, span: phase::Pair) -> Option<State> {
+        let State { r: r0, v: v0 } = self;
         let radius = r0.len();
-        let root_mu = self.mu.sqrt();
-        let mut alpha = 2. / radius - v0.dot(v0) / self.mu;
-        let mut dt = time - self.epoch;
+        let root_mu = mu.sqrt();
+        let mut alpha = 2. / radius - v0.dot(v0) / mu;
+        let mut dt = span.0;
         if !dt.is_finite()
             || !radius.is_finite()
             || !alpha.is_finite()
-            || self.mu <= 0.
-            || !self.mu.is_finite()
+            || mu <= 0.
+            || !mu.is_finite()
         {
             return None;
         }
         if alpha.abs() * radius < 1e-4
             || (alpha > 0. && dt.abs() * root_mu * alpha * alpha.sqrt() > TAU * 0.5)
         {
-            (alpha, dt) = self.refined_phase(time)?;
+            (alpha, dt) = self.refined_phase(mu, span)?;
         }
         if dt == 0. {
-            return Some(self.initial);
+            return Some(self);
         }
         // Solve on a positive bracket. Time reversal changes the sign of
         // the initial radial velocity and the two odd Lagrange coefficients.
@@ -570,19 +582,13 @@ impl Arc {
         Self {
             body,
             time,
-            local: State {
-                r: pos - c.r,
-                v: vel - c.v,
-            },
+            local: State { r: pos, v: vel }.relative_to(c),
             coast,
         }
     }
     fn world(self) -> State {
         let c = self.body.center(self.time);
-        State {
-            r: self.local.r + c.r,
-            v: self.local.v + c.v,
-        }
+        self.local.translated_by(c)
     }
     fn gap(self, event: Shell) -> f64 {
         self.body.gravity().gap(self, event)

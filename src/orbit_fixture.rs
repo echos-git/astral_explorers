@@ -148,3 +148,71 @@ fn t01_brief_lunar_patch_between_clear_endpoints() {
         }
     }
 }
+
+#[test]
+fn t01_coast_and_moving_primary_resolve_a_microsecond_after_a_trillion_seconds() {
+    use crate::epoch::Epoch;
+    let mut craft = Craft::empty();
+    craft.insert(Part::Tank, 0).unwrap();
+    let mut flight = Flight::try_new(&craft).unwrap();
+    assert_eq!(flight.coast_at_epoch(Epoch::ZERO), None);
+    flight.orbit_test();
+    flight.step_to(1.);
+    let original = flight.coast;
+    assert_eq!(flight.coast_epoch(), Some(0.));
+    let start = flight.coast_at_epoch(Epoch::ZERO).unwrap();
+    let mut samples = Vec::new();
+    for row in include_str!("../benchmarks/orbit/epochs.csv")
+        .lines()
+        .skip(1)
+    {
+        let mut fields = row.split(',');
+        let epoch = Epoch::new(
+            fields.next().unwrap().parse().unwrap(),
+            fields.next().unwrap().parse().unwrap(),
+        )
+        .unwrap();
+        let [x, y, vx, vy, mx, my, mvx, mvy] =
+            std::array::from_fn(|_| fields.next().unwrap().parse::<f64>().unwrap());
+        assert_eq!(fields.next(), None);
+        let craft = flight.coast_at_epoch(epoch).unwrap();
+        assert_eq!(craft, start.coast_at(epoch).unwrap());
+        let moon = OrbitalState {
+            primary: Body::Lune,
+            epoch,
+            position: Vec3::ZERO,
+            velocity: Vec3::ZERO,
+        }
+        .in_frame(Body::Vale)
+        .unwrap();
+        for (state, pos, vel) in [
+            (craft, Vec3::new(x, y, 0.), Vec3::new(vx, vy, 0.)),
+            (moon, Vec3::new(mx, my, 0.), Vec3::new(mvx, mvy, 0.)),
+        ] {
+            let dr = (state.position - pos).len();
+            let dv = (state.velocity - vel).len();
+            let phase = pos.cross(state.position).z.atan2(pos.dot(state.position));
+            eprintln!("{epoch:?} dr={dr:.4e} m dv={dv:.4e} m/s phase={phase:.4e} rad");
+            assert!(dr < 1e-6 && dv < 1e-9);
+        }
+        let local = craft.in_frame(Body::Lune).unwrap();
+        assert_eq!(local.position, craft.position - moon.position);
+        assert_eq!(local.velocity, craft.velocity - moon.velocity);
+        let back = local.in_frame(Body::Vale).unwrap();
+        assert!((back.position - craft.position).len() < 1e-8);
+        assert!((back.velocity - craft.velocity).len() < 1e-11);
+        samples.push([craft, moon]);
+    }
+    assert_eq!(samples.len(), 2);
+    assert_eq!(1e12_f64 + 1e-6, 1e12);
+    for (first, second) in samples[0].into_iter().zip(samples[1]) {
+        assert_eq!(second.epoch.nanos_since(first.epoch), 1000);
+        assert!((second.position - first.position - first.velocity * 1e-6).len() < 1e-8);
+        for (a, b) in [(first, second), (second, first)] {
+            let nearby = a.coast_at(b.epoch).unwrap();
+            assert!((nearby.position - b.position).len() < 1e-8);
+            assert!((nearby.velocity - b.velocity).len() < 1e-10);
+        }
+    }
+    assert_eq!(flight.coast, original);
+}
