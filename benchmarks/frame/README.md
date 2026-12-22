@@ -93,6 +93,25 @@ preserved every guard. All correct records passed and all 65,536 swapped
 records were detected. The 2,342 background, 602 near-only, 526 far-only
 and 626 overlapping pixels had exact depth and zero channel error.
 
+### Upload buffers and resizing
+
+The same command also builds [turnover.m](turnover.m) with the game host.
+The fixture starts the three upload buffers at four terrain instances
+each. A shared event holds the GPU while the host submits five patches
+and then one in a different position. It changes the width from 192 to
+208 pixels, replaces the vehicle mesh and indices, changes the overlay
+and overwrites the source arrays before releasing the GPU.
+
+Each patch has a unique depth. The fixture checks all pixels against
+the expected depth, excluding only the diagonal through the hull's
+edge pixels. A separate BGRA sample checks the HUD over the hull.
+While both submissions are outstanding, a test allocator fails the
+vertex, index, upload and three sky texture allocations one at a time.
+The old resources must stay valid. The test then retries at 224 pixels
+and alternates one and five patches over two more turns of the ring.
+Run at one sample and, when available, 4× MSAA. All attachments in this
+check are offscreen.
+
 ## Isolating render cost
 
 Use the [KFR recipe](FORMAT.md#desktop-capture-and-replay) to hold scene

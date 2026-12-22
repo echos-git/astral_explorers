@@ -5,6 +5,7 @@ use crate::vehicle;
 use std::{
     fs,
     io::Write,
+    path::PathBuf,
     process::{Command, Stdio},
 };
 
@@ -140,41 +141,60 @@ fn validate_draw(bytes: &[u8]) {
     eprintln!("background, front, back, overlap = {regions:?}, maximum channel error {worst}");
 }
 
-#[test]
-#[ignore = "needs a Metal device and the macOS SDK"]
-fn t08_metal_draw_and_layout() {
-    let dir = std::env::temp_dir().join(format!("klone-t08-{}", std::process::id()));
+fn metal_helper(name: &str, extra_shader: &str) -> (Command, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("klone-t08-{name}-{}", std::process::id()));
     fs::create_dir(&dir).unwrap();
     let program = dir.join("check");
     let shader = dir.join("shader.metal");
-    fs::write(
-        &shader,
-        [
-            SHADER,
-            "\n",
-            include_str!("../benchmarks/frame/contract.metal"),
-        ]
-        .concat(),
-    )
-    .unwrap();
-    let compiled = Command::new("clang")
-        .args([
-            "-O3",
-            "-Wall",
-            "-Wextra",
-            "-Werror",
-            "-fobjc-arc",
-            "-framework",
-            "Foundation",
-            "-framework",
-            "Metal",
-            "benchmarks/frame/contract.m",
-            "-o",
-        ])
+    fs::write(&shader, [SHADER, "\n", extra_shader].concat()).unwrap();
+    let mut compiler = Command::new("clang");
+    compiler.args(["-O3", "-Wall", "-Wextra", "-Werror", "-fobjc-arc"]);
+    compiler.args(["-framework", "Foundation", "-framework", "Metal"]);
+    if name == "turnover" {
+        // This fixture also compiles the AppKit host and its callbacks.
+        compiler.args(["-fblocks", "-Wno-unused-parameter"]);
+        for framework in [
+            "Cocoa",
+            "QuartzCore",
+            "MetalKit",
+            "CoreText",
+            "CoreGraphics",
+            "ImageIO",
+        ] {
+            compiler.args(["-framework", framework]);
+        }
+    }
+    let compiled = compiler
+        .arg(format!("benchmarks/frame/{name}.m"))
+        .arg("-o")
         .arg(&program)
         .status()
         .unwrap();
     assert!(compiled.success());
+    let mut command = Command::new(program);
+    command.arg(shader);
+    (command, dir)
+}
+
+#[test]
+#[ignore = "needs a Metal device and the macOS SDK"]
+fn t08_metal_resource_turnover() {
+    let (mut helper, dir) = metal_helper("turnover", "");
+    let status = helper.status().unwrap();
+    fs::remove_dir_all(dir).unwrap();
+    assert!(
+        status.success(),
+        "Metal turnover helper exited with {status}"
+    );
+}
+
+#[test]
+#[ignore = "needs a Metal device and the macOS SDK"]
+fn t08_metal_draw_and_layout() {
+    let (mut helper, dir) = metal_helper(
+        "contract",
+        include_str!("../benchmarks/frame/contract.metal"),
+    );
     let records: Vec<_> = (0..COUNT as u32).map(instance).collect();
     const {
         assert!(size_of::<Instance>() == 112);
@@ -189,8 +209,7 @@ fn t08_metal_draw_and_layout() {
             std::slice::from_raw_parts(records.as_ptr().cast::<u8>(), size_of_val(&records[..])),
         )
     };
-    let mut child = Command::new(&program)
-        .arg(&shader)
+    let mut child = helper
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

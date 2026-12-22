@@ -437,10 +437,12 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     double scale=MIN(.5,1152./MAX(target.width,target.height));
     NSUInteger w=ceil(target.width*scale),h=ceil(target.height*scale);
     if(_skyView.width!=w||_skyView.height!=h){
-        _skyView=skyTexture(_device,MTLPixelFormatRGBA16Float,w,h);
-        _surfaceLight=skyTexture(_device,MTLPixelFormatRGBA8Unorm,w,h);
-        _skyCloud=skyTexture(_device,MTLPixelFormatR8Unorm,w,h);
-        if(!_skyView||!_surfaceLight||!_skyCloud)return NO;
+        // The dimensions of the first texture identify the whole set.
+        id<MTLTexture> view=skyTexture(_device,MTLPixelFormatRGBA16Float,w,h);
+        id<MTLTexture> light=skyTexture(_device,MTLPixelFormatRGBA8Unorm,w,h);
+        id<MTLTexture> cloud=skyTexture(_device,MTLPixelFormatR8Unorm,w,h);
+        if(!view||!light||!cloud)return NO;
+        _skyView=view;_surfaceLight=light;_skyCloud=cloud;
     }
     id<MTLComputeCommandEncoder> enc=[cmd computeCommandEncoder];
     if(!enc)return NO;
@@ -456,7 +458,10 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     [enc endEncoding];
     return YES;
 }
--(BOOL)render:(MTLRenderPassDescriptor*)pass drawable:(id<CAMetalDrawable>)drawable {
+// A caller submitting several offscreen frames can collect their completion
+// handles. Ordinary capture and recording always wait before reading pixels.
+-(BOOL)render:(MTLRenderPassDescriptor*)pass drawable:(id<CAMetalDrawable>)drawable
+       queued:(id<MTLCommandBuffer>*)queued {
     Packet p={0};
     FrameProfile *profile=_profile;
     FrameSample *sample=NULL;
@@ -493,9 +498,10 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     // without waiting for previous frames to leave the GPU.
     BOOL showModel=p.scene[34]>0 && p.activeCount>0;
     if(showModel && p.revision!=_revision){
-        _model=[_device newBufferWithBytes:p.model length:sizeof(HullVertex)*p.modelCount options:MTLResourceStorageModeShared];
-        _indices=[_device newBufferWithBytes:p.indices length:4*p.indexCount options:MTLResourceStorageModeShared];
-        if(!_model||!_indices)return NO;
+        id<MTLBuffer> model=[_device newBufferWithBytes:p.model length:sizeof(HullVertex)*p.modelCount options:MTLResourceStorageModeShared];
+        id<MTLBuffer> indices=[_device newBufferWithBytes:p.indices length:sizeof(uint32_t)*p.indexCount options:MTLResourceStorageModeShared];
+        if(!model||!indices)return NO;
+        _model=model;_indices=indices;
         // The static pavement is last in the first draw on the track.
         // Keep it opaque so early depth testing can reject covered samples.
         _courseEnd=_courseFirst=p.activeCount;
@@ -516,10 +522,11 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     dispatch_semaphore_t available=_slots[idx];
     // The CPU may replace or write only a buffer whose prior reader has retired.
     dispatch_semaphore_wait(available,DISPATCH_TIME_FOREVER);
-    if(!_buffers[idx]||_buffers[idx].length<total){
-        _buffers[idx]=[_device newBufferWithLength:MAX(262144,total+total/2) options:MTLResourceStorageModeShared];
-    }
     id<MTLBuffer> buf=_buffers[idx];
+    if(!buf||buf.length<total){
+        buf=[_device newBufferWithLength:MAX(262144,total+total/2) options:MTLResourceStorageModeShared];
+        if(buf)_buffers[idx]=buf;
+    }
     id<MTLCommandBuffer> cmd=[_queue commandBuffer];
     if(!buf||!cmd){dispatch_semaphore_signal(available);return NO;}
     if(bytes)memcpy(buf.contents,p.shapes,bytes);
@@ -656,7 +663,9 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(sample)sample->commit=CACurrentMediaTime();
     [cmd commit];
     if(sample)sample->submitted=CACurrentMediaTime();
-    if(!drawable){
+    if(queued){
+        *queued=cmd;
+    }else if(!drawable){
         [cmd waitUntilCompleted];
         if(sample)sample->finished=CACurrentMediaTime();
         return cmd.status==MTLCommandBufferStatusCompleted;
@@ -697,7 +706,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
                 NSPoint mouse=[view convertPoint:view.window.mouseLocationOutsideOfEventStream fromView:nil];
                 input.x=mouse.x;input.y=input.h-mouse.y;
             }
-            if(![self render:pass drawable:drawable]){_failed=YES;[NSApp stop:nil];}
+            if(![self render:pass drawable:drawable queued:NULL]){_failed=YES;[NSApp stop:nil];}
         }
     }
     _drawing=NO;
@@ -728,7 +737,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     if(!readback)return NO;
     uint8_t *pixels=readback.mutableBytes;
     for(NSUInteger frame=1;frame<count;frame++) @autoreleasepool {
-        if(![self render:pass drawable:nil])return NO;
+        if(![self render:pass drawable:nil queued:NULL])return NO;
         [out getBytes:pixels bytesPerRow:w*4 fromRegion:MTLRegionMake2D(0,0,w,h) mipmapLevel:0];
         if(!memcmp(reference,pixels,bytes))continue;
         NSUInteger first=0,changed=0;
@@ -769,7 +778,7 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
     pass.depthAttachment.storeAction=MTLStoreActionDontCare;
     if(!c.texture||!dest||!pass.depthAttachment.texture)return NO;
     do {
-        @autoreleasepool {if(![self render:pass drawable:nil])return NO;}
+        @autoreleasepool {if(![self render:pass drawable:nil queued:NULL])return NO;}
     } while(_profile && _profile->next<_profile->count);
     const char *report=_profile ? NULL : getenv("KLONE_FIRST_FRAME");
     if(report){
