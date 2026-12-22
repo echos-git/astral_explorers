@@ -28,8 +28,9 @@ typedef struct {
     const DebrisDraw *debris;
     size_t debrisCount;
     const void *terrain; size_t patchCount;
+    const float (*flex)[8]; size_t flexCount;
 } Packet;
-_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && sizeof(Packet)==448 && offsetof(Packet,terrain)==432 && offsetof(Packet,model)==368, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Input)==544 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && sizeof(Packet)==464 && offsetof(Packet,flex)==448 && offsetof(Packet,terrain)==432 && offsetof(Packet,model)==368, "Rust bridge layout mismatch");
 _Static_assert(offsetof(Packet,debris)==416 && sizeof(DebrisDraw)==56 && offsetof(DebrisDraw,pose)==8, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
@@ -446,12 +447,21 @@ static id<MTLComputePipelineState> computePipeline(id<MTLDevice> device,id<MTLLi
         [enc setRenderPipelineState:_pipelines[3]];
         [enc setDepthStencilState:_depth];
         [enc setVertexBuffer:_model offset:0 atIndex:0];
+        // Eight floats per slot, at most 2 KiB. These bytes are copied
+        // while the Rust presentation buffer still belongs to this frame.
+        static const float straight[8]={0};
+        if(p.flexCount){
+            [enc setVertexBytes:p.flex length:p.flexCount*sizeof(*p.flex) atIndex:3];
+        }else{
+            [enc setVertexBytes:straight length:sizeof(straight) atIndex:3];
+        }
         [enc setVertexBytes:p.scene length:sizeof(p.scene) atIndex:2];
         [enc drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:p.activeCount indexType:MTLIndexTypeUInt32
                        indexBuffer:_indices indexBufferOffset:0];
         // setVertexBytes copies each pose immediately. Keep the original
         // camera uniforms intact for the navball and subsequent passes.
         if(p.debrisCount){
+            if(p.flexCount) [enc setVertexBytes:straight length:sizeof(straight) atIndex:3];
             float scene[84];
             memcpy(scene,p.scene,sizeof(scene));
             for(size_t j=0;j<p.debrisCount;j++){

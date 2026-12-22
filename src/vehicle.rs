@@ -690,7 +690,10 @@ fn generate(
         let mut b = Builder {
             out,
             origin: [0.; 3],
+            // Bits 16..21 select the physical transform. Symmetric parts
+            // can flex differently while sharing one logical editor id.
             part: instance.index as u32
+                | ((slot as u32 & 63) << 16)
                 | (u32::from(plume) << 31)
                 | (u32::from(nozzle.fixed) << 29)
                 | (u32::from(instance.floating) << 28),
@@ -841,9 +844,16 @@ mod tests {
             ],
             &[FULL, FULL, Plume::default()],
         );
-        assert!(mesh.vertices.iter().all(|v| v.part != (1 << 31 | 2)));
+        assert!(
+            mesh.vertices
+                .iter()
+                .all(|v| v.part & !0x003f_0000 != (1 << 31 | 2))
+        );
         for (id, depth) in [(0, 13.05), (1, 9.86)] {
-            let mut plume = mesh.vertices.iter().filter(|v| v.part == (1 << 31 | id));
+            let mut plume = mesh
+                .vertices
+                .iter()
+                .filter(|v| v.part & !0x003f_0000 == (1 << 31 | id));
             assert!(plume.clone().any(|v| (v.pos[1] + depth).abs() < 1e-5));
             assert!(plume.all(|v| (v.pos[1] - v.normal[1] + depth).abs() < 1e-5));
         }

@@ -60,6 +60,9 @@ pub struct Model {
     pub active_count: usize,
     debris: Vec<DebrisMesh>,
     pub draws: Vec<DebrisDraw>,
+    // Quaternion and translation per active member. Independent of the
+    // vertex cache, exactly like the independent rigid debris transforms.
+    pub flex: Vec<[f32; 8]>,
     pub revision: u64,
     instances: Vec<Instance>,
     damage: Vec<u8>,
@@ -80,6 +83,7 @@ impl Model {
         debris: &[Debris],
     ) {
         self.draws.clear();
+        self.flex.clear();
         if self.revision != 0
             && self.instances == instances
             && self.deployed == deployed
@@ -172,6 +176,14 @@ impl Model {
             &outputs[..count],
             f.debris(),
         );
+        let poses = f.part_poses();
+        debug_assert!(poses.is_empty() || poses.len() == instances.len());
+        self.flex.extend(poses.iter().map(|p| p.packed()));
+        // Padding in the first shift carries the active count. Zero is
+        // the straight-mesh sentinel used by the bay, platform and debris.
+        if let Some(first) = self.flex.first_mut() {
+            first[7] = poses.len() as f32;
+        }
         firing
     }
     fn hit(&mut self, o: Vec3, d: Vec3) -> Option<usize> {
@@ -211,9 +223,9 @@ impl Model {
             let distance = c.dot(q) / det;
             if distance > 0.1 && distance < best {
                 best = distance;
-                // Mask the fin and floating tags. All copies of a part
+                // Mask the slot, fin and floating tags. All copies of a part
                 // carry the same logical index for whole-ring edits.
-                hit = Some((v[tri[0] as usize].part & !0x1e00_0000) as usize);
+                hit = Some((v[tri[0] as usize].part & !0x1e3f_0000) as usize);
             }
         }
         self.last_pick = Some((o, d, hit));
@@ -666,10 +678,41 @@ mod tests {
         assert!(!model.flight(report.instances(), true, &f));
         assert_eq!(model.revision, revision + 1);
         assert_eq!(model.outputs[2].power, 0.);
-        assert!(model.plume.vertices.iter().all(|v| v.part == 1 << 31 | 1));
+        assert!(
+            model
+                .plume
+                .vertices
+                .iter()
+                .all(|v| v.part == 1 << 31 | 1 << 16 | 1)
+        );
         f.set_throttle(0.5);
         assert!(model.flight(report.instances(), true, &f));
         assert_eq!(model.revision, revision + 1);
+    }
+
+    #[test]
+    fn flex_uses_the_live_pose_buffer_without_remeshing_the_rocket() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        let mut model = Model::default();
+        f.launch();
+        f.step(1.);
+        let parts = |f: &Flight| f.stages().len() - 1;
+        model.flight(&f.group(parts(&f)).instances, false, &f);
+        let old = model.revision;
+        let before = model.flex.clone();
+        assert_eq!(before[0][7] as usize, 10);
+        assert_ne!(before[8], before[9]);
+        f.step(2.);
+        model.flight(&f.group(parts(&f)).instances, false, &f);
+        assert_eq!(model.revision, old);
+        assert_ne!(model.flex, before);
+        let both = model
+            .mesh
+            .vertices
+            .iter()
+            .filter(|v| v.part & 0xffff == 8)
+            .fold(0_u64, |mask, v| mask | 1 << ((v.part >> 16) & 63));
+        assert_eq!(both, (1 << 8) | (1 << 9));
     }
 
     #[test]
@@ -693,7 +736,7 @@ mod tests {
         assert_eq!(model.revision, revision + 1);
         let mut tail = [f32::INFINITY; 2];
         for v in &model.mesh.vertices {
-            if v.part == ring as u32 {
+            if v.part & !0x003f_0000 == ring as u32 {
                 let i = usize::from(v.pos[0] < 0.);
                 tail[i] = tail[i].min(v.pos[1]);
             }

@@ -52,8 +52,13 @@ float3 readAxis(constant float* s, uint i) {return float3(s[i],s[i+1],s[i+2]);}
 inline float3 rotateFin(float3 v,float3 axis,float sn,float cs) {
     return v*cs+cross(axis,v)*sn+axis*(dot(axis,v)*(1.f-cs));
 }
+struct MemberPose { float4 rotation, shift; };
+float3 memberRotate(float3 v,float4 q) {
+    return v+2.f*cross(q.xyz,cross(q.xyz,v)+q.w*v);
+}
 vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex *vertices [[buffer(0)]],
-                                constant float *s [[buffer(2)]]) {
+                                constant float *s [[buffer(2)]],
+                                constant MemberPose *members [[buffer(3)]]) {
     HullVertex v=vertices[vid];
     float3 p=v.pos, n=v.normal;
     bool flame=(v.part & 0x80000000u)!=0u;
@@ -77,6 +82,12 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
         float throttle=(v.part & 0x20000000u)!=0u ? 1.f : s[83];
         p=throttle>0.f ? p+n*(flicker*sqrt(throttle)-1.f) : float3(0.f);
     }
+    uint slot=(v.part>>16)&63u;
+    if(!deck && slot<uint(members[0].shift.w)) {
+        MemberPose m=members[slot];
+        p=memberRotate(p,m.rotation)+m.shift.xyz;
+        n=memberRotate(n,m.rotation);
+    }
     float3x3 axes=float3x3(readAxis(s,59),readAxis(s,62),readAxis(s,65));
     float3 delta=deck ? readAxis(s,71)+p : readAxis(s,56)+axes*p;
     float3 normal=deck ? n : axes*n;
@@ -85,7 +96,7 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], device const HullVertex 
     float2 size=float2(s[0],s[1]);
     float2 center=float2(s[32],s[33])/size*float2(2,-2)+float2(-1,1);
     float4 clip=float4(center*depth+xy*(2*s[34])/size,.1f,depth);
-    uint part=v.part & ~0x1e000000u;
+    uint part=v.part & ~0x1e3f0000u;
     float selectAmount=(float(part)==s[11]) ? .56f :
                        (float(part)==s[69]) ? .42f : (float(part)==s[70] ? .18f : 0.f);
     float material=flame?1.f:(floating?-1.f:0.f);
