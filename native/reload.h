@@ -79,6 +79,7 @@ static BOOL probeDraw(ShaderSet *set,id<MTLDevice> device,id<MTLCommandQueue> qu
     };
     const float straight[8]={0};
     [enc setRenderPipelineState:set->_pipelines[3]];
+    [enc setFragmentTexture:hullTextures(device,queue,NULL,0) atIndex:5];
     [enc setDepthStencilState:state];
     [enc setVertexBytes:hull length:sizeof(hull) atIndex:0];
     [enc setVertexBytes:s length:sizeof(s) atIndex:2];

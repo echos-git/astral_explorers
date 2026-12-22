@@ -1,6 +1,6 @@
 //! Inspect a single captured draw without a window, graphics libraries or
 //! simulation. Build with --no-default-features on the checking machine.
-use astral_explorers::render::{PATCH_VERTICES, RecordedFrame};
+use astral_explorers::render::{ALBEDO_BYTES, PATCH_VERTICES, RecordedFrame};
 use std::{env, io, time::Instant};
 
 fn main() -> io::Result<()> {
@@ -17,7 +17,7 @@ fn main() -> io::Result<()> {
     let encoded = start.elapsed();
     let h = &f.header;
     println!(
-        "KFR2 pixels={}x{} viewport={}x{} mode={} shader_time={} revision={}",
+        "KFR3 pixels={}x{} viewport={}x{} mode={} shader_time={} revision={}",
         h.pixels[0], h.pixels[1], h.viewport[0], h.viewport[1], h.scene[2], h.scene[7], h.revision
     );
     println!(
@@ -31,11 +31,12 @@ fn main() -> io::Result<()> {
         f.poses.len()
     );
     println!(
-        "patches={} trees={} sprites={} effects={} bytes={} load_us={} encode_us={}",
+        "patches={} trees={} sprites={} effects={} textures={} bytes={} load_us={} encode_us={}",
         f.terrain.len() / PATCH_VERTICES,
         f.trees.len(),
         f.sprites.len(),
         f.effects.len(),
+        f.albedo.len() / ALBEDO_BYTES,
         bytes.len(),
         loaded.as_micros(),
         encoded.as_micros()

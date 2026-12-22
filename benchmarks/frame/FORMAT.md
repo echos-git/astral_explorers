@@ -1,4 +1,4 @@
-# KFR v2
+# KFR v3
 
 A [recording](../../src/render.rs) describes one complete draw at the point
 where the client hands its geometry to the renderer. It has no pointers,
@@ -15,7 +15,7 @@ cargo run --frozen --release --no-default-features --example frame_info -- targe
 
 All scalars are little endian. Every floating-point value is IEEE binary32
 and must be finite. There is no padding. The first four bytes are ASCII
-`KFR` and a binary version byte (2). The last four bytes hold IEEE CRC-32
+`KFR` and a binary version byte (3). The last four bytes hold IEEE CRC-32
 of all preceding bytes. The fixed header begins at offset 4.
 
 | File offset | Field | Representation |
@@ -27,7 +27,7 @@ of all preceding bytes. The fixed header begins at offset 4.
 | 32 | Main pose block prefix | u32 record count |
 | 36 | Scene uniforms in [shader order](../../native/pipeline.metal) | 92 floats |
 
-Ten counted batches follow at offset 404. Each starts with its own u32
+Eleven counted batches follow at offset 404. Each starts with its own u32
 element count, even when empty. Entries have the following field order.
 Colors are packed u32, red in bits 24–31 and alpha in bits 0–7.
 
@@ -43,6 +43,7 @@ Colors are packed u32, red in bits 24–31 and alpha in bits 0–7.
 | Trees | 32 | view position (3), up (3), height, u32 style |
 | Tree sprites | 32 | same layout as trees |
 | Effects | 56 | camera-relative center (3), age in seconds, normal (3), scale, direction (3), relative air density, u32 kind and seed |
+| Hull albedo | 1 | Raw bytes of consecutive 512 × 512 RGBA8 texture layers, row-major with origin at top left |
 
 Positions are metres, except screen coordinates in points with top-left
 origin, +X right and +Y down. The scene's first two floats give its own
@@ -52,6 +53,14 @@ value of zero. Hull draws use indexed triangle lists. Each 9 × 9 terrain
 grid uses the same 384 indices. Shapes use triples and glyph quads use six
 vertices. The low seven integer bits of the first member tag count the
 members. Moving landing gear also needs the stroke record after them.
+
+Bit 24 of a hull vertex's part word selects textured paint. Bits 8–15
+hold a one-based array layer and bits 25–26 give a soot level from 0 to 3.
+On these vertices the color word stores signed 16-bit U and V coordinates
+in its low and high halves, respectively, at 1,024 steps per repeat.
+Metal generates mipmaps from the captured base layers. A frame of a
+locally imported craft includes its mesh and diffuse maps. **Keep these
+recordings local**, just like the converted models.
 
 Up to 64 [effects](../../native/effects.metal) use the hull's east, up and
 south axes. Explosions (kind 0) and fragment bursts (1) carry part radius
@@ -67,6 +76,26 @@ The reader limits files to 128 MiB and checks sizes before reserving each
 batch. It verifies indices, draw and pose spans, extra shader reads for fins
 and gear, and expanded instance work before submission. The same checks run
 on encoding. An incompatible version or a nonempty trailing payload fails.
+
+## Local model inputs
+
+The [local mesh reader](../../src/imported_mesh.rs) consumes one AEM1 file
+per part. The four ASCII bytes `AEM1` precede three little-endian u32 counts
+for vertices, indices and maps. These arrays follow without padding.
+
+- Each vertex holds eight binary32 values for the part-local position in
+  metres, unit normal and UV, followed by a u32 map index. The origin is
+  halfway between the stack sockets, with +Y toward the nose. The renderer
+  places that origin half a part height below the upper socket.
+- Each triangle holds three u32 vertex indices, all using the same map.
+  Zero in the vertex map field selects plain hull paint. Positive indices
+  start at one.
+- Each map entry holds a u32 ID. The file `<id>.rgba` in the mesh directory
+  supplies one layer of the hull albedo batch described above.
+
+The assembly and its detached hardware share maps. The renderer uploads a
+new array only when the set of installed models changes. It keeps the native
+texture alive until queued draws finish.
 
 ## Desktop capture and replay
 

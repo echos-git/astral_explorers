@@ -61,8 +61,11 @@ typedef struct {
     size_t treeCount, spriteCount;
     const Effect *effects;
     size_t effectCount;
+    const uint8_t *albedo;
+    size_t albedoCount;
+    uint64_t albedoRevision;
 } Packet;
-_Static_assert(sizeof(Input)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && sizeof(Packet)==544 && offsetof(Packet,effects)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Input)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && sizeof(Packet)==568 && offsetof(Packet,albedo)==544 && offsetof(Packet,effects)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
 _Static_assert(offsetof(Packet,debris)==448 && sizeof(DebrisDraw)==64 && offsetof(DebrisDraw,pose)==8 && offsetof(DebrisDraw,flexStart)==56, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
@@ -300,6 +303,33 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     return [device newTextureWithDescriptor:d];
 }
 
+// One array covers every hull draw, including the released stages. Keep a
+// valid 1x1 binding on craft with no local materials and in the reload probe.
+static id<MTLTexture> hullTextures(id<MTLDevice> device,id<MTLCommandQueue> queue,
+                                   const uint8_t *pixels,size_t count){
+    NSUInteger side=count ? 512 : 1;
+    MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                      width:side height:side mipmapped:count>0];
+    d.textureType=MTLTextureType2DArray;
+    d.arrayLength=MAX(1,count);
+    d.storageMode=MTLStorageModeShared;
+    d.usage=MTLTextureUsageShaderRead;
+    id<MTLTexture> texture=[device newTextureWithDescriptor:d];
+    if(!texture || !count)return texture;
+    NSUInteger bytes=side*side*4;
+    for(size_t i=0;i<count;i++){
+        [texture replaceRegion:MTLRegionMake2D(0,0,side,side) mipmapLevel:0 slice:i
+                     withBytes:pixels+i*bytes bytesPerRow:side*4 bytesPerImage:bytes];
+    }
+    id<MTLCommandBuffer> cmd=[queue commandBuffer];
+    id<MTLBlitCommandEncoder> blit=[cmd blitCommandEncoder];
+    if(!blit)return nil;
+    [blit generateMipmapsForTexture:texture];
+    [blit endEncoding];
+    [cmd commit];
+    return texture;
+}
+
 #import "shader_set.h"
 
 @interface Renderer : NSObject <MTKViewDelegate, NSWindowDelegate, NSApplicationDelegate> {
@@ -317,6 +347,8 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     id<MTLDepthStencilState> _depth, _translucent, _background, _overlay;
     id<MTLBuffer> _model, _indices;
     uint64_t _revision;
+    id<MTLTexture> _albedo;
+    uint64_t _albedoRevision;
     size_t _courseFirst, _courseEnd;
     unsigned _stageHover;
     NSRange _stageSpan;
@@ -470,6 +502,11 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     // Commands retain these immutable buffers, so a new craft can replace both
     // without waiting for previous frames to leave the GPU.
     BOOL showModel=p.scene[34]>0 && p.activeCount>0;
+    if(showModel && (!_albedo || p.albedoRevision!=_albedoRevision)){
+        _albedo=hullTextures(_device,_queue,p.albedo,p.albedoCount);
+        if(!_albedo)return NO;
+        _albedoRevision=p.albedoRevision;
+    }
     if(showModel && p.revision!=_revision){
         id<MTLBuffer> model=[_device newBufferWithBytes:p.model length:sizeof(HullVertex)*p.modelCount options:MTLResourceStorageModeShared];
         id<MTLBuffer> indices=[_device newBufferWithBytes:p.indices length:sizeof(uint32_t)*p.indexCount options:MTLResourceStorageModeShared];
@@ -547,6 +584,7 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     if(showModel){
         [enc setRenderPipelineState:_shaders->_pipelines[3]];
         [enc setDepthStencilState:_depth];
+        [enc setFragmentTexture:_albedo atIndex:5];
         [enc setVertexBuffer:_model offset:0 atIndex:0];
         // Eight floats per slot plus one optional 32-byte leg pose. Copied
         // while the Rust presentation buffer still belongs to this frame.

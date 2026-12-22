@@ -2,6 +2,8 @@
 use astral_explorers::craft::{Instance, Profile};
 use astral_explorers::flight::gear::{FOLDED_DEPTH, FOLDED_RADIUS, HINGE_DEPTH, HINGE_RADIUS};
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
+#[path = "imported_mesh.rs"]
+mod imported;
 #[path = "rover_mesh.rs"]
 pub mod rover;
 
@@ -9,6 +11,7 @@ pub mod rover;
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    pub imports: imported::Assets,
 }
 
 pub use astral_explorers::render::HullVertex as Vertex;
@@ -722,6 +725,23 @@ fn generate(
         };
         let rim = h - crush;
         match spec.profile {
+            _ if !spec.model.is_empty() && !plume => {
+                if !b.out.imports.append(
+                    spec.model,
+                    &mut b.out.vertices,
+                    &mut b.out.indices,
+                    b.part,
+                    h,
+                    wear,
+                ) {
+                    // Keep a visible, selectable hull even if the user has
+                    // removed a locally converted model since the build.
+                    b.lathe(&[(0., 0., IRON), (0., r, PANEL), (h, r, IRON), (h, 0., 0)]);
+                }
+            }
+            _ if !spec.model.is_empty() && plume => {
+                b.nozzle([0., -rim, 0.], 0., r * 0.6, true);
+            }
             Profile::Jet => {
                 b.sides = 16;
                 if !plume {
@@ -847,7 +867,7 @@ fn generate(
                 let length = (v.pos[1] + h) * plume_scale;
                 v.pos[1] = length - h;
                 v.normal = [0., length, 0.];
-            } else if wear != 0 {
+            } else if wear != 0 && v.part & imported::TEXTURED == 0 {
                 // Fade discolored metal into soot near the lower edge.
                 let [x, y, z] = v.pos;
                 let edge = (-y / rim + 0.12 * x - 0.17 * z).clamp(0., 1.);

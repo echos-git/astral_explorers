@@ -168,6 +168,12 @@ impl Model {
         self.deck = deck;
         self.last_pick = None;
         self.revision += 1;
+        self.mesh.imports.prepare(
+            instances
+                .iter()
+                .chain(debris.iter().flat_map(|d| d.instances()))
+                .map(|i| i.part.spec().model),
+        );
         vehicle::build(&mut self.mesh, instances, deployed, damage);
         // Pick only physical hardware. The deck and exhaust aren't editable.
         self.pick_count = self.mesh.indices.len();

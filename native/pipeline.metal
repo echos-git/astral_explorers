@@ -74,6 +74,7 @@ struct HullRaster {
     float3 eye;
     float4 color;
     float4 light; // material, selection amount, incandescence, burn flag
+    uint page [[flat]]; // one-based diffuse texture layer, or zero for vertex paint
 };
 float3 readAxis(constant float* s, uint i) {return float3(s[i],s[i+1],s[i+2]);}
 inline float3 rotateFin(float3 v,float3 axis,float sn,float cs) {
@@ -89,7 +90,7 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], uint layer [[instance_id
                                 constant MemberPose *members [[buffer(3)]]) {
     HullVertex v=vertices[vid];
     if(layer && (v.part&255u)+1u!=uint(s[74]))
-        return {float4(0,0,-1,1),float3(0),float3(0),float4(0),float4(0)};
+        return {float4(0,0,-1,1),float3(0),float3(0),float4(0),float4(0),0u};
     float3 p=v.pos, n=v.normal;
     bool flame=(v.part & 0x80000000u)!=0u;
     bool track=v.part==0x40000001u;
@@ -165,7 +166,7 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], uint layer [[instance_id
         // pass the strict depth test again, darkening patches of the fill.
         if(depth>.1f)clip=float4(clip.xy/depth,fill ? 1.f : .5f,1.f);
         float4 color=fill ? float4(.015f,.38f,1.f,.52f) : float4(.32f,.88f,1.f,1.f);
-        return {clip,normal,-delta,color,float4(1,0,0,0)};
+        return {clip,normal,-delta,color,float4(1,0,0,0),0u};
     }
     uint part=v.part & 255u;
     float selectAmount=s[2]!=0.f ? 0.f : (float(part)==s[11]) ? .56f :
@@ -177,7 +178,14 @@ vertex HullRaster vehicleVertex(uint vid [[vertex_id]], uint layer [[instance_id
         selectAmount=-1.f;
     }
     float material=flame?1.f:(floating?-1.f:(track?-2.f:0.f));
-    return {clip,normal,-delta,decodeColor(v.color),float4(material,selectAmount,heat)};
+    uint page=(v.part & (1u<<24))!=0u ? (v.part>>8)&255u : 0u;
+    float4 color=decodeColor(v.color);
+    if(page){
+        float2 uv=float2(as_type<short2>(v.color))*(1.f/1024.f);
+        float soot=1.f-.21f*float((v.part>>25)&3u);
+        color=float4(uv,soot,1.f);
+    }
+    return {clip,normal,-delta,color,float4(material,selectAmount,heat),page};
 }
 // All positions are relative to the camera. Reuse one projection for
 // the main deck and the additional retained chassis in a paired run.
@@ -266,11 +274,17 @@ fragment float4 courseFragment(HullRaster in [[stage_in]],constant float* s [[bu
     return shadeHull(in,s,true);
 }
 
-fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[buffer(0)]]) {
+fragment float4 vehicleFragment(HullRaster in [[stage_in]],constant float* s [[buffer(0)]],
+                                texture2d_array<float> albedo [[texture(5)]]) {
     if(in.light.x>.5f){
         // An invisible plume tip must not write depth over later hardware.
         if(in.color.a<=0.f)discard_fragment();
         return in.color;
+    }
+    if(in.page){
+        constexpr sampler tiles(coord::normalized,address::repeat,filter::linear,mip_filter::linear);
+        float3 rgb=albedo.sample(tiles,in.color.xy,in.page-1u).rgb;
+        in.color=float4(rgb*in.color.z,1.f);
     }
     return shadeHull(in,s,false);
 }

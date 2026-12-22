@@ -82,6 +82,7 @@ fn frame() -> RecordedFrame {
             kind: Effect::SPARKS,
             seed: 0x7598_5ca3,
         }],
+        albedo: Vec::new(),
     }
 }
 
@@ -94,8 +95,8 @@ fn seal(mut bytes: Vec<u8>) -> Vec<u8> {
 fn t08_record_matches_fixed_byte_offsets_and_retains_float_bits() {
     let original = frame();
     let bytes = original.encode().unwrap();
-    assert_eq!(bytes.len(), 3596);
-    assert_eq!(&bytes[..4], b"KFR\x02");
+    assert_eq!(bytes.len(), 3600);
+    assert_eq!(&bytes[..4], b"KFR\x03");
     assert_eq!(&bytes[4..8], &2880_u32.to_le_bytes());
     assert_eq!(&bytes[20..28], &[16, 50, 84, 118, 152, 186, 220, 254]);
     assert_eq!(&bytes[404..408], &[3, 0, 0, 0]);
@@ -126,8 +127,22 @@ fn t08_effect_expansion_is_bounded_even_with_a_good_checksum() {
     assert!(f.encode().is_err());
     bytes.truncate(bytes.len() - 4);
     bytes[3532..3536].copy_from_slice(&(MAX_EFFECTS as u32 + 1).to_le_bytes());
-    bytes.extend_from_within(3536..3592);
+    bytes.splice(3592..3592, bytes[3536..3592].to_vec());
     assert!(RecordedFrame::decode(&seal(bytes)).is_err());
+}
+
+#[test]
+fn t08_texture_layers_are_self_contained_and_checked() {
+    let mut f = frame();
+    f.vertices[1].part = (1 << 24) | (1 << 8);
+    assert!(f.encode().is_err());
+    f.albedo.resize(ALBEDO_BYTES, 0x53);
+    assert_eq!(RecordedFrame::decode(&f.encode().unwrap()).unwrap(), f);
+    f.vertices[1].part = (1 << 24) | (2 << 8);
+    assert!(f.encode().is_err());
+    f.vertices[1].part = 0;
+    f.albedo.pop();
+    assert!(f.encode().is_err());
 }
 
 #[test]

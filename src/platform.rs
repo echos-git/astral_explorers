@@ -109,6 +109,9 @@ struct Packet {
     sprite_count: usize,
     effects: *const Effect,
     effect_count: usize,
+    albedo: *const u8,
+    albedo_count: usize,
+    albedo_revision: u64,
 }
 // Keep the packet, vertex strides and event layout checked at build time.
 const _: () = {
@@ -116,7 +119,9 @@ const _: () = {
     assert!(std::mem::offset_of!(Surface, viewport) == 8);
     assert!(size_of::<Input>() == 1568);
     assert!(std::mem::offset_of!(Input, pilot_path) == 544);
-    assert!(size_of::<Packet>() == 544);
+    assert!(size_of::<Packet>() == 568);
+    assert!(std::mem::offset_of!(Packet, albedo) == 544);
+    assert!(astral_explorers::render::ALBEDO_BYTES == 512 * 512 * 4);
     assert!(std::mem::offset_of!(Packet, effects) == 528);
     assert!(size_of::<Effect>() == 56);
     assert!(MAX_EFFECTS * size_of::<Effect>() < 4096);
@@ -261,6 +266,10 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             sprite_count: self.frame.terrain.trees.sprites.len(),
             effects: self.frame.effects.as_ptr(),
             effect_count: self.frame.effects.len().min(MAX_EFFECTS),
+            albedo: self.frame.model.mesh.imports.pixels.as_ptr(),
+            albedo_count: self.frame.model.mesh.imports.pixels.len()
+                / astral_explorers::render::ALBEDO_BYTES,
+            albedo_revision: self.frame.model.mesh.imports.revision,
         }
     }
 
@@ -289,6 +298,7 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             trees: land.trees.models,
             sprites: land.trees.sprites,
             effects: self.frame.effects,
+            albedo: model.mesh.imports.pixels,
         }
     }
 }
@@ -304,6 +314,7 @@ impl Host<fn(&Input, &mut Frame)> {
         let model = &mut host.frame.model;
         model.mesh.vertices = record.vertices;
         model.mesh.indices = record.indices;
+        model.mesh.imports.pixels = record.albedo;
         model.revision = h.revision;
         // The capture already resolved the active plume prefix.
         model.active_count = h.active_count as usize;

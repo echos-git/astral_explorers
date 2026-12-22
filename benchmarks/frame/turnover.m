@@ -237,6 +237,32 @@ static void skyChanges(Renderer *r,Packet *p,MTLRenderPassDescriptor *a){
     require([night isEqual:readColor(b)],"cached and fresh sky agree");
 }
 
+// Two flat-colour maps. Only the second is green in the lower left.
+// A tiled UV of (-.75,.75) must resolve that quadrant on both MSAA paths.
+static void diffuseLayers(Renderer *r,Fixture *frame,MTLRenderPassDescriptor *pass){
+    NSMutableData *pages=[NSMutableData dataWithLength:2*512*512*4];
+    uint8_t *rgba=pages.mutableBytes;
+    for(int i=0;i<2*512*512;i++){
+        bool green=i>=512*512 && i%512<256 && (i/512)%512>=256;
+        rgba[4*i+green]=255;
+    }
+    prepare(r,224,YES,r->_revision+1);
+    Packet *p=&frame->data;
+    p->albedo=rgba;p->albedoCount=2;p->albedoRevision=1;
+    p->shapeCount=0;
+    for(int page=2;page>0;page--){
+        for(int i=0;i<3;i++){
+            frame->hull[i].part=(1u<<24)|(page<<8);
+            frame->hull[i].color=(768u<<16)|(uint16_t)-768;
+        }
+        p->revision++;
+        require([r render:pass drawable:nil queued:NULL],"hull diffuse draw");
+        NSData *out=readColor(pass);
+        const uint8_t *bgra=(const uint8_t *)out.bytes+4*(224*53+13);
+        require(page==2 ? bgra[1]>bgra[2]+32 : bgra[2]>bgra[1]+32,"hull layer, repeat and UV");
+    }
+}
+
 static void exercise(id<MTLDevice> dev,NSString *code,NSUInteger samples){
     Fixture frame;
     Renderer *r=[Renderer new];
@@ -281,7 +307,8 @@ static void exercise(id<MTLDevice> dev,NSString *code,NSUInteger samples){
     }
     skyChanges(r,&frame.data,c);
     bursts(r,&frame.data,c);
-    fprintf(stderr,"%lux MSAA: 5 then 1 in flight, 6 allocation failures, 6 ring reuses, sky and effect checks passed\n",samples);
+    diffuseLayers(r,&frame,c);
+    fprintf(stderr,"%lux MSAA: 5 then 1 in flight, 6 allocation failures, 6 ring reuses, sky, effect and texture checks passed\n",samples);
 }
 
 int main(int argc,char **argv){

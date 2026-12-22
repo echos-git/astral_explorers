@@ -1,4 +1,4 @@
-//! API-independent draw data and single-frame capture (KFR v2).
+//! API-independent draw data and single-frame capture (KFR v3).
 //! Coordinates and shader bindings are described in benchmarks/frame/FORMAT.md.
 //! No native handles, persistent buffer addresses, clocks or simulation state.
 use std::{
@@ -7,8 +7,9 @@ use std::{
     path::Path,
 };
 
-const TAG: &[u8; 4] = b"KFR\x02";
+const TAG: &[u8; 4] = b"KFR\x03";
 const LIMIT: usize = 128 << 20;
+pub const ALBEDO_BYTES: usize = 512 * 512 * 4;
 pub const PATCH_VERTICES: usize = 81;
 pub type Scene = [f32; 92];
 pub type MemberPose = [f32; 8];
@@ -44,6 +45,7 @@ macro_rules! scalar {
     };
 }
 scalar!(i16, |_| true);
+scalar!(u8, |_| true);
 scalar!(u16, |_| true);
 scalar!(u32, |_| true);
 scalar!(u64, |_| true);
@@ -238,6 +240,7 @@ batches! {
     trees: Tree,
     sprites: Tree,
     effects: Effect,
+    albedo: u8,
 }
 
 impl RecordedFrame {
@@ -273,6 +276,14 @@ impl RecordedFrame {
             || self.draws.len() > 65_536
         {
             return Err(invalid("invalid frame geometry"));
+        }
+        let layers = self.albedo.len() / ALBEDO_BYTES;
+        if !self.albedo.len().is_multiple_of(ALBEDO_BYTES)
+            || self.vertices.iter().any(|v| {
+                v.part & (1 << 24) != 0 && !(1..=layers).contains(&((v.part as usize >> 8) & 255))
+            })
+        {
+            return Err(invalid("invalid hull texture layer"));
         }
         if self.effects.len() > MAX_EFFECTS
             || self.effects.iter().any(|e| {

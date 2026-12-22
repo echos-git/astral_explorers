@@ -31,6 +31,7 @@ fn v(p: Vec3) -> V {
 }
 
 pub fn build(mesh: &mut Mesh) -> Parts {
+    mesh.imports.prepare(std::iter::empty());
     mesh.vertices.clear();
     mesh.indices.clear();
     let mut b = Builder {
