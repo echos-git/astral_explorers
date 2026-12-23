@@ -219,7 +219,7 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn model_and_catalogue(craft: &Craft, start: &Start) -> (u32, u32) {
+pub(crate) fn model_and_catalogue(craft: &Craft, start: &Start) -> (u32, u32) {
     // A local catalogue should not invalidate stock-only mission tapes.
     let imported =
         |c: &Craft| (0..c.logical_len()).any(|i| c.part(i).is_some_and(|p| p.spec().imported));
@@ -451,4 +451,28 @@ impl Playback<'_> {
         }
         Ok(true)
     }
+}
+
+// LAN input reuses KMR's checked pilot edges. Reject variable-size file
+// operations before decoding, including programs and terrain replacement.
+pub(crate) fn write_input(out: &mut Vec<u8>, cmd: &Command) -> Result<()> {
+    if matches!(
+        cmd,
+        Command::Terrain(_) | Command::Program { .. } | Command::Suspend(_)
+    ) {
+        return Err(Error::Command);
+    }
+    command::encode(out, cmd)
+}
+
+pub(crate) fn read_input(data: &[u8]) -> Result<Command> {
+    if !matches!(data.first(), Some(0..=3 | 5..=20)) {
+        return Err(Error::Command);
+    }
+    let mut r = Reader(data);
+    let cmd = command::decode(&mut r)?;
+    if !r.0.is_empty() {
+        return Err(Error::Format);
+    }
+    Ok(cmd)
 }

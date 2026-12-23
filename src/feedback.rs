@@ -160,6 +160,19 @@ impl History {
         self.events.push(e);
     }
 
+    /// An observation has one world pose but a different sound path
+    /// for a participant and a nearby spectator. Each history assigns
+    /// its own monotonically increasing IDs after coalescing.
+    pub(super) fn share(&mut self, companions: &mut [Flight], bodies: &[usize], event: Event) {
+        self.push(event);
+        for (i, ship) in companions.iter_mut().enumerate() {
+            ship.feedback.push(Event {
+                cockpit: bodies.contains(&(i + 1)),
+                ..event
+            });
+        }
+    }
+
     pub(super) fn contact(&mut self, c: Contact) {
         if c.impulse <= 0. {
             return;
@@ -259,19 +272,19 @@ impl Flight {
     pub(super) fn collect_feedback(&mut self) {
         for d in &mut self.debris {
             for e in d.feedback.events.drain(..) {
-                self.feedback.push(e);
+                self.feedback.share(&mut self.companions, &[], e);
             }
         }
         for c in &self.contacts.starts {
             let [a, b] = c.bodies;
             let velocity = |index: usize| {
-                if index == 0 {
-                    self.vel
+                if let Some(ship) = self.ship(index) {
+                    ship.vel
                 } else {
-                    self.debris[index - 1].vel
+                    self.piece(index).vel
                 }
             };
-            self.feedback.push(Event {
+            let event = Event {
                 id: 0,
                 time: c.time,
                 pos: c.position,
@@ -281,15 +294,40 @@ impl Flight {
                     closing: c.closing_speed,
                     impulse: c.impulse.len(),
                 },
-            });
+            };
+            self.feedback.share(&mut self.companions, &c.bodies, event);
         }
         self.feedback.expire(self.time);
+        for ship in &mut self.companions {
+            ship.feedback.expire(self.time);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t10_tank_cues_reach_all_pilots_and_expire_on_the_same_clock() {
+        let tank = Craft::decode("KSP7 0 Ba").unwrap();
+        let mut f = Flight::formation(&tank, Site::Orbit).unwrap();
+        f.add_ship(&tank, Site::Orbit).unwrap();
+        f.add_ship(&tank, Site::Orbit).unwrap();
+        f.vent(1, 0, 8.);
+        let leak = f.events()[0];
+        for (id, ship) in f.ships().enumerate() {
+            assert_eq!(
+                ship.events(),
+                &[Event {
+                    cockpit: id == 1,
+                    ..leak
+                }]
+            );
+        }
+        f.step(leak.cue.lifetime() + CONTROL_DT);
+        assert!(f.ships().all(|ship| ship.events().is_empty()));
+    }
 
     #[test]
     fn leak_origin_follows_the_mounted_shell() {

@@ -13,7 +13,7 @@ pub(super) struct Gap {
 
 impl Gap {
     fn reach(f: &Flight, id: usize, axis: Vec3) -> Option<(f64, Vec3)> {
-        let steady = if id == 0 {
+        let steady = if let Some(f) = f.ship(id) {
             f.attitude.axes == Vec3::ZERO
                 && f.hold == Hold::Inertial
                 && !f.ground.transmitting
@@ -21,7 +21,7 @@ impl Gap {
                 && f.stress.elastic_energy == 0.
                 && f.stress.flex == 0.
         } else {
-            f.debris[id - 1].quiet_frame()
+            f.piece(id).quiet_frame()
         };
         if !steady {
             return None;

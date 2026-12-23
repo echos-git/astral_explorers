@@ -210,7 +210,7 @@ impl Compression {
 
 impl Workspace {
     pub(super) fn start_compression(&mut self, world: &mut Flight) -> bool {
-        if self.contacts.len() != 4 {
+        if !world.companions.is_empty() || self.contacts.len() != 4 {
             return false;
         }
         let c = &self.contacts[0];

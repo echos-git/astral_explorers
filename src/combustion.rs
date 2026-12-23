@@ -6,13 +6,19 @@ use crate::craft::routing::combustible;
 
 impl Flight {
     fn ruptures(&self) -> impl Iterator<Item = (usize, usize, bool, [f64; 3])> + '_ {
-        self.layout
-            .routing
-            .ruptures(self.stages.len() - 1)
-            .map(|(slot, sudden, fuel)| (0, slot, sudden, fuel))
-            .chain(self.debris.iter().enumerate().flat_map(|(i, d)| {
-                d.ruptures()
-                    .map(move |(slot, sudden, fuel)| (i + 1, slot, sudden, fuel))
+        std::iter::once(self)
+            .chain(&self.companions)
+            .enumerate()
+            .flat_map(|(id, ship)| {
+                ship.layout
+                    .routing
+                    .ruptures(ship.stages.len() - 1)
+                    .map(move |(slot, sudden, fuel)| (id, slot, sudden, fuel))
+            })
+            .chain(self.debris.iter().enumerate().flat_map(move |(i, d)| {
+                d.ruptures().map(move |(slot, sudden, fuel)| {
+                    (i + 1 + self.companions.len(), slot, sudden, fuel)
+                })
             }))
     }
 
@@ -55,7 +61,7 @@ impl Flight {
             direction,
             rate,
         };
-        self.feedback.push(e);
+        self.feedback.share(&mut self.companions, &[body], e);
     }
 
     pub(super) fn combust(&mut self, dt: f64) {
@@ -73,7 +79,7 @@ impl Flight {
             let kg = combustible(spent);
             if (self.time * 10.).floor() > ((self.time - dt) * 10.).floor() || spent == amounts {
                 if kg > 0. {
-                    self.feedback.push(e);
+                    self.feedback.share(&mut self.companions, &[body], e);
                 } else {
                     self.vent(body, slot, rate);
                 }
@@ -83,8 +89,8 @@ impl Flight {
 
         // Drain before delivery. Even a closed cycle of secondary failures
         // can therefore produce at most one burst per original physical tank.
-        // The two launch designs each contain at most MAX_PARTS members.
-        for _ in 0..2 * MAX_PARTS {
+        // Each launch design contains at most MAX_PARTS members.
+        for _ in 0..(2 + self.companions.len()) * MAX_PARTS {
             let next = self.ruptures().find(|r| r.2);
             let Some((body, slot, _, _)) = next else {
                 break;
@@ -94,7 +100,7 @@ impl Flight {
             let kg = combustible(removed);
             if kg > 0. {
                 e.cue = Cue::Explosion { part, kg };
-                self.feedback.push(e);
+                self.feedback.share(&mut self.companions, &[body], e);
                 self.blast(body, slot, kg, true);
             } else {
                 self.vent(body, slot, removed.iter().sum());

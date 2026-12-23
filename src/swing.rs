@@ -794,6 +794,18 @@ mod tests {
                 single.attitude.basis = pair.collider(1).basis;
                 single.pos = pair.debris[0].pos;
                 single.vel = pair.vel;
+                // The same flexing hull can be a second pilot's ship.
+                // Its sweep must use that ship's inertia even without debris.
+                let mut fleet = single.clone();
+                let mut guest = pair.clone();
+                guest.debris.clear();
+                guest.target = None;
+                fleet.companions.push(guest);
+                let end = w.trial(&fleet, dt, None);
+                w.candidates(&fleet, dt);
+                w.first(&fleet, &end, dt, false).unwrap();
+                assert_eq!(w.contacts.len(), usize::from(depth > 0.));
+
                 single.debris.push(debris::release_whole(&pair));
                 let mut transfer = Vec3::ZERO;
                 for (mut world, mass) in [(pair, 1.), (single, 2.)] {

@@ -26,7 +26,8 @@ mod swing;
 
 /// Latest impact. At first touch a coupled contact has no impulse yet.
 /// Body 0 is the pilot or its wreck. Body
-/// n+1 is debris[n]. Indices are stable because releases only append.
+/// IDs 1..=companions.len() are additional ships, then fragments in
+/// release order within the current roster. The initial ship slots stay reserved after disconnect.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Collision {
     pub time: f64,
@@ -171,11 +172,32 @@ pub(super) struct SupportLink {
 }
 
 impl Flight {
+    pub(super) fn insert_ship_slot(&mut self, slot: usize) {
+        let shift = |id: &mut usize| {
+            if *id >= slot {
+                *id += 1;
+            }
+        };
+        for link in &mut self.supports {
+            shift(&mut link.upper);
+            shift(&mut link.lower);
+        }
+        for hit in self
+            .last_collision
+            .iter_mut()
+            .chain(&mut self.contacts.starts)
+        {
+            hit.bodies.iter_mut().for_each(shift);
+        }
+        self.contacts.index.invalidate();
+        self.manifold.clear();
+    }
+
     fn park_body(&mut self, id: usize) {
-        if id == 0 {
-            self.park_on_hardware()
+        if let Some(ship) = self.ship_mut(id) {
+            ship.park_on_hardware()
         } else {
-            self.debris[id - 1].park_on_hardware()
+            self.piece_mut(id).park_on_hardware()
         }
     }
 
@@ -202,10 +224,10 @@ impl Flight {
                 continue;
             }
             if !self.collider(link.lower).rest {
-                if link.upper == 0 {
-                    self.wake()
+                if let Some(ship) = self.ship_mut(link.upper) {
+                    ship.wake()
                 } else {
-                    self.debris[link.upper - 1].wake()
+                    self.piece_mut(link.upper).wake()
                 }
             }
             self.supports.swap_remove(i);
@@ -242,7 +264,10 @@ impl Flight {
 impl Flight {
     pub(super) fn collider(&self, id: usize) -> View<'_> {
         if id != 0 {
-            return self.debris[id - 1].collider();
+            return match self.ship(id) {
+                Some(ship) => ship.collider(0),
+                None => self.piece(id).collider(),
+            };
         }
         let props = self.airframe.properties(&self.stages);
         let (hull, _) = self.geometry(props);
@@ -290,12 +315,12 @@ impl Flight {
                 loads[slot].force = loads[slot].force + force;
                 loads[slot].torque = loads[slot].torque + r.cross(force);
             }
-            let response = if id == 0 {
-                let row = self.physical_row();
-                self.structure
-                    .pulse_work(row, &self.stages[row].loads, &mut loads)
+            let response = if let Some(ship) = self.ship_mut(id) {
+                let row = ship.physical_row();
+                ship.structure
+                    .pulse_work(row, &ship.stages[row].loads, &mut loads)
             } else {
-                self.debris[id - 1].pulse_work(&mut loads)
+                self.piece_mut(id).pulse_work(&mut loads)
             };
             let Some(w) = response else { return 0.5 };
             work[side] = w;
@@ -308,10 +333,10 @@ impl Flight {
         if hit.impulse == Vec3::ZERO {
             return;
         }
-        if id != 0 {
-            self.debris[id - 1].strike(hit);
+        if let Some(ship) = self.ship_mut(id) {
+            ship.strike(hit);
         } else {
-            self.strike(hit);
+            self.piece_mut(id).strike(hit);
         }
     }
 }
@@ -571,7 +596,7 @@ impl Constraint {
     /// have a Collision start, so only their sliding contributes here.
     fn feedback(patch: &[Self], world: &Flight, motion: &[Motion]) -> Option<feedback::Contact> {
         let [a, b] = patch[0].ids;
-        let terrain = a > world.debris.len();
+        let terrain = a >= world.body_count();
         let mut strongest = 0.;
         let mut sample = None;
         for c in patch {
@@ -1372,7 +1397,11 @@ impl Workspace {
         self.stats.batches += 1;
         self.tracks.clear();
         self.pairs.clear();
-        for id in 0..=world.debris.len() {
+        for id in 0..world.body_count() {
+            // Launch clamps own a waiting ship until its first ignition.
+            if world.ship(id).is_some_and(|s| s.status == Status::Pad) {
+                continue;
+            }
             let track = if id == 0
                 && let Some(p) = &self.reserved
             {
@@ -1419,8 +1448,7 @@ impl Workspace {
     fn reset_proxies(&mut self, world: &Flight) {
         self.solids.clear();
         self.sweeps.clear();
-        self.sweeps
-            .resize(world.debris.len() + 1, BodySweep::default());
+        self.sweeps.resize(world.body_count(), BodySweep::default());
     }
 
     fn proxy(&mut self, id: usize, start: &Flight, end: &Flight, dt: f64) {
@@ -1431,10 +1459,10 @@ impl Workspace {
         let new = end.collider(id);
         let projected = new.hull.pushed_since(start.time);
         let momentum = |f: &Flight| {
-            if id == 0 {
-                f.angular_momentum()
+            if let Some(ship) = f.ship(id) {
+                ship.angular_momentum()
             } else {
-                f.debris[id - 1].angular_momentum()
+                f.piece(id).angular_momentum()
             }
         };
         let coast = dt > 0.
@@ -1444,10 +1472,12 @@ impl Workspace {
             && new.coast.is_some()
             && momentum(start) == momentum(end);
         let elastic = |f: &Flight| {
-            if id == 0 {
-                !f.ground.transmitting && !f.structure.vibrating() && f.stress.utilization <= 1.
+            if let Some(ship) = f.ship(id) {
+                !ship.ground.transmitting
+                    && !ship.structure.vibrating()
+                    && ship.stress.utilization <= 1.
             } else {
-                f.debris[id - 1].static_elastic()
+                f.piece(id).static_elastic()
             }
         };
         // With a static elastic response the entire step uses loads
@@ -2003,7 +2033,7 @@ impl Workspace {
     fn resolve(&mut self, world: &mut Flight, dt: f64, sustained: bool) {
         self.motion.clear();
         self.frames.clear();
-        for id in 0..=world.debris.len() {
+        for id in 0..world.body_count() {
             let view = world.collider(id);
             self.motion.push(Motion::new(&view));
             self.frames.push(manifold::Frame::new(&view));
@@ -2261,18 +2291,23 @@ impl Workspace {
         for (id, body) in self.motion[..count].iter().enumerate() {
             let factor = body.mode.factor();
             if factor < 1. {
-                if id == 0 {
-                    world
-                        .structure
-                        .attenuate(world.physical_row(), &mut world.stress, factor);
+                if let Some(ship) = world.ship_mut(id) {
+                    ship.structure
+                        .attenuate(ship.physical_row(), &mut ship.stress, factor);
                 } else {
-                    world.debris[id - 1].attenuate(factor);
+                    world.piece_mut(id).attenuate(factor);
                 }
             }
         }
         for patch in self.contacts.chunk_by(|a, b| a.ids == b.ids) {
             if let Some(sample) = Constraint::feedback(patch, world, &self.motion) {
                 world.feedback.contact(sample);
+                for (i, ship) in world.companions.iter_mut().enumerate() {
+                    ship.feedback.contact(feedback::Contact {
+                        cockpit: patch[0].ids.contains(&(i + 1)),
+                        ..sample
+                    });
+                }
             }
             // Quiet supports and sliding corrections should not pay for
             // two frame solves. Only an actual approach can start a pulse.
@@ -2388,7 +2423,7 @@ impl Workspace {
         // spend its remaining clearance, but pushing it through the pad
         // would produce an instantaneous jump in the next trial sweep.
         let real = self.contacts.len();
-        let fixed = world.debris.len() + 1;
+        let fixed = world.body_count();
         for id in 0..fixed {
             if self.contacts[mutual..real].iter().any(|c| c.ids[1] == id)
                 || !self.contacts[..mutual].iter().any(|c| c.ids.contains(&id))
@@ -2433,7 +2468,7 @@ impl Workspace {
         iterate::<true>(&mut self.contacts, &mut self.motion, 12, &mut self.accounts);
         // These clearance limits are neither impacts nor load-bearing feet.
         self.contacts.truncate(real);
-        for (id, m) in self.motion[..=world.debris.len()].iter().enumerate() {
+        for (id, m) in self.motion[..world.body_count()].iter().enumerate() {
             let d = m.vel.dot(m.vel);
             if d <= 1e-22 {
                 continue;
@@ -2443,10 +2478,10 @@ impl Workspace {
             } else {
                 m.vel
             };
-            if id == 0 {
-                world.displace(shift);
+            if let Some(ship) = world.ship_mut(id) {
+                ship.displace(shift);
             } else {
-                world.debris[id - 1].displace(shift);
+                world.piece_mut(id).displace(shift);
             }
         }
     }
@@ -2482,8 +2517,24 @@ impl Workspace {
         warp: Option<usize>,
     ) -> Box<Flight> {
         let mut trial = self.snapshot(world);
+        let sweep = matches!(step, VehicleStep::Sweep(_));
         self.advance_pilot(&mut trial, step, warp);
-        while let Some(earlier) = trial.advance_pieces() {
+        while let Some(earlier) = trial.advance_pieces(warp, sweep) {
+            if earlier == world.time {
+                // Guidance can stage or a newly requested jet pulse can
+                // interrupt a coast immediately. The first ship still at
+                // the start is the one that shortened the trial to zero.
+                let i = trial
+                    .companions
+                    .iter()
+                    .position(|s| s.time == earlier)
+                    .expect("zero-duration vehicle transition");
+                let changed = trial.companions.swap_remove(i);
+                trial.as_mut().clone_from(world);
+                trial.companions[i] = changed;
+                trial.gather_releases();
+                break;
+            }
             assert!(earlier > world.time && earlier < trial.time);
             self.stats.refinements += 1;
             trial.as_mut().clone_from(world);
@@ -2493,7 +2544,7 @@ impl Workspace {
     }
 
     fn forward(&mut self, world: &mut Flight, target: f64, warp: Option<usize>) {
-        if world.debris.iter().any(Debris::can_interrupt) {
+        if !world.companions.is_empty() || world.debris.iter().any(Debris::can_interrupt) {
             let mut trial = self.trial(world, target, warp);
             std::mem::swap(world, trial.as_mut());
             self.trial = Some(trial);
@@ -2501,7 +2552,7 @@ impl Workspace {
             // Parked bodies and inert singletons cannot interrupt the pilot.
             if self.reserved.is_some() {
                 world.time = target;
-                assert!(world.advance_pieces().is_none());
+                assert!(world.advance_pieces(warp, false).is_none());
                 return;
             }
             assert!(world.unopposed(target, warp).is_none());
@@ -2512,7 +2563,10 @@ impl Workspace {
     /// *between* pieces should not cost another guidance update. Keep the
     /// full pilot step speculative until all pieces reach the same time.
     fn advance_apart(&mut self, world: &mut Flight, target: f64) -> bool {
-        if world.status != Status::Flying
+        // A second pilot can interrupt the step or enter a contact sweep.
+        // Only a single pilot can reserve an uninterrupted path.
+        if !world.companions.is_empty()
+            || world.status != Status::Flying
             || world.tracking_target()
             || world.ground.transmitting
             || world.supports.iter().any(|s| s.upper == 0 || s.lower == 0)
@@ -2524,7 +2578,10 @@ impl Workspace {
         next.advance_vehicle(target, None);
         // The ordinary one-pass case needs neither a second world copy
         // nor a separate pass over the tracks.
-        if self.pairs.is_empty() && next.time == target && next.advance_pieces().is_none() {
+        if self.pairs.is_empty()
+            && next.time == target
+            && next.advance_pieces(None, false).is_none()
+        {
             std::mem::swap(world, &mut next);
             self.trial = Some(next);
             world.commit_piece_cuts();
@@ -2624,7 +2681,7 @@ impl Workspace {
         } else {
             world.time
         };
-        while world.time < target && world.status != Status::Pad {
+        while world.time < target && (world.status != Status::Pad || !world.companions.is_empty()) {
             // Only accepted common epochs reach this point. Return before
             // another sweep can carry a new source past its neighbours.
             if (world.time != began || world.collision_count != initial_hits)
@@ -2738,8 +2795,8 @@ impl Workspace {
                 for &pair in &self.pairs {
                     for id in pair {
                         let view = world.collider(id);
-                        if id != 0 && view.thrust > 0. {
-                            let change = world.debris[id - 1].feed_change();
+                        if id > world.companions.len() && view.thrust > 0. {
+                            let change = world.piece(id).feed_change();
                             if change > start {
                                 until = until.min(change);
                             }
@@ -2767,7 +2824,7 @@ impl Workspace {
                 self.stats.trials += 1;
                 // Pairs are sorted. Only a local pilot encounter needs
                 // to stop at the first actual fuel source change.
-                let step = if self.pairs[0][0] == 0 {
+                let step = if self.pairs[0][0] <= world.companions.len() {
                     VehicleStep::Sweep(&mut until)
                 } else {
                     VehicleStep::Free(until)
@@ -2862,10 +2919,8 @@ impl Workspace {
             }
             if world.time < until
                 || world.time == start
-                || warp.is_some_and(|i| {
-                    impacts != world.collision_count
-                        || TIME_WARP_RATES[i] > world.time_warp_limit().0
-                })
+                || warp
+                    .is_some_and(|i| impacts != world.collision_count || world.below_warp_band(i))
             {
                 break;
             }
@@ -3389,6 +3444,21 @@ mod tests {
                 assert_eq!(piece.propellants(0).unwrap(), [0.; 3]);
             }
         }
+    }
+
+    #[test]
+    fn t10_guest_and_fragment_collide_away_from_the_powered_host() {
+        let craft = Craft::decode("KSP7 0 BaDa").unwrap();
+        let mut f = Flight::formation(&craft, Site::Orbit).unwrap();
+        f.set_throttle(1.);
+        f.companions.push(tank_crossing(0., false));
+        f.gather_releases();
+
+        f.step(CONTROL_DT);
+        assert_eq!(f.collision_starts()[0].bodies, [1, 2]);
+        assert!(!f.encounters.limited);
+        assert!(f.ships().all(|s| s.time == f.time));
+        assert!(f.debris.iter().all(|p| p.time == f.time));
     }
 
     #[test]

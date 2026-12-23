@@ -1,0 +1,213 @@
+//! AEL v1. All integers and KMR scalars are little endian. Every frame
+//! starts with a checked u32 payload length. Never allocate a claimed size.
+use super::*;
+use crate::{
+    checkpoint::checksum,
+    recording::{self, Start},
+};
+use std::io::{Read, Write};
+
+pub(super) const TAG: &[u8; 4] = b"AEL\x01";
+pub(super) const MAX_FRAME: usize = Craft::MAX_SAVE_BYTES + 64;
+const CHUNK: usize = 64 * 1024;
+
+pub(super) struct Link {
+    socket: TcpStream,
+    incoming: Vec<u8>,
+    consumed: usize,
+    outgoing: Vec<u8>,
+    sent: usize,
+    last: Instant,
+}
+
+impl Link {
+    pub fn new(socket: TcpStream) -> io::Result<Self> {
+        socket.set_nonblocking(true)?;
+        socket.set_nodelay(true)?;
+        Ok(Self {
+            socket,
+            incoming: Vec::new(),
+            consumed: 0,
+            outgoing: Vec::new(),
+            sent: 0,
+            last: Instant::now(),
+        })
+    }
+
+    pub fn receive(&mut self, now: Instant) -> io::Result<()> {
+        self.incoming.drain(..self.consumed);
+        self.consumed = 0;
+        let mut buf = [0; CHUNK];
+        if self.incoming.len() <= MAX_FRAME + 4 {
+            match self.socket.read(&mut buf) {
+                Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
+                Ok(n) => {
+                    self.incoming.extend_from_slice(&buf[..n]);
+                    self.last = now;
+                }
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e),
+            }
+        }
+        if now.saturating_duration_since(self.last) > Duration::from_secs(5) {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        Ok(())
+    }
+
+    pub fn next(&mut self) -> io::Result<Option<&[u8]>> {
+        let rest = &self.incoming[self.consumed..];
+        let Some((word, tail)) = rest.split_first_chunk::<4>() else {
+            return Ok(None);
+        };
+        let n = u32::from_le_bytes(*word) as usize;
+        if !(1..=MAX_FRAME).contains(&n) {
+            return Err(invalid());
+        }
+        let Some(payload) = tail.get(..n) else {
+            return Ok(None);
+        };
+        self.consumed += 4 + n;
+        Ok(Some(payload))
+    }
+
+    pub fn queue(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if bytes.len() > MAX_FRAME || self.outgoing.len() + bytes.len() > MAX_FRAME + CHUNK {
+            return Err(io::ErrorKind::OutOfMemory.into());
+        }
+        frame(&mut self.outgoing, bytes);
+        Ok(())
+    }
+
+    // The journal is already framed. A peer advances its cursor only
+    // after the whole prefix is privately queued. A blocked socket keeps
+    // one chunk, never a growing trail of stale clock anchors.
+    pub fn journal(&mut self, log: &[u8], cursor: &mut usize, pulse: &[u8]) -> io::Result<()> {
+        if self.sent == 0 && self.outgoing.len() < CHUNK {
+            let end = log.len().min(*cursor + CHUNK);
+            self.outgoing.extend_from_slice(&log[*cursor..end]);
+            *cursor = end;
+            if end == log.len() {
+                self.queue(pulse)?;
+            }
+        }
+        self.flush()
+    }
+
+    pub fn flush(&mut self) -> io::Result<()> {
+        if self.outgoing.is_empty() {
+            return Ok(());
+        }
+        match self.socket.write(&self.outgoing[self.sent..]) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(n) => self.sent += n,
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+            Err(e) => return Err(e),
+        }
+        if self.sent == self.outgoing.len() {
+            self.sent = 0;
+            self.outgoing.clear();
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn frame(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend((data.len() as u32).to_le_bytes());
+    out.extend(data);
+}
+
+pub(super) fn invalid() -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, "Incompatible LAN frame")
+}
+
+pub(super) fn take<const N: usize>(bytes: &mut &[u8]) -> io::Result<[u8; N]> {
+    let (v, rest) = bytes.split_first_chunk().ok_or_else(invalid)?;
+    *bytes = rest;
+    Ok(*v)
+}
+
+pub(super) fn craft(out: &mut Vec<u8>, c: &Craft, site: Site) {
+    let (model, catalogue) = recording::model_and_catalogue(c, &Start::Pad);
+    out.extend(model.to_le_bytes());
+    out.extend(catalogue.to_le_bytes());
+    out.push(u8::from(site == Site::Orbit));
+    out.extend(c.encode().as_bytes());
+}
+
+pub(super) fn design(mut bytes: &[u8]) -> io::Result<(Craft, Site)> {
+    let model = u32::from_le_bytes(take(&mut bytes)?);
+    let catalogue = u32::from_le_bytes(take(&mut bytes)?);
+    let site = match take(&mut bytes)? {
+        [0] => Site::Apron,
+        [1] => Site::Orbit,
+        _ => return Err(invalid()),
+    };
+    let c = Craft::decode(std::str::from_utf8(bytes).map_err(|_| invalid())?)
+        .map_err(io::Error::other)?;
+    if (model, catalogue) != recording::model_and_catalogue(&c, &Start::Pad) {
+        return Err(invalid());
+    }
+    Ok((c, site))
+}
+
+pub(super) fn encode(out: &mut Vec<u8>, order: &Order) -> io::Result<()> {
+    let Stamp {
+        tick,
+        lease,
+        topology,
+        round,
+    } = order.seen;
+    for n in [tick, lease, topology, round, order.sequence] {
+        out.extend(n.to_le_bytes());
+    }
+    match &order.input {
+        Input::NextTarget => out.push(255),
+        Input::Flight(cmd) => recording::write_input(out, cmd).map_err(io::Error::other)?,
+    }
+    Ok(())
+}
+
+pub(super) fn decode(mut bytes: &[u8]) -> io::Result<Order> {
+    let mut number = || Ok::<_, io::Error>(u64::from_le_bytes(take(&mut bytes)?));
+    let seen = Stamp {
+        tick: number()?,
+        lease: number()?,
+        topology: number()?,
+        round: number()?,
+    };
+    let sequence = number()?;
+    let input = if bytes == [255] {
+        Input::NextTarget
+    } else {
+        Input::Flight(recording::read_input(bytes).map_err(|_| invalid())?)
+    };
+    Ok(Order {
+        seen,
+        sequence,
+        input,
+    })
+}
+
+/// Compare the actual committed fleet at a common event cursor. There is
+/// no prediction to roll back. Do not present divergent replay as live.
+pub(super) fn digest(s: &Session) -> u32 {
+    let f = s.world();
+    let mut data = Vec::with_capacity(512);
+    data.extend(f.time.to_le_bytes());
+    data.extend(f.collision_count.to_le_bytes());
+    data.extend(s.round.to_le_bytes());
+    data.extend([s.active, s.vote.map_or(0, |v| v.agreed)]);
+    for ship in f.ships() {
+        data.extend(ship.topology_revision().to_le_bytes());
+        data.extend([ship.body as u8, ship.status as u8]);
+        data.extend(ship.mass().to_le_bytes());
+        data.extend(ship.throttle.to_le_bytes());
+        for v in [ship.pos, ship.vel, ship.direction(), ship.right()] {
+            for value in [v.x, v.y, v.z] {
+                data.extend(value.to_le_bytes());
+            }
+        }
+    }
+    checksum(&data)
+}
