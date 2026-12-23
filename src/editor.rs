@@ -24,7 +24,6 @@ const LEFT: f32 = 252.;
 const RIGHT: f32 = 248.;
 const TOP: f32 = 64.;
 const FOOT: f32 = 44.;
-const SHORTCUTS: &[u8] = b"1234567890-=";
 const DIAL_HEIGHT: f32 = 97.;
 // Reserved mesh ID shared with vehicleVertex. Attached and parked IDs
 // together occupy only 0..128, leaving this outside the pickable range.
@@ -1409,6 +1408,14 @@ mod tests {
         draw(e, input)
     }
 
+    fn start_with(e: &mut Editor, part: Part) {
+        e.replace(Craft::empty());
+        let at = camera(e).socket(0.);
+        grab(e, part);
+        place(e, at, false, true);
+        assert_eq!(e.craft.part(0), Some(part));
+    }
+
     fn drag(e: &mut Editor, (mx, my): (f32, f32), ctrl: bool, release: bool) -> Frame {
         let mut i = Input {
             mx,
@@ -1423,12 +1430,24 @@ mod tests {
     }
 
     #[test]
-    fn stock_shortcuts_keep_their_original_order() {
-        assert_eq!(&SHORTCUTS[..10], b"1234567890");
-        assert_eq!(
-            SHORTCUTS[craft::parts().iter().position(|p| p.jet()).unwrap()],
-            b'-'
-        );
+    fn tile_keys_neither_place_parts_nor_appear_in_the_picker() {
+        let mut e = Editor::default();
+        e.replace(Craft::empty());
+        let history = e.undo.len();
+        for (j, &key) in b"1234567890-=".iter().enumerate() {
+            let mut input = test_input();
+            let tile = catalogue::tile(input.height, j);
+            input.hits[key as usize] = 1;
+            let frame = draw(&mut e, input);
+            assert!(
+                !frame
+                    .texts
+                    .iter()
+                    .any(|t| tile.has(t.x, t.y) && t.text.as_bytes() == [key])
+            );
+            assert!(e.craft.is_empty() && e.grip.is_none());
+            assert_eq!(e.undo.len(), history);
+        }
     }
 
     #[test]
@@ -1600,23 +1619,23 @@ mod tests {
         assert!((center(&e, 0) - root).len() < 1e-5);
 
         // The editor frame contributes no offsets to the pad vehicle.
-        let mut keyboard = Editor::default();
-        keyboard.replace(Craft::empty());
-        keyboard.auto_add(Tank, false);
-        let start = keyboard.view.tip;
-        keyboard.auto_add(Engine, false);
-        assert_eq!(keyboard.view.tip, start);
-        assert_eq!(keyboard.craft.encode(), e.craft.encode());
-        assert_eq!(keyboard.report.instances(), e.report.instances());
+        let mut stack = Craft::empty();
+        stack.insert(Tank, 0).unwrap();
+        stack.insert(Engine, 1).unwrap();
+        assert_eq!(stack.encode(), e.craft.encode());
+        assert_eq!(stack.check().instances(), e.report.instances());
     }
 
     #[test]
     fn moving_the_original_part_keeps_the_assembly_live_and_parked_hardware_still() {
         let mut e = Editor::default();
-        e.replace(Craft::empty());
-        e.auto_add(Tank, false);
-        e.auto_add(Engine, false);
-        e.auto_add(Part::Capsule, false);
+        start_with(&mut e, Tank);
+        let bottom = camera(&e).socket(Tank.spec().height);
+        grab(&mut e, Engine);
+        place(&mut e, bottom, false, true);
+        let top = camera(&e).socket(0.);
+        grab(&mut e, Part::Capsule);
+        place(&mut e, top, false, true);
         e.orbit.yaw = 0.65;
         e.orbit.elevation = 0.33;
         grab(&mut e, Booster);
@@ -1711,7 +1730,9 @@ mod tests {
             e.view.tip + floating::vec3(part.center())
         };
         let before = parked(&e);
-        e.auto_add(Part::Capsule, false);
+        let top = camera(&e).socket(0.);
+        grab(&mut e, Part::Capsule);
+        place(&mut e, top, false, true);
         assert_eq!(e.craft.part(0), Some(Part::Capsule));
         assert!((parked(&e) - before).len() < 1e-5);
         keypress(&mut e, b'C', false);
@@ -1853,17 +1874,12 @@ mod tests {
     }
 
     #[test]
-    fn keyboard_demo_and_retrofit_under_existing_boosters() {
+    fn insert_above_the_main_engine_and_retrofit_existing_boosters() {
         let mut e = Editor::default();
-        e.replace(Craft::empty());
-        for &key in b"123459678" {
-            keypress(&mut e, key, false)
-        }
-        assert_eq!(e.craft, Craft::default());
         assert_eq!(e.report.mass, 30000.);
-        keypress(&mut e, b'2', false);
-        assert_eq!(e.craft, Craft::default());
-        keypress(&mut e, b'2', true);
+        let seam = camera(&e).socket(e.report.instances()[7].depth);
+        grab(&mut e, Tank);
+        place(&mut e, seam, true, true);
         assert_eq!(e.craft.part(7), Some(Tank));
         keypress(&mut e, b'Z', false);
         let b = e
@@ -1885,8 +1901,7 @@ mod tests {
     #[test]
     fn wheel_and_snap_keep_the_held_part_until_a_wall_click() {
         let mut e = Editor::default();
-        e.replace(Craft::empty());
-        keypress(&mut e, b'6', false);
+        start_with(&mut e, Core);
         let craft = e.craft.clone();
         let history = e.undo.len();
         grab(&mut e, Radial);
@@ -1908,8 +1923,7 @@ mod tests {
     #[test]
     fn surface_rail_and_side_nodes_share_symmetry_and_undo() {
         let mut e = Editor::default();
-        e.replace(Craft::empty());
-        keypress(&mut e, b'6', false);
+        start_with(&mut e, Core);
         keypress(&mut e, b'X', false);
         keypress(&mut e, b'X', false);
         e.orbit.yaw = 0.83;
@@ -1940,7 +1954,8 @@ mod tests {
         place(&mut e, at, false, true);
         assert_eq!(e.craft.count(), 13);
         assert_eq!(e.report.groups[1].stage.thrust, 260000.);
-        keypress(&mut e, b'2', true);
+        grab(&mut e, Tank);
+        place(&mut e, at, true, true);
         assert_eq!(e.craft.stack_len(), 1);
         assert_eq!(e.craft.count(), 17);
         keypress(&mut e, b'Z', false);
@@ -2030,8 +2045,7 @@ mod tests {
     #[test]
     fn mode_toggle_free_angle_and_escape_cancel() {
         let mut e = Editor::default();
-        e.replace(Craft::empty());
-        keypress(&mut e, b'6', false);
+        start_with(&mut e, Core);
         let a = 32f32.to_radians();
         let at = camera(&e).project(1.7 * a.sin(), 2.64, 1.7 * a.cos());
         keypress(&mut e, b'R', false);
@@ -2057,9 +2071,12 @@ mod tests {
         place(&mut e, at, false, true);
         assert_eq!(e.craft.degrees(1), 47);
         // An oversized Atlas in the side column must not jump to the core.
-        keypress(&mut e, b'8', false);
-        assert_eq!(e.craft.count(), 3);
         let v = e.report.instances()[1];
+        let bottom = camera(&e).project(v.x, v.bottom(), v.z);
+        grab(&mut e, craft::stock::Main);
+        place(&mut e, bottom, false, true);
+        assert_eq!(e.craft.count(), 3);
+        assert!(e.grip.is_some());
         assert!((v.depth + Tank.spec().height * 0.5 - 2.64).abs() < 1e-5);
     }
 
@@ -2115,8 +2132,7 @@ mod tests {
         assert_eq!(e.craft, Craft::default());
         assert!(e.undo.is_empty());
 
-        e.replace(Craft::empty());
-        e.auto_add(Tank, false);
+        start_with(&mut e, Tank);
         grab(&mut e, Engine);
         let at = camera(&e).socket(Tank.spec().height);
         let preview = place(&mut e, at, false, false);
