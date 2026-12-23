@@ -1,6 +1,8 @@
 //! All platform pointers stay inside this module. AppKit drives the event loop on
 //! the main thread. Metal copies our slices synchronously before returning.
-use astral_explorers::render::{Effect, Glyph, Header, MAX_EFFECTS, RecordedFrame};
+use astral_explorers::render::{
+    Effect, Glyph, Header, MAX_EFFECTS, RecordedFrame, THUMBNAIL_BYTES, Thumbnail,
+};
 pub use astral_explorers::render::{Scene, Shape as Vertex};
 use std::{
     ffi::{CString, c_char, c_void},
@@ -62,6 +64,7 @@ pub struct Text {
 
 pub struct Frame {
     pub vertices: Vec<Vertex>,
+    pub thumbnails: crate::thumbnails::Thumbnails,
     pub texts: Vec<Text>,
     pub active_labels: usize,
     pub scene: Scene,
@@ -74,6 +77,7 @@ impl Default for Frame {
     fn default() -> Self {
         Self {
             vertices: Vec::new(),
+            thumbnails: Default::default(),
             texts: Vec::new(),
             active_labels: 0,
             scene: [0.; 92],
@@ -112,6 +116,11 @@ struct Packet {
     albedo: *const u8,
     albedo_count: usize,
     albedo_revision: u64,
+    thumbnails: *const Thumbnail,
+    thumbnail_count: usize,
+    thumbnail_pixels: *const u8,
+    thumbnail_pages: usize,
+    thumbnail_revision: u64,
 }
 // Keep the packet, vertex strides and event layout checked at build time.
 const _: () = {
@@ -119,7 +128,11 @@ const _: () = {
     assert!(std::mem::offset_of!(Surface, viewport) == 8);
     assert!(size_of::<Input>() == 1568);
     assert!(std::mem::offset_of!(Input, pilot_path) == 544);
-    assert!(size_of::<Packet>() == 568);
+    assert!(size_of::<Packet>() == 608);
+    assert!(std::mem::offset_of!(Packet, thumbnails) == 568);
+    assert!(size_of::<Thumbnail>() == 20);
+    assert!(std::mem::offset_of!(Thumbnail, before) == 12);
+    assert!(THUMBNAIL_BYTES == 128 * 128 * 4);
     assert!(std::mem::offset_of!(Packet, albedo) == 544);
     assert!(astral_explorers::render::ALBEDO_BYTES == 512 * 512 * 4);
     assert!(std::mem::offset_of!(Packet, effects) == 528);
@@ -206,8 +219,10 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             return self.packet();
         };
         self.frame.vertices.clear();
+        self.frame.thumbnails.begin();
         self.frame.effects.clear();
         draw(input, &mut self.frame);
+        self.frame.thumbnails.finish();
         self.glyphs.clear();
         let adv = ADVANCE.get().unwrap();
         for t in &self.frame.texts[..self.frame.active_labels] {
@@ -270,6 +285,11 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             albedo_count: self.frame.model.mesh.imports.pixels.len()
                 / astral_explorers::render::ALBEDO_BYTES,
             albedo_revision: self.frame.model.mesh.imports.revision,
+            thumbnails: self.frame.thumbnails.draws.as_ptr(),
+            thumbnail_count: self.frame.thumbnails.draws.len(),
+            thumbnail_pixels: self.frame.thumbnails.pixels.as_ptr(),
+            thumbnail_pages: self.frame.thumbnails.pixels.len() / THUMBNAIL_BYTES,
+            thumbnail_revision: self.frame.thumbnails.revision,
         }
     }
 
@@ -299,6 +319,8 @@ impl<F: FnMut(&Input, &mut Frame)> Host<F> {
             sprites: land.trees.sprites,
             effects: self.frame.effects,
             albedo: model.mesh.imports.pixels,
+            thumbnails: self.frame.thumbnails.draws,
+            thumbnail_pixels: self.frame.thumbnails.pixels,
         }
     }
 }
@@ -308,6 +330,8 @@ impl Host<fn(&Input, &mut Frame)> {
         let mut host = Self::new(None);
         let h = record.header;
         host.frame.vertices = record.shapes;
+        host.frame.thumbnails.draws = record.thumbnails;
+        host.frame.thumbnails.pixels = record.thumbnail_pixels;
         host.glyphs = record.glyphs;
         host.frame.scene = h.scene;
         host.frame.effects = record.effects;

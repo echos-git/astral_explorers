@@ -46,6 +46,11 @@ typedef struct {
 } Effect;
 _Static_assert(sizeof(Effect)==56 && offsetof(Effect,kind)==48,"Effect layout mismatch");
 typedef struct {
+    float x,y,size;
+    uint32_t before,page;
+} Thumbnail;
+_Static_assert(sizeof(Thumbnail)==20 && offsetof(Thumbnail,before)==12,"Thumbnail layout mismatch");
+typedef struct {
     const void *shapes; size_t shapeCount;
     const void *letters; size_t letterCount;
     float scene[92];
@@ -64,8 +69,14 @@ typedef struct {
     const uint8_t *albedo;
     size_t albedoCount;
     uint64_t albedoRevision;
+    const Thumbnail *thumbnails;
+    size_t thumbnailCount;
+    const uint8_t *thumbnailPixels;
+    size_t thumbnailPages;
+    uint64_t thumbnailRevision;
 } Packet;
-_Static_assert(sizeof(Input)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && sizeof(Packet)==568 && offsetof(Packet,albedo)==544 && offsetof(Packet,effects)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Packet)==608 && offsetof(Packet,thumbnails)==568,"Thumbnail packet mismatch");
+_Static_assert(sizeof(Input)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && offsetof(Packet,albedo)==544 && offsetof(Packet,effects)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
 _Static_assert(offsetof(Packet,debris)==448 && sizeof(DebrisDraw)==64 && offsetof(DebrisDraw,pose)==8 && offsetof(DebrisDraw,flexStart)==56, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
@@ -303,11 +314,10 @@ static id<MTLTexture> skyTexture(id<MTLDevice> device,MTLPixelFormat format,NSUI
     return [device newTextureWithDescriptor:d];
 }
 
-// One array covers every hull draw, including the released stages. Keep a
-// valid 1x1 binding on craft with no local materials and in the reload probe.
-static id<MTLTexture> hullTextures(id<MTLDevice> device,id<MTLCommandQueue> queue,
-                                   const uint8_t *pixels,size_t count){
-    NSUInteger side=count ? 512 : 1;
+// Keep a valid 1x1 binding on craft with no local materials and in the reload probe.
+static id<MTLTexture> texturePages(id<MTLDevice> device,id<MTLCommandQueue> queue,
+                                   const uint8_t *pixels,size_t count,NSUInteger side){
+    if(!count)side=1;
     MTLTextureDescriptor *d=[MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                       width:side height:side mipmapped:count>0];
     d.textureType=MTLTextureType2DArray;
@@ -349,6 +359,8 @@ static id<MTLTexture> hullTextures(id<MTLDevice> device,id<MTLCommandQueue> queu
     uint64_t _revision;
     id<MTLTexture> _albedo;
     uint64_t _albedoRevision;
+    id<MTLTexture> _thumbnails;
+    uint64_t _thumbnailRevision;
     size_t _courseFirst, _courseEnd;
     unsigned _stageHover;
     NSRange _stageSpan;
@@ -503,9 +515,16 @@ static id<MTLTexture> hullTextures(id<MTLDevice> device,id<MTLCommandQueue> queu
     // without waiting for previous frames to leave the GPU.
     BOOL showModel=p.scene[34]>0 && p.activeCount>0;
     if(showModel && (!_albedo || p.albedoRevision!=_albedoRevision)){
-        _albedo=hullTextures(_device,_queue,p.albedo,p.albedoCount);
+        _albedo=texturePages(_device,_queue,p.albedo,p.albedoCount,512);
         if(!_albedo)return NO;
         _albedoRevision=p.albedoRevision;
+    }
+    if(!p.thumbnailCount){
+        _thumbnails=nil;
+    }else if(!_thumbnails || p.thumbnailRevision!=_thumbnailRevision){
+        _thumbnails=texturePages(_device,_queue,p.thumbnailPixels,p.thumbnailPages,128);
+        if(!_thumbnails)return NO;
+        _thumbnailRevision=p.thumbnailRevision;
     }
     if(showModel && p.revision!=_revision){
         id<MTLBuffer> model=[_device newBufferWithBytes:p.model length:sizeof(HullVertex)*p.modelCount options:MTLResourceStorageModeShared];
@@ -669,10 +688,21 @@ static id<MTLTexture> hullTextures(id<MTLDevice> device,id<MTLCommandQueue> queu
     }
     float size[2]={input.w,input.h};
     [enc setVertexBytes:size length:sizeof(size) atIndex:1];
-    if(p.shapeCount){
-        [enc setRenderPipelineState:_shaders->_pipelines[1]];
-        [enc setVertexBuffer:buf offset:0 atIndex:0];
-        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:p.shapeCount];
+    // Keep icons behind later shapes such as hover cards and modal windows.
+    if(p.thumbnailCount)[enc setFragmentTexture:_thumbnails atIndex:0];
+    size_t first=0;
+    for(size_t i=0;i<=p.thumbnailCount;i++){
+        size_t end=i==p.thumbnailCount?p.shapeCount:p.thumbnails[i].before;
+        if(end>first){
+            [enc setRenderPipelineState:_shaders->_pipelines[1]];
+            [enc setVertexBuffer:buf offset:0 atIndex:0];
+            [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:first vertexCount:end-first];
+        }
+        if(i==p.thumbnailCount)break;
+        [enc setRenderPipelineState:_shaders->_pipelines[10]];
+        [enc setVertexBytes:p.thumbnails+i length:sizeof(Thumbnail) atIndex:0];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+        first=end;
     }
     if(p.letterCount){
         [enc setRenderPipelineState:_shaders->_pipelines[2]];

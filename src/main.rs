@@ -13,6 +13,7 @@ mod platform;
 mod sound;
 mod spatial;
 mod terrain_quality;
+mod thumbnails;
 mod ui_scale;
 mod vehicle;
 mod view_bytes;

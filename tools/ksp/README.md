@@ -23,9 +23,11 @@ Each successful import reuses unchanged files and gives changed meshes and textu
 
 For assembly thumbnails the converter checks each part's `@thumbs` folders up to the containing `Parts` directory. It selects the base variant, crops transparent margins and centres the image in a 128 × 128 RGBA8 `.thumb` file next to the mesh. The `thumbnail` entry in `report.json` identifies the source PNG. Missing or unreadable artwork leaves that entry null and adds a note. The local test installation provided artwork for 206 of 218 parts.
 
+The assembly bay loads each image on first use. For the other 12 parts it renders a lit, angled preview from the converted mesh and diffuse maps. It also uses this preview if the local thumbnail file is missing. The catalogue, staging list and drag cursor share the cached image. Native Astral parts keep their original drawings.
+
 The local KSP 1.12.x test installation yielded 156 base parts and 62 expansion parts from 489 part records, with 271 exclusions and no errors. Different versions or expansion sets can change the totals. The converter recognizes the older `Propulsion` category for tanks and motors. It reads DDS, PNG and TGA textures, including assets with obsolete MBM references that now ship as DDS. Native MBM files are unsupported. Run `python3.14 -B -m unittest discover -s tools` for synthetic configuration and model checks without KSP.
 
-To check the installed catalogue, run the following command on macOS. It assembles and saves a design for every imported part, steps the flight simulation, checks recording compatibility and decodes every mesh and texture reference.
+To check the installed catalogue, run the following command on macOS. It assembles and saves a design for every imported part, steps the flight simulation, checks recording compatibility, decodes every mesh and texture reference and checks the framing and transparency of the thumbnails.
 
 ```sh
 ASTRAL_KSP_PARTS="$PWD/target/ksp/parts.toml" cargo test --locked installed_ -- --ignored --nocapture

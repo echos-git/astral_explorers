@@ -1,4 +1,4 @@
-//! Small profile icons used only in the catalogue and drag cursor.
+//! Part icons shared by the catalogue, staging list and drag cursor.
 use crate::draw::*;
 use astral_explorers::craft::{Part, Profile, Spec};
 const SHELL: Color = 0xe2e5e3ff;
@@ -335,6 +335,17 @@ fn part(g: &mut Canvas, spec: &Spec, w: f32, h: f32) {
 }
 pub fn icon(g: &mut Canvas, p: Part, x: f32, y: f32, size: f32) {
     let spec = p.spec();
+    if !spec.model.is_empty()
+        && g.f.thumbnails.push(
+            p,
+            (x - size * 0.5) * g.scale,
+            (y - size * 0.5) * g.scale,
+            size * g.scale,
+            g.f.vertices.len(),
+        )
+    {
+        return;
+    }
     // Fit the drawing itself. Imported hulls can be smaller than the
     // fittings on a glyph, and every booster uses one fixed silhouette.
     let (w, h) = (spec.width, spec.height);
@@ -383,7 +394,15 @@ fn catalogue_and_stage_icons_fit_their_tiles() {
     for &p in astral_explorers::craft::parts() {
         for (size, bound) in [(24., 13.), (56., 32.)] {
             g.f.vertices.clear();
+            g.f.thumbnails.begin();
             icon(&mut g, p, 0., 0., size);
+            if let [tile] = &g.f.thumbnails.draws[..] {
+                assert!(g.f.vertices.is_empty());
+                assert!(tile.x >= -bound && tile.x + tile.size <= bound);
+                assert!(tile.y >= -bound && tile.y + tile.size <= bound);
+                continue;
+            }
+            assert!(!g.f.vertices.is_empty());
             assert!(
                 g.f.vertices
                     .iter()

@@ -4,6 +4,7 @@ use astral_explorers::flight::gear::{FOLDED_DEPTH, FOLDED_RADIUS, HINGE_DEPTH, H
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI, TAU};
 #[path = "imported_mesh.rs"]
 mod imported;
+pub(crate) use imported::render_thumbnail;
 #[path = "rover_mesh.rs"]
 pub mod rover;
 

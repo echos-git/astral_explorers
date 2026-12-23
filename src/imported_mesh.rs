@@ -2,6 +2,8 @@
 //! Keep only the models referenced by this assembly and its detached hardware.
 //! Moving a part or rebuilding its mesh after damage requires no file reads.
 use super::Vertex;
+#[path = "thumbnail_mesh.rs"]
+mod thumbnail;
 use astral_explorers::render::ALBEDO_BYTES;
 use std::{
     collections::BTreeMap,
@@ -9,6 +11,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
 };
+pub(crate) use thumbnail::render as render_thumbnail;
 
 // Bits 8..15 carry the one-based texture layer instead of a gear hinge
 // offset. Bits 25..26 carry soot instead of a fin station. Never set bit 27.

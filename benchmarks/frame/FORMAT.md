@@ -1,4 +1,4 @@
-# KFR v3
+# KFR v4
 
 A [recording](../../src/render.rs) describes one complete draw at the point
 where the client hands its geometry to the renderer. It has no pointers,
@@ -15,7 +15,7 @@ cargo run --frozen --release --no-default-features --example frame_info -- targe
 
 All scalars are little endian. Every floating-point value is IEEE binary32
 and must be finite. There is no padding. The first four bytes are ASCII
-`KFR` and a binary version byte (3). The last four bytes hold IEEE CRC-32
+`KFR` and a binary version byte (4). The last four bytes hold IEEE CRC-32
 of all preceding bytes. The fixed header begins at offset 4.
 
 | File offset | Field | Representation |
@@ -27,7 +27,7 @@ of all preceding bytes. The fixed header begins at offset 4.
 | 32 | Main pose block prefix | u32 record count |
 | 36 | Scene uniforms in [shader order](../../native/pipeline.metal) | 92 floats |
 
-Eleven counted batches follow at offset 404. Each starts with its own u32
+Thirteen counted batches follow at offset 404. Each starts with its own u32
 element count, even when empty. Entries have the following field order.
 Colors are packed u32, red in bits 24–31 and alpha in bits 0–7.
 
@@ -44,6 +44,8 @@ Colors are packed u32, red in bits 24–31 and alpha in bits 0–7.
 | Tree sprites | 32 | same layout as trees |
 | Effects | 56 | camera-relative center (3), age in seconds, normal (3), scale, direction (3), relative air density, u32 kind and seed |
 | Hull albedo | 1 | Raw bytes of consecutive 512 × 512 RGBA8 texture layers, row-major with origin at top left |
+| Thumbnails | 20 | top-left x, y, square side length, u32 shape vertex offset, u32 page index |
+| Thumbnail pixels | 1 | Consecutive 128 × 128 premultiplied RGBA8 pages, row-major with origin at top left |
 
 Positions are metres, except screen coordinates in points with top-left
 origin, +X right and +Y down. The scene's first two floats give its own
@@ -59,8 +61,15 @@ hold a one-based array layer and bits 25–26 give a soot level from 0 to 3.
 On these vertices the color word stores signed 16-bit U and V coordinates
 in its low and high halves, respectively, at 1,024 steps per repeat.
 Metal generates mipmaps from the captured base layers. A frame of a
-locally imported craft includes its mesh and diffuse maps. **Keep these
-recordings local**, just like the converted models.
+locally imported craft includes its mesh and diffuse maps.
+
+Draw thumbnails in order, inserting each square before the indicated
+shape vertex. Offsets count vertices from zero, advance only at triangle
+boundaries and can equal the total shape vertex count. Multiple draws can
+share an offset or a page. The page index starts at zero. A frame permits
+up to 512 draws and 512 pages. The renderer generates mipmaps during upload.
+Assembly captures can include imported thumbnails even with an empty craft.
+**Keep recordings with imported assets local.**
 
 Up to 64 [effects](../../native/effects.metal) use the hull's east, up and
 south axes. Explosions (kind 0) and fragment bursts (1) carry part radius

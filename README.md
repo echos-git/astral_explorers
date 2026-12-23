@@ -321,7 +321,7 @@ for binding restrictions, memory measurements and test coverage.
 
 ## Import KSP parts locally
 
-If you own KSP 1, the [local converter](tools/ksp/README.md) reads stock and installed expansion parts, models and textures. It requires Python 3.11 or newer with Pillow. Use your installation path in place of the Steam default below.
+If you own KSP 1, the [local converter](tools/ksp/README.md) reads stock and installed expansion parts, models, textures and editor thumbnails. It requires Python 3.11 or newer with Pillow. Use your installation path in place of the Steam default below.
 
 ```sh
 python3.14 -B tools/import_ksp.py "$HOME/Library/Application Support/Steam/steamapps/common/Kerbal Space Program"
@@ -329,7 +329,7 @@ cargo build --locked --release
 ASTRAL_KSP_PARTS="$PWD/target/ksp/parts.toml" target/release/astral-explorers
 ```
 
-Check `target/ksp/report.json` for details about skipped parts and simplified features. Keep converted files and KFR captures with imported hardware private.
+The assembly catalogue, staging list and drag cursor show the matching KSP thumbnail. When the installation lacks an image, the game renders a preview from the part's mesh and textures. Re-run the converter to pick up newly available artwork and relaunch. Check `target/ksp/report.json` for details about skipped parts and simplified features. Keep converted files and KFR captures with imported hardware private.
 
 Build once. At launch, `ASTRAL_KSP_PARTS` selects an optional local catalogue. Leave it unset for stock parts alone. The game appends local parts to the assembly tabs and loads meshes and textures on demand. After a new import, relaunch the same executable. Recordings that use local hardware require the same manifests. Stock recordings work with either selection.
 

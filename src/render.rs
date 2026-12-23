@@ -1,4 +1,4 @@
-//! API-independent draw data and single-frame capture (KFR v3).
+//! API-independent draw data and single-frame capture (KFR v4).
 //! Coordinates and shader bindings are described in benchmarks/frame/FORMAT.md.
 //! No native handles, persistent buffer addresses, clocks or simulation state.
 use std::{
@@ -7,9 +7,11 @@ use std::{
     path::Path,
 };
 
-const TAG: &[u8; 4] = b"KFR\x03";
+const TAG: &[u8; 4] = b"KFR\x04";
 const LIMIT: usize = 128 << 20;
 pub const ALBEDO_BYTES: usize = 512 * 512 * 4;
+pub const THUMBNAIL_BYTES: usize = 128 * 128 * 4;
+pub const MAX_THUMBNAILS: usize = 512;
 pub const PATCH_VERTICES: usize = 81;
 pub type Scene = [f32; 92];
 pub type MemberPose = [f32; 8];
@@ -97,6 +99,14 @@ record!(Shape {
     x: f32,
     y: f32,
     color: u32
+});
+// Insert the square before a shape vertex, preserving the UI's paint order.
+record!(Thumbnail {
+    x: f32,
+    y: f32,
+    size: f32,
+    before: u32,
+    page: u32
 });
 record!(Glyph {
     x: f32,
@@ -241,6 +251,8 @@ batches! {
     sprites: Tree,
     effects: Effect,
     albedo: u8,
+    thumbnails: Thumbnail,
+    thumbnail_pixels: u8,
 }
 
 impl RecordedFrame {
@@ -276,6 +288,20 @@ impl RecordedFrame {
             || self.draws.len() > 65_536
         {
             return Err(invalid("invalid frame geometry"));
+        }
+        let pages = self.thumbnail_pixels.len() / THUMBNAIL_BYTES;
+        if !self.thumbnail_pixels.len().is_multiple_of(THUMBNAIL_BYTES)
+            || pages > MAX_THUMBNAILS
+            || self.thumbnails.len() > MAX_THUMBNAILS
+            || !self.thumbnails.is_sorted_by_key(|t| t.before)
+            || self.thumbnails.iter().any(|t| {
+                t.size <= 0.
+                    || !t.before.is_multiple_of(3)
+                    || t.before as usize > self.shapes.len()
+                    || t.page as usize >= pages
+            })
+        {
+            return Err(invalid("invalid thumbnail batch"));
         }
         let layers = self.albedo.len() / ALBEDO_BYTES;
         if !self.albedo.len().is_multiple_of(ALBEDO_BYTES)

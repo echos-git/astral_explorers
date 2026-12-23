@@ -215,13 +215,14 @@ fn part_icon(g: &mut Canvas, b: Rect, p: Part, color: Color) {
     };
     let caption = if split.is_some() { 27. } else { 17. };
     let space = b.h - caption;
-    model::icon(
-        g,
-        p,
-        b.cx(),
-        b.y + space * 0.5 + 2.,
-        (space - 9.).min(b.w - 18.),
-    );
+    // Imported icons already have transparent margins. Keep the shortcut
+    // clear and use the remaining room above the caption.
+    let size = if p.spec().model.is_empty() {
+        space - 9.
+    } else {
+        space - 2.
+    };
+    model::icon(g, p, b.cx(), b.y + space * 0.5 + 2., size.min(b.w - 18.));
     let mut line = |s: &str, y| {
         let size = 11. * (width / measure(s)).min(1.);
         g.center(b.cx(), y - size * 0.6, size, color, BOLD, s);
