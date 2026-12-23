@@ -388,7 +388,7 @@ impl Editor {
         for (row, &field) in Field::fields(part, config).iter().enumerate() {
             let bar = track(r, part, row);
             let live = window.drag.is_some_and(|(held, _)| held == field);
-            field.draw(g, bar, part, config, live);
+            field.draw(g, bar, part, config, live, self.estimates.pressure_atm());
         }
         if liquid_motor(part, config) {
             g.txt(x, r.bottom() - 75., 13., STEEL, BOLD, "Role");
@@ -414,7 +414,7 @@ impl Editor {
 }
 
 impl Field {
-    fn draw(self, g: &mut Canvas, bar: Rect, part: Part, c: Config, live: bool) {
+    fn draw(self, g: &mut Canvas, bar: Rect, part: Part, c: Config, live: bool, atm: f64) {
         let [liquid, oxidizer, solid] = c.amounts(part);
         let value = self.value(c);
         let (name, color, amount) = match self {
@@ -424,7 +424,7 @@ impl Field {
             Limit => (
                 "Thrust limiter",
                 AMBER,
-                part.spec().thrust * f64::from(c.limit) / 100000.,
+                part.spec().thrust_at_pressure(atm) * f64::from(c.limit) / 100000.,
             ),
             Priority => ("Drain priority", STEEL, 0.),
         };

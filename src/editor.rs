@@ -119,6 +119,7 @@ pub struct Editor {
     copy: usize,
     category: catalogue::Category,
     catalogue_scroll: catalogue::Scroll,
+    estimates: stages::Estimates,
     stage_scroll: usize,
     stage_drag: Option<stages::Drag>,
     undo: VecDeque<(Craft, BayView)>,
@@ -150,6 +151,7 @@ impl Default for Editor {
             copy: 0,
             category: catalogue::Category::All,
             catalogue_scroll: catalogue::Scroll::default(),
+            estimates: stages::Estimates::default(),
             stage_scroll: 0,
             stage_drag: None,
             undo: VecDeque::new(),
@@ -370,6 +372,7 @@ impl Editor {
         }
     }
 
+    #[cfg(test)]
     fn lifted(&self) -> Option<&Candidate> {
         self.grip.as_ref().map(|grip| grip.lifted.as_ref())
     }
@@ -446,7 +449,17 @@ impl Editor {
             }
         }
     }
-    fn telemetry(&self, g: &mut Canvas, preview: Option<&Candidate>) {
+    fn pressure_button(h: f32, sea_level: bool) -> Rect {
+        let x = LEFT + 11. + 325.;
+        rect(
+            x + if sea_level { 42. } else { 0. },
+            h - FOOT + 5.,
+            40.,
+            34.,
+        )
+    }
+    fn telemetry(&mut self, g: &mut Canvas, preview: Option<&Candidate>) {
+        let preview = preview.or_else(|| self.grip.as_ref().map(|grip| grip.lifted.as_ref()));
         let y = g.h - FOOT;
         let x = LEFT + 11.;
         let (report, count, label) = if let Some(edit) = preview {
@@ -464,10 +477,11 @@ impl Editor {
             MONO,
             format_args!("{count} {}", if count == 1 { "part" } else { "parts" }),
         );
+        let sea_level = self.estimates.sea_level;
+        let report = self.estimates.report(report);
         for (dx, width, tag, value, prec, unit) in [
             (78., 136., "MASS", report.mass / 1000., 2, "t"),
             (218., 103., "TWR", report.twr(), 2, ""),
-            (325., 172., "DELTA-V", report.dv, 0, "m/s"),
         ] {
             let r = rect(x + dx, y + 5., width, 34.);
             well(g, r);
@@ -481,6 +495,25 @@ impl Editor {
                 format_args!("{value:.prec$} {unit}"),
             );
         }
+        for (sea, label) in [(false, "VAC"), (true, "SEA")] {
+            key(g, Self::pressure_button(g.h, sea), label, sea == sea_level);
+        }
+        let r = rect(
+            Self::pressure_button(g.h, true).right() + 2.,
+            y + 5.,
+            88.,
+            34.,
+        );
+        well(g, r);
+        g.right(r.right() - 6., r.y + 1., 11., STEEL, BOLD, "DELTA-V");
+        g.right(
+            r.right() - 6.,
+            r.y + 14.,
+            14.,
+            MINT,
+            MONO,
+            format_args!("{:.0} m/s", report.dv),
+        );
     }
     fn in_bay(&mut self, g: &mut Canvas, bay: Rect, show_ruler: bool) -> Option<Candidate> {
         let work = rect(LEFT, bay.y, bay.w - LEFT - RIGHT, bay.h);
@@ -530,7 +563,8 @@ impl Editor {
                         let camera =
                             edit.view
                                 .draw_assembly(g, bay, &self.orbit, &edit.craft, &edit.report);
-                        self.balance.markers(g, &camera, &edit.report);
+                        self.balance
+                            .markers(g, &camera, self.estimates.report(&edit.report));
                         if parked {
                             spatial::highlight(g, None, Some(edit.index));
                         } else {
@@ -582,7 +616,8 @@ impl Editor {
             if blocked {
                 spatial::preview(g, BLOCKED);
             }
-            self.balance.markers(g, &camera, report);
+            self.balance
+                .markers(g, &camera, self.estimates.report(report));
             return None;
         }
         let size = self.report.size;
@@ -590,7 +625,8 @@ impl Editor {
         let camera = self
             .view
             .draw_assembly(g, bay, &self.orbit, &self.craft, &self.report);
-        self.balance.markers(g, &camera, &self.report);
+        self.balance
+            .markers(g, &camera, self.estimates.report(&self.report));
         self.part_click(g, &camera, inside);
         let hover = if inside && !g.i.right_down && (!g.i.down || g.i.pressed) {
             camera.pick(g)
@@ -942,7 +978,18 @@ impl Editor {
             },
         );
         let center = (left + right) * 0.5;
-        if self.grip.is_none() && self.tools.hint(g).is_none() && right - left > 118. {
+        if let Some(sea) = [false, true]
+            .into_iter()
+            .find(|&sea| g.over(Self::pressure_button(g.h, sea)))
+        {
+            let label = if sea {
+                "Sea level   1 atm"
+            } else {
+                "Vacuum   0 atm"
+            };
+            g.center(center, y + 7., 12., GOLD, BOLD, label);
+            g.center(center, y + 22., 11., WHITE, NORMAL, "Delta-v, TWR, thrust");
+        } else if self.grip.is_none() && self.tools.hint(g).is_none() && right - left > 118. {
             let mut seats = 0u32;
             let mut charge = 0.;
             let mut probes = 0;
@@ -1075,6 +1122,13 @@ impl Editor {
         g.scene(0, bay, time);
         self.tools.input(g, ready);
         let hover = self.catalogue(g, craft::parts());
+        // Read the footer before drawing either the stage rack or the
+        // vehicle totals so the click applies to both in the same frame.
+        for sea in [false, true] {
+            if g.clicked(Self::pressure_button(g.h, sea)) {
+                self.estimates.sea_level = sea;
+            }
+        }
         // Text is composited after all plates, so hide the ruler behind the
         // open specification panel, including its floating height label.
         let preview = self.in_bay(g, bay, hover.is_none());
@@ -1095,13 +1149,18 @@ impl Editor {
         }
         rails(g);
         self.controls(g);
-        self.telemetry(g, preview.as_ref().or_else(|| self.lifted()));
+        self.telemetry(g, preview.as_ref());
         self.tools.draw(g, self.craft.welds().len());
         let destination = self.toolbar(g);
         if let Some((part, y)) = hover
             && self.part_window.is_none()
         {
-            info(g, part, y.max(Tools::bounds().bottom() + 6.));
+            info(
+                g,
+                part,
+                y.max(Tools::bounds().bottom() + 6.),
+                self.estimates.pressure_atm(),
+            );
         }
         if let Some(grip) = &self.grip
             && grip.vehicle_grab.is_none()
@@ -1120,7 +1179,7 @@ impl Editor {
         destination
     }
 }
-fn info(g: &mut Canvas, p: Part, y: f32) {
+fn info(g: &mut Canvas, p: Part, y: f32, atm: f64) {
     let spec = p.spec();
     let equipment = [
         ("Canopy", spec.chute_area, "m2"),
@@ -1163,7 +1222,15 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
         format_args!("{:.2} m", spec.width),
     );
     if spec.thrust > 0. {
-        line(3, "Thrust", format_args!("{:.0} kN", spec.thrust / 1000.));
+        line(
+            3,
+            if atm == 0. {
+                "Thrust (vac)"
+            } else {
+                "Thrust (1 atm)"
+            },
+            format_args!("{:.0} kN", spec.thrust_at_pressure(atm) / 1000.),
+        );
         line(
             4,
             "Isp (1 atm)",
@@ -1352,7 +1419,7 @@ mod tests {
         let input = test_input();
         for &p in craft::parts() {
             let mut frame = Frame::default();
-            info(&mut Canvas::new(&mut frame, &input), p, TOP);
+            info(&mut Canvas::new(&mut frame, &input), p, TOP, 0.);
             let config = astral_explorers::craft::Config::for_part(p);
             let name = &frame.texts[0];
             assert_eq!(name.text, config::title(p, config));
@@ -1368,7 +1435,7 @@ mod tests {
     fn tooltips_show_both_isp_ratings_only_for_motors() {
         for &part in craft::parts() {
             let mut frame = Frame::default();
-            info(&mut Canvas::new(&mut frame, &test_input()), part, TOP);
+            info(&mut Canvas::new(&mut frame, &test_input()), part, TOP, 1.);
             let spec = part.spec();
             let rows: Vec<_> = frame
                 .texts
@@ -1977,6 +2044,72 @@ mod tests {
         assert_eq!(e.craft.count(), 3);
         let v = e.report.instances()[1];
         assert!((v.depth + Tank.spec().height * 0.5 - 2.64).abs() < 1e-5);
+    }
+
+    #[test]
+    fn pressure_buttons_update_stages_totals_and_previews_without_editing_the_craft() {
+        fn click(e: &mut Editor, sea_level: bool) -> Frame {
+            let mut input = test_input();
+            let b = Editor::pressure_button(input.height, sea_level);
+            input.mx = b.cx();
+            input.my = b.cy();
+            input.pressed = true;
+            draw(e, input)
+        }
+        fn check(frame: &Frame, report: &Report) {
+            let numbers = |unit: &str| {
+                frame
+                    .texts
+                    .iter()
+                    .filter(|t| t.text.ends_with(unit))
+                    .map(|t| t.text.clone())
+                    .collect::<Vec<_>>()
+            };
+            let expected: Vec<_> = report
+                .groups
+                .iter()
+                .map(|g| g.dv)
+                .chain([report.dv])
+                .map(|dv| format!("{dv:.0} m/s"))
+                .collect();
+            assert_eq!(numbers(" m/s"), expected);
+            let thrust: Vec<_> = report
+                .groups
+                .iter()
+                .map(|g| format!("{:.0} kN", g.stage.thrust / 1000.))
+                .collect();
+            assert_eq!(numbers(" kN"), thrust);
+            let twr = frame
+                .texts
+                .windows(2)
+                .find(|pair| pair[0].text == "TWR")
+                .unwrap();
+            assert_eq!(twr[1].text.trim(), format!("{:.2}", report.twr()));
+        }
+
+        let mut e = Editor::default();
+        let vacuum = e.craft.check();
+        let sea = vacuum.at_pressure(1.);
+        assert!(sea.dv < vacuum.dv && sea.twr() < vacuum.twr());
+        check(&draw(&mut e, test_input()), &vacuum);
+        check(&click(&mut e, true), &sea);
+        check(&draw(&mut e, test_input()), &sea);
+        assert_eq!(e.report.dv, vacuum.dv);
+        assert_eq!(e.craft, Craft::default());
+        assert!(e.undo.is_empty());
+
+        e.replace(Craft::empty());
+        e.auto_add(Tank, false);
+        grab(&mut e, Engine);
+        let at = camera(&e).socket(Tank.spec().height);
+        let preview = place(&mut e, at, false, false);
+        assert_eq!(e.craft.count(), 1);
+        place(&mut e, at, false, true);
+        assert_eq!(e.craft.count(), 2);
+        let expected = e.report.at_pressure(1.);
+        check(&preview, &expected);
+        check(&draw(&mut e, test_input()), &expected);
+        check(&click(&mut e, false), &e.report);
     }
 
     #[test]

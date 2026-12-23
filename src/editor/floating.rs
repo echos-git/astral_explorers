@@ -142,7 +142,8 @@ impl Editor {
         );
         let view = self.view.shifted(point - grab, self.report.size);
         let camera = view.draw_assembly(g, bay, &self.orbit, &self.craft, &self.report);
-        self.balance.markers(g, &camera, &self.report);
+        self.balance
+            .markers(g, &camera, self.estimates.report(&self.report));
         spatial::preview(g, view.root);
         if inside && g.i.pressed {
             self.commit_move(view);

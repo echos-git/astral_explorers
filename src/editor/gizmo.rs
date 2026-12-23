@@ -125,7 +125,8 @@ impl Editor {
             (craft, report, self.view)
         };
         let camera = view.draw_assembly(g, bay, &self.orbit, &craft, &report);
-        self.balance.markers(g, &camera, &report);
+        self.balance
+            .markers(g, &camera, self.estimates.report(&report));
         spatial::highlight(g, Some(index), None);
         if let Some(part) = self.focus_part(&craft, &report, index) {
             self.handles(g, &camera, part, false);
