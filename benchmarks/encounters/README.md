@@ -375,3 +375,20 @@ At tick 213 the [choice of motion model](../../src/intercraft.rs) and the first 
 - A negative signed gap requires completing the same convex query for either tolerance. Reuse its normal, depth and both lever arms for this immutable pair. The analytic box, cylinder and sphere casts still run before this shortcut. Positive skin contacts and future poses still need their own check.
 
 On the M3 Max, six alternating pairs of release runs compared the 24 scale cases plus releases 110, 115 and 145 in all four control combinations. The median peak for eight powered boosters flying straight dropped from 5.381 to 4.888 ms of thread CPU time. Median total time across 36 cases dropped from 5.587 to 5.488 s. Three of the 216 timed case runs still crossed 5 ms, reaching 5.072 ms. All 151,200 tick digests across the 168 crashes matched. A separate full run peaked at 4.854 ms with a worst per-case p99 of 3.588 ms. These are simulation timings on one machine.
+
+## Tumbling twin tanks
+
+Run `cargo test --locked --lib t02_tumbling_tanks`. Two T-22s mounted side by side give three distinct moments of inertia. Hold the assembly rigid and fix the centres to isolate angular motion. At mid-tick the outer tank's rim touches the flat cap of a third tank with zero normal speed. Both endpoints are clear by at least 0.39 mm.
+
+The [sweep](../../src/swing.rs) fits a fifth-degree rotation vector once per coasting assembly. Its initial spin, angular acceleration and derivative of acceleration come from the body equations. The final attitude and spin close the curve. Bounding the derivatives of each power of normalized time gives tip speed and acceleration bounds shared by all parts. A symmetric assembly retains its two exact rotations.
+
+For an independent time reference, start at the midpoint orientation specified in the test and integrate the three axes [backwards](../orbit/README.md#driven-turns-and-free-tumbling) to each candidate time. Project the outside rim onto the cap normal. Its support is *d x + h y + r √(1−y²)* for column offset *d*, half-height *h*, radius *r* and normal projections *x*, *y* of the lateral and longitudinal axes. Bisect the approaching half of the tick. Doubling the reference integration from eight to sixteen steps changed times by less than 0.001 ns.
+
+| Peak overlap | Reference A (µs) | Reference B (µs) |
+|---|---:|---:|
+| 100 µm | 6787.471636 | 4194.651245 |
+| 10 µm | 7844.244496 | 7039.325128 |
+| 1 µm | 8178.645196 | 7925.554565 |
+| 0.1 µm | 8284.414175 | 8204.523017 |
+
+At `f03710c` the quadratic sweep reported a hit across a 1 µm gap and called real contacts up to 242.3 µs early in these two turns. The revised checks retained all eight impacts within 0.45 µs of the reference. Both tangencies and all four misses produced no impulse. The two other tested spin directions also passed. This isolates a fixed shape. Changing elastic deflection needs a separate check.

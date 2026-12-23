@@ -3,6 +3,65 @@
 //! assembly. An endpoint-only turn can miss an interior reversal.
 use super::*;
 
+/// A rigid coast can turn about more than one axis within a tick.
+#[derive(Clone)]
+pub(super) enum FreeTurn {
+    Symmetric(rotation::FreeSpin),
+    Asymmetric {
+        extra: [Vec3; 3],
+        speed: f64,
+        accel: f64,
+    },
+}
+
+impl FreeTurn {
+    pub(super) fn new(
+        old: &View<'_>,
+        end: &View<'_>,
+        momentum: Vec3,
+        spin: Vec3,
+        dt: f64,
+    ) -> Option<Self> {
+        let i = old.props.inertia;
+        if let Some(s) = rotation::FreeSpin::new(old.basis, momentum, i) {
+            return (s.precession.cross(s.roll) != Vec3::ZERO).then_some(Self::Symmetric(s));
+        }
+        let x = old.basis;
+        let l = x.local(momentum);
+        let w = i.inverse.apply(l);
+        let rate = l.cross(w);
+        if rate == Vec3::ZERO {
+            return None;
+        }
+        let alpha = i.inverse.apply(rate);
+        let jerk = i.inverse.apply(rate.cross(w) + l.cross(alpha));
+
+        // Write the rotation vector as t (spin + (1-u) P(u)), u=t/dt.
+        // Its first three derivatives at zero follow the same Euler
+        // equations as the numerical attitude update.
+        let bend = old.spin - spin;
+        let a = bend + x.world(alpha) * (0.5 * dt);
+        let b = a + x.world(jerk + w.cross(alpha) * 0.5) * (dt * dt / 6.);
+        // Convert the final spatial angular velocity to the derivative
+        // of the log using the inverse left Jacobian.
+        let r = spin * dt;
+        let rr = r.dot(r);
+        let cross = r.cross(end.spin);
+        let last =
+            end.spin - cross * 0.5 + r.cross(cross) * (1. / 12. + rr * (1. / 720. + rr / 30240.));
+        let c = spin - last - bend - a - b;
+        // For k = 0..3, u^(k+1)(1-u) has first derivative bounded
+        // by 1 and second derivative bounded by 2(k+1) on [0,1].
+        // Sum the bounds once here for every piece on this assembly.
+        let (p, q, r, s) = (bend.len(), a.len(), b.len(), c.len());
+        Some(Self::Asymmetric {
+            extra: [a, b, c],
+            speed: p + q + r + s,
+            accel: 2. * (p + 2. * q + 3. * r + 4. * s) / dt,
+        })
+    }
+}
+
 struct Shape<'a> {
     proxy: &'a Proxy,
     view: &'a View<'a>,
@@ -46,15 +105,23 @@ impl<'a> Shape<'a> {
                 v.basis,
             );
         }
-        // In free precession, roll the fitting in its own frame
-        // before turning around the conserved angular momentum.
-        // Other motion uses the endpoint log with a quadratic
-        // correction matching the initial spin, even on a reversal.
-        if let Some(free) = self.sweep.free {
-            path.piece = path.piece.rotated(free.roll, t);
-            path.spin = free.precession;
-        } else if self.sweep.bend != Vec3::ZERO {
-            path.spin = path.spin + self.sweep.bend * (1. - t * self.inv_dt);
+        // A symmetric body rolls before precessing. An asymmetric
+        // coast uses the full polynomial. For other motion keep the
+        // quadratic correction matching the initial spin.
+        match &self.sweep.free {
+            Some(FreeTurn::Symmetric(free)) => {
+                path.piece = path.piece.rotated(free.roll, t);
+                path.spin = free.precession;
+            }
+            Some(FreeTurn::Asymmetric { extra, .. }) => {
+                let [a, b, c] = *extra;
+                let u = t * self.inv_dt;
+                path.spin = path.spin + (self.sweep.bend + (a + (b + c * u) * u) * u) * (1. - u);
+            }
+            None if self.sweep.bend != Vec3::ZERO => {
+                path.spin = path.spin + self.sweep.bend * (1. - t * self.inv_dt);
+            }
+            _ => {}
         }
         path.at(t)
     }
@@ -71,13 +138,17 @@ impl<'a> Shape<'a> {
         // For a rotation exp(R(t)), differentiating its exponential
         // bounds the speed by |R'| * r and the acceleration by
         // (|R'|² + |R''|) * r. Add the two mixed terms of a moving link.
-        let (speed, acceleration) = if let Some(free) = self.sweep.free {
+        let (speed, acceleration) = match &self.sweep.free {
             // omega(t) = p + exp(p t) r. Its magnitude and the
             // magnitude of its time derivative p cross r are fixed.
-            (self.view.spin.len(), free.precession.cross(free.roll).len())
-        } else {
-            let bend = self.sweep.bend.len();
-            (spin + bend, 2. * bend * self.inv_dt)
+            Some(FreeTurn::Symmetric(free)) => {
+                (self.view.spin.len(), free.precession.cross(free.roll).len())
+            }
+            Some(FreeTurn::Asymmetric { speed, accel, .. }) => (spin + speed, *accel),
+            None => {
+                let bend = self.sweep.bend.len();
+                (spin + bend, 2. * bend * self.inv_dt)
+            }
         };
         (
             speed * r + v,
@@ -607,6 +678,92 @@ mod tests {
                         "running={running} depth={depth} n={count} kick={kick}"
                     );
                     assert!((kick - *reference.get_or_insert(kick)).abs() < 1e-6);
+                }
+            }
+        }
+    }
+
+    // Twin tanks meet a flat cap at the maximum reach of the outer
+    // rim. Choose the midpoint angular velocity in the span of the
+    // rim vector and plane normal, making the normal speed zero.
+    fn twin_tanks(axial: f64, across: f64) -> (Flight, Vec3) {
+        let tank = Craft::decode("KSP7 0 Ba").unwrap();
+        let mut pair = tank.clone();
+        pair.attach(Part::Tank, 0, 90, 0, 1).unwrap();
+        let mut f = Flight::try_new(&pair).unwrap();
+        f.rendezvous_test(&tank, Approach::Formation).unwrap();
+        f.set_sas(false);
+        let v = f.collider(0);
+        let i = v.props.inertia;
+        let offset = (v.hull.member(1).1.x - v.props.center.x).abs();
+        let n = Vec3::new(0.72, 0.37, 0.587).normalized();
+        let y = Vec3::Z.cross(n).normalized();
+        let z = n.cross(y);
+        let mid = Basis {
+            right: Vec3::new(n.x, y.x, z.x),
+            nose: Vec3::new(n.y, y.y, z.y),
+        };
+        let spec = Part::Tank.spec();
+        let h = f64::from(spec.height) * 0.5;
+        let r = f64::from(spec.width) * 0.5;
+        let tip = Vec3::new(offset, h, 0.) + Vec3::new(n.x, 0., n.z).normalized() * r;
+        let tangent = (tip - n * tip.dot(n)).normalized();
+        let l = mid.world(i.body.apply(n * axial + tangent * across));
+        // Wind back half a tick with the reverse momentum.
+        f.attitude.basis = mid;
+        f.attitude.momentum = l * -1.;
+        for _ in 0..16 {
+            f.attitude.integrate(Vec3::ZERO, i, CONTROL_DT / 32.);
+        }
+        f.attitude.momentum = l;
+        f.debris[0].vel = f.vel;
+        let cap = f.pos + mid.world(tip) + Vec3::X * h;
+        (f, cap)
+    }
+
+    #[test]
+    fn t02_tumbling_tanks_brush_a_flat_cap() {
+        // Isolate the rigid turn from gravity and elastic deflection.
+        // Reference times in microseconds from independent integration
+        // of all three axes and analytic projection of the cylinder.
+        for (axial, across, expected) in [
+            (
+                -2.7,
+                5.6,
+                [6787.471636, 7844.244496, 8178.645196, 8284.414175],
+            ),
+            (
+                4.7,
+                4.1,
+                [4194.651245, 7039.325128, 7925.554565, 8204.523017],
+            ),
+        ] {
+            let (mut f, cap) = twin_tanks(axial, across);
+            f.vel = Vec3::ZERO;
+            f.debris[0].vel = f.vel;
+            let mut end = f.clone();
+            end.time = CONTROL_DT;
+            end.coast = Some(Coast {
+                epoch: 0.,
+                initial: f.arc().local,
+                mu: VALE_MU,
+            });
+            end.attitude
+                .integrate(Vec3::ZERO, f.collider(0).props.inertia, CONTROL_DT);
+            let mut w = Workspace::default();
+            for (k, depth) in [1e-4, 1e-5, 1e-6, 1e-7, 0., -1e-7, -1e-6]
+                .into_iter()
+                .enumerate()
+            {
+                f.debris[0].pos = cap - Vec3::X * depth;
+                end.debris[0].pos = f.debris[0].pos;
+                w.candidates(&f, CONTROL_DT);
+                let hit = w.first(&f, &end, CONTROL_DT, false).unwrap();
+                if let Some(&at) = expected.get(k) {
+                    assert_eq!(w.contacts.len(), 1);
+                    assert!((hit * 1e6 - at).abs() < 1., "{depth:e} at {hit} vs {at} µs");
+                } else {
+                    assert!(w.contacts.is_empty(), "spurious strike at {depth:e}");
                 }
             }
         }

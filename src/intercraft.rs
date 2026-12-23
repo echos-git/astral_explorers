@@ -1066,7 +1066,7 @@ fn center_wedges(pair: &mut [Constraint]) {
 struct BodySweep {
     solids: Range<usize>,
     bend: Vec3,
-    free: Option<rotation::FreeSpin>,
+    free: Option<swing::FreeTurn>,
     drift: Vec3,
     ground: f64,
     unloads: bool,
@@ -1457,13 +1457,15 @@ impl Workspace {
             && momentum(start) == momentum(end)
             && old.hull.poses() == new.hull.poses()
         {
-            rotation::FreeSpin::new(x, momentum(start), old.props.inertia)
-                .filter(|s| s.precession.cross(s.roll) != Vec3::ZERO)
+            swing::FreeTurn::new(&old, &new, momentum(start), spin, dt)
         } else {
             None
         };
-        let free_rate = free.map(|_| old.spin.len());
-        let deviation = if free.is_some() { 0. } else { bend.len() };
+        let (free_rate, deviation) = match &free {
+            Some(swing::FreeTurn::Symmetric(_)) => (Some(old.spin.len()), 0.),
+            Some(swing::FreeTurn::Asymmetric { speed, .. }) => (None, *speed),
+            None => (None, bend.len()),
+        };
         let index = self.solids.len();
         let stroke = if dt > 0. && old.gear.requested() {
             old.gear.through(new.gear, dt)

@@ -64,6 +64,16 @@ difference. From tick 1,287,532 through touchdown the median rose
 from 100 to 115 ms in total. The different debris trajectories affect
 the amount of contact work in that interval.
 
+## Tumbling debris
+
+[Tracking the changing rotation axis](../encounters/README.md#tumbling-twin-tanks)
+on a rigid coast kept the five recordings byte-identical and preserved
+all nine contact groups and 12 pairs in order. Comparing with `1dc6945`,
+the six changed Lune impact times moved by at most 2.781 µs. The largest
+changes were 1.52 mm in position, 0.00145 m/s in closing speed, 2.16 N·s in
+impulse and 51 J in dissipated energy. The older and newer part catalogue
+loaders both reproduced the same contact log before the turn correction.
+
 ## Coverage
 
 | Recording | Tick count | What happens |
