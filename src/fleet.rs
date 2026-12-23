@@ -116,7 +116,7 @@ mod tests {
         a.add_ship(&Craft::default(), Site::Apron).unwrap();
         a.companions[0].launch();
         for _ in 0..120 {
-            a.step_to(a.time + CONTROL_DT);
+            a.step(CONTROL_DT);
         }
         assert_eq!(a.status, Status::Pad);
         assert!(a.companions[0].altitude() > 0.);
@@ -135,6 +135,26 @@ mod tests {
         a.step_to(a.time + CONTROL_DT);
         assert_eq!(a.time, a.companions[0].time);
         assert!(a.debris.iter().all(|p| p.time == a.time));
+    }
+
+    #[test]
+    fn t10_remote_pointing_jet_interrupts_coast_before_any_body_moves() {
+        let craft = Craft::decode(include_str!("../examples/vernier.craft")).unwrap();
+        let mut a = Flight::formation(&craft, Site::Orbit).unwrap();
+        a.add_ship(&craft, Site::Orbit).unwrap();
+        a.add_ship(&craft, Site::Orbit).unwrap();
+        a.companions[0].set_hold(Hold::Normal);
+        let initial = [a.sample(), a.companions[0].sample()];
+        assert!(a.ships().all(|s| s.time_warp_limit().0 >= 5.));
+        a.time_warp_to(1., 5.);
+        assert_eq!(initial, [a.sample(), a.companions[0].sample()]);
+        assert!(a.companions[0].under_thrust());
+        assert!(a.debris.is_empty());
+        assert!(a.ships().all(|s| s.time == 0.));
+        a.step(CONTROL_DT);
+        assert!(a.ships().all(|s| s.time == CONTROL_DT));
+        a.time_warp_to(1., 5.);
+        assert!(a.ships().all(|s| s.time == CONTROL_DT));
     }
 
     #[test]

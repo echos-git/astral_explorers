@@ -2418,13 +2418,14 @@ impl Workspace {
         trial.advance_loaded(step, warp);
         while let Some(earlier) = trial.advance_pieces(warp, sweep) {
             if earlier == world.time {
-                // A companion's guidance can release a stage before any
-                // positive step. Keep only that zero-duration transition.
+                // Guidance can stage or a newly requested jet pulse can
+                // interrupt a coast immediately. The first ship still at
+                // the start is the one that shortened the trial to zero.
                 let i = trial
                     .companions
                     .iter()
-                    .position(|s| s.time == earlier && !s.debris.is_empty())
-                    .expect("instantaneous separation");
+                    .position(|s| s.time == earlier)
+                    .expect("zero-duration vehicle transition");
                 let changed = trial.companions.swap_remove(i);
                 trial.as_mut().clone_from(world);
                 trial.companions[i] = changed;

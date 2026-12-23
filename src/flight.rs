@@ -1870,7 +1870,7 @@ impl Flight {
     /// Until ignition the stack is restrained to the launch deck. Gear
     /// can move the supports without advancing the mission clock.
     pub fn step(&mut self, dt: f64) {
-        if self.status != Status::Pad {
+        if self.status != Status::Pad || !self.companions.is_empty() {
             self.step_to(self.time + dt);
         } else if self.gear.moving() && dt.is_finite() && dt > 0. {
             self.gear = self.gear.after(dt);
@@ -1884,8 +1884,8 @@ impl Flight {
     }
     /// Advance a slice only while its time-warp rate is permitted.
     pub fn time_warp_to(&mut self, target: f64, rate: f64) {
-        if rate <= self.time_warp_limit().0
-            && let Some(band) = TIME_WARP_RATES.iter().position(|&entry| entry == rate)
+        if let Some(band) = TIME_WARP_RATES.iter().position(|&entry| entry == rate)
+            && !self.below_warp_band(band)
         {
             self.advance_to(target, Some(band));
         } else {
