@@ -410,3 +410,20 @@ Retry when the requested epoch is strictly between the start and the trial endpo
 In the tank test, place the pilot 1.5 nm above the apron at 20 m/s with its neighbour falling at 18 m/s, 2 mm clear. The strike precedes a mutual hit at about 102.56 µs and 19.50 m/s. Both tanks finish the tick. In the crash run, the wreck continues through 15 s with seven released bodies.
 
 Compare `wreck_perf --trace` with `--all` and `--scale 60` against the previous build, continuing with the next case if the old executable stops. All 150,645 previously available per-tick digests matched. The remaining 555 ticks now complete. On M3 Max the 168 scenarios took 19.33 s of thread CPU. Tick 345 took 4.13 ms with 132 trial advances and 541 casts. During concurrent builds that tick took 11.80 ms of CPU and 82.18 ms of elapsed time. Three scenarios in the full sweep exceeded 5 ms of CPU on at least one tick. The highest peak was 8.07 ms at tick 394 under steering and power after release 90.
+
+## Last sweep before fracture
+
+Run `cargo test --locked --lib t05_sweep_through_pilot_fracture`. A transverse impulse of 500 kN·s loads one tank in an orbiting two-tank stack. A third tank starts 10 cm clear. The broad phase considers the pair, but the neighbour never touches the stack.
+
+At `f4d6a76`, the trial released a tank before sweeping. The solver repeatedly halved the interval to recover an intact shape. Those shorter structural steps changed the failure time, producing a 3.73 m/s difference in the surviving tank's velocity and 53.2 kJ of fracture energy versus 100.7 kJ in isolation.
+
+The [sweep](../../src/intercraft.rs) now keeps the intact geometry and mass distribution through the proposed failure time, including when an earlier event forces a shorter replay. A contact at that time loads the original parts. [Release](../../src/debris.rs) follows once the common step is accepted. At 2.083 ms both tank velocities match the solo case, as does fracture energy. The transverse momentum error is below 0.001 N·s. Swapping the stack to a guest produces exactly one release in the shared list. Giving the neighbour an 80 m/s approach instead produces a real hit before the proposed failure.
+
+Run `cargo run --release --locked --example wreck_perf -- --cpu 115` and repeat for release 90. Alternate the baseline at `c6583e7` and the new executable five times. The M3 Max medians below are for powered, steered crashes. Each peak is the largest thread CPU time in a 900-tick run.
+
+| Release | Maximum trials before → after | Peak ms before → after | Total ms before → after |
+|---|---|---|---|
+| 115 | 132 → 25 | 4.23 → 2.61 | 143.48 → 130.28 |
+| 90 | 154 → 65 | 8.17 → 6.36 | 330.78 → 292.62 |
+
+All 168 scenarios in `--trace --all` and `--trace --scale 60` advanced with synchronized debris. Fracture timing changed 87 crash histories. The two peak reductions do not extend to every run. Across all eight variants of releases 90 and 115, median total thread CPU rose from 997.6 to 1,019.2 ms. In particular, the unpowered straight crash at 115 now reports 106 contacts instead of 63. The five mission recordings and all 22 contact groups matched byte for byte.

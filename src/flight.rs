@@ -901,8 +901,9 @@ impl Crew {
     }
 }
 
-/// A collision sweep needs a single thrust interval. Free advancement
-/// can integrate several, and coupled contact supplies its own load.
+/// A collision sweep needs a single thrust interval and keeps the
+/// loaded structure intact through the trial endpoint. Free advancement
+/// can integrate several intervals. Coupled contact adds its own load.
 enum VehicleStep<'a> {
     Free(f64),
     Sweep(&'a mut f64),
@@ -1957,8 +1958,8 @@ impl Flight {
         self.collect_feedback();
     }
 
-    /// The caller has either excluded a meeting on this interval or is
-    /// constructing an unpublished trial. Stop at a change of topology.
+    /// Reference motion without contacts between vehicles.
+    #[cfg(test)]
     fn unopposed(&mut self, target: f64, warp_band: Option<usize>) -> Option<f64> {
         self.advance_vehicle(target, warp_band);
         self.advance_pieces(warp_band, false)
@@ -1981,7 +1982,7 @@ impl Flight {
     }
 
     fn advance_loaded(&mut self, step: VehicleStep<'_>, warp_band: Option<usize>) {
-        let (mut target, contact, mut sweep) = match step {
+        let (mut target, contact, mut sweep_end) = match step {
             VehicleStep::Free(t) => (t, None, None),
             VehicleStep::Sweep(end) => (*end, None, Some(end)),
             VehicleStep::Contact(t, load) => (t, Some(load), None),
@@ -2036,7 +2037,7 @@ impl Flight {
             // The mixed pulse includes the actual jet demands. Clip
             // both clocks here, without running the mixer twice. A
             // sub-ULP remainder is debited by consume at this epoch.
-            if let Some(end) = &mut sweep {
+            if let Some(end) = &mut sweep_end {
                 let change = self.time + pulse.duration;
                 if change > self.time && change < target {
                     target = change;
@@ -2272,6 +2273,12 @@ impl Flight {
             self.contact_step(elapsed, applied);
             self.refresh_pressure();
             if self.stress.damage >= 1. {
+                if let Some(end) = sweep_end {
+                    // Preserve the slots and mass centre for a simultaneous
+                    // contact. Only the accepted trial may release the parts.
+                    *end = self.time;
+                    return;
+                }
                 self.break_attachments();
             }
             if self.status == Status::Landed {

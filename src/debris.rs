@@ -1107,6 +1107,19 @@ impl Flight {
     // bodies. Keep the pre-cut topology for sweeping and any coincident
     // hit. Factor the new graphs only on the winning trial.
     pub(super) fn commit_piece_cuts(&mut self) {
+        // A sweep stops a pilot at failure with the load still on
+        // the original slots. Apply any simultaneous impulses before
+        // rebuilding that graph and sharing its released components.
+        if self.stress.damage >= 1. {
+            self.break_attachments();
+        }
+        for ship in &mut self.companions {
+            if ship.stress.damage >= 1. {
+                ship.break_attachments();
+                self.manifold.clear();
+                self.debris.append(&mut ship.debris);
+            }
+        }
         let mut more = Vec::new();
         for piece in &mut self.debris {
             if piece.failed() {

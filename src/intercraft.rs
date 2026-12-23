@@ -2131,7 +2131,7 @@ impl Workspace {
             }
             c.prepare(delta, &self.motion, HARDWARE);
         }
-        if self.start_compression(world) {
+        if world.stress.damage < 1. && self.start_compression(world) {
             return;
         }
         if self.motors.active() {
@@ -2495,8 +2495,19 @@ impl Workspace {
         }
     }
 
+    #[cfg(test)]
     fn trial(&mut self, world: &Flight, target: f64, warp: Option<usize>) -> Box<Flight> {
         self.trial_until(world, VehicleStep::Free(target), warp)
+    }
+
+    fn pair_step<'a>(&self, world: &Flight, until: &'a mut f64) -> VehicleStep<'a> {
+        // Pairs are sorted. Only a local pilot encounter needs
+        // to stop at the first actual fuel source change.
+        if self.pairs[0][0] <= world.companions.len() {
+            VehicleStep::Sweep(until)
+        } else {
+            VehicleStep::Free(*until)
+        }
     }
 
     fn advance_pilot(&self, trial: &mut Flight, step: VehicleStep<'_>, warp: Option<usize>) {
@@ -2538,24 +2549,26 @@ impl Workspace {
             assert!(earlier > world.time && earlier < trial.time);
             self.stats.refinements += 1;
             trial.as_mut().clone_from(world);
-            self.advance_pilot(&mut trial, VehicleStep::Free(earlier), warp);
+            let mut end = earlier;
+            let step = if sweep {
+                VehicleStep::Sweep(&mut end)
+            } else {
+                VehicleStep::Free(end)
+            };
+            self.advance_pilot(&mut trial, step, warp);
         }
         trial
     }
 
-    fn forward(&mut self, world: &mut Flight, target: f64, warp: Option<usize>) {
+    fn forward(&mut self, world: &mut Flight, step: VehicleStep<'_>, warp: Option<usize>) {
         if !world.companions.is_empty() || world.debris.iter().any(Debris::can_interrupt) {
-            let mut trial = self.trial(world, target, warp);
+            let mut trial = self.trial_until(world, step, warp);
             std::mem::swap(world, trial.as_mut());
             self.trial = Some(trial);
         } else {
             // Parked bodies and inert singletons cannot interrupt the pilot.
-            if self.reserved.is_some() {
-                world.time = target;
-                assert!(world.advance_pieces(warp, false).is_none());
-                return;
-            }
-            assert!(world.unopposed(target, warp).is_none());
+            self.advance_pilot(world, step, warp);
+            assert!(world.advance_pieces(warp, false).is_none());
         }
     }
 
@@ -2738,7 +2751,7 @@ impl Workspace {
                     Screen::Local => local_through = start + 0.25,
                     Screen::Limit(t) => {
                         if t > start {
-                            self.forward(world, t, warp);
+                            self.forward(world, VehicleStep::Free(t), warp);
                             world.commit_piece_cuts();
                         }
                         self.stats.limited = true;
@@ -2787,7 +2800,7 @@ impl Workspace {
                         .index
                         .advance_clear(world, until, warp, &mut self.stats)
                 {
-                    self.forward(world, until, warp);
+                    self.forward(world, VehicleStep::Free(until), warp);
                 }
             } else {
                 let mut max_turn = CONTROL_DT;
@@ -2822,18 +2835,14 @@ impl Workspace {
                     break;
                 }
                 self.stats.trials += 1;
-                // Pairs are sorted. Only a local pilot encounter needs
-                // to stop at the first actual fuel source change.
-                let step = if self.pairs[0][0] <= world.companions.len() {
-                    VehicleStep::Sweep(&mut until)
-                } else {
-                    VehicleStep::Free(until)
-                };
+                // A candidate involving the pilot must use the same
+                // pre-cut geometry on the trial and any shorter replay.
+                let step = self.pair_step(world, &mut until);
                 let mut trial = self.trial_until(world, step, warp);
                 let dt = trial.time - start;
-                // A stage released at the beginning of this interval
-                // changes the pair set immediately. At an end-of-step
-                // fracture, keep retrying the preceding intact interval.
+                // A commanded stage can release at the initial epoch.
+                // A free pilot outside the candidate set can also shed
+                // hardware mid-step. Limit the unswept span in that case.
                 if trial.debris.len() != count && dt > 1e-6 {
                     self.stats.refinements += 1;
                     self.trial = Some(trial);
@@ -2864,7 +2873,9 @@ impl Workspace {
                                 std::mem::swap(world, trial.as_mut());
                             } else if start + t > start {
                                 self.trial = Some(trial);
-                                self.forward(world, start + t, warp);
+                                let mut end = start + t;
+                                let step = self.pair_step(world, &mut end);
+                                self.forward(world, step, warp);
                                 trial = self.trial.take().unwrap();
                                 if world.time < start + t {
                                     self.contacts.clear();
@@ -3528,6 +3539,72 @@ mod tests {
             }
             assert!(f.debris.iter().all(|p| p.time == f.time));
         }
+    }
+
+    #[test]
+    fn t05_sweep_through_pilot_fracture() {
+        let mut tanks = Craft::empty();
+        tanks.insert(Part::Tank, 0).unwrap();
+        let mut other = Flight::try_new(&tanks).unwrap();
+        other.orbit_test();
+        tanks.insert(Part::Tank, 1).unwrap();
+        let mut f = Flight::try_new(&tanks).unwrap();
+        f.orbit_test();
+        f.set_sas(false);
+
+        // Apply a transverse pulse to one tank. A nearby vehicle
+        // clears both swept walls by 10 cm, but overlaps their bounds.
+        let mut neighbour = debris::release_whole(&other);
+        neighbour.pos = f.pos + Vec3::Y * (f64::from(Part::Tank.spec().width) + 0.1);
+        let impulse = Vec3::Z * 500_000.;
+        f.strike(Strike {
+            slot: 1,
+            arm: Vec3::ZERO,
+            impulse,
+            joules: 0.5 * impulse.dot(impulse) / f.mass(),
+            work: 0.,
+        });
+        let mut solo = f.clone();
+        solo.advance_vehicle(CONTROL_DT, None);
+        assert_eq!(solo.parts_lost, 1);
+        // The same split on a guest must transfer its free tank
+        // exactly once to the common list.
+        other.pos = neighbour.pos;
+        other.companions.push(f.clone());
+        other.step_to(solo.time);
+        assert_eq!(other.time, solo.time);
+        assert_eq!(other.debris.len(), 1);
+        assert!(other.companions[0].debris.is_empty());
+        assert_eq!(other.companions[0].vel, solo.vel);
+        assert_eq!(other.debris[0].vel, solo.debris[0].vel);
+
+        f.debris.push(neighbour);
+        let mut near = f.clone();
+        near.step_to(solo.time);
+        assert_eq!(near.encounters.trials, 1);
+        assert_eq!(near.collision_count, 0);
+        assert_eq!(near.debris.len(), 2);
+        assert_eq!(
+            (near.time, near.pos, near.vel),
+            (solo.time, solo.pos, solo.vel)
+        );
+        assert_eq!(near.cut_energy, solo.cut_energy);
+        assert_eq!(near.debris[1].vel, solo.debris[0].vel);
+        let released = &near.debris[1];
+        let p = near.vel * near.mass() + released.vel * released.mass();
+        assert!((p.z - impulse.z).abs() < 1e-3);
+
+        // A genuine earlier arrival must discard the proposed cut.
+        f.debris[0].vel.y -= 80.;
+        f.step_to(solo.time);
+        let hit = f
+            .collision_starts()
+            .first()
+            .expect("missing earlier impact");
+        assert_eq!(hit.bodies, [0, 1]);
+        assert!(hit.time > 0. && hit.time < solo.time);
+        assert!(!f.encounters.limited);
+        assert!(f.debris.iter().all(|piece| piece.time == f.time));
     }
 
     #[test]
