@@ -1685,6 +1685,10 @@ impl Flight {
     }
 
     pub fn physics_warp_limit(&self) -> (f64, &'static str) {
+        self.physics_limit(false)
+    }
+
+    pub(crate) fn physics_limit(&self, formation: bool) -> (f64, &'static str) {
         if self.rupturing() {
             return (1., "Tank rupture");
         }
@@ -1694,7 +1698,12 @@ impl Flight {
         if self.gear.moving() || (self.gear.stalled() && !self.grounded()) {
             return (1., "Landing gear");
         }
-        if self.status == Status::Landed {
+        // In a formation the clock keeps running for other pilots.
+        // A clamped stack or settled wreck follows the rotating surface.
+        if self.status == Status::Landed
+            || formation
+                && (self.status == Status::Pad || self.status == Status::Crashed && self.grounded())
+        {
             return (16., "");
         }
         if self.status != Status::Flying {

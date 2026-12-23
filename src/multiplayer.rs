@@ -109,15 +109,7 @@ impl Session {
         }
         let ship = self.world().ship(seat.ship)?;
         let selection = self.run.warp_selection();
-        let limit = self
-            .world()
-            .ships()
-            .enumerate()
-            .map(|(i, s)| {
-                let (rate, reason) = selection.0.limit(s);
-                (rate, reason, i)
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let limit = self.run.limiting_ship(selection.0);
         Some(Brief {
             pilot,
             seen: Stamp {
@@ -227,11 +219,23 @@ impl Session {
             return false;
         };
         let seen = order.seen;
-        let seat = &mut self.seats[id];
+        let seat = &self.seats[id];
+        // Even after a slow replay, the current lease can still release
+        // held axes or brake the clock. A late increase stays invalid.
+        let release = match &order.input {
+            Input::Flight(Command::Sticks(sticks)) => *sticks == Sticks::default(),
+            Input::Flight(
+                Command::WarpStep { up: false, .. }
+                | Command::CancelWarp
+                | Command::Pause
+                | Command::Select(_, 0),
+            ) => true,
+            _ => false,
+        };
         if seen.lease != now.seen.lease
             || order.sequence <= seat.sequence
             || seen.tick > self.tick
-            || self.tick - seen.tick > MAX_AGE
+            || !release && self.tick - seen.tick > MAX_AGE
         {
             return false;
         }
@@ -239,6 +243,7 @@ impl Session {
         let old_round = self.round;
         let same_round = seen.round == self.round;
         let topology = seen.topology == now.seen.topology;
+        let ship_on_pad = self.run.sim.ship(seat.ship).unwrap().status == Status::Pad;
         let (mode, index) = now.selection;
         match order.input {
             Input::NextTarget if self.seats.len() > 1 => {
@@ -253,10 +258,16 @@ impl Session {
             Input::Flight(cmd) => match cmd {
                 // Always interpret a brake against the current host rate.
                 Command::WarpStep { up: false, .. } => {
-                    self.run.command(cmd);
-                    self.next_round();
+                    if matches!(before, Warp::Manual(_)) {
+                        let lower = mode.rates().partition_point(|&r| r < now.rate);
+                        self.run
+                            .command(Command::Select(mode, lower.saturating_sub(1)));
+                        self.next_round();
+                    } else {
+                        self.reset_clock();
+                    }
                 }
-                Command::CancelWarp => self.reset_clock(),
+                Command::CancelWarp | Command::Pause => self.reset_clock(),
                 Command::Map(MapAction::Cancel) => {
                     if matches!(before, Warp::ToNode(_))
                         || matches!(
@@ -302,18 +313,23 @@ impl Session {
                 {
                     self.agree(id, Request::Node(t));
                 }
-                Command::Pause if same_round => self.reset_clock(),
                 Command::ResumeNode if same_round && self.run.warp == Warp::AtNode => {
                     self.reset_clock()
                 }
                 Command::Map(_)
                 | Command::WarpStep { .. }
                 | Command::Select(..)
-                | Command::Pause
                 | Command::ResumeNode
                 | Command::Program { .. }
                 | Command::Suspend(_)
                 | Command::Terrain(_) => return false,
+                Command::Stage if topology && ship_on_pad => {
+                    self.control(id, |run| run.command(cmd));
+                    if self.world().ship(self.seats[id].ship).unwrap().status != Status::Pad {
+                        self.run.end_warp(WarpStop::Liftoff);
+                        self.next_round();
+                    }
+                }
                 _ if !topology && !matches!(cmd, Command::Sticks(s) if s == Sticks::default()) => {
                     return false;
                 }
@@ -359,7 +375,7 @@ impl Session {
         let mut flying = [false; PILOTS];
         for (i, flag) in flying.iter_mut().enumerate().take(self.seats.len()) {
             *flag = self.world().ship(i).unwrap().status == Status::Flying;
-            if i != 0 {
+            if i != 0 && !self.run.paused() {
                 self.control(i, Run::sample_sticks);
             }
         }
@@ -436,6 +452,47 @@ mod tests {
             up: false,
             physics: false,
         }
+    }
+
+    #[test]
+    fn t10_a_waiting_ship_allows_physics_warp_and_launch_brakes_the_fleet() {
+        let mut s = Session::new(&craft(), Site::Apron).unwrap();
+        s.join(&craft(), Site::Orbit).unwrap();
+        press(&mut s, 0, period());
+        press(&mut s, 1, period());
+        s.advance();
+        assert_eq!(s.world().time, 2. / 60.);
+        assert_eq!(s.world().ship(1).unwrap().time, s.world().time);
+        assert_eq!(s.brief(1).unwrap().rate, 2.);
+        press(&mut s, 1, period());
+        press(&mut s, 0, Command::Stage);
+        assert!(s.vote.is_none());
+        assert_eq!(s.run.warp(), Warp::REALTIME);
+        assert_eq!(s.run.warp_stop(), Some(WarpStop::Liftoff));
+
+        let mut s = start(1);
+        s.join(&craft(), Site::Apron).unwrap();
+        s.leave(1);
+        press(&mut s, 0, period());
+        assert_eq!(s.brief(0).unwrap().rate, 2.);
+        s.advance();
+        assert!(s.world().ships().all(|f| f.time == 2. / 60.));
+    }
+
+    #[test]
+    fn t10_a_delayed_brake_reduces_the_effective_rate() {
+        let mut s = start(2);
+        press(&mut s, 0, Command::Select(WarpMode::Time, 7));
+        press(&mut s, 1, period());
+        let late_increase = order(&s, 1, period());
+        let brake = order(&s, 1, comma());
+        for _ in 0..=MAX_AGE {
+            s.advance();
+        }
+        assert_eq!(s.brief(0).unwrap().rate, 50.);
+        assert!(!s.submit(1, late_increase));
+        assert!(s.submit(1, brake));
+        assert_eq!(s.brief(0).unwrap().rate, 10.);
     }
 
     #[test]

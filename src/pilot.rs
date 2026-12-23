@@ -213,15 +213,28 @@ impl Run {
             self.warp = Warp::Manual(Some((mode, index)));
         }
     }
+    fn limiting_ship(&self, mode: WarpMode) -> (f64, &'static str, usize) {
+        let formation = !self.sim.companions.is_empty();
+        self.sim
+            .ships()
+            .enumerate()
+            .map(|(i, s)| {
+                let (rate, reason) = match mode {
+                    WarpMode::Physics => s.physics_limit(formation),
+                    WarpMode::Time => s.time_warp_limit(),
+                };
+                (rate, reason, i)
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap()
+    }
+
     pub fn warp_limit(&self, mode: WarpMode) -> (f64, &'static str) {
         if self.computer.sampling() {
             (1., "Flight program")
         } else {
-            self.sim
-                .ships()
-                .map(|s| mode.limit(s))
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-                .unwrap()
+            let (rate, reason, _) = self.limiting_ship(mode);
+            (rate, reason)
         }
     }
     pub fn warp_rate(&self) -> f64 {
@@ -472,7 +485,11 @@ impl Run {
             self.sim.step(1. / 60.);
             return false;
         }
-        if self.sim.ships().any(|s| s.under_thrust() || s.autopilot) {
+        if self
+            .sim
+            .ships()
+            .any(|s| s.under_thrust() || s.autopilot && s.status != Status::Pad)
+        {
             self.cancel_node(WarpStop::Pilot);
         }
         let mode = self.warp_selection().0;
