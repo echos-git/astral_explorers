@@ -265,10 +265,10 @@ impl Flight {
         for c in &self.contacts.starts {
             let [a, b] = c.bodies;
             let velocity = |index: usize| {
-                if index == 0 {
-                    self.vel
+                if let Some(ship) = self.ship(index) {
+                    ship.vel
                 } else {
-                    self.debris[index - 1].vel
+                    self.piece(index).vel
                 }
             };
             self.feedback.push(Event {

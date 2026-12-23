@@ -63,7 +63,10 @@ impl Flight {
         };
         let mut targets = Vec::new();
         let mut screens = Vec::new();
-        for id in 0..=self.debris.len() {
+        for id in 0..self.body_count() {
+            if self.ship(id).is_some_and(|s| s.status == Status::Pad) {
+                continue;
+            }
             let view = self.collider(id);
             let offset = (view.pos - source.pos) - arm;
             if offset.len() > reach + view.hull.radius(view.props.center) {

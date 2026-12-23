@@ -107,7 +107,9 @@ pub(super) fn clear(
 ) -> bool {
     bands.clear();
     let origin = f.body.center(f.time).r;
-    let positions = std::iter::once(f.pos).chain(f.debris.iter().map(|b| b.pos));
+    let positions = std::iter::once(f.pos)
+        .chain(f.companions.iter().map(|s| s.pos))
+        .chain(f.debris.iter().map(|b| b.pos));
     for (&key, pos) in keys.iter().zip(positions) {
         let Some(band) = Band::orbit(key, f.body, pos - origin) else {
             return false;

@@ -216,10 +216,10 @@ impl Workspace {
         Account::settle(&mut self.contacts, &self.motion, &mut self.accounts);
         for axis in &self.motors.axes {
             if axis.scale < 1. {
-                if axis.id == 0 {
-                    world.gear = world.gear.reduced(axis.scale);
+                if let Some(ship) = world.ship_mut(axis.id) {
+                    ship.gear = ship.gear.reduced(axis.scale);
                 } else {
-                    world.debris[axis.id - 1].limit_gear(axis.scale);
+                    world.piece_mut(axis.id).limit_gear(axis.scale);
                 }
             }
         }

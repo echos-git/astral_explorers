@@ -1023,13 +1023,28 @@ impl Flight {
 
     // No survivor may run past another body's first break. Return the
     // earlier endpoint for a retry on the unpublished world.
-    pub(super) fn advance_pieces(&mut self) -> Option<f64> {
+    pub(super) fn advance_pieces(&mut self, warp: Option<usize>, sweep: bool) -> Option<f64> {
         let mut earliest = self.time;
+        for ship in &mut self.companions {
+            if sweep {
+                let mut until = earliest;
+                ship.advance_loaded(VehicleStep::Sweep(&mut until), warp);
+            } else {
+                ship.advance_vehicle(earliest, warp);
+            }
+            earliest = earliest.min(ship.time);
+        }
         for piece in &mut self.debris {
             piece.step_to(earliest, &self.terrain);
             earliest = earliest.min(piece.time);
         }
-        (earliest < self.time).then_some(earliest)
+        if earliest < self.time {
+            return Some(earliest);
+        }
+        // Pieces first exist at this accepted endpoint. Never fly a newly
+        // shed component over an interval it spent on the parent ship.
+        self.gather_releases();
+        None
     }
 
     // Until the last instant these parts belonged to their original

@@ -4,10 +4,10 @@ use super::*;
 
 impl Flight {
     fn slot_count(&self, body: usize) -> usize {
-        if body == 0 {
-            self.impact_damage().len()
+        if let Some(ship) = self.ship(body) {
+            ship.impact_damage().len()
         } else {
-            self.debris[body - 1].instances().len()
+            self.piece(body).instances().len()
         }
     }
 
@@ -15,15 +15,15 @@ impl Flight {
     /// body zero is the pilot or wreck. A fully failed shell is accounted
     /// for by its rupture alone, including when heat was the cause.
     fn partial_leak(&self, body: usize, slot: usize) -> Option<f64> {
-        let (part, impact, heat) = if body == 0 {
-            let impact = *self.impact_damage().get(slot)?;
+        let (part, impact, heat) = if let Some(ship) = self.ship(body) {
+            let impact = *ship.impact_damage().get(slot)?;
             (
-                self.display_group().instances[slot].part,
+                ship.display_group().instances[slot].part,
                 impact,
-                self.part_heat(slot)?,
+                ship.part_heat(slot)?,
             )
         } else {
-            let piece = self.debris.get(body - 1)?;
+            let piece = self.debris.get(body - 1 - self.companions.len())?;
             (
                 piece.instances().get(slot)?.part,
                 piece.impact_damage()[slot],
@@ -34,10 +34,10 @@ impl Flight {
         if damage <= 0. || damage >= 1. || part.spec().fuel == 0. {
             return None;
         }
-        let [fuel, oxidizer, _] = if body == 0 {
-            self.propellants(slot)?
+        let [fuel, oxidizer, _] = if let Some(ship) = self.ship(body) {
+            ship.propellants(slot)?
         } else {
-            self.debris[body - 1].propellants(slot)?
+            self.piece(body).propellants(slot)?
         };
         // Gameplay tuning: a half-damaged tank loses one full load in
         // a minute. Both liquids vent in their actual remaining ratio.
@@ -52,17 +52,18 @@ impl Flight {
     }
 
     pub fn leaking(&self) -> bool {
-        (0..=self.debris.len()).any(|body| {
+        (0..self.body_count()).any(|body| {
             (0..self.slot_count(body)).any(|slot| self.partial_leak(body, slot).is_some())
         })
     }
 
     fn incoming_leak(&mut self, body: usize, slot: usize) -> &mut f64 {
-        if body == 0 {
-            let id = self.ground.hulls[self.stages.len() - 1].id(slot);
-            self.layout.routing.incoming_leak(id)
+        if body <= self.companions.len() {
+            let ship = self.ship_mut(body).unwrap();
+            let id = ship.ground.hulls[ship.stages.len() - 1].id(slot);
+            ship.layout.routing.incoming_leak(id)
         } else {
-            self.debris[body - 1].incoming_leak(slot)
+            self.piece_mut(body).incoming_leak(slot)
         }
     }
 
@@ -70,7 +71,7 @@ impl Flight {
     /// the inventory, as a cut can change both body and slot before debit.
     pub(super) fn begin_leaks(&mut self) -> bool {
         let mut any = false;
-        for body in 0..=self.debris.len() {
+        for body in 0..self.body_count() {
             for slot in 0..self.slot_count(body) {
                 if let Some(rate) = self.partial_leak(body, slot) {
                     *self.incoming_leak(body, slot) = rate;
@@ -82,19 +83,22 @@ impl Flight {
     }
 
     fn debit(&mut self, body: usize, slot: usize, fraction: f64) -> [f64; 3] {
-        if body == 0 {
-            let id = self.ground.hulls[self.stages.len() - 1].id(slot);
-            self.layout.routing.drain(id, fraction)
+        if body <= self.companions.len() {
+            let ship = self.ship_mut(body).unwrap();
+            let id = ship.ground.hulls[ship.stages.len() - 1].id(slot);
+            ship.layout.routing.drain(id, fraction)
         } else {
-            self.debris[body - 1].debit(slot, fraction)
+            self.piece_mut(body).debit(slot, fraction)
         }
     }
 
     /// Only the owning assembly needs its moments and feed plan rebuilt.
     /// Preserve all material positions and spin at this same epoch.
     fn after_drain(&mut self, body: usize) {
-        if body > 0 {
-            self.debris[body - 1].after_drain();
+        if body > self.companions.len() {
+            self.piece_mut(body).after_drain();
+        } else if body != 0 {
+            self.companions[body - 1].after_drain(0);
         } else {
             let before = self.airframe.properties(&self.stages);
             let on_pad = self.ground.on_pad() && self.grounded();
@@ -138,7 +142,7 @@ impl Flight {
     /// even when several tanks have been punctured on the same craft.
     pub(super) fn leak(&mut self, dt: f64) {
         let vent = (self.time * 10.).floor() > ((self.time - dt) * 10.).floor();
-        for body in 0..=self.debris.len() {
+        for body in 0..self.body_count() {
             let mut changed = false;
             for slot in 0..self.slot_count(body) {
                 let rate = std::mem::take(self.incoming_leak(body, slot));
@@ -146,10 +150,10 @@ impl Flight {
                     continue;
                 }
                 // Running engines may already have spent some of the supply.
-                let [fuel, oxidizer, _] = if body == 0 {
-                    self.propellants(slot)
+                let [fuel, oxidizer, _] = if let Some(ship) = self.ship(body) {
+                    ship.propellants(slot)
                 } else {
-                    self.debris[body - 1].propellants(slot)
+                    self.piece(body).propellants(slot)
                 }
                 .unwrap();
                 let mass = fuel + oxidizer;

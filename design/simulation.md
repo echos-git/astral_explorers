@@ -75,6 +75,12 @@ advance(requested_epoch):
 
 Already resting contacts use the sustained solve. Do not replay restitution. A zero-speed tangent is a touch with no impact kick. Initial overlap uses an explicit bounded separation correction and diagnostic, never an invented high-speed hit. Limit retries and zero-time iterations. On exhaustion slow warp and retry from the last valid state with smaller windows. If no progress is certified, pause that shared clock and identify the blocking pair and interval. Never spend time debt by skipping physics.
 
+### Piloted formations
+
+[Flight formations](../src/fleet.rs) place up to four independently built vehicles on Vale’s level apron or on the same circular orbit at 100 km. A new ship enters at the current epoch. Check its enclosing radius against every existing hull before insertion. Launch clamps carry an unlit ship with Vale and exclude it from contacts until ignition. An orbit start uses the usual first stage, including any immediate cuts.
+
+The first ship owns the shared encounter workspace. Each additional ship keeps its own attitude, guidance, feed and structural state. Advance each on a private trial, retry at the earliest interruption and append releases in ship order. All ships and fragments participate in the same swept contacts and tank effects. The two-body compression shortcut requires a single pilot and one passive body. Multiple pilots use the general contact solver. Ship slots survive a disconnect. Fragment indices follow all ships, so insertion shifts their support and impact references and invalidates cached pairs.
+
 ## 5. Builder, mechanisms and structures
 
 ### From authored parts to a loaded vehicle

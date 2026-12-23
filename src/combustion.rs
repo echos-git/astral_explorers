@@ -6,13 +6,19 @@ use crate::craft::routing::combustible;
 
 impl Flight {
     fn ruptures(&self) -> impl Iterator<Item = (usize, usize, bool, [f64; 3])> + '_ {
-        self.layout
-            .routing
-            .ruptures(self.stages.len() - 1)
-            .map(|(slot, sudden, fuel)| (0, slot, sudden, fuel))
-            .chain(self.debris.iter().enumerate().flat_map(|(i, d)| {
-                d.ruptures()
-                    .map(move |(slot, sudden, fuel)| (i + 1, slot, sudden, fuel))
+        std::iter::once(self)
+            .chain(&self.companions)
+            .enumerate()
+            .flat_map(|(id, ship)| {
+                ship.layout
+                    .routing
+                    .ruptures(ship.stages.len() - 1)
+                    .map(move |(slot, sudden, fuel)| (id, slot, sudden, fuel))
+            })
+            .chain(self.debris.iter().enumerate().flat_map(move |(i, d)| {
+                d.ruptures().map(move |(slot, sudden, fuel)| {
+                    (i + 1 + self.companions.len(), slot, sudden, fuel)
+                })
             }))
     }
 
@@ -83,8 +89,8 @@ impl Flight {
 
         // Drain before delivery. Even a closed cycle of secondary failures
         // can therefore produce at most one burst per original physical tank.
-        // The two launch designs each contain at most MAX_PARTS members.
-        for _ in 0..2 * MAX_PARTS {
+        // Each launch design contains at most MAX_PARTS members.
+        for _ in 0..(2 + self.companions.len()) * MAX_PARTS {
             let next = self.ruptures().find(|r| r.2);
             let Some((body, slot, _, _)) = next else {
                 break;

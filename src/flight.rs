@@ -50,8 +50,11 @@ pub mod mechanism;
 #[path = "road.rs"]
 pub mod road;
 pub use intercept::EncounterStats;
+#[path = "fleet.rs"]
+mod fleet;
 #[path = "intercraft.rs"]
 mod intercraft;
+pub use fleet::Site;
 pub use intercraft::Collision;
 #[cfg(test)]
 #[path = "orbit_fixture.rs"]
@@ -945,6 +948,8 @@ pub struct Flight {
     pub supported_break: bool,
     /// Joules dissipated at opened seams throughout the flight.
     pub cut_energy: f64,
+    // During a fleet step, additional piloted hulls precede all fragments.
+    pub(crate) companions: Vec<Flight>,
     debris: Vec<Debris>,
     // Released bodies keep their slot through later staging and cuts.
     target: Option<usize>,
@@ -995,6 +1000,7 @@ reuse_clone!(Flight {
     topology,
     supported_break,
     cut_energy,
+    companions,
     debris,
     target,
     contacts,
@@ -1048,6 +1054,7 @@ impl Flight {
             topology: 0,
             supported_break: false,
             cut_energy: 0.,
+            companions: Vec::new(),
             debris: Vec::new(),
             target: None,
             contacts: intercraft::Workspace::default(),
@@ -1481,13 +1488,20 @@ impl Flight {
         if self.status != Status::Pad {
             return;
         }
+        self.orbit_at(0.);
+    }
+
+    fn orbit_at(&mut self, angle: f64) {
         self.set_sas(true);
         self.set_throttle(0.);
         let radius = ORBIT_TEST_RADIUS;
-        self.pos = Vec3::Y * radius;
-        self.vel = Vec3::X * (VALE_MU / radius).sqrt();
-        self.attitude.basis.nose = Vec3::X;
-        self.attitude.basis.right = Vec3::Y * -1.;
+        let (s, c) = angle.sin_cos();
+        let radial = Vec3::new(s, c, 0.);
+        let tangent = Vec3::new(c, -s, 0.);
+        self.pos = radial * radius;
+        self.vel = tangent * (VALE_MU / radius).sqrt();
+        self.attitude.basis.nose = tangent;
+        self.attitude.basis.right = radial * -1.;
         self.attitude.momentum = Vec3::ZERO;
         self.ground.release();
         self.ignite();
@@ -1857,7 +1871,10 @@ impl Flight {
     fn advance_to(&mut self, target: f64, warp_band: Option<usize>) {
         self.encounters = EncounterStats::default();
         self.contacts.starts.clear();
-        if !target.is_finite() || target <= self.time {
+        if !target.is_finite()
+            || target <= self.time
+            || (self.status == Status::Pad && self.companions.is_empty())
+        {
             return;
         }
         // Resolve a new rupture where it happened, before the pieces
@@ -1873,12 +1890,12 @@ impl Flight {
                 target
             };
             let long = warp_band.is_some() || end - start > CONTROL_DT + 1e-9;
-            let alone = self.debris.is_empty();
+            let alone = self.debris.is_empty() && self.companions.is_empty();
             let leaking = self.begin_leaks();
             if alone {
                 self.advance_vehicle(end, warp_band);
             }
-            if !self.debris.is_empty()
+            if (!alone || !self.debris.is_empty())
                 && self.time < end
                 && (!alone || self.rupture_count() == active)
             {
@@ -1898,9 +1915,7 @@ impl Flight {
             let impact = self.collision_count != impacts;
             if self.encounters.limited
                 || status != self.status
-                || warp_band.is_some_and(|band| {
-                    impact || opened || TIME_WARP_RATES[band] > self.time_warp_limit().0
-                })
+                || warp_band.is_some_and(|band| impact || opened || self.below_warp_band(band))
                 || (self.time < end && !opened && !(long && impact))
                 || (elapsed == 0. && !opened)
             {
@@ -1914,7 +1929,7 @@ impl Flight {
     /// constructing an unpublished trial. Stop at a change of topology.
     fn unopposed(&mut self, target: f64, warp_band: Option<usize>) -> Option<f64> {
         self.advance_vehicle(target, warp_band);
-        self.advance_pieces()
+        self.advance_pieces(warp_band, false)
     }
     // Losing the pilot disables new commands. The same physical graph
     // keeps moving, burning and breaking, even with no other craft nearby.
@@ -1939,6 +1954,14 @@ impl Flight {
             VehicleStep::Sweep(end) => (*end, None, Some(end)),
             VehicleStep::Contact(t, load) => (t, Some(load), None),
         };
+        // A restrained stack can wait on the rotating apron while another
+        // pilot flies. The solo pad clock is still parked in Flight::step.
+        if self.status == Status::Pad {
+            self.gear = self.gear.after(target - self.time);
+            self.time = target;
+            self.seat_on_pad();
+            return;
+        }
         let bodies = self.debris.len();
         let burning = self.layout.routing.ruptures(self.stages.len() - 1).count();
         if self.ground.stationary().is_some() {
