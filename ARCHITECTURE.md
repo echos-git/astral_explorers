@@ -5,7 +5,7 @@
 
 The current **Rust** MVP targets one launch vehicle and a landing on Lune. The assembly bay feeds a headless simulation with simplified drag and stress. The macOS client uses Metal. The next expansion starts with contact between the vehicle and released hardware, followed by full intracraft physics, aerodynamic loads and heating. Multiplayer and Vulkan remain outside the initial mission. See [the playable route](README.md) for current scope.
 
-The remaining sections describe the expanded prototype design. The implementation includes an intercept index, coupled contact response and development-time Metal replacement. The full fleet workload, physical rebakes and networking remain future work.
+The remaining sections describe the expanded prototype design. The implementation includes an intercept index, coupled contact response and development-time Metal replacement. The full fleet workload, physical rebakes and production networking remain future work.
 
 The first complete prototype targets **60 fps at the MacBook Pro panel's full 3456 × 2234 resolution** while a large craft is active. The reference Mac reports an M3 Max. The [frame benchmark](benchmarks/frame/README.md) measures a subset of the target workload.
 
@@ -19,6 +19,7 @@ The first complete prototype targets **60 fps at the MacBook Pro panel's full 34
 | Native Metal and MSL for the MVP | One target matches the full-panel performance requirement. Frame data and resource descriptions stay portable. | Add a native Vulkan consumer later if needed. No second backend or shared shader toolchain is required for the prototype. |
 | One unforced coast evaluator and a shared path for active dynamics | Analytic translation is required on unchanged orbits. Air, water, contact, articulation and thrust can overlap. | Add sleep, reduced models or dedicated paths only after testing correctness at transitions and the cost of entering and leaving them. |
 | One authoritative clock, local or hosted | Staging, waking, collision and docking each happen once. Private forecasts can run ahead. | Independent committed timelines are a later feature, subject to causal isolation and a clear multiplayer benefit. |
+| [Private LAN experiment](design/multiplayer.md#private-lan-experiment) with standard TCP and authoritative input replay | The in-process clock and loopback checks exercise the same four pilot stations without adding a transport dependency. | Ordered delivery can stall behind loss. Revert to in-process delivery if replay diverges or the bounded catch-up cannot keep pace. Keep T10 for transport adoption and snapshot recovery. |
 | Live assets and shaders, checkpoint restart for all physics, optional development-only library swaps | Most changes can be tested from the same saved instant. Physics reload can be restricted to replaceable batches with clear ownership. | Keep only restart for a batch that cannot be drained, validated or swapped profitably. Use direct calls in release. |
 
 The [language synthesis](research/L-INDEX.md) and [independent audit](research/checks/L-INDEX-by-W1.md) establish a shortlist. They found no matched Astra/Sol success rate or native performance winner. Rust is the selected language. The [acceptance tests](design/validation.md) measure its implementation on the actual game workloads.

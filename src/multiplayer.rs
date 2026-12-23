@@ -7,6 +7,9 @@ use crate::{
     flight::{Flight, Site, Status},
 };
 
+#[path = "lan.rs"]
+pub mod lan;
+
 pub const PILOTS: usize = 4;
 const MAX_AGE: u64 = 120;
 
