@@ -32,7 +32,7 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 | Weld | V opens the seam preview. Toggle individual markers or select the batch. Enter applies, Esc cancels. |
 | Inspect | Right-click a part or staging icon for settings. Drag empty space or right-drag to orbit the camera. Scroll to zoom. Shift-scroll moves up and down the stack in the bay. C or **Reset** restores the north-facing view with east on the right. |
 | Edit | Click a staging icon to select, or pick up a part and press Escape to leave it selected. Up and Down shift a radial mount by 10 cm or move a part to an adjacent node. Q and E rotate a selection or preview by 15°. Delete removes a part and its side attachments. Z and Y undo and redo. |
-| Save and load a design | S and L in Place mode. One local slot in `~/Library/Application Support/Astral Explorers/kestrel.craft`. KSP7 stores 16-bit part codes. Older craft files do not load. Unknown versions and incompatible mounts leave the current design untouched. |
+| Name, save and load a design | Click the title to edit it. In Place mode, **S** saves, **Shift+S** saves a copy under another name and **L** lists saved craft. |
 | Fly manually | H toggles the mission pilot. S pitches up and W pitches down. A/D yaw and Q/E roll about the vehicle axes. Steering cancels automatic pointing except in Stability, which holds your new attitude when you release the keys. |
 | Stabilize | T toggles SAS rate damping. With SAS off, releasing the keys leaves the craft spinning until a torque slows it. Click **DATA** at lower right to show turn rate, drag, fin deflections, temperature, joint load and flight computer hints. Heat, high joint load, damage and fin stalls automatically reveal telemetry. |
 | Set thrust | Shift/Ctrl and the up/down arrows change throttle. I/K also work on craft built without RCS. Drag the THR gauge, use Z for full thrust or X to cut thrust. |
@@ -160,6 +160,12 @@ Press **Esc** to pause. Choose **Save run** (**S**) and wait for **Run saved**. 
 The grid tab shows **All parts**. Hover over a tab on the left to see its name. The tabs follow KSP’s order and hide empty categories. Look for probes in **Pods**, reaction wheels and RCS thrusters in **Command and Control**, landing legs in **Ground** and parachutes and passenger cabins in **Utility**. To capture a tab, run `cargo run --locked -- --capture target/electrical.png bay --category Electrical`.
 
 Scroll over the parts list or drag its scrollbar to browse longer categories. The top-left tools select placement, translation, rotation and welding. Use the row above the symmetry wheel to check mass, thrust, loads, aerodynamics and landing gear. The bottom bar shows vehicle totals and previews changes while you place a part.
+
+Click the pencil beside the craft title and type a name. **Enter** applies it and **Esc** cancels. Names can contain up to 48 printable ASCII characters. Avoid slashes, colons and a leading dot.
+
+- **Save** writes the current title to a `.craft` file in `~/Library/Application Support/Astral Explorers/`. The existing `kestrel.craft` appears in the same list. Saving again updates the active file.
+- **Save As** gives the copy a new name and makes it the active design. Changing the title and saving also leaves the original file in place. Confirm **Replace** to overwrite a different design.
+- **Load** opens the list. Scroll, drag the scrollbar or use the arrow keys. Choose **Load** or press **Enter** to open the selection. **Rename** changes the selected file’s name on disk. Loading an invalid design leaves your work intact.
 
 **Demo** restores Kestrel. To rebuild it, choose **New**, **Auto** and **2×** symmetry. Place Aster, then stack the T-22, gear, Pico, stack decoupler, adaptor, T-145 and Atlas underneath. Attach a pair of solid boosters to the T-145 wall. The stack decoupler creates a stage break. The fixed adaptor widens the stack from 2.65 to 3.40 m. Each can be used on its own.
 

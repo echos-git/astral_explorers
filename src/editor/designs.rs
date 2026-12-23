@@ -1,0 +1,462 @@
+//! VAB titles are filenames. Changing a design's title in the bay never
+//! moves a file. Only an explicit rename in the load list does that.
+use super::*;
+use crate::platform::{DOWN, UP, measure};
+use files::SaveError;
+
+#[derive(Clone)]
+pub(super) struct Title {
+    pub text: String,
+    // An unsaved title must never silently overwrite an existing design.
+    saved: bool,
+}
+
+impl Title {
+    pub(super) fn new(text: &str) -> Self {
+        Self {
+            text: text.into(),
+            saved: false,
+        }
+    }
+
+    fn renamed(&mut self, old: &str, new: &str) {
+        if self.saved && self.text == old {
+            self.text = new.into();
+        }
+    }
+}
+
+pub(super) enum Dialog {
+    Edit(Field),
+    Browse(List),
+    Replace(String),
+}
+
+enum Purpose {
+    Title,
+    SaveAs,
+    Rename(String),
+}
+
+pub(super) struct Field {
+    purpose: Purpose,
+    text: String,
+    cursor: usize,
+    selected: bool,
+    error: Option<&'static str>,
+}
+
+pub(super) struct List {
+    names: Vec<String>,
+    scroll: catalogue::Scroll,
+    selected: usize,
+    error: Option<&'static str>,
+}
+
+const ROWS: usize = 8;
+
+impl Editor {
+    fn set_title(&mut self, name: &str, saved: bool) {
+        if name != self.title.text {
+            self.remember(self.craft.clone());
+            self.title.text = name.into();
+        }
+        self.title.saved = saved;
+    }
+
+    pub(super) fn edit_title(&mut self, save_as: bool) {
+        let purpose = if save_as {
+            Purpose::SaveAs
+        } else {
+            Purpose::Title
+        };
+        self.dialog = Some(Dialog::Edit(Field::new(purpose, &self.title.text)));
+    }
+
+    pub(super) fn browse(&mut self) {
+        match self.library.names() {
+            Ok(names) => {
+                let selected = names
+                    .iter()
+                    .position(|n| *n == self.title.text)
+                    .unwrap_or(0);
+                let mut scroll = catalogue::Scroll::default();
+                scroll.show_row(selected, ROWS);
+                self.dialog = Some(Dialog::Browse(List {
+                    names,
+                    scroll,
+                    selected,
+                    error: None,
+                }));
+            }
+            Err(reason) => self.notify(reason),
+        }
+    }
+
+    pub(super) fn persist(&mut self) {
+        let name = self.title.text.clone();
+        self.write_design(&name, self.title.saved);
+    }
+
+    fn write_design(&mut self, name: &str, replace: bool) {
+        match self.library.save(name, &self.craft, replace) {
+            Ok(()) => {
+                self.set_title(name, true);
+                self.notify("Design saved");
+            }
+            Err(SaveError::Exists) => self.dialog = Some(Dialog::Replace(name.into())),
+            Err(SaveError::Other(reason)) => {
+                let mut field = Field::new(Purpose::SaveAs, name);
+                field.error = Some(reason);
+                self.dialog = Some(Dialog::Edit(field));
+            }
+        }
+    }
+
+    fn rename_file(&mut self, old: &str, name: &str) -> Result<(), &'static str> {
+        self.library
+            .rename(old, name)
+            .map_err(|error| match error {
+                SaveError::Exists => "That name is already taken",
+                SaveError::Other(reason) => reason,
+            })?;
+        self.title.renamed(old, name);
+        for (_, _, title) in self.undo.iter_mut().chain(&mut self.redo) {
+            title.renamed(old, name);
+        }
+        self.rendezvous.target_title.renamed(old, name);
+        self.browse();
+        if let Some(Dialog::Browse(list)) = &mut self.dialog
+            && let Some(i) = list.names.iter().position(|n| n == name)
+        {
+            list.select(i);
+        }
+        Ok(())
+    }
+
+    pub(super) fn draw_dialog(&mut self, g: &mut Canvas, time: f32) {
+        let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
+        g.scene(0, bay, time);
+        self.view
+            .draw_assembly(g, bay, &self.orbit, &self.craft, &self.report);
+        g.fill(bay, 0x02080e90);
+        rails(g);
+        g.txt(26., 20., 17., WHITE, BOLD, "VEHICLE ASSEMBLY");
+        g.right(g.w - 26., 22., 14., STEEL, BOLD, &self.title.text);
+        g.center(g.w * 0.5, g.h - 30., 12., STEEL, MONO, "ESC   Cancel");
+        // Dispatch before the bay shortcuts. A click or Enter used to finish
+        // editing must never also pick a part, stage, or launch the craft.
+        let dialog = self.dialog.take().unwrap();
+        if g.hit(27) {
+            return;
+        }
+        match dialog {
+            Dialog::Edit(mut f) => {
+                let (heading, action, hint) = match f.purpose {
+                    Purpose::Title => (
+                        "Craft name",
+                        "Apply",
+                        "Change the title in the bay. Saved copies keep their names.",
+                    ),
+                    Purpose::SaveAs => (
+                        "Save craft as",
+                        "Save",
+                        "Save a separate copy and keep editing it.",
+                    ),
+                    Purpose::Rename(_) => (
+                        "Rename saved craft",
+                        "Rename",
+                        "Change the name of the saved file.",
+                    ),
+                };
+                let r = window(g, heading, 218.);
+                let input = rect(r.x + 20., r.y + 66., r.w - 40., 44.);
+                f.input(g, input);
+                let name = f.text.trim();
+                let error = f.error.or_else(|| files::validate(name).err());
+                g.txt(
+                    input.x,
+                    input.bottom() + 10.,
+                    13.,
+                    if error.is_some() { AMBER } else { STEEL },
+                    NORMAL,
+                    error.unwrap_or(hint),
+                );
+                if key(g, button(r, 1), "Cancel", false) {
+                    if matches!(f.purpose, Purpose::Rename(_)) {
+                        self.browse();
+                    }
+                    return;
+                }
+                let accept = key(g, button(r, 0), action, error.is_none());
+                if (accept || g.hit(13)) && error.is_none() {
+                    match &f.purpose {
+                        Purpose::Title => {
+                            if name != self.title.text {
+                                self.set_title(name, false);
+                            }
+                        }
+                        Purpose::SaveAs => self.write_design(name, false),
+                        Purpose::Rename(old) => {
+                            if let Err(reason) = self.rename_file(old, name) {
+                                f.error = Some(reason);
+                                self.dialog = Some(Dialog::Edit(f));
+                            }
+                        }
+                    }
+                } else {
+                    self.dialog = Some(Dialog::Edit(f));
+                }
+            }
+            Dialog::Replace(name) => {
+                let r = window(g, "Replace saved craft?", 210.);
+                g.txt(r.x + 20., r.y + 70., 16., WHITE, MONO, &name);
+                g.txt(
+                    r.x + 20.,
+                    r.y + 105.,
+                    13.,
+                    AMBER,
+                    NORMAL,
+                    "Replacing this file will overwrite the saved design.",
+                );
+                if key(g, button(r, 0), "Replace", false) {
+                    self.write_design(&name, true);
+                } else if key(g, button(r, 1), "Save As", false) {
+                    self.dialog = Some(Dialog::Edit(Field::new(Purpose::SaveAs, &name)));
+                } else if !key(g, button(r, 2), "Cancel", false) {
+                    self.dialog = Some(Dialog::Replace(name));
+                }
+            }
+            Dialog::Browse(mut list) => {
+                let r = window(g, "Load craft", 506.);
+                list.draw(g, r);
+                if key(g, button(r, 2), "Cancel", false) {
+                    return;
+                }
+                if let Some(name) = list.names.get(list.selected) {
+                    if key(g, button(r, 1), "Rename", false) {
+                        self.dialog = Some(Dialog::Edit(Field::new(
+                            Purpose::Rename(name.clone()),
+                            name,
+                        )));
+                        return;
+                    }
+                    if key(g, button(r, 0), "Load", true) || g.hit(13) {
+                        match self.library.load(name) {
+                            Ok(craft) => {
+                                self.replace(craft);
+                                self.title = Title {
+                                    text: name.clone(),
+                                    saved: true,
+                                };
+                                self.notify("Design loaded");
+                                return;
+                            }
+                            Err(reason) => list.error = Some(reason),
+                        }
+                    }
+                }
+                self.dialog = Some(Dialog::Browse(list));
+            }
+        }
+    }
+}
+
+fn window(g: &mut Canvas, heading: &str, height: f32) -> Rect {
+    let r = rect((g.w - 560.) * 0.5, (g.h - height) * 0.5, 560., height);
+    panel(g, r);
+    lamp(g, r.x + 25., r.y + 28., AMBER);
+    g.txt(r.x + 43., r.y + 15., 20., WHITE, BOLD, heading);
+    g.fill(rect(r.x + 2., r.y + 53., r.w - 4., 1.), BLACK);
+    r
+}
+
+fn button(r: Rect, index: usize) -> Rect {
+    rect(
+        r.right() - 136. - index as f32 * 124.,
+        r.bottom() - 54.,
+        116.,
+        36.,
+    )
+}
+
+impl Field {
+    fn new(purpose: Purpose, name: &str) -> Self {
+        Self {
+            purpose,
+            text: name.into(),
+            cursor: name.len(),
+            selected: true,
+            error: None,
+        }
+    }
+
+    fn edit(&mut self, byte: u8) {
+        self.error = None;
+        match byte {
+            1 => {
+                self.selected = true;
+                return;
+            }
+            2 => {
+                self.cursor = if self.selected {
+                    0
+                } else {
+                    self.cursor.saturating_sub(1)
+                }
+            }
+            6 => {
+                self.cursor = if self.selected {
+                    self.text.len()
+                } else {
+                    (self.cursor + 1).min(self.text.len())
+                }
+            }
+            8 | 127 | 32..=126 => {
+                if self.selected {
+                    self.text.clear();
+                    self.cursor = 0;
+                }
+                match byte {
+                    8 if self.cursor > 0 => {
+                        self.cursor -= 1;
+                        self.text.remove(self.cursor);
+                    }
+                    127 if self.cursor < self.text.len() => {
+                        self.text.remove(self.cursor);
+                    }
+                    8 | 127 => {}
+                    _ if self.text.len() >= files::MAX_NAME_CHARS => {
+                        self.error = Some("Use 48 characters or fewer")
+                    }
+                    _ => {
+                        self.text.insert(self.cursor, char::from(byte));
+                        self.cursor += 1;
+                    }
+                }
+            }
+            128.. => {
+                self.error = Some("Use letters A-Z, numbers, spaces or punctuation");
+                return;
+            }
+            _ => return,
+        }
+        self.selected = false;
+    }
+
+    fn input(&mut self, g: &mut Canvas, r: Rect) {
+        let x = r.x + 12.;
+        let advance = measure("M", 16., MONO);
+        if g.clicked(r) {
+            self.selected = false;
+            self.cursor = (((g.mx - x) / advance).round() as usize).min(self.text.len());
+        }
+        for &byte in &g.i.text_edits {
+            if matches!(byte, 0 | 13 | 27) {
+                break;
+            }
+            self.edit(byte);
+        }
+        bevel(g, r, 3., AMBER, AMBER);
+        well(g, r.inset(1.));
+        if self.selected {
+            g.fill(
+                rect(x - 1., r.y + 9., advance * self.text.len() as f32 + 2., 26.),
+                0x325c78ff,
+            );
+        } else {
+            g.fill(
+                rect(x + advance * self.cursor as f32, r.y + 10., 1.5, 24.),
+                MINT,
+            );
+        }
+        g.txt(x, r.y + 11., 16., WHITE, MONO, &self.text);
+        g.right(
+            r.right(),
+            r.y - 45.,
+            12.,
+            STEEL,
+            MONO,
+            format_args!("{} / {}", self.text.len(), files::MAX_NAME_CHARS),
+        );
+    }
+}
+
+impl List {
+    fn select(&mut self, i: usize) {
+        self.selected = i.min(self.names.len().saturating_sub(1));
+        self.scroll.show_row(self.selected, ROWS);
+        self.error = None;
+    }
+
+    fn draw(&mut self, g: &mut Canvas, r: Rect) {
+        let list = rect(r.x + 20., r.y + 68., r.w - 40., 42. * ROWS as f32);
+        well(g, list);
+        if self.names.is_empty() {
+            g.center(r.cx(), list.cy() - 24., 16., WHITE, BOLD, "No saved craft");
+            g.center(
+                r.cx(),
+                list.cy() + 5.,
+                13.,
+                STEEL,
+                NORMAL,
+                "Use Save or Save As in the assembly bay.",
+            );
+            return;
+        }
+        if g.i.hits[UP] != 0 {
+            self.select(self.selected.saturating_sub(1));
+        }
+        if g.i.hits[DOWN] != 0 {
+            self.select(self.selected + 1);
+        }
+        let track = rect(list.right() - 14., list.y + 3., 13., list.h - 6.);
+        let first = self
+            .scroll
+            .scroll_rows(g, list, track, self.names.len(), ROWS);
+        let visible = self.selected.clamp(first, first + ROWS - 1);
+        if self.selected != visible {
+            self.select(visible);
+        }
+        for row in 0..ROWS.min(self.names.len()) {
+            let i = first + row;
+            let slot = rect(
+                list.x + 3.,
+                list.y + row as f32 * 42. + 2.,
+                list.w - 18.,
+                38.,
+            );
+            if g.clicked(slot) {
+                self.select(i);
+            }
+            let selected = i == self.selected;
+            if selected || g.over(slot) {
+                let c = if selected { 0x2f5449ff } else { 0x39444aff };
+                bevel(g, slot, 3., c, c);
+            }
+            let color = if selected { MINT } else { WHITE };
+            toolbar_icon(g, 0, slot.x + 19., slot.cy(), color);
+            g.txt(slot.x + 40., slot.y + 9., 15., color, MONO, &self.names[i]);
+        }
+        g.right(
+            list.right(),
+            r.y + 20.,
+            13.,
+            STEEL,
+            MONO,
+            format_args!("{} / {}", self.selected + 1, self.names.len()),
+        );
+        let (color, hint) = match self.error {
+            Some(error) => (AMBER, error),
+            None => (
+                STEEL,
+                "Select a craft with the mouse or arrow keys. Enter loads it.",
+            ),
+        };
+        g.txt(list.x, list.bottom() + 12., 13., color, NORMAL, hint);
+    }
+}
+
+#[cfg(test)]
+#[path = "designs_tests.rs"]
+mod tests;

@@ -17,6 +17,7 @@ fn station() -> Craft {
 
 pub(super) struct Setup {
     target: Craft,
+    pub(super) target_title: Title,
     mode: Approach,
     preview: Option<Box<Preview>>,
 }
@@ -24,6 +25,7 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             target: station(),
+            target_title: Title::new("Target"),
             mode: Approach::default(),
             preview: None,
         }
@@ -94,12 +96,20 @@ impl Editor {
                 setup.preview = None;
                 return Some(Destination::Flight(Departure::Rendezvous));
             }
-            Edit::Copy => setup.target.clone_from(&self.craft),
+            Edit::Copy => {
+                setup.target.clone_from(&self.craft);
+                setup.target_title = Title::new(&self.title.text);
+            }
             Edit::Swap => {
                 let incoming = std::mem::replace(&mut setup.target, self.craft.clone());
+                let title = std::mem::replace(&mut setup.target_title, self.title.clone());
                 self.replace(incoming);
+                self.title = title;
             }
-            Edit::Reset => setup.target = station(),
+            Edit::Reset => {
+                setup.target = station();
+                setup.target_title = Title::new("Target");
+            }
             Edit::Jets => self.load_jets(),
             Edit::Choose(mode) => {
                 if setup.mode == mode {

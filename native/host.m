@@ -50,6 +50,7 @@ typedef struct {
     bool pilotChanged;
     char pilotPath[1024];
     uint8_t addressEdits[16];
+    uint8_t textEdits[256];
 } Input;
 typedef struct {
     uint32_t first,count;
@@ -97,7 +98,7 @@ typedef struct {
     uint64_t thumbnailRevision;
 } Packet;
 _Static_assert(sizeof(Packet)==608 && offsetof(Packet,thumbnails)==568,"Thumbnail packet mismatch");
-_Static_assert(sizeof(Input)==1584 && offsetof(Input,addressEdits)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && offsetof(Packet,albedo)==544 && offsetof(Packet,effects)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Input)==1840 && offsetof(Input,textEdits)==1584 && offsetof(Input,addressEdits)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && offsetof(Packet,albedo)==544 && offsetof(Packet,effects)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
 _Static_assert(offsetof(Packet,debris)==448 && sizeof(DebrisDraw)==64 && offsetof(DebrisDraw,pose)==8 && offsetof(DebrisDraw,flexStart)==56, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
@@ -202,6 +203,39 @@ static unsigned keyIndex(NSEvent *e){
     if(ch>='a' && ch<='z')ch-=32;
     return ch<128?ch:0;
 }
+// Keep edits in event order, including auto-repeat. Key indices alone
+// lose printable case, keyboard layout and repeated characters.
+static void textEdit(Input *input,NSEvent *e,unsigned k){
+    uint8_t edit=0;
+    if(e.modifierFlags&NSEventModifierFlagCommand){
+        if(k!='A')return;
+        edit=1;
+    }else if(e.modifierFlags&NSEventModifierFlagControl){
+        return;
+    }else switch(k){
+        case 128:edit=2;break;
+        case 129:edit=6;break;
+        case 8:case 13:case 27:case 127:edit=(uint8_t)k;break;
+    }
+    size_t cap=sizeof(input->textEdits);
+    char *dst=(char*)input->textEdits;
+    size_t used=strnlen(dst,cap);
+    if(used==cap)return;
+    if(edit){
+        dst[used]=edit;
+        return;
+    }
+    NSString *s=e.characters;
+    for(NSUInteger i=0;i<s.length;i++){
+        unichar c=[s characterAtIndex:i];
+        // AppKit encodes function keys in the Unicode private-use area.
+        if(c<32 || (c>=127 && c<=159) || (c>=0xf700 && c<=0xf8ff))return;
+    }
+    const char *bytes=s.UTF8String;
+    if(!bytes)return;
+    size_t n=strlen(bytes);
+    if(n<=cap-used)memcpy(dst+used,bytes,n);
+}
 @implementation GameView
 // Run MTKView manually. Maintain at most two submissions, so the CPU can
 // prepare the next frame while the GPU is busy without building up latency.
@@ -264,7 +298,11 @@ static unsigned keyIndex(NSEvent *e){
     [self requestFrame];
     return YES;
 }
--(void)keyDown:(NSEvent*)e{unsigned k=keyIndex(e); if(!k||!_controls)return;
+-(void)keyDown:(NSEvent*)e{
+    if(!_controls)return;
+    unsigned k=keyIndex(e);
+    textEdit(_controls,e,k);
+    if(!k)return;
     if(!_controls->keys[k]){
         _controls->hits[k]=1;
         // A key bitset loses repeated digits and their order if two
@@ -539,6 +577,7 @@ static id<MTLTexture> texturePages(id<MTLDevice> device,id<MTLCommandQueue> queu
     }
     memset(input.hits,0,sizeof(input.hits));
     memset(input.addressEdits,0,sizeof(input.addressEdits));
+    memset(input.textEdits,0,sizeof(input.textEdits));
     input.pilotChanged=false;
     input.pressed=false; input.released=false; input.rightPressed=false;input.scroll=0;
     // Commands retain these immutable buffers, so a new craft can replace both
@@ -832,6 +871,7 @@ static id<MTLTexture> texturePages(id<MTLDevice> device,id<MTLCommandQueue> queu
 -(void)windowDidChangeOcclusionState:(NSNotification*)n {[_continuousView requestFrame];}
 -(void)windowDidResize:(NSNotification*)n {[_continuousView requestFrame];}
 -(void)windowDidResignKey:(NSNotification*)n {
+    memset(input.textEdits,0,sizeof(input.textEdits));
     memset(input.keys,0,sizeof(input.keys));input.down=false;input.rightDown=false;input.released=true;input.pressControl=false;
     // A minimized window may not draw again for minutes. Release held
     // controls on the independent writer even without another drawable.

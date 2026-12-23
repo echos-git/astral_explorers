@@ -2,6 +2,9 @@ use crate::{draw::*, model, spatial};
 mod balance;
 mod catalogue;
 mod config;
+mod designs;
+mod files;
+use designs::Title;
 mod floating;
 mod gizmo;
 mod legs;
@@ -18,7 +21,6 @@ use astral_explorers::craft::{self, Craft, Part, PlacementError, Profile, Report
 use placement::{Candidate, Tools};
 use spatial::BayView;
 use std::collections::VecDeque;
-use std::{fs, io, path::PathBuf};
 
 const LEFT: f32 = 252.;
 const RIGHT: f32 = 248.;
@@ -102,6 +104,9 @@ pub enum Departure {
 
 pub struct Editor {
     pub craft: Craft,
+    title: Title,
+    library: files::Library,
+    dialog: Option<designs::Dialog>,
     pub report: Report,
     revision: u64,
     welding: Option<weld::Preview>,
@@ -125,8 +130,8 @@ pub struct Editor {
     estimates: stages::Estimates,
     stage_scroll: usize,
     stage_drag: Option<stages::Drag>,
-    undo: VecDeque<(Craft, BayView)>,
-    redo: Vec<(Craft, BayView)>,
+    undo: VecDeque<(Craft, BayView, Title)>,
+    redo: Vec<(Craft, BayView, Title)>,
     notice: Option<(&'static str, f32)>,
 }
 impl Default for Editor {
@@ -138,6 +143,9 @@ impl Default for Editor {
             craft,
             report,
             revision: 0,
+            title: Title::new("Kestrel"),
+            library: files::Library::default(),
+            dialog: None,
             welding: None,
             wind: None,
             legs: None,
@@ -164,32 +172,6 @@ impl Default for Editor {
         }
     }
 }
-fn path() -> io::Result<PathBuf> {
-    let home = std::env::var_os("HOME").ok_or_else(|| io::Error::other("No home folder"))?;
-    Ok(PathBuf::from(home).join("Library/Application Support/Astral Explorers/kestrel.craft"))
-}
-fn save(c: &Craft) -> io::Result<()> {
-    let dest = path()?;
-    fs::create_dir_all(dest.parent().expect("save path has a parent"))?;
-    let tmp = dest.with_extension("craft.tmp");
-    fs::write(&tmp, c.encode())?;
-    fs::rename(tmp, dest)
-}
-fn load() -> Result<Craft, &'static str> {
-    let file = path().map_err(|_| "Save folder unavailable")?;
-    if fs::metadata(&file).is_ok_and(|meta| meta.len() > Craft::MAX_SAVE_BYTES as u64) {
-        return Err("Design too large");
-    }
-    let text = fs::read_to_string(file).map_err(|e| {
-        if e.kind() == io::ErrorKind::NotFound {
-            "No saved design yet"
-        } else {
-            "Cannot read design"
-        }
-    })?;
-    Craft::decode(&text)
-}
-
 impl Editor {
     pub fn notify(&mut self, what: &'static str) {
         self.notice = Some((what, 3.));
@@ -223,7 +205,8 @@ impl Editor {
         if self.undo.len() == 64 {
             self.undo.pop_front();
         }
-        self.undo.push_back((previous, self.view));
+        self.undo
+            .push_back((previous, self.view, self.title.clone()));
         self.redo.clear();
     }
     fn commit(&mut self, craft: Craft, report: Report, selected: Option<usize>) {
@@ -246,11 +229,13 @@ impl Editor {
         let report = c.check();
         let view = BayView::assembly(report.size);
         self.commit_at(c, report, None, view);
+        self.title = Title::new("Untitled");
     }
 
     pub(crate) fn load_jets(&mut self) {
         let c = Craft::decode(include_str!("../examples/vernier.craft")).expect("Vernier demo");
         self.replace(c);
+        self.title = Title::new("Vernier");
     }
     fn history(&mut self, back: bool) {
         let old = if back {
@@ -258,10 +243,11 @@ impl Editor {
         } else {
             self.redo.pop()
         };
-        if let Some((old, view)) = old {
+        if let Some((old, view, title)) = old {
             let other = (
                 std::mem::replace(&mut self.craft, old),
                 std::mem::replace(&mut self.view, view),
+                std::mem::replace(&mut self.title, title),
             );
             if back {
                 self.redo.push(other)
@@ -308,24 +294,6 @@ impl Editor {
     fn rotate(&mut self, i: usize, left: bool) {
         let mut c = self.craft.clone();
         self.apply(c.rotate(i, left).map(|()| (c, i)));
-    }
-    fn restore(&mut self) {
-        match load() {
-            Ok(c) => {
-                self.replace(c);
-                self.notify("Design loaded")
-            }
-            Err(e) => self.notify(e),
-        }
-    }
-    fn persist(&mut self) {
-        match save(&self.craft) {
-            Ok(()) => self.notify("Design saved"),
-            Err(e) => {
-                eprintln!("Cannot save craft: {e}");
-                self.notify("Could not save design")
-            }
-        }
     }
     fn after_pickup(&self, index: usize, remaining: &Craft) -> BayView {
         let mut view = self.view;
@@ -435,10 +403,16 @@ impl Editor {
             return;
         }
         if g.hit(b'S') {
-            self.persist();
+            if g.i.keys[crate::platform::SHIFT] != 0 {
+                self.edit_title(true);
+            } else {
+                self.persist();
+            }
+            return;
         }
         if g.hit(b'L') {
-            self.restore();
+            self.browse();
+            return;
         }
         if let Some(sel) = self.selected {
             if g.hit(8) || g.hit(127) {
@@ -830,13 +804,18 @@ impl Editor {
         g.txt(69., 34., 12., STEEL, MONO, "BAY  01");
         key(g, network::button(), "LAN    /", false);
         let launch = rect(g.w - 173., 8., 159., 46.);
-        let files = launch.x - 157.;
+        let files = launch.x - 194.;
+        let idle = !self.part_window.is_some_and(config::Window::dragging)
+            && self.grip.is_none()
+            && self.handle.is_none()
+            && self.stage_drag.is_none();
         for (j, label, slot) in [
             (1, "Demo", 0.),
             (2, "Jets", 1.),
             (0, "New", 0.),
             (4, "Load", 1.),
             (3, "Save", 2.),
+            (5, "Save As", 3.),
         ] {
             let r = if matches!(j, 1 | 2) {
                 let r = rect(LEFT + 8. + slot * 72., 11., 70., 40.);
@@ -845,32 +824,64 @@ impl Editor {
                 g.txt(r.x + 28., r.cy() - 8., 13., c, BOLD, label);
                 r
             } else {
-                let r = rect(files + slot * 50., 8., 47., 46.);
+                let r = rect(files + slot * 46., 8., if j == 5 { 52. } else { 43. }, 46.);
                 key(g, r, "", false);
                 let c = if g.over(r) { GOLD } else { WHITE };
                 toolbar_icon(g, j, r.cx(), r.y + 15., c);
                 g.center(r.cx(), r.y + 29., 11., c, BOLD, label);
                 r
             };
-            if g.clicked(r) {
+            if idle && g.clicked(r) {
                 match j {
                     0 => self.replace(Craft::empty()),
-                    1 => self.replace(Craft::default()),
+                    1 => {
+                        self.replace(Craft::default());
+                        self.title = Title::new("Kestrel");
+                    }
                     2 => self.load_jets(),
                     3 => self.persist(),
-                    _ => self.restore(),
+                    4 => self.browse(),
+                    _ => self.edit_title(true),
                 }
             }
         }
         let width = (g.w - 1184.).min(326.);
         let plate = rect((g.w - width) * 0.5, 10., width, 42.);
         well(g, plate);
-        let name = if self.report.instances().iter().any(|v| v.part.jet()) {
-            "Vernier"
+        let hot = idle && g.over(plate);
+        let name = &self.title.text;
+        let width = plate.w - 44.;
+        let measure = crate::platform::measure;
+        let size = (19. * width / measure(name, 19., BOLD)).clamp(13., 19.);
+        let ink = if hot { GOLD } else { WHITE };
+        let y = plate.cy() - 0.65 * size;
+        if measure(name, size, BOLD) <= width + 0.01 {
+            g.center(plate.cx(), y, size, ink, BOLD, name);
         } else {
-            "Kestrel"
-        };
-        g.center(plate.cx(), plate.y + 8., 19., WHITE, BOLD, name);
+            // Preserve version numbers at the end of long filenames.
+            let (mut head, tail) = name.split_at(name.len().saturating_sub(4));
+            let room = width - measure("...", size, BOLD) - measure(tail, size, BOLD);
+            while !head.is_empty() && measure(head, size, BOLD) > room {
+                head = &head[..head.len() - 1];
+            }
+            g.center(
+                plate.cx(),
+                y,
+                size,
+                ink,
+                BOLD,
+                format_args!("{head}...{tail}"),
+            );
+        }
+        let x = plate.right() - 16.;
+        let y = plate.cy();
+        let ink = if hot { GOLD } else { STEEL };
+        g.line((x - 4., y + 4.), (x + 4., y - 4.), 3.5, ink);
+        g.line((x + 5.5, y - 5.5), (x + 7., y - 7.), 3.5, ink);
+        g.triangle((x - 7., y + 7.), (x - 6., y + 3.), (x - 3., y + 6.), ink);
+        if hot && g.i.pressed {
+            self.edit_title(false);
+        }
         key(g, rendezvous::button(), "K   Rendezvous", false);
         for j in 0..2 {
             let x = if j == 0 {
@@ -902,9 +913,9 @@ impl Editor {
                 self.history(j == 0);
             }
         }
-        let start = files - 210.;
+        let start = files - 174.;
         let test = |g: &mut Canvas, i: f32, label: &str| {
-            self.notice.is_none() && key(g, rect(start + 67. * i, 11., 64., 40.), label, false)
+            self.notice.is_none() && key(g, rect(start + 57. * i, 11., 54., 40.), label, false)
         };
         let clicked = test(g, 0., "P   Track");
         let splash = test(g, 1., "O   Sea");
@@ -922,10 +933,6 @@ impl Editor {
             );
             self.notice = (t > g.i.dt).then_some((text, t - g.i.dt));
         }
-        let idle = !self.part_window.is_some_and(config::Window::dragging)
-            && self.grip.is_none()
-            && self.handle.is_none()
-            && self.stage_drag.is_none();
         let enabled = idle && !self.craft.is_empty();
         let (a, b, label) = if !enabled {
             (0x3c454cff, 0x30373eff, STEEL)
@@ -1060,6 +1067,10 @@ impl Editor {
     }
 
     pub fn draw(&mut self, g: &mut Canvas, time: f32) -> Option<Destination> {
+        if self.dialog.is_some() {
+            self.draw_dialog(g, time);
+            return None;
+        }
         let ready = self.grip.is_none() && self.handle.is_none() && self.stage_drag.is_none();
         if self.welding.is_some() {
             self.draw_welds(g, time, true);
@@ -1310,7 +1321,7 @@ fn toolbar_icon(g: &mut Canvas, i: usize, x: f32, y: f32, c: Color) {
             }
             g.ring(x, y, 3., 1.7, c);
         }
-        3 => {
+        3 | 5 => {
             line(-8., -8., 5., -8.);
             line(5., -8., 8., -5.);
             line(8., -5., 8., 8.);
@@ -1318,6 +1329,11 @@ fn toolbar_icon(g: &mut Canvas, i: usize, x: f32, y: f32, c: Color) {
             line(-8., 8., -8., -8.);
             g.fill(rect(x - 4., y - 7., 7., 5.), c);
             g.fill(rect(x - 5., y + 2., 10., 6.), c);
+            if i == 5 {
+                g.circle(x + 8., y + 6., 6., BLACK);
+                g.line((x + 4., y + 6.), (x + 12., y + 6.), 1.8, MINT);
+                g.line((x + 8., y + 2.), (x + 8., y + 10.), 1.8, MINT);
+            }
         }
         _ => {
             line(-8., -8., -2., -8.);

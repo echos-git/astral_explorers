@@ -198,19 +198,37 @@ impl Scroll {
     fn update(&mut self, g: &mut Canvas, count: usize) -> usize {
         let visible = rows(g.h);
         let total = count.div_ceil(COLUMNS);
+        let top = tile(g.h, 0).y;
+        let bottom = tile(g.h, visible * COLUMNS - 1).bottom();
+        let track = rect(LEFT - 14., top, 13., bottom - top);
+        self.scroll_rows(g, bounds(g.h), track, total, visible) * COLUMNS
+    }
+
+    pub(super) fn show_row(&mut self, row: usize, visible: usize) {
+        self.row = self
+            .row
+            .clamp((row + 1).saturating_sub(visible) as f32, row as f32);
+    }
+
+    pub(super) fn scroll_rows(
+        &mut self,
+        g: &mut Canvas,
+        area: Rect,
+        track: Rect,
+        total: usize,
+        visible: usize,
+    ) -> usize {
         if total <= visible {
             *self = Self::default();
             return 0;
         }
         let limit = (total - visible) as f32;
-        let top = tile(g.h, 0).y;
-        let bottom = tile(g.h, visible * COLUMNS - 1).bottom();
-        let track = rect(LEFT - 14., top, 13., bottom - top);
+        let top = track.y;
         let height = (track.h * visible as f32 / total as f32).max(24.);
         let travel = track.h - height;
         let thumb_y = |row: f32| top + travel * row.round() / limit;
 
-        if g.over(bounds(g.h)) && self.grab.is_none() {
+        if g.over(area) && self.grab.is_none() {
             self.row -= g.i.scroll;
         }
         self.row = self.row.clamp(0., limit);
@@ -235,7 +253,7 @@ impl Scroll {
         };
         g.rounded(rect(track.x + 1., top, 9., track.h), 4., BLACK);
         g.rounded(rect(track.x + 2., thumb_y(self.row), 7., height), 3., c);
-        self.row.round() as usize * COLUMNS
+        self.row.round() as usize
     }
 
     #[cfg(test)]

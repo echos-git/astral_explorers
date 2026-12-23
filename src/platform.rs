@@ -41,6 +41,10 @@ pub struct Input {
     pub pilot_changed: bool,
     pub pilot_path: [u8; 1024],
     pub address_edits: [u8; 16],
+    /// Ordered UTF-8 edits this frame, zero-padded. Control bytes are
+    /// select all (1), left/right (2/6), backspace (8), return (13),
+    /// escape (27) and forward delete (127).
+    pub text_edits: [u8; 256],
 }
 impl Input {
     pub fn pilot_file(&self) -> Option<&std::path::Path> {
@@ -127,7 +131,8 @@ struct Packet {
 const _: () = {
     assert!(size_of::<Surface>() == 16);
     assert!(std::mem::offset_of!(Surface, viewport) == 8);
-    assert!(size_of::<Input>() == 1584);
+    assert!(size_of::<Input>() == 1840);
+    assert!(std::mem::offset_of!(Input, text_edits) == 1584);
     assert!(std::mem::offset_of!(Input, address_edits) == 1568);
     assert!(std::mem::offset_of!(Input, pilot_path) == 544);
     assert!(size_of::<Packet>() == 608);
@@ -572,6 +577,7 @@ pub(crate) fn test_input() -> Input {
         pilot_changed: false,
         pilot_path: [0; 1024],
         address_edits: [0; 16],
+        text_edits: [0; 256],
     }
 }
 
