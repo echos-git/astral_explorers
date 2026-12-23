@@ -126,7 +126,7 @@ impl Flight {
     pub fn part_charge(&self, slot: usize) -> f64 {
         self.bus.charge[self.hardware_id(slot)]
     }
-    pub(super) fn neutralize(&mut self) {
+    pub(crate) fn neutralize(&mut self) {
         self.throttle = 0.;
         self.set_rcs(false);
         self.autopilot = false;

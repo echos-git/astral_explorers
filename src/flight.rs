@@ -953,6 +953,7 @@ pub struct Flight {
     debris: Vec<Debris>,
     // Released bodies keep their slot through later staging and cuts.
     target: Option<usize>,
+    pub(crate) tracked_ship: Option<Sample>,
     contacts: intercraft::Workspace,
     manifold: intercraft::History,
     supports: Vec<intercraft::SupportLink>,
@@ -1003,6 +1004,7 @@ reuse_clone!(Flight {
     companions,
     debris,
     target,
+    tracked_ship,
     contacts,
     manifold,
     supports,
@@ -1057,6 +1059,7 @@ impl Flight {
             companions: Vec::new(),
             debris: Vec::new(),
             target: None,
+            tracked_ship: None,
             contacts: intercraft::Workspace::default(),
             manifold: intercraft::History::default(),
             supports: Vec::new(),
@@ -1327,7 +1330,7 @@ impl Flight {
     }
     pub fn orbital_reference(&self) -> bool {
         match self.reference {
-            Reference::Target if self.target().is_some() => false,
+            Reference::Target if self.target_sample().is_some() => false,
             Reference::Auto | Reference::Target => {
                 if self.body == Body::Vale {
                     self.center_altitude() > ATMOSPHERE
@@ -1341,7 +1344,7 @@ impl Flight {
     }
     pub fn reference_velocity(&self) -> Vec3 {
         if self.reference == Reference::Target
-            && let Some(target) = self.target()
+            && let Some(target) = self.target_sample()
         {
             return self.vel - target.vel;
         }
@@ -1367,7 +1370,7 @@ impl Flight {
     }
     pub fn set_hold(&mut self, hold: Hold) {
         if !self.has_control()
-            || matches!(hold, Hold::Target | Hold::AntiTarget) && self.target().is_none()
+            || matches!(hold, Hold::Target | Hold::AntiTarget) && self.target_sample().is_none()
             || hold == Hold::Maneuver && self.maneuver_direction.is_none()
         {
             return;
@@ -1382,7 +1385,7 @@ impl Flight {
         let vector = match hold {
             Hold::Inertial => return None,
             Hold::Maneuver => return self.maneuver_direction,
-            Hold::Target | Hold::AntiTarget => self.target()?.pos - self.pos,
+            Hold::Target | Hold::AntiTarget => self.target_sample()?.pos - self.pos,
             Hold::Stability => return self.attitude.stability.map(|target| target.nose),
             Hold::Upright => return Some(self.up()),
             Hold::Prograde | Hold::Retrograde => self.reference_velocity(),

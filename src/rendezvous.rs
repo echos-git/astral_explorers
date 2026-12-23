@@ -23,7 +23,7 @@ pub struct RelativeMotion {
 
 impl Flight {
     pub fn relative_motion(&self) -> Option<RelativeMotion> {
-        let target = self.target()?;
+        let target = self.target_sample()?;
         let offset = target.pos - self.pos;
         let range = offset.len();
         if range < 1e-6 {
@@ -51,6 +51,11 @@ impl Flight {
                         | Hold::RadialOut
                         | Hold::RadialIn
                 )
+    }
+
+    pub(crate) fn target_sample(&self) -> Option<Sample> {
+        self.tracked_ship
+            .or_else(|| self.target().map(Debris::sample))
     }
 
     /// The target slot is stable. After a fracture it follows the

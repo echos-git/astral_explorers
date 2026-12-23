@@ -2,6 +2,8 @@
 //! wall-clock dependencies. Live flight and headless missions use this path.
 #[path = "flight_program.rs"]
 mod flight_program;
+#[path = "multiplayer.rs"]
+pub mod multiplayer;
 use crate::{
     control,
     flight::{Flight, Hold, Status, TIME_WARP_RATES, Vec3},
@@ -180,7 +182,7 @@ impl Run {
         }
     }
     fn default_warp_mode(&self) -> WarpMode {
-        if self.sim.in_atmosphere() {
+        if self.sim.ships().any(Flight::in_atmosphere) {
             WarpMode::Physics
         } else {
             WarpMode::Time
@@ -215,7 +217,11 @@ impl Run {
         if self.computer.sampling() {
             (1., "Flight program")
         } else {
-            mode.limit(&self.sim)
+            self.sim
+                .ships()
+                .map(|s| mode.limit(s))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .unwrap()
         }
     }
     pub fn warp_rate(&self) -> f64 {
@@ -328,7 +334,7 @@ impl Run {
                 self.sim.reference = match self.sim.reference {
                     crate::flight::Reference::Auto => crate::flight::Reference::Orbit,
                     crate::flight::Reference::Orbit => crate::flight::Reference::Surface,
-                    crate::flight::Reference::Surface if self.sim.target().is_some() => {
+                    crate::flight::Reference::Surface if self.sim.target_sample().is_some() => {
                         crate::flight::Reference::Target
                     }
                     crate::flight::Reference::Surface | crate::flight::Reference::Target => {
@@ -417,24 +423,8 @@ impl Run {
                 || self.sim.debris().iter().any(|piece| !piece.parked()))
     }
 
-    /// One fixed 60 Hz tick, including a possible fractional stop at a
-    /// maneuver. Return whether a queued catch-up interval must end here.
-    pub fn tick(&mut self) -> bool {
-        if let Some((_, ticks)) = &mut self.stop {
-            *ticks -= 1;
-            if *ticks == 0 {
-                self.stop = None;
-            }
-        }
-        if self.computer.active() && self.sticks != Sticks::default() {
-            self.computer.cancel(&mut self.sim);
-        }
-        if self.computer.active() {
-            self.computer.sample(&mut self.sim);
-            if !self.computer.active() {
-                self.end_warp(WarpStop::Program);
-            }
-        } else if !self.sim.blacked_out() && self.sim.has_control() {
+    fn sample_sticks(&mut self) {
+        if !self.sim.blacked_out() && self.sim.has_control() {
             let input = self.sticks;
             if input != Sticks::default() {
                 self.cancel_node(WarpStop::Pilot);
@@ -456,11 +446,33 @@ impl Run {
                 self.sim.set_throttle(next.clamp(0., 1.));
             }
         }
-        if self.sim.status == Status::Pad {
+    }
+
+    /// One fixed 60 Hz tick, including a possible fractional stop at a
+    /// maneuver. Return whether a queued catch-up interval must end here.
+    pub fn tick(&mut self) -> bool {
+        if let Some((_, ticks)) = &mut self.stop {
+            *ticks -= 1;
+            if *ticks == 0 {
+                self.stop = None;
+            }
+        }
+        if self.computer.active() && self.sticks != Sticks::default() {
+            self.computer.cancel(&mut self.sim);
+        }
+        if self.computer.active() {
+            self.computer.sample(&mut self.sim);
+            if !self.computer.active() {
+                self.end_warp(WarpStop::Program);
+            }
+        } else {
+            self.sample_sticks();
+        }
+        if self.sim.status == Status::Pad && self.sim.companions.is_empty() {
             self.sim.step(1. / 60.);
             return false;
         }
-        if self.sim.under_thrust() || self.sim.autopilot {
+        if self.sim.ships().any(|s| s.under_thrust() || s.autopilot) {
             self.cancel_node(WarpStop::Pilot);
         }
         let mode = self.warp_selection().0;
@@ -504,7 +516,9 @@ impl Run {
             self.warp = Warp::AtNode;
             return true;
         }
-        if matches!(self.warp, Warp::Manual(Some((WarpMode::Time, _)))) && f.in_atmosphere() {
+        if matches!(self.warp, Warp::Manual(Some((WarpMode::Time, _))))
+            && f.ships().any(Flight::in_atmosphere)
+        {
             self.end_warp(WarpStop::Atmosphere);
         }
         false
