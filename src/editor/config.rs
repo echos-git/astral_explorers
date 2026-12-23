@@ -630,11 +630,12 @@ mod tests {
     #[test]
     fn default_srb_can_switch_to_liquid_and_unlink_its_controls() {
         let mut e = Editor::default();
+        let b = catalogue::tile(test_input().height, 6);
         let f = draw(
             &mut e,
             Input {
-                mx: 63.,
-                my: 409.,
+                mx: b.cx(),
+                my: b.cy(),
                 ..test_input()
             },
         );

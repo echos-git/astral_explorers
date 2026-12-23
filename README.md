@@ -136,7 +136,7 @@ Press **Esc** to pause. Choose **Save run** (**S**) and wait for **Run saved**. 
 
 **Any nonempty design can go to the pad.** Try a tank on its own. A stage with no fuel or no exposed motor stays on the rotating pad. An underpowered motor can burn fuel until the craft becomes light enough to lift off. You can still stage on the pad and press **Z** to throttle up.
 
-The tabs down the left side filter the parts list. The grid tab shows **All parts**. Number keys follow the current page. The top-left tools select placement, translation, rotation and welding. Use the row above the symmetry wheel to check mass, thrust, loads, aerodynamics and landing gear. The bottom bar shows vehicle totals and previews changes while you place a part.
+The tabs down the left side filter the parts list. The grid tab shows **All parts**. Scroll over the parts list or drag its scrollbar to browse longer categories. The keys **1–9**, **0**, **−** and **=** follow the first twelve visible tiles. The top-left tools select placement, translation, rotation and welding. Use the row above the symmetry wheel to check mass, thrust, loads, aerodynamics and landing gear. The bottom bar shows vehicle totals and previews changes while you place a part.
 
 **Demo** restores Kestrel. To rebuild it, choose **New**, **Auto** and **2×**, then press **1 2 3 4 5 9 6 7 8**. The stack decoupler (5) creates a stage break. The fixed adaptor (9) widens the stack from 2.65 to 3.40 m. Each can be used on its own.
 
@@ -355,7 +355,7 @@ heat_limit = 850
 
 Set `flex` to change how far this part's shell deforms under the same force or torque. The value must be finite and positive. All stock parts use the default of `1.0`. With `0.8`, the shell contributes 20% less elastic motion in compression, shear, bending and twist. Width and length still matter. The neighboring part and the fitting contribute their own motion. This setting leaves yield and impact ratings unchanged, although greater travel can reach a deflection limit sooner. The assembly step bakes each part's contribution into its connections.
 
-Use a unique name starting with an uppercase ASCII letter and a permanent code. A quoted ASCII character uses its byte value, so `"1"` is code 49. You can also use an integer from 0 to 65535. Never reuse a retired code. Codes `0xFE`, `0xFF` and `0xFF01` belong to the `[[test_parts]]` fixtures. Order controls the assembly tiles. With more than ten parts, the header arrows change pages and the number keys follow the visible tiles. Reordering preserves saved designs.
+Use a unique name starting with an uppercase ASCII letter and a permanent code. A quoted ASCII character uses its byte value, so `"1"` is code 49. You can also use an integer from 0 to 65535. Never reuse a retired code. Codes `0xFE`, `0xFF` and `0xFF01` belong to the `[[test_parts]]` fixtures. Order controls the assembly tiles. The picker shows three parts per row and scrolls when the list exceeds the available height. Reordering preserves saved designs.
 
 The [build script](build/parts.rs) parses TOML, rejects unknown fields and duplicate names or codes, and generates the static [catalogue](src/craft/catalog.rs). The Rust compiler checks dimensions, propellant, engine ratings, heat limits and impact energy. Profiles supply the attachment rules, mesh and collision shape. Procedural pods, landing legs and side boosters have fixed dimensions. Imported meshes use measured dimensions. New shapes and new kinds of behavior need Rust support.
 

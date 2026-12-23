@@ -22,7 +22,6 @@ const RIGHT: f32 = 248.;
 const TOP: f32 = 64.;
 const FOOT: f32 = 44.;
 const SHORTCUTS: &[u8] = b"1234567890-=";
-const PAGE_SIZE: usize = SHORTCUTS.len();
 const DIAL_HEIGHT: f32 = 97.;
 // Reserved mesh ID shared with vehicleVertex. Attached and parked IDs
 // together occupy only 0..128, leaving this outside the pickable range.
@@ -115,7 +114,7 @@ pub struct Editor {
     handle: Option<gizmo::Drag>,
     copy: usize,
     category: catalogue::Category,
-    catalogue_page: usize,
+    catalogue_scroll: catalogue::Scroll,
     stage_scroll: usize,
     stage_drag: Option<stages::Drag>,
     undo: VecDeque<Craft>,
@@ -145,7 +144,7 @@ impl Default for Editor {
             handle: None,
             copy: 0,
             category: catalogue::Category::All,
-            catalogue_page: 0,
+            catalogue_scroll: catalogue::Scroll::default(),
             stage_scroll: 0,
             stage_drag: None,
             undo: VecDeque::new(),
@@ -228,7 +227,7 @@ impl Editor {
     fn replace(&mut self, c: Craft) {
         self.orbit = spatial::Orbit::bay();
         self.category = catalogue::Category::All;
-        self.catalogue_page = 0;
+        self.catalogue_scroll = catalogue::Scroll::default();
         let report = c.check();
         self.commit(c, report, None);
     }
@@ -236,7 +235,6 @@ impl Editor {
     pub(crate) fn load_jets(&mut self) {
         let c = Craft::decode(include_str!("../examples/vernier.craft")).expect("Vernier demo");
         self.replace(c);
-        self.catalogue_page = PARTS.iter().position(|p| p.jet()).unwrap() / PAGE_SIZE;
     }
     fn history(&mut self, back: bool) {
         let old = if back {
@@ -330,7 +328,7 @@ impl Editor {
         self.grip.as_ref().map(|grip| grip.lifted.as_ref())
     }
 
-    fn keys(&mut self, g: &Canvas, parts: &[Part]) {
+    fn keys(&mut self, g: &Canvas) {
         if g.hit(b'Z') {
             self.history(true)
         }
@@ -391,11 +389,6 @@ impl Editor {
                 if up || g.i.hits[crate::platform::DOWN] != 0 {
                     self.apply(self.craft.nudge(sel, up, control(g)));
                 }
-            }
-        }
-        for (j, p) in self.category.tiles(parts, self.catalogue_page) {
-            if g.hit(SHORTCUTS[j]) {
-                self.auto_add(p, control(g))
             }
         }
     }
@@ -1004,7 +997,7 @@ impl Editor {
             return None;
         }
         if !self.part_window.is_some_and(|w| w.dragging() || g.hit(27)) {
-            self.keys(g, &PARTS);
+            self.keys(g);
         }
         // A floating control owns the pointer until release, even when a
         // slider is dragged across another panel or off the vehicle.
@@ -1196,7 +1189,7 @@ fn toolbar_icon(g: &mut Canvas, i: usize, x: f32, y: f32, c: Color) {
 mod tests {
     use super::*;
     use crate::platform::{self, Frame, Input, test_input};
-    use astral_explorers::craft::stock::{Booster, Core, Engine, Gear, Radial, Split, Tank};
+    use astral_explorers::craft::stock::{Booster, Core, Engine, Radial, Split, Tank};
 
     fn draw(e: &mut Editor, input: Input) -> Frame {
         let mut frame = Frame::default();
@@ -1237,8 +1230,7 @@ mod tests {
     }
     fn grab(e: &mut Editor, part: Part) -> Frame {
         let index = PARTS.iter().position(|&p| p == part).unwrap();
-        e.catalogue_page = index / PAGE_SIZE;
-        let tile = catalogue::tile(test_input().height, index % PAGE_SIZE);
+        let tile = e.catalogue_scroll.reveal(test_input().height, index);
         let frame = draw(
             e,
             Input {
@@ -1280,44 +1272,9 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_pages_share_shortcuts_with_only_the_visible_tiles() {
-        let mut parts = [Tank; 2 * PAGE_SIZE + 1];
-        parts[PAGE_SIZE] = Gear;
-        parts[2 * PAGE_SIZE] = Core;
-        let press = |e: &mut Editor, mx, my| {
-            let input = Input {
-                pressed: true,
-                down: true,
-                mx,
-                my,
-                ..test_input()
-            };
-            let mut frame = Frame::default();
-            e.catalogue(&mut Canvas::new(&mut frame, &input), &parts);
-            frame
-        };
-        let mut e = Editor::default();
-        e.replace(Craft::empty());
-        let last = press(&mut e, LEFT - 98., TOP + 23.); // Previous wraps to page three.
-        assert!(last.texts.iter().any(|t| t.text == "3/3"));
-        assert!(last.texts.iter().any(|t| t.text == Core.spec().label));
-        assert!(!last.texts.iter().any(|t| t.text == Tank.spec().label));
+    fn stock_shortcuts_keep_their_original_order() {
         assert_eq!(&SHORTCUTS[..10], b"1234567890");
         assert_eq!(SHORTCUTS[PARTS.iter().position(|p| p.jet()).unwrap()], b'-');
-
-        let mut input = test_input();
-        input.hits[b'2' as usize] = 1;
-        e.keys(&Canvas::new(&mut Frame::default(), &input), &parts);
-        assert!(e.craft.is_empty());
-        input.hits[b'1' as usize] = 1;
-        e.keys(&Canvas::new(&mut Frame::default(), &input), &parts);
-        assert_eq!(e.craft.part(0), Some(Core));
-        assert_eq!(e.craft.count(), 1);
-
-        press(&mut e, LEFT - 28., TOP + 23.);
-        press(&mut e, LEFT - 28., TOP + 23.);
-        press(&mut e, 65., TOP + 90.);
-        assert!(matches!(e.grip.unwrap().source, Source::New(p) if p == Gear));
     }
 
     #[test]
