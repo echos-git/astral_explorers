@@ -358,6 +358,16 @@ impact = 175_000
 heat_limit = 850
 ```
 
+For a motor, set `thrust` in newtons and `isp` in seconds at vacuum. Add pressure keys in ascending order. The first key must match the vacuum rating. For example, the following values give 65 kN in vacuum and about 51.2 kN at sea level.
+
+```toml
+thrust = 65000
+isp = 330
+isp_curve = [[0, 330], [1, 260]]
+```
+
+Each key holds pressure in atmospheres and Isp in seconds. Append incoming and outgoing slopes in seconds per atmosphere to specify both tangents. The game interpolates with cubic Hermite curves, estimates missing slopes from neighboring keys and holds the last rating above the final pressure. A single `isp` gives constant performance. With only `isp` and `isp_sea_level`, performance varies linearly between the two. The built-in motors use authored ratings. The importer reads the full `atmosphereCurve` from each supported engine.
+
 Set `flex` to change how far this part's shell deforms under the same force or torque. The value must be finite and positive. All stock parts use the default of `1.0`. With `0.8`, the shell contributes 20% less elastic motion in compression, shear, bending and twist. Width and length still matter. The neighboring part and the fitting contribute their own motion. This setting leaves yield and impact ratings unchanged, although greater travel can reach a deflection limit sooner. The assembly step bakes each part's contribution into its connections.
 
 Use a unique name starting with an uppercase ASCII letter and a permanent code. A quoted ASCII character uses its byte value, so `"1"` is code 49. You can also use an integer from 0 to 65535. Never reuse a retired code. Codes `0xFE`, `0xFF` and `0xFF01` belong to the `[[test_parts]]` fixtures. Order controls the assembly tiles. The picker shows three parts per row and scrolls when the list exceeds the available height. Reordering preserves saved designs.
