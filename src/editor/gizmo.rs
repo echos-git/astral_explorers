@@ -72,9 +72,25 @@ impl Editor {
         }
         pose
     }
+    fn vehicle_shift(&self, index: usize, axis: usize, delta: i32) -> Option<BayView> {
+        if self.tools.tool != Tool::Translate || index != self.view.root {
+            return None;
+        }
+        let mut local = [0.; 3];
+        local[axis] = delta as f32 * 0.01;
+        let translation = self.report.instances()[index].mount_direction(local);
+        Some(
+            self.view
+                .shifted(floating::vec3(translation), self.report.size),
+        )
+    }
     pub(super) fn step(&mut self, g: &Canvas, index: usize, axis: usize, sign: i16) {
-        let pose = self.adjusted(index, axis, i32::from(sign) * self.increment(g));
-        self.pose_edit(index, pose);
+        let delta = i32::from(sign) * self.increment(g);
+        if let Some(view) = self.vehicle_shift(index, axis, delta) {
+            self.commit_move(view);
+        } else {
+            self.pose_edit(index, self.adjusted(index, axis, delta));
+        }
     }
     fn pose_edit(&mut self, index: usize, pose: Pose) {
         if self.craft.pose(index) == Some(pose) {
@@ -89,18 +105,26 @@ impl Editor {
         let units = drag.units((g.mx, g.my));
         let increment = self.increment(g);
         let delta = (units / increment as f32).round() as i32 * increment;
-        let pose = self.adjusted(index, drag.axis, delta);
-        if g.i.released {
-            self.handle = None;
-            self.pose_edit(index, pose);
-            return None;
-        }
-        let mut craft = self.craft.clone();
-        craft.set_pose(index, pose).ok()?;
-        let report = craft.check();
-        let camera = self
-            .view
-            .draw_assembly(g, bay, &self.orbit, &craft, &report);
+        let (craft, report, view) = if let Some(view) = self.vehicle_shift(index, drag.axis, delta)
+        {
+            if g.i.released {
+                self.commit_move(view);
+                return None;
+            }
+            (self.craft.clone(), self.report.clone(), view)
+        } else {
+            let pose = self.adjusted(index, drag.axis, delta);
+            if g.i.released {
+                self.handle = None;
+                self.pose_edit(index, pose);
+                return None;
+            }
+            let mut craft = self.craft.clone();
+            craft.set_pose(index, pose).ok()?;
+            let report = craft.check();
+            (craft, report, self.view)
+        };
+        let camera = view.draw_assembly(g, bay, &self.orbit, &craft, &report);
         self.balance.markers(g, &camera, &report);
         spatial::highlight(g, Some(index), None);
         if let Some(part) = self.focus_part(&craft, &report, index) {
@@ -110,7 +134,7 @@ impl Editor {
             craft,
             index,
             report,
-            view: self.view,
+            view,
         })
     }
     pub(super) fn focus_part(
@@ -166,14 +190,20 @@ impl Editor {
         false
     }
 
-    pub(super) fn inspector(&mut self, g: &mut Canvas, index: usize, pose: Pose) {
+    pub(super) fn inspector(&mut self, g: &mut Canvas, index: usize, pose: Pose, view: BayView) {
         let r = rect(g.w - RIGHT + 4., TOP + 14., RIGHT - 16., 194.);
         panel(g, r);
         let move_tool = self.tools.tool == Tool::Translate;
-        let (values, unit) = if move_tool {
-            (pose.offset, "cm")
+        let whole = move_tool && index == view.root;
+        let (values, unit) = if whole {
+            let part = self.report.instances()[index];
+            let pos = view.tip + floating::vec3(part.center());
+            let local = part.local_offset([pos.x as f32, pos.y as f32, pos.z as f32]);
+            (local.map(|v| (v * 100.).round() as i32), "cm")
+        } else if move_tool {
+            (pose.offset.map(i32::from), "cm")
         } else {
-            (pose.rotation, "deg")
+            (pose.rotation.map(i32::from), "deg")
         };
         lamp(g, r.x + 17., r.y + 20., MINT);
         g.txt(
@@ -182,13 +212,17 @@ impl Editor {
             14.,
             WHITE,
             BOLD,
-            config::fitted_title(
-                self.craft.part(index).unwrap(),
-                self.craft.config(index).unwrap(),
-                r.w - 41.,
-                14.,
-                BOLD,
-            ),
+            if whole {
+                "Move entire craft"
+            } else {
+                config::fitted_title(
+                    self.craft.part(index).unwrap(),
+                    self.craft.config(index).unwrap(),
+                    r.w - 41.,
+                    14.,
+                    BOLD,
+                )
+            },
         );
         for axis in 0..3 {
             let y = r.y + 38. + axis as f32 * 36.;
@@ -217,10 +251,17 @@ impl Editor {
         if key(
             g,
             rect(r.x + 10., r.y + 150., 103., 32.),
-            "Reset pose",
+            if whole { "Recenter" } else { "Reset pose" },
             false,
         ) {
-            self.pose_edit(index, Pose::default());
+            if whole {
+                self.commit_move(BayView {
+                    tip: BayView::assembly(self.report.size).tip,
+                    ..view
+                });
+            } else {
+                self.pose_edit(index, Pose::default());
+            }
         }
         if key(g, rect(r.x + 118., r.y + 150., 104., 32.), "Place", false) {
             self.tools.tool = Tool::Place;

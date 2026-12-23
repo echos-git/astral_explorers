@@ -13,6 +13,7 @@ impl BayView {
         // designs still have clearance for inspecting the engine bells.
         let tip = Vec3::Y * (f64::from(size.axial) + 3.).max(20.);
         Self {
+            root: 0,
             tip,
             focus: tip,
             height: 0.,
@@ -43,6 +44,14 @@ impl BayView {
         } else {
             self
         }
+    }
+
+    /// Translate only the assembly origin. Keep the camera and detached
+    /// groups in deck space, and use the same clearance as fit().
+    pub(super) fn shifted(mut self, offset: Vec3, size: StackSize) -> Self {
+        self.tip = self.tip + offset;
+        self.tip.y = self.tip.y.max(f64::from(size.axial) + 1.);
+        self
     }
 
     // Detached groups store deck coordinates. The mesh and the picker
@@ -108,6 +117,47 @@ fn over_hull(origin: Vec3, ray: Vec3, part: Instance) -> bool {
 }
 
 impl Editor {
+    pub(super) fn pick_up_vehicle(&mut self, g: &Canvas, camera: &Camera) {
+        let root = self.view.root;
+        let center = self.view.tip + vec3(self.report.instances()[root].center());
+        let mut grip = Grip::new(Source::Existing(root), self.craft.clone(), root, self.view);
+        // Use the point actually clicked so an off-centre pick never jumps.
+        grip.vehicle_grab = Some(camera.bay_point(g.mx, g.my, center));
+        self.grip = Some(grip);
+    }
+
+    pub(super) fn move_vehicle(
+        &mut self,
+        g: &mut Canvas,
+        bay: Rect,
+        work: Rect,
+        inside: bool,
+        grab: Vec3,
+    ) {
+        let camera = self.view.camera(bay, &self.orbit);
+        let point = camera.bay_point(
+            g.mx.clamp(work.x, work.right()),
+            g.my.clamp(work.y, work.bottom()),
+            grab,
+        );
+        let view = self.view.shifted(point - grab, self.report.size);
+        let camera = view.draw_assembly(g, bay, &self.orbit, &self.craft, &self.report);
+        self.balance.markers(g, &camera, &self.report);
+        spatial::preview(g, view.root);
+        if inside && g.i.pressed {
+            self.commit_move(view);
+        }
+    }
+
+    pub(super) fn commit_move(&mut self, view: BayView) {
+        self.grip = None;
+        self.handle = None;
+        if (view.tip - self.view.tip).len() > 1e-8 {
+            self.remember(self.craft.clone());
+            self.view = view;
+        }
+    }
+
     /// Put a duplicate beside the vehicle, within the current camera view.
     pub(super) fn duplicate(&mut self, g: &Canvas, index: usize) {
         let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
@@ -286,12 +336,12 @@ mod tests {
         let mut e = Editor::default();
         let pod = camera(&e).socket(2.1);
         let occupied = camera(&e).socket(7.35);
-        move_part(&mut e, pod, occupied, false);
+        move_part(&mut e, pod, occupied, true);
         assert_eq!(e.craft, Craft::default());
         assert!(e.undo.is_empty());
         assert!(e.grip.take().is_some());
         let parked = (375., 340.);
-        move_part(&mut e, pod, parked, false);
+        move_part(&mut e, pod, parked, true);
         assert_eq!(e.craft.floating_count(), 1);
         move_part(&mut e, parked, (75., 195.), false);
         assert_eq!(e.craft, Craft::default().removed(0).unwrap());
@@ -300,7 +350,7 @@ mod tests {
     }
 
     #[test]
-    fn lone_root_can_move_twice_before_restarting_the_stack() {
+    fn lone_root_can_move_twice_and_ctrl_still_detaches_it() {
         let mut e = Editor::default();
         let mut c = Craft::empty();
         c.insert(Part::Tank, 0).unwrap();
@@ -309,12 +359,16 @@ mod tests {
         let left = (345., 274.);
         let right = (955., 301.);
         move_part(&mut e, center, left, false);
-        assert!(e.craft.is_empty() && e.report.stages().is_err());
+        assert_eq!(e.craft, c);
         move_part(&mut e, left, right, false);
+        assert_eq!(e.craft, c);
+        assert!(e.report.mass > 0.);
+        move_part(&mut e, right, left, true);
+        assert!(e.craft.is_empty() && e.report.stages().is_err());
         assert_eq!(e.craft.floating_count(), 1);
         assert_eq!(e.report.mass, 0.);
         let pad = camera(&e).socket(0.);
-        move_part(&mut e, right, pad, false);
+        move_part(&mut e, left, pad, false);
         assert_eq!(e.craft, c);
     }
 

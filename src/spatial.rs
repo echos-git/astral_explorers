@@ -568,6 +568,8 @@ pub fn preview(g: &mut Canvas, index: usize) {
 /// Both positions are in metres above the turntable, with Y pointing up.
 #[derive(Clone, Copy, Debug)]
 pub struct BayView {
+    /// Index of the first part placed, even if the stack grows above it.
+    pub root: usize,
     pub tip: Vec3,
     pub focus: Vec3,
     pub height: f32,
@@ -576,6 +578,7 @@ pub struct BayView {
 impl BayView {
     fn on_deck(size: StackSize) -> Self {
         Self {
+            root: 0,
             tip: Vec3::Y * f64::from(size.axial),
             focus: Vec3::Y * f64::from(size.height()) * 0.5,
             height: size.height(),

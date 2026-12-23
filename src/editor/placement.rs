@@ -219,6 +219,9 @@ impl Editor {
             Ok((craft, index)) => {
                 let report = craft.check();
                 let mut view = self.view;
+                if !self.craft.is_empty() && index <= view.root {
+                    view.root += craft.stack_len() - self.craft.stack_len();
+                }
                 if index == 0 {
                     if self.craft.is_empty() {
                         view.tip = view.focus - floating::vec3(report.instances()[0].center());
@@ -354,16 +357,17 @@ impl Editor {
         let mut view = grip.lifted.view;
         match target {
             First => {
+                view.root = index;
                 let point = camera.bay_point(g.mx, g.my, view.focus);
                 view.tip = point - floating::vec3(report.instances()[index].center());
             }
-            Node {
-                index: 0,
-                top: true,
-            } => {
-                // Depth of the original nose after grafting a part or a subtree.
-                let previous = next.stack_len() - craft.stack_len();
-                view.tip.y += f64::from(report.instances()[previous].depth);
+            Node { index, top } if index + usize::from(!top) <= view.root => {
+                // The graft can include other parts above or below the part held.
+                let added = next.stack_len() - craft.stack_len();
+                view.root += added;
+                if index == 0 && top {
+                    view.tip.y += f64::from(report.instances()[added].depth);
+                }
             }
             _ => {}
         }
