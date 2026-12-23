@@ -61,6 +61,7 @@ type Result<T> = std::result::Result<T, Error>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Start {
     Pad,
+    Boarding,
     Orbit,
     Splash,
     Rendezvous(Craft, Approach),
@@ -72,6 +73,7 @@ impl Start {
         sim.set_autopilot(true);
         match self {
             Self::Pad => {}
+            Self::Boarding => sim.disembark(true),
             Self::Orbit => sim.orbit_test(),
             Self::Splash => sim.drop_offshore(),
             Self::Rendezvous(target, approach) => sim.rendezvous_test(target, *approach)?,
@@ -267,6 +269,7 @@ impl Recording {
         write(&self.craft)?;
         let origin = match &self.start {
             Start::Pad => 0,
+            Start::Boarding => 6,
             Start::Orbit => 1,
             Start::Splash => 2,
             Start::Rendezvous(_, Approach::Formation) => 3,
@@ -312,6 +315,7 @@ impl Recording {
         let other = data.text(MAX_DESIGN)?;
         let start = match data.byte()? {
             0 if other.is_empty() => Start::Pad,
+            6 if other.is_empty() => Start::Boarding,
             1 if other.is_empty() => Start::Orbit,
             2 if other.is_empty() => Start::Splash,
             n @ 3..=5 => Start::Rendezvous(

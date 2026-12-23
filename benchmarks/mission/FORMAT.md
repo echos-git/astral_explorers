@@ -25,7 +25,7 @@ padding. The whole file is limited to 64 MiB.
 | Part catalogue | u32 | IEEE CRC-32 of the stock manifest bytes loaded at launch, XOR with the CRC-32 of the local manifest when either vehicle uses imported hardware |
 | Ticks | u32 | Number of running control ticks, at most 5,184,000 |
 | Pilot, target | 2 blobs | UTF-8 KSP7 designs, each at most 512 KiB. Empty target for solo flight |
-| Start | u8 | 0 pad, 1 orbit, 2 splash, 3 formation, 4 closing, 5 impact |
+| Start | u8 | 0 seated pad, 1 orbit, 2 splash, 3 formation, 4 closing, 5 impact, 6 pad with boarding |
 | Edges | blob | At most 63 MiB less 64 bytes. See below |
 | Checksum | u32 | IEEE CRC-32 over all preceding bytes |
 
@@ -57,6 +57,9 @@ changes use the same inertial axes as the simulation.
 | 20 | Sticks | Seven signed bytes in −1, 0, 1 for pitch, yaw, roll, throttle and translation X, Y, Z |
 | 21 | Terrain | Complete TER v1 blob with its ordered excavations |
 | 22 | Pilot program | u64 expected topology revision and UTF-8 source blob up to 8,192 bytes |
+| 23–26 | Board, exit for EVA, brake suit, grip or release rail | None |
+
+Start 6 places a pilot on the access arm when the design has an eligible command pod. The arm uses control ticks while mission time stays at zero. During EVA, tag 20 maps yaw to right, pitch to outward and throttle to up. The same inputs move a supported suit on the ground or ladder. A free suit joins the shared spacecraft simulation and leaves it on grip or boarding. Replaying those edges reconstructs both bodies.
 
 Hold selectors 0 through 11 are inertial, stability, maneuver,
 target, anti-target, prograde, retrograde, normal, anti-normal,
