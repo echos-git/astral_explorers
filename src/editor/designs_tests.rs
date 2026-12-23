@@ -53,6 +53,20 @@ fn in_library(label: &str, run: impl FnOnce(&mut Editor)) {
 }
 
 #[test]
+fn former_file_shortcuts_do_not_write_or_open_dialogs() {
+    in_library("no-hotkeys", |e| {
+        for (key, shift) in [(b'S', false), (b'S', true), (b'L', false)] {
+            let mut input = test_input();
+            input.hits[key as usize] = 1;
+            input.keys[SHIFT] = u8::from(shift);
+            draw(e, input);
+            assert!(e.dialog.is_none());
+            assert!(e.library.names().unwrap().is_empty());
+        }
+    });
+}
+
+#[test]
 fn save_as_and_load_restore_named_craft_and_their_history() {
     in_library("save-as", |e| {
         let original = e.craft.clone();
@@ -61,7 +75,7 @@ fn save_as_and_load_restore_named_craft_and_their_history() {
         assert_eq!(e.title.text, "Sky Lab 11");
         assert_eq!(e.craft, original);
         assert!(e.library.names().unwrap().is_empty());
-        hit(e, b'S' as usize);
+        click(e, "Save");
         click(e, "Save As");
         enter(e, "Sky Lab 12");
         assert_eq!(e.title.text, "Sky Lab 12");
@@ -71,7 +85,7 @@ fn save_as_and_load_restore_named_craft_and_their_history() {
         click(e, "Save");
         assert_eq!(e.library.load("Sky Lab 11").unwrap(), original);
         assert_eq!(e.library.load("Sky Lab 12").unwrap(), second);
-        hit(e, b'L' as usize);
+        click(e, "Load");
         click(e, "Sky Lab 11");
         click(e, "Load");
         assert_eq!(e.title.text, "Sky Lab 11");
@@ -103,10 +117,7 @@ fn edits_are_ordered_and_duplicate_saves_require_confirmation() {
         click(e, "Save");
         click(e, "Jets");
         let vernier = e.craft.clone();
-        let mut input = test_input();
-        input.keys[SHIFT] = 1;
-        input.hits[b'S' as usize] = 1;
-        draw(e, input);
+        click(e, "Save As");
         enter(e, "Kestrel");
         assert_eq!(e.library.load("Kestrel").unwrap(), Craft::default());
         assert_eq!(e.title.text, "Vernier");

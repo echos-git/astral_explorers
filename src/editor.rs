@@ -402,18 +402,6 @@ impl Editor {
             self.step(g, index, axis, sign);
             return;
         }
-        if g.hit(b'S') {
-            if g.i.keys[crate::platform::SHIFT] != 0 {
-                self.edit_title(true);
-            } else {
-                self.persist();
-            }
-            return;
-        }
-        if g.hit(b'L') {
-            self.browse();
-            return;
-        }
         if let Some(sel) = self.selected {
             if g.hit(8) || g.hit(127) {
                 self.remove(sel)
