@@ -277,6 +277,15 @@ fn fitting_ratio_squared(normal: Vec3, inv_force: f64, inv_moment: f64, load: Lo
     f.dot(f) + 2. * shear.dot(shear) + 3. * m.dot(m) + bending.dot(bending)
 }
 
+/// Axial yield in newtons for the fitting and adjacent wall. A 3.75 m
+/// KSP stack should carry a 4 MN motor even before inertial relief.
+/// Four times the original strength gives 4.5 MN at that diameter.
+/// Keep the wall/fitting ratio and the independent travel limits.
+fn yield_forces(radius: f64, imported: bool) -> (f64, f64) {
+    let strength = if imported { 4. } else { 1. };
+    (600_000. * strength * radius, 1.45e6 * strength * radius)
+}
+
 /// Bake a leaves-first walk. Side stacks can extend in both directions
 /// from the mounted part. Every symmetry copy has its own host-side cut.
 fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
@@ -289,8 +298,11 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
     }
     let mut order = Vec::with_capacity(parts.len().saturating_sub(1) + craft.welds.len());
     let mut attach = |child: usize, parent: usize, normal: Vec3, socket: Vec3, radius: f64| {
-        let inv_force = (600_000. * radius).recip();
         let part = parts[child].part;
+        // The weaker end of a mixed connection sets its rating.
+        let imported = part.spec().imported && parts[parent].part.spec().imported;
+        let (fitting, wall) = yield_forces(radius, imported);
+        let inv_force = fitting.recip();
         let normal = normal.normalized();
         let half = |v: Instance| {
             let spec = v.part.spec();
@@ -325,7 +337,7 @@ fn joints(craft: &Craft, report: &Report) -> Vec<Joint> {
             flexibility,
             shell,
             limits,
-            wall_scale: (1.45e6 * radius).powi(-2),
+            wall_scale: wall.powi(-2),
             inv_force,
             inv_moment: inv_force / radius,
         });
@@ -1387,6 +1399,63 @@ mod tests {
     use super::*;
     use crate::craft::RAIL_DEPTH;
     use crate::craft::{Placement, Source};
+
+    #[test]
+    fn full_bore_mounts_carry_rated_thrust_but_a_narrow_neck_can_yield() {
+        // Diameter (m) and vacuum thrust (N). Use the whole motor force
+        // as a conservative bound for a straight, freely accelerating stack.
+        for (diameter, thrust) in [(1.25, 1e6), (2.5, 1.5e6), (3.75, 4e6)] {
+            let (fitting, wall) = yield_forces(diameter * 0.5, true);
+            assert!(thrust < fitting && fitting < wall);
+        }
+        assert!(yield_forces(0.625 * 0.5, true).0 < 1.5e6);
+        assert_eq!(yield_forces(1.25, false).0, 750_000.);
+    }
+
+    #[test]
+    #[ignore = "requires ASTRAL_KSP_PARTS with the KSP 1.12 base catalogue"]
+    fn installed_mainsail_survives_ascent_but_overloads_an_undersized_tank() {
+        use crate::flight::Flight;
+
+        // Mk1, FL-T800, Terrier, TD-12, C7, X200-32, Mainsail.
+        let mut craft = Craft::decode("KSP7 0 ~AD22a~2271a~4172a~506Ca~6CABa~7FBCa~AD07a").unwrap();
+        let preview = craft.ignition_loads();
+        let mount = preview.joints.iter().find(|j| j.slots == [5, 6]).unwrap();
+        assert!((mount.fitting_ratio - 0.413).abs() < 0.001);
+        assert!(preview.first.is_none());
+        let mut flight = Flight::try_new(&craft).unwrap();
+        flight.set_autopilot(true);
+        flight.launch();
+        let mut peak = 0_f64;
+        for _ in 0..180 * 60 {
+            flight.step(1. / 60.);
+            peak = peak.max(flight.stress.utilization);
+            assert_eq!(flight.last_break, None);
+            assert_eq!(flight.stress.damage, 0.);
+            if flight.stages().len() == 1 {
+                break;
+            }
+        }
+        assert!(peak > 0. && peak < 1.);
+        assert_eq!(flight.stages().len(), 1);
+        assert!(flight.altitude() > 10_000.);
+        eprintln!(
+            "First stage at {:.2} s, peak {:.1}% of yield",
+            flight.time,
+            100. * peak
+        );
+
+        // Place a 0.625 m Oscar-B between the tank and the same motor.
+        craft.insert(Part::from_code(0xFB50).unwrap(), 6).unwrap();
+        assert_eq!(craft.ignition_loads().first.unwrap().loss, Loss::Jam);
+        let mut flight = Flight::try_new(&craft).unwrap();
+        flight.launch();
+        for _ in 0..30 {
+            flight.step(1. / 60.);
+        }
+        assert!(flight.jammed(7));
+        assert!(!flight.under_thrust());
+    }
 
     #[test]
     fn t03_authored_flex_scales_each_half_of_a_loaded_stack() {

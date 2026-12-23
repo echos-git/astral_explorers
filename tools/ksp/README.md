@@ -35,6 +35,16 @@ To check the installed catalogue, run the following command on macOS. It assembl
 ASTRAL_KSP_PARTS="$PWD/target/ksp/parts.toml" cargo test --locked installed_ -- --ignored --nocapture
 ```
 
+## Joint strength
+
+Connections between two imported parts use four times the native fitting and wall yield strengths. A connection to a native part keeps the native rating. This applies to stack nodes, radial mounts and welds. Stiffness, allowable travel and damage accumulation follow the same rules for both catalogues.
+
+For a straight stack, multiply the smaller part radius in metres by 2.4 MN/m to get the axial fitting yield force. A 3.75 m joint can carry 4.5 MN, giving a 4 MN motor 12.5% headroom even before accounting for the motor's own acceleration. This is a gameplay estimate. The converter does not use KSP's `breakingForce` or `breakingTorque`.
+
+Press **U** in assembly to check full vacuum thrust. A narrow tank or a long lever arm can still overload a joint. In flight, press **3** to see the loads at the current pressure and throttle.
+
+Existing craft designs pick up the new strengths on relaunch. [Recorded flights](../../benchmarks/mission/FORMAT.md) involving imported parts require model 2, including flights with an imported rendezvous target.
+
 ## What carries over
 
 - The converter scans `Squad/Parts` and each installed `SquadExpansion/*/Parts` tree. It reads the original ConfigNodes and localization files. Mods, ModuleManager patches, hidden parts and deprecated directories are outside this scan.

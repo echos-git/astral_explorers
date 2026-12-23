@@ -270,20 +270,27 @@ fn installed_catalogue_is_required_only_for_tapes_using_local_hardware() {
     let mut craft = Craft::empty();
     craft.insert(local, 0).unwrap();
     let stock = crate::craft::catalogue_stamp(false);
-    assert_eq!(catalogue(&vernier(), &Start::Orbit), stock);
-    let stamp = catalogue(&craft, &Start::Orbit);
+    assert_eq!(
+        model_and_catalogue(&vernier(), &Start::Orbit),
+        (STOCK_MODEL, stock)
+    );
+    let (model, stamp) = model_and_catalogue(&craft, &Start::Orbit);
+    assert_eq!(model, IMPORTED_MODEL);
     assert_ne!(stamp, stock);
     assert_eq!(
-        catalogue(
+        model_and_catalogue(
             &vernier(),
             &Start::Rendezvous(craft.clone(), Approach::Closing)
         ),
-        stamp
+        (model, stamp)
     );
     let session = Session::new(craft, Start::Orbit).unwrap();
     let tape = session.recording().unwrap();
     let mut data = tape.encode().unwrap();
     assert_eq!(&Recording::decode(&data).unwrap(), tape);
+    let mut old = data.clone();
+    old[20..24].copy_from_slice(&1_u32.to_le_bytes());
+    assert_eq!(recheck(old), Err(Error::Model));
     data[24..28].copy_from_slice(&stock.to_le_bytes());
     assert_eq!(recheck(data), Err(Error::Model));
 }

@@ -19,8 +19,10 @@ mod tests;
 const TAG: &[u8; 4] = b"KMR\x02";
 const UNITS: &[u8; 12] = b"m |kg|s |rad";
 const RATE: u32 = 60;
-// Increment when control or simulation semantics change incompatibly.
-const MODEL: u32 = 1;
+// Increment both for shared physics or control changes. Only imported
+// hardware uses the revised attachment strengths in model 2.
+const STOCK_MODEL: u32 = 1;
+const IMPORTED_MODEL: u32 = 2;
 const MAX_TICKS: u32 = RATE * 60 * 60 * 24;
 const MAX_DESIGN: usize = Craft::MAX_SAVE_BYTES;
 pub const MAX_BYTES: usize = 64 * 1024 * 1024;
@@ -217,13 +219,13 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn catalogue(craft: &Craft, start: &Start) -> u32 {
+fn model_and_catalogue(craft: &Craft, start: &Start) -> (u32, u32) {
     // A local catalogue should not invalidate stock-only mission tapes.
     let imported =
         |c: &Craft| (0..c.logical_len()).any(|i| c.part(i).is_some_and(|p| p.spec().imported));
-    crate::craft::catalogue_stamp(
-        imported(craft) || matches!(start, Start::Rendezvous(other, _) if imported(other)),
-    )
+    let local = imported(craft) || matches!(start, Start::Rendezvous(other, _) if imported(other));
+    let model = if local { IMPORTED_MODEL } else { STOCK_MODEL };
+    (model, crate::craft::catalogue_stamp(local))
 }
 
 impl Recording {
@@ -250,7 +252,8 @@ impl Recording {
         let mut out = Vec::with_capacity(self.edges.len() + 512);
         out.extend(TAG);
         out.extend(UNITS);
-        for word in [RATE, MODEL, catalogue(&self.craft, &self.start), self.ticks] {
+        let (model, stamp) = model_and_catalogue(&self.craft, &self.start);
+        for word in [RATE, model, stamp, self.ticks] {
             out.extend(word.to_le_bytes());
         }
         let mut write = |c: &Craft| -> Result<()> {
@@ -296,9 +299,10 @@ impl Recording {
         if data.take(TAG.len())? != TAG {
             return Err(Error::Format);
         }
-        if data.take(UNITS.len())? != UNITS || data.count()? != RATE || data.count()? != MODEL {
+        if data.take(UNITS.len())? != UNITS || data.count()? != RATE {
             return Err(Error::Model);
         }
+        let model = data.count()?;
         let stamp = data.count()?;
         let ticks = data.count()?;
         if ticks > MAX_TICKS {
@@ -316,7 +320,7 @@ impl Recording {
             ),
             _ => return Err(Error::Design),
         };
-        if stamp != catalogue(&craft, &start) {
+        if (model, stamp) != model_and_catalogue(&craft, &start) {
             return Err(Error::Model);
         }
         let stream = data.bytes(MAX_EDGES)?;
