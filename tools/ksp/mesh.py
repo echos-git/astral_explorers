@@ -8,7 +8,7 @@ from zlib import crc32
 
 from PIL import Image
 
-from .config import Node
+from .config import Node, base_variant_index
 from .mu import Mu
 
 
@@ -229,12 +229,11 @@ def _options(part):
             hidden.add(module.get("jettisonName"))
         elif name == "ModuleDeployableSolarPanel":
             solar.add(module.get("animationName"))
-        elif name == "ModulePartVariants" and (base := module.get("baseVariant")):
-            # A few stock configs reference an older name for the first variant.
+        elif name == "ModulePartVariants" and module.get("baseVariant"):
             options = module.nodes("VARIANT")
             if not options:
                 continue
-            variant = next((v for v in options if v.get("name") == base), options[0])
+            variant = options[base_variant_index(module)]
             for objects in variant.nodes("GAMEOBJECTS"):
                 hidden.update(k for k, v in objects.values if v.lower() == "false")
             for mapping in variant.nodes("TEXTURE"):

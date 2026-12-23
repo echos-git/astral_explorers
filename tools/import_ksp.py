@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 
 from ksp.catalogue import Unsupported, definition, distinguish_labels
 from ksp.config import parse
+from ksp.thumbnail import bake_thumbnail
 
 
 DEFAULT_OUTPUT = Path(__file__).resolve().parents[1] / "target" / "ksp"
@@ -87,9 +88,11 @@ def convert(game_data, output, read_model):
                     if code in codes:
                         raise ValueError(f"save code {code} conflicts with {codes[code]}")
                     bake_model(game_data, cfg, part, fields, radial, output, read_model)
+                    result.update(kind=fields["kind"], notes=notes)
+                    bake_thumbnail(game_data, cfg, part, output, fields, result)
                     records.append(fields)
                     codes[code] = path
-                    result.update(status="imported", code=code, kind=fields["kind"], notes=notes)
+                    result.update(status="imported", code=code)
                 except Unsupported as reason:
                     result.update(status="skipped", reason=str(reason))
                 except (OSError, ValueError, OverflowError) as error:
@@ -174,6 +177,7 @@ def main():
         print(f"{counts['error']} conversion errors. No changes published.", file=sys.stderr)
         return 1
     print(f"{counts['imported']} imported, {counts['skipped']} skipped, 0 errors")
+    print(f"{sum(bool(r.get('thumbnail')) for r in results)} editor thumbnails imported")
     print(f"Catalogue: {args.output / 'parts.toml'}")
     print(f"Details:   {args.output / 'report.json'}")
     return 0

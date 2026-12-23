@@ -21,6 +21,8 @@ You can also pass the `GameData` directory directly. Use `--output DIRECTORY` to
 
 Each successful import reuses unchanged files and gives changed meshes and textures new filenames before replacing the catalogue. Older files stay available for running sessions. For a clean set of files, choose a fresh output directory.
 
+For assembly thumbnails the converter checks each part's `@thumbs` folders up to the containing `Parts` directory. It selects the base variant, crops transparent margins and centres the image in a 128 × 128 RGBA8 `.thumb` file next to the mesh. The `thumbnail` entry in `report.json` identifies the source PNG. Missing or unreadable artwork leaves that entry null and adds a note. The local test installation provided artwork for 206 of 218 parts.
+
 The local KSP 1.12.x test installation yielded 156 base parts and 62 expansion parts from 489 part records, with 271 exclusions and no errors. Different versions or expansion sets can change the totals. The converter recognizes the older `Propulsion` category for tanks and motors. It reads DDS, PNG and TGA textures, including assets with obsolete MBM references that now ship as DDS. Native MBM files are unsupported. Run `python3.14 -B -m unittest discover -s tools` for synthetic configuration and model checks without KSP.
 
 To check the installed catalogue, run the following command on macOS. It assembles and saves a design for every imported part, steps the flight simulation, checks recording compatibility and decodes every mesh and texture reference.

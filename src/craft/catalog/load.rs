@@ -91,6 +91,19 @@ fn resolve_models(root: &Path, parts: &mut [Spec], imported: bool) -> Result<(),
         if !dir.starts_with(root) {
             return Err(format!("{}: model directory outside catalogue", part.name));
         }
+        // Artwork is optional. Resolve the name here and let the editor
+        // check the file on first use so headless runs never read icons.
+        if !part.thumbnail.is_empty() {
+            let icon = Path::new(&*part.thumbnail);
+            if icon.parent() != Some(parent) || icon.extension().is_none_or(|ext| ext != "thumb") {
+                return Err(format!("{}: expected a .thumb beside the model", part.name));
+            }
+            part.thumbnail = dir
+                .join(icon.file_name().unwrap())
+                .to_str()
+                .ok_or("non-UTF8 thumbnail path")?
+                .into();
+        }
         let mut model = dir.join(path.file_name().unwrap());
         let meta = model.symlink_metadata().map_err(context)?;
         if meta.is_symlink() {
@@ -286,7 +299,17 @@ kind = "Structure"
         fs::write(&extra, source).unwrap();
         assert!(load().err().unwrap().contains("sample.aem"));
         fs::write(dir.join("sample.aem"), b"renderer reads geometry later").unwrap();
+        fs::write(&extra, format!("{source}thumbnail = \"example.thumb\"\n")).unwrap();
         let first = load().unwrap();
+        let expected = dir.canonicalize().unwrap().join("example.thumb");
+        assert_eq!(
+            first.specs.last().unwrap().thumbnail.as_ref(),
+            expected.to_str().unwrap()
+        );
+        for bad in ["../outside.thumb", "/tmp/outside.thumb", "sample.aem"] {
+            fs::write(&extra, format!("{source}thumbnail = \"{bad}\"\n")).unwrap();
+            assert!(load().err().unwrap().contains("beside the model"));
+        }
         fs::write(&extra, source.replace("dry = 1", "dry = 5")).unwrap();
         let second = load().unwrap();
         assert_eq!(first.stock_crc, second.stock_crc);

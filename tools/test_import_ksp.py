@@ -5,6 +5,8 @@ from tempfile import TemporaryDirectory
 import tomllib
 import unittest
 
+from PIL import Image
+
 from import_ksp import bake_model, run
 from ksp.catalogue import definition, Unsupported
 from ksp.config import parse
@@ -177,6 +179,78 @@ class SampleModel:
 
     def write(self, destination):
         destination.write_bytes(self.data)
+
+
+class ThumbnailTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.game = Path(temporary.name) / "GameData"
+        self.output = Path(temporary.name) / "private"
+        (self.game / "Squad/Parts").mkdir(parents=True)
+        parts = self.game / "SquadExpansion/Test/Parts"
+        self.icons = parts / "@thumbs"
+        self.icons.mkdir(parents=True)
+        self.cfg = parts / "Beam/part.cfg"
+        self.cfg.parent.mkdir()
+
+    def convert(self, modules=""):
+        self.cfg.write_text("PART { name = test_beam\n category = Structural\n mass = 0.5\n"
+                            + modules + " }")
+        result, = run(self.game, self.output, lambda *a, **kw: SampleModel())
+        self.assertEqual(result["status"], "imported")
+        fields, = tomllib.loads((self.output / "parts.toml").read_text())["parts"]
+        return result, fields
+
+    def test_base_variant_top_down_alpha_and_framing(self):
+        modules = """MODULE {
+            name = ModulePartVariants
+            baseVariant = Long
+            VARIANT { name = Short }
+            VARIANT { name = Long }
+        }"""
+        Image.new("RGBA", (16, 16), "green").save(self.icons / "test.beam_icon0.png")
+        source = Image.new("RGBA", (256, 256))
+        source.paste((255, 0, 0, 128), (50, 20, 90, 60))
+        source.paste((0, 0, 255, 255), (50, 60, 90, 100))
+        source.save(self.icons / "test.beam_icon1.png")
+        result, fields = self.convert(modules)
+        self.assertEqual(result["thumbnail"], "SquadExpansion/Test/Parts/@thumbs/test.beam_icon1.png")
+        self.assertRegex(fields["thumbnail"], r"^models/[0-9a-f]{16}\.thumb$")
+        pixels = (self.output / fields["thumbnail"]).read_bytes()
+        self.assertEqual(len(pixels), 128 * 128 * 4)
+        icon = Image.frombytes("RGBA", (128, 128), pixels)
+        self.assertEqual(icon.getbbox(), (34, 4, 94, 124))
+        self.assertEqual(icon.getpixel((64, 32)), (255, 0, 0, 128))
+        self.assertEqual(icon.getpixel((64, 96)), (0, 0, 255, 255))
+        # An older base name should select variant zero, as it does for meshes.
+        _, updated = self.convert(modules.replace("baseVariant = Long", "baseVariant = Old"))
+        self.assertNotEqual(fields["thumbnail"], updated["thumbnail"])
+        self.assertEqual((self.output / fields["thumbnail"]).read_bytes(), pixels)
+
+    def test_nested_thumbnails_and_missing_or_invalid_cache(self):
+        nested = self.cfg.parent / "@thumbs/test.beam_icon.png"
+        nested.parent.mkdir()
+        for case in ("missing", "corrupt", "empty", "external"):
+            with self.subTest(case=case):
+                if case == "corrupt":
+                    nested.write_bytes(b"invalid PNG")
+                elif case == "empty":
+                    Image.new("RGBA", (8, 8)).save(nested)
+                elif case == "external":
+                    nested.unlink()
+                    outside = self.game.parent / "outside.png"
+                    Image.new("RGBA", (8, 8), "blue").save(outside)
+                    nested.symlink_to(outside)
+                result, fields = self.convert()
+                self.assertNotIn("thumbnail", fields)
+                self.assertIsNone(result["thumbnail"])
+                self.assertIn("thumbnail skipped", result["notes"][-1])
+        nested.unlink()
+        Image.new("RGBA", (8, 8), "blue").save(nested)
+        result, fields = self.convert()
+        self.assertEqual(result["thumbnail"], "SquadExpansion/Test/Parts/Beam/@thumbs/test.beam_icon.png")
+        self.assertTrue((self.output / fields["thumbnail"]).is_file())
 
 
 class ConversionTests(unittest.TestCase):

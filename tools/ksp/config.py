@@ -23,6 +23,14 @@ class Node:
         return next((node for node in self.children if node.name == name), None)
 
 
+def base_variant_index(module: Node) -> int:
+    # Fall back to index zero when a stock file omits baseVariant or still
+    # uses an older name for the first variant.
+    base = module.get("baseVariant")
+    return next((i for i, v in enumerate(module.nodes("VARIANT"))
+                 if base and v.get("name") == base), 0)
+
+
 def parse(text: str) -> Node:
     """Return a synthetic root. A file may contain multiple PART records."""
     stack = [Node("")]

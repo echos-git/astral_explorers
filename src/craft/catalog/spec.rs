@@ -148,6 +148,9 @@ pub struct Spec {
     pub wheel_drain: f64,
     #[serde(default)]
     pub model: Box<str>,
+    /// Optional catalogue artwork alongside the mesh. Decoded on first use.
+    #[serde(default)]
+    pub thumbnail: Box<str>,
     pub name: Box<str>,
     pub label: Box<str>,
     pub title: Box<str>,
@@ -219,6 +222,10 @@ impl Spec {
         )?;
 
         let local = !self.model.is_empty();
+        require(
+            local || self.thumbnail.is_empty(),
+            "thumbnail needs a model",
+        )?;
         match self.profile {
             Booster if local && !self.solid => {} // A radial motor can have an external feed.
             Tank { .. } | Booster => require(self.fuel > 0., "fuel must be positive")?,
