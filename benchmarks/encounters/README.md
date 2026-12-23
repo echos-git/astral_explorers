@@ -400,3 +400,13 @@ Run `cargo test --locked --lib t02_weld_flex`. Spin the [twin tanks](#tumbling-t
 Locate the peak by minimizing the cap gap over shortened steps. The two turns peak at 8,327.66 and 8,336.68 µs with the rim respectively 94.812 µm beyond and 27.796 µm short of the rigid tangent. Place the cap 0.1 µm outside that reach, then 0.1 and 10 µm inside. Swap which side is piloted. Both missed across the gap. All impacts matched direct support projections to within 1 µs. The released twin changed velocity by half as much as the single tank in the opposite direction.
 
 The [sweep](../../src/intercraft.rs) uses the deflected shape and mass centre through the turn. Bulk attitude still uses the starting inertia. If a separating plane cannot clear the initial displacement, sweep that transition over at most 1 µs, targeting 0.5 mm or less of rigid travel within clock precision. An initial 10 µm gap closed about 0.10 µs into the transition. Both vehicles finished the tick. Vibration, yielding, propulsion and moving gear remain on the general path.
+
+## Final approach to the pad
+
+Run `cargo test --locked --lib t05_floor_strike` and `cargo run --locked --release --example wreck_perf -- --cpu 115`. In the powered, steered run at `416d90c`, tick 345 stopped at 5.7650969208410165 s. The pilot had about 1.86 nm left to travel before a strike. The [ground sweep](../../src/ground/trace.rs) found it 79.91 ps later, inside a 17.52 µs trial. The [encounter solver](../../src/intercraft.rs) rejected every retry shorter than 100 ps, including this known event. The pilot and all debris stopped at the same time.
+
+Retry when the requested epoch is strictly between the start and the trial endpoint on the simulation clock. If the clock rounds to either end, leave the unresolved interval uncommitted. The tolerance for grouping simultaneous contacts is unchanged.
+
+In the tank test, place the pilot 1.5 nm above the apron at 20 m/s with its neighbour falling at 18 m/s, 2 mm clear. The strike precedes a mutual hit at about 102.56 µs and 19.50 m/s. Both tanks finish the tick. In the crash run, the wreck continues through 15 s with seven released bodies.
+
+Compare `wreck_perf --trace` with `--all` and `--scale 60` against the previous build, continuing with the next case if the old executable stops. All 150,645 previously available per-tick digests matched. The remaining 555 ticks now complete. On M3 Max the 168 scenarios took 19.33 s of thread CPU. Tick 345 took 4.13 ms with 132 trial advances and 541 casts. During concurrent builds that tick took 11.80 ms of CPU and 82.18 ms of elapsed time. Three scenarios in the full sweep exceeded 5 ms of CPU on at least one tick. The highest peak was 8.07 ms at tick 394 under steering and power after release 90.

@@ -2789,9 +2789,14 @@ impl Workspace {
                     match self.first(world, &trial, dt, phase == Phase::Supported) {
                         Err(shorter) => {
                             self.stats.refinements += 1;
+                            // A real ground strike can be closer than the
+                            // simultaneous-contact tolerance. Retry it if
+                            // the clock can represent a strictly shorter step.
+                            let retry = start + shorter;
+                            let progress = retry > start && retry < trial.time;
                             self.trial = Some(trial);
                             limit = shorter;
-                            if start + limit <= start || limit < 1e-10 {
+                            if !progress {
                                 self.stats.limited = true;
                                 break;
                             }
@@ -2920,6 +2925,19 @@ mod tests {
             let (t, v) = *reference.get_or_insert((at, speed));
             assert!((at - t).abs() < 1e-6 && (speed - v).abs() < 1e-5);
         }
+
+        // Reverse the roles. At 20 m/s this last 1.5 nm takes
+        // about 75 ps. The ground strike still precedes the rebound.
+        f.pos = lower;
+        f.pos.y += 1.5e-9 - f.altitude();
+        f.debris[0].pos = f.pos + Vec3::Y * (d + 0.002);
+        std::mem::swap(&mut f.vel, &mut f.debris[0].vel);
+        assert!((1e-9..2e-9).contains(&f.altitude()));
+        f.step_to(CONTROL_DT);
+        assert!(f.time == CONTROL_DT && !f.encounters.limited);
+        let hit = f.collision_starts().first().expect("missing rebound");
+        assert!((0.000102..0.000103).contains(&hit.time));
+        assert!((19.4..19.6).contains(&hit.closing_speed));
     }
 
     #[test]
