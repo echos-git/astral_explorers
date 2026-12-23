@@ -28,15 +28,29 @@ def ec_rate(module, kind="RESOURCE"):
                if resource.get("name") == "ElectricCharge")
 
 
-def vacuum_isp(motor):
+def isp_ratings(motor):
     curve = motor.node("atmosphereCurve")
+    points = {}
     for key in curve.all("key") if curve else ():
-        fields = key.split()
-        if len(fields) >= 2 and float(fields[0]) == 0:
-            isp = float(fields[1])
-            if isp > 0 and math.isfinite(isp):
-                return isp
-    raise ValueError("missing vacuum Isp in atmosphereCurve")
+        values = [float(field) for field in key.split()]
+        if len(values) not in (2, 4):
+            raise ValueError(f"expected pressure, Isp and optional tangent pair in atmosphereCurve: {key}")
+        pressure, isp, *tangents = values
+        if not math.isfinite(pressure) or pressure < 0 or pressure in points:
+            raise ValueError(f"invalid or duplicate atmosphereCurve pressure: {pressure}")
+        if not math.isfinite(isp) or isp <= 0:
+            raise ValueError(f"invalid Isp at {pressure:g} atm")
+        if not all(map(math.isfinite, tangents)):
+            raise ValueError(f"invalid Isp tangents at {pressure:g} atm")
+        points[pressure] = values
+    if 0 not in points:
+        raise ValueError("missing vacuum Isp in atmosphereCurve")
+    ratings = {"isp": points[0][1]}
+    if 1 in points:
+        ratings["isp_sea_level"] = points[1][1]
+    # Keep missing tangents distinct from explicit zero slopes.
+    ratings["isp_curve"] = [points[p] for p in sorted(points)]
+    return ratings
 
 
 def title_for(part, titles):
@@ -121,6 +135,19 @@ def equipment(fields, modules, resources, notes):
 
 LIQUID = {"LiquidFuel", "Oxidizer"}
 MOTORS = {"ModuleEngines", "ModuleEnginesFX", "ModuleRCSFX"}
+# Preserve the editor tab independently of the physics profile. For example,
+# the escape tower is a solid motor in Utility and the Vernor is in Control.
+CATEGORIES = {
+    "pods": "pods",
+    "fueltank": "fuel_tanks",
+    "engine": "engines",
+    "control": "control",
+    "structural": "structural",
+    "coupling": "coupling",
+    "aero": "aerodynamics",
+    "electrical": "electrical",
+    "utility": "utility",
+}
 
 
 def propulsion(part, fields, modules, resources, radial, notes):
@@ -135,7 +162,7 @@ def propulsion(part, fields, modules, resources, radial, notes):
         notes.append("only compatible rocket mode available")
     jet = motor.get("name") == "ModuleRCSFX"
     thrust = number(motor, "thrusterPower" if jet else "maxThrust")
-    fields.update(thrust=1000 * thrust, isp=vacuum_isp(motor))
+    fields.update(thrust=1000 * thrust, **isp_ratings(motor))
     if alternator := modules.get("ModuleAlternator"):
         fields.update(alternator=ec_rate(alternator))
     if jet:
@@ -212,8 +239,7 @@ def classify(category, part, fields, modules, resources, radial, notes):
 def definition(part: Node, titles: dict[str, str]):
     """Return TOML fields, whether to align a wall model, and conversion notes."""
     category = part.get("category", "none").lower()
-    if category not in {"pods", "electrical", "control", "utility", "engine",
-                        "propulsion", "fueltank", "coupling", "structural", "aero"}:
+    if category not in CATEGORIES and category != "propulsion":
         raise Unsupported(f"excluded category {category}")
     if part.get("TechHidden", "").lower() == "true":
         raise Unsupported("hidden part")
@@ -232,6 +258,9 @@ def definition(part: Node, titles: dict[str, str]):
     radial = rules[:2] == ["0", "1"]
     notes = []
     shape, kind = classify(category, part, fields, modules, resources, radial, notes)
+    if category == "propulsion":
+        category = "fueltank" if shape == "tank" else "engine"
+    fields["category"] = CATEGORIES[category]
     if shape in {"booster", "jet", "rail"}:
         radial = True
     fields["profile"] = dict(shape=shape)

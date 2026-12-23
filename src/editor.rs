@@ -14,8 +14,9 @@ mod rendezvous;
 mod stages;
 mod weld;
 mod wind;
-use astral_explorers::craft::{Craft, PARTS, Part, PlacementError, Profile, Report, Source};
+use astral_explorers::craft::{self, Craft, Part, PlacementError, Profile, Report, Source};
 use placement::{Candidate, Tools};
+use spatial::BayView;
 use std::collections::VecDeque;
 use std::{fs, io, path::PathBuf};
 
@@ -24,7 +25,6 @@ const RIGHT: f32 = 248.;
 const TOP: f32 = 64.;
 const FOOT: f32 = 44.;
 const SHORTCUTS: &[u8] = b"1234567890-=";
-const PAGE_SIZE: usize = SHORTCUTS.len();
 const DIAL_HEIGHT: f32 = 97.;
 // Reserved mesh ID shared with vehicleVertex. Attached and parked IDs
 // together occupy only 0..128, leaving this outside the pickable range.
@@ -67,19 +67,21 @@ fn control(g: &Canvas) -> bool {
 struct Grip {
     source: Source,
     lifted: Box<Candidate>,
+    vehicle_grab: Option<astral_explorers::flight::Vec3>,
     turns: u8,
     tilt: [i16; 3],
 }
 impl Grip {
-    fn new(source: Source, craft: Craft, index: usize) -> Self {
+    fn new(source: Source, craft: Craft, index: usize, view: BayView) -> Self {
         Self {
             source,
             lifted: Box::new(Candidate {
                 report: craft.check(),
                 craft,
                 index,
-                lift: 0.,
+                view,
             }),
+            vehicle_grab: None,
             turns: 0,
             tilt: [0; 3],
         }
@@ -113,17 +115,19 @@ pub struct Editor {
     part_window: Option<config::Window>,
     right_click: Option<(usize, f32, f32)>,
     orbit: spatial::Orbit,
+    view: BayView,
     tools: Tools,
     balance: balance::Balance,
     loads: Option<loads::Preview>,
     handle: Option<gizmo::Drag>,
     copy: usize,
     category: catalogue::Category,
-    catalogue_page: usize,
+    catalogue_scroll: catalogue::Scroll,
+    estimates: stages::Estimates,
     stage_scroll: usize,
     stage_drag: Option<stages::Drag>,
-    undo: VecDeque<Craft>,
-    redo: Vec<Craft>,
+    undo: VecDeque<(Craft, BayView)>,
+    redo: Vec<(Craft, BayView)>,
     notice: Option<(&'static str, f32)>,
 }
 impl Default for Editor {
@@ -131,6 +135,7 @@ impl Default for Editor {
         let craft = Craft::default();
         let report = craft.check();
         Self {
+            view: BayView::assembly(report.size),
             craft,
             report,
             revision: 0,
@@ -150,7 +155,8 @@ impl Default for Editor {
             handle: None,
             copy: 0,
             category: catalogue::Category::All,
-            catalogue_page: 0,
+            catalogue_scroll: catalogue::Scroll::default(),
+            estimates: stages::Estimates::default(),
             stage_scroll: 0,
             stage_drag: None,
             undo: VecDeque::new(),
@@ -218,30 +224,34 @@ impl Editor {
         if self.undo.len() == 64 {
             self.undo.pop_front();
         }
-        self.undo.push_back(previous);
+        self.undo.push_back((previous, self.view));
         self.redo.clear();
     }
     fn commit(&mut self, craft: Craft, report: Report, selected: Option<usize>) {
+        self.commit_at(craft, report, selected, self.view);
+    }
+    fn commit_at(&mut self, craft: Craft, report: Report, selected: Option<usize>, view: BayView) {
         let previous = std::mem::replace(&mut self.craft, craft);
         let dropped = self.craft.welds().len() < previous.welds().len();
         self.remember(previous);
+        self.view = view.fit(report.size);
         self.changed(report, selected);
         if dropped {
             self.notify("Welds removed");
         }
     }
-    fn replace(&mut self, c: Craft) {
+    pub(crate) fn replace(&mut self, c: Craft) {
         self.orbit = spatial::Orbit::bay();
         self.category = catalogue::Category::All;
-        self.catalogue_page = 0;
+        self.catalogue_scroll = catalogue::Scroll::default();
         let report = c.check();
-        self.commit(c, report, None);
+        let view = BayView::assembly(report.size);
+        self.commit_at(c, report, None, view);
     }
 
     pub(crate) fn load_jets(&mut self) {
         let c = Craft::decode(include_str!("../examples/vernier.craft")).expect("Vernier demo");
         self.replace(c);
-        self.catalogue_page = PARTS.iter().position(|p| p.jet()).unwrap() / PAGE_SIZE;
     }
     fn history(&mut self, back: bool) {
         let old = if back {
@@ -249,8 +259,11 @@ impl Editor {
         } else {
             self.redo.pop()
         };
-        if let Some(old) = old {
-            let other = std::mem::replace(&mut self.craft, old);
+        if let Some((old, view)) = old {
+            let other = (
+                std::mem::replace(&mut self.craft, old),
+                std::mem::replace(&mut self.view, view),
+            );
             if back {
                 self.redo.push(other)
             } else {
@@ -268,11 +281,27 @@ impl Editor {
             Err(problem) => self.notify(problem),
         }
     }
+    fn nudge(&mut self, index: usize, up: bool, ctrl: bool) {
+        match self.craft.nudge(index, up, ctrl) {
+            Ok((craft, dest)) => {
+                let mut view = self.view;
+                if view.root == index {
+                    view.root = dest;
+                } else if view.root == dest {
+                    view.root = index;
+                }
+                let report = craft.check();
+                self.commit_at(craft, report, Some(dest), view);
+            }
+            Err(reason) => self.notify(reason),
+        }
+    }
     fn remove(&mut self, i: usize) {
         match self.craft.removed(i) {
             Ok(craft) => {
                 let report = craft.check();
-                self.commit(craft, report, None);
+                let view = self.after_pickup(i, &craft);
+                self.commit_at(craft, report, None, view);
             }
             Err(problem) => self.notify(problem),
         }
@@ -299,6 +328,18 @@ impl Editor {
             }
         }
     }
+    fn after_pickup(&self, index: usize, remaining: &Craft) -> BayView {
+        let mut view = self.view;
+        if index < view.root {
+            view.root -= 1;
+        }
+        view.root = view.root.min(remaining.stack_len().saturating_sub(1));
+        if index == 0 && !remaining.is_empty() {
+            // Removing the nose leaves the next piece in the same place.
+            view.tip.y -= f64::from(self.craft.part(0).unwrap().spec().height);
+        }
+        view
+    }
     fn pick_up(&mut self, index: usize, copying: bool) {
         let draft = if copying {
             self.craft.duplicated(index, [0; 3])
@@ -317,7 +358,12 @@ impl Editor {
                 } else {
                     Source::Existing(index)
                 };
-                self.grip = Some(Grip::new(source, craft, id));
+                let view = if copying {
+                    self.view
+                } else {
+                    self.after_pickup(index, &craft)
+                };
+                self.grip = Some(Grip::new(source, craft, id, view));
             }
             Err(reason) => self.notify(reason),
         }
@@ -331,11 +377,20 @@ impl Editor {
         }
     }
 
+    #[cfg(test)]
     fn lifted(&self) -> Option<&Candidate> {
         self.grip.as_ref().map(|grip| grip.lifted.as_ref())
     }
 
-    fn keys(&mut self, g: &Canvas, parts: &[Part]) {
+    fn reset_view(&mut self) {
+        self.orbit = spatial::Orbit::bay();
+        self.view = self.view.framed(self.report.size);
+        if let Some(grip) = &mut self.grip {
+            grip.lifted.view = grip.lifted.view.framed(grip.lifted.report.size);
+        }
+    }
+
+    fn keys(&mut self, g: &Canvas) {
         if g.hit(b'Z') {
             self.history(true)
         }
@@ -356,7 +411,7 @@ impl Editor {
             return;
         }
         if g.hit(b'C') {
-            self.orbit = spatial::Orbit::bay();
+            self.reset_view();
         }
         if control(g)
             && g.hit(b'D')
@@ -368,7 +423,7 @@ impl Editor {
         if let Some(grip) = &mut self.grip {
             if g.hit(8) || g.hit(127) {
                 self.discard_held();
-            } else {
+            } else if grip.vehicle_grab.is_none() {
                 grip.rotate_input(g);
             }
             return;
@@ -394,17 +449,22 @@ impl Editor {
             } else {
                 let up = g.i.hits[crate::platform::UP] != 0;
                 if up || g.i.hits[crate::platform::DOWN] != 0 {
-                    self.apply(self.craft.nudge(sel, up, control(g)));
+                    self.nudge(sel, up, control(g));
                 }
             }
         }
-        for (j, p) in self.category.tiles(parts, self.catalogue_page) {
-            if g.hit(SHORTCUTS[j]) {
-                self.auto_add(p, control(g))
-            }
-        }
     }
-    fn telemetry(&self, g: &mut Canvas, preview: Option<&Candidate>) {
+    fn pressure_button(h: f32, sea_level: bool) -> Rect {
+        let x = LEFT + 11. + 325.;
+        rect(
+            x + if sea_level { 42. } else { 0. },
+            h - FOOT + 5.,
+            40.,
+            34.,
+        )
+    }
+    fn telemetry(&mut self, g: &mut Canvas, preview: Option<&Candidate>) {
+        let preview = preview.or_else(|| self.grip.as_ref().map(|grip| grip.lifted.as_ref()));
         let y = g.h - FOOT;
         let x = LEFT + 11.;
         let (report, count, label) = if let Some(edit) = preview {
@@ -422,10 +482,11 @@ impl Editor {
             MONO,
             format_args!("{count} {}", if count == 1 { "part" } else { "parts" }),
         );
+        let sea_level = self.estimates.sea_level;
+        let report = self.estimates.report(report);
         for (dx, width, tag, value, prec, unit) in [
             (78., 136., "MASS", report.mass / 1000., 2, "t"),
             (218., 103., "TWR", report.twr(), 2, ""),
-            (325., 172., "DELTA-V", report.dv, 0, "m/s"),
         ] {
             let r = rect(x + dx, y + 5., width, 34.);
             well(g, r);
@@ -439,6 +500,25 @@ impl Editor {
                 format_args!("{value:.prec$} {unit}"),
             );
         }
+        for (sea, label) in [(false, "VAC"), (true, "SEA")] {
+            key(g, Self::pressure_button(g.h, sea), label, sea == sea_level);
+        }
+        let r = rect(
+            Self::pressure_button(g.h, true).right() + 2.,
+            y + 5.,
+            88.,
+            34.,
+        );
+        well(g, r);
+        g.right(r.right() - 6., r.y + 1., 11., STEEL, BOLD, "DELTA-V");
+        g.right(
+            r.right() - 6.,
+            r.y + 14.,
+            14.,
+            MINT,
+            MONO,
+            format_args!("{:.0} m/s", report.dv),
+        );
     }
     fn in_bay(&mut self, g: &mut Canvas, bay: Rect, show_ruler: bool) -> Option<Candidate> {
         let work = rect(LEFT, bay.y, bay.w - LEFT - RIGHT, bay.h);
@@ -458,14 +538,18 @@ impl Editor {
             return Some(edit);
         }
         let inside = g.over(work) && !over_tools && self.stage_drag.is_none();
+        if let Some(grab) = self.grip.as_ref().and_then(|grip| grip.vehicle_grab) {
+            self.move_vehicle(g, bay, work, inside, grab);
+            return None;
+        }
         if let Some(grip) = &self.grip {
             let craft = &grip.lifted.craft;
             let report = &grip.lifted.report;
-            let size = report.size;
+            let view = grip.lifted.view;
             let mut ghost = Vec::new();
             let beside_picker = g.over(rect(0., TOP, LEFT, g.h - TOP));
             if inside || beside_picker {
-                let camera = spatial::bay_camera(bay, &self.orbit, size);
+                let camera = view.camera(bay, &self.orbit);
                 let candidate = if beside_picker {
                     let point = grip.beside_picker(&camera, work, g.my);
                     grip.free_preview(&camera, point)
@@ -481,21 +565,15 @@ impl Editor {
                 match candidate {
                     Ok(edit) => {
                         let parked = edit.craft.is_floating(edit.index);
-                        let view = floating::draw_bay(
-                            g,
-                            bay,
-                            &self.orbit,
-                            &edit.craft,
-                            &edit.report,
-                            size,
-                            edit.lift,
-                        );
-                        self.balance.markers(g, &view, &edit.report, edit.lift);
+                        let camera =
+                            edit.view
+                                .draw_assembly(g, bay, &self.orbit, &edit.craft, &edit.report);
+                        self.balance
+                            .markers(g, &camera, self.estimates.report(&edit.report));
                         if parked {
                             spatial::highlight(g, None, Some(edit.index));
                         } else {
-                            let base_drop = edit.report.size.axial - size.axial - edit.lift;
-                            spatial::preview(g, edit.index, edit.lift, base_drop);
+                            spatial::preview(g, edit.index);
                         }
                         if parked && inside {
                             let y = work.y + 87.;
@@ -510,7 +588,7 @@ impl Editor {
                             );
                         }
                         if inside && g.i.pressed {
-                            self.commit(edit.craft, edit.report, Some(edit.index));
+                            self.commit_at(edit.craft, edit.report, Some(edit.index), edit.view);
                             return None;
                         }
                         return Some(edit);
@@ -531,7 +609,7 @@ impl Editor {
             }
             // Keep the lifted group off its old socket, including over the
             // catalog. Draw any blocked copies last for translucent blending.
-            let mut visible = craft.floating_instances(size.axial);
+            let mut visible = view.parked(craft);
             visible.retain(|v| v.index != grip.lifted.index);
             visible.extend_from_slice(report.instances());
             for v in &mut ghost {
@@ -539,17 +617,21 @@ impl Editor {
             }
             let blocked = !ghost.is_empty();
             visible.extend(ghost);
-            let camera = spatial::bay(g, bay, &self.orbit, &visible, size);
+            let camera = view.draw(g, bay, &self.orbit, &visible, false);
             if blocked {
-                spatial::preview(g, BLOCKED, 0., 0.);
+                spatial::preview(g, BLOCKED);
             }
-            self.balance.markers(g, &camera, report, 0.);
+            self.balance
+                .markers(g, &camera, self.estimates.report(report));
             return None;
         }
         let size = self.report.size;
         let height = size.height();
-        let camera = floating::draw_bay(g, bay, &self.orbit, &self.craft, &self.report, size, 0.);
-        self.balance.markers(g, &camera, &self.report, 0.);
+        let camera = self
+            .view
+            .draw_assembly(g, bay, &self.orbit, &self.craft, &self.report);
+        self.balance
+            .markers(g, &camera, self.estimates.report(&self.report));
         self.part_click(g, &camera, inside);
         let hover = if inside && !g.i.right_down && (!g.i.down || g.i.pressed) {
             camera.pick(g)
@@ -566,7 +648,12 @@ impl Editor {
             self.selected = hover;
             self.copy = hover.map_or(0, |index| self.closest_copy(g, &camera, index));
             if !transforming && let Some(index) = hover {
-                self.pick_up(index, g.i.hits[crate::platform::OPTION_CLICK] != 0);
+                let copying = g.i.hits[crate::platform::OPTION_CLICK] != 0;
+                if index == self.view.root && !copying && !control(g) {
+                    self.pick_up_vehicle(g, &camera);
+                } else {
+                    self.pick_up(index, copying);
+                }
             }
         }
         spatial::highlight(g, self.selected, hover);
@@ -726,7 +813,7 @@ impl Editor {
         {
             if key(g, rect(x + dx, y + 74., w, 32.), label, false) {
                 match i {
-                    0 | 1 => self.apply(self.craft.nudge(j, i == 0, control(g))),
+                    0 | 1 => self.nudge(j, i == 0, control(g)),
                     2 => self.duplicate(g, j),
                     3 => self.remove(j),
                     _ => {}
@@ -883,13 +970,32 @@ impl Editor {
         let y = g.h - FOOT;
         let left = LEFT + 526.;
         let right = g.w - 437.;
-        let (first, second) = self.tools.hint(g).unwrap_or(if self.grip.is_some() {
-            ("QWEASD  Rotate", "Ctrl  Insert")
-        } else {
-            ("RMB  Inspect / orbit", "Opt+Click  Copy")
-        });
+        let (first, second) = self.tools.hint(g).unwrap_or(
+            if self
+                .grip
+                .as_ref()
+                .is_some_and(|grip| grip.vehicle_grab.is_some())
+            {
+                ("Click  Move craft", "Esc  Cancel")
+            } else if self.grip.is_some() {
+                ("QWEASD  Rotate", "Ctrl  Insert")
+            } else {
+                ("RMB  Inspect / orbit", "Opt+Click  Copy")
+            },
+        );
         let center = (left + right) * 0.5;
-        if self.grip.is_none() && self.tools.hint(g).is_none() && right - left > 118. {
+        if let Some(sea) = [false, true]
+            .into_iter()
+            .find(|&sea| g.over(Self::pressure_button(g.h, sea)))
+        {
+            let label = if sea {
+                "Sea level   1 atm"
+            } else {
+                "Vacuum   0 atm"
+            };
+            g.center(center, y + 7., 12., GOLD, BOLD, label);
+            g.center(center, y + 22., 11., WHITE, NORMAL, "Delta-v, TWR, thrust");
+        } else if self.grip.is_none() && self.tools.hint(g).is_none() && right - left > 118. {
             let mut seats = 0u32;
             let mut charge = 0.;
             let mut probes = 0;
@@ -947,7 +1053,7 @@ impl Editor {
             format_args!("{:.0}%", self.orbit.zoom * 100.),
         );
         if key(g, rect(x + 136., y + 7., 60., 30.), "Reset", false) {
-            self.orbit = spatial::Orbit::bay();
+            self.reset_view();
         }
     }
     pub(crate) fn show_loads(&mut self) {
@@ -1021,7 +1127,7 @@ impl Editor {
             return None;
         }
         if !self.part_window.is_some_and(|w| w.dragging() || g.hit(27)) {
-            self.keys(g, &PARTS);
+            self.keys(g);
         }
         // A floating control owns the pointer until release, even when a
         // slider is dragged across another panel or off the vehicle.
@@ -1032,7 +1138,14 @@ impl Editor {
         let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
         g.scene(0, bay, time);
         self.tools.input(g, ready);
-        let hover = self.catalogue(g, &PARTS);
+        let hover = self.catalogue(g, craft::parts());
+        // Read the footer before drawing either the stage rack or the
+        // vehicle totals so the click applies to both in the same frame.
+        for sea in [false, true] {
+            if g.clicked(Self::pressure_button(g.h, sea)) {
+                self.estimates.sea_level = sea;
+            }
+        }
         // Text is composited after all plates, so hide the ruler behind the
         // open specification panel, including its floating height label.
         let preview = self.in_bay(g, bay, hover.is_none());
@@ -1046,21 +1159,28 @@ impl Editor {
             && (had_selection || self.handle.is_some())
         {
             let craft = preview.as_ref().map_or(&self.craft, |edit| &edit.craft);
-            self.inspector(g, i, craft.pose(i).unwrap());
+            let view = preview.as_ref().map_or(self.view, |edit| edit.view);
+            self.inspector(g, i, craft.pose(i).unwrap(), view);
         } else if had_selection {
             self.selection(g);
         }
         rails(g);
         self.controls(g);
-        self.telemetry(g, preview.as_ref().or_else(|| self.lifted()));
+        self.telemetry(g, preview.as_ref());
         self.tools.draw(g, self.craft.welds().len());
         let destination = self.toolbar(g);
         if let Some((part, y)) = hover
             && self.part_window.is_none()
         {
-            info(g, part, y.max(Tools::bounds().bottom() + 6.));
+            info(
+                g,
+                part,
+                y.max(Tools::bounds().bottom() + 6.),
+                self.estimates.pressure_atm(),
+            );
         }
         if let Some(grip) = &self.grip
+            && grip.vehicle_grab.is_none()
             && g.over(bay)
             && preview.is_none()
             && g.f.scene[11] != BLOCKED as f32
@@ -1076,7 +1196,7 @@ impl Editor {
         destination
     }
 }
-fn info(g: &mut Canvas, p: Part, y: f32) {
+fn info(g: &mut Canvas, p: Part, y: f32, atm: f64) {
     let spec = p.spec();
     let equipment = [
         ("Canopy", spec.chute_area, "m2"),
@@ -1092,7 +1212,8 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
         ("Full draw", spec.wheel_drain, "EC/s"),
     ];
     let extra = equipment.iter().filter(|v| v.1 > 0.).count();
-    let h = if spec.thrust > 0. { 211. } else { 156. } + extra as f32 * 27.;
+    let stats = if spec.thrust > 0. { 6 } else { 3 };
+    let h = 75. + (stats + extra) as f32 * 27.;
     let height = h + if config::editable(p) { 28. } else { 0. };
     let y = y.min(g.h - FOOT - height - 6.);
     let name = config::title(p, astral_explorers::craft::Config::for_part(p));
@@ -1103,7 +1224,7 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
     let x = r.x + 14.;
     let size = 16. * ((r.w - 28.) / measured).min(1.);
     g.txt(x, y + 10., size, WHITE, BOLD, name);
-    g.txt(x, y + 33., 12., AMBER, MONO, spec.kind);
+    g.txt(x, y + 33., 12., AMBER, MONO, &spec.kind);
     well(g, rect(r.x + 7., y + 56., r.w - 14., r.h - 63.));
     let mut line = |j: usize, name: &str, value: std::fmt::Arguments| {
         let yy = y + 68. + j as f32 * 27.;
@@ -1118,16 +1239,25 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
         format_args!("{:.2} m", spec.width),
     );
     if spec.thrust > 0. {
-        line(3, "Thrust", format_args!("{:.0} kN", spec.thrust / 1000.));
-        line(4, "Isp", format_args!("{:.0} s", spec.isp));
+        line(
+            3,
+            if atm == 0. {
+                "Thrust (vac)"
+            } else {
+                "Thrust (1 atm)"
+            },
+            format_args!("{:.0} kN", spec.thrust_at_pressure(atm) / 1000.),
+        );
+        line(
+            4,
+            "Isp (1 atm)",
+            format_args!("{:.0} s", spec.isp_sea_level.unwrap_or(spec.isp)),
+        );
+        line(5, "Isp (vacuum)", format_args!("{:.0} s", spec.isp));
     }
     for (i, (name, amount, unit)) in equipment.into_iter().filter(|v| v.1 > 0.).enumerate() {
         let decimals = if amount.fract() == 0. { 0 } else { 3 };
-        line(
-            i + if spec.thrust > 0. { 5 } else { 3 },
-            name,
-            format_args!("{amount:.decimals$} {unit}"),
-        );
+        line(i + stats, name, format_args!("{amount:.decimals$} {unit}"));
     }
     if config::editable(p) {
         g.center(
@@ -1213,7 +1343,7 @@ fn toolbar_icon(g: &mut Canvas, i: usize, x: f32, y: f32, c: Color) {
 mod tests {
     use super::*;
     use crate::platform::{self, Frame, Input, test_input};
-    use astral_explorers::craft::stock::{Booster, Core, Engine, Gear, Radial, Split, Tank};
+    use astral_explorers::craft::stock::{Booster, Core, Engine, Radial, Split, Tank};
 
     fn draw(e: &mut Editor, input: Input) -> Frame {
         let mut frame = Frame::default();
@@ -1228,11 +1358,8 @@ mod tests {
     }
     fn camera(e: &Editor) -> spatial::Camera {
         let i = test_input();
-        spatial::bay_camera(
-            rect(0., TOP, i.width, i.height - TOP - FOOT),
-            &e.orbit,
-            e.report.size,
-        )
+        e.view
+            .camera(rect(0., TOP, i.width, i.height - TOP - FOOT), &e.orbit)
     }
     #[test]
     fn bay_opens_and_resets_facing_north() {
@@ -1253,9 +1380,8 @@ mod tests {
         aligned(&e);
     }
     fn grab(e: &mut Editor, part: Part) -> Frame {
-        let index = PARTS.iter().position(|&p| p == part).unwrap();
-        e.catalogue_page = index / PAGE_SIZE;
-        let tile = catalogue::tile(test_input().height, index % PAGE_SIZE);
+        let index = craft::parts().iter().position(|&p| p == part).unwrap();
+        let tile = e.catalogue_scroll.reveal(test_input().height, index);
         let frame = draw(
             e,
             Input {
@@ -1297,52 +1423,20 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_pages_share_shortcuts_with_only_the_visible_tiles() {
-        let mut parts = [Tank; 2 * PAGE_SIZE + 1];
-        parts[PAGE_SIZE] = Gear;
-        parts[2 * PAGE_SIZE] = Core;
-        let press = |e: &mut Editor, mx, my| {
-            let input = Input {
-                pressed: true,
-                down: true,
-                mx,
-                my,
-                ..test_input()
-            };
-            let mut frame = Frame::default();
-            e.catalogue(&mut Canvas::new(&mut frame, &input), &parts);
-            frame
-        };
-        let mut e = Editor::default();
-        e.replace(Craft::empty());
-        let last = press(&mut e, LEFT - 98., TOP + 23.); // Previous wraps to page three.
-        assert!(last.texts.iter().any(|t| t.text == "3/3"));
-        assert!(last.texts.iter().any(|t| t.text == Core.spec().label));
-        assert!(!last.texts.iter().any(|t| t.text == Tank.spec().label));
+    fn stock_shortcuts_keep_their_original_order() {
         assert_eq!(&SHORTCUTS[..10], b"1234567890");
-        assert_eq!(SHORTCUTS[PARTS.iter().position(|p| p.jet()).unwrap()], b'-');
-
-        let mut input = test_input();
-        input.hits[b'2' as usize] = 1;
-        e.keys(&Canvas::new(&mut Frame::default(), &input), &parts);
-        assert!(e.craft.is_empty());
-        input.hits[b'1' as usize] = 1;
-        e.keys(&Canvas::new(&mut Frame::default(), &input), &parts);
-        assert_eq!(e.craft.part(0), Some(Core));
-        assert_eq!(e.craft.count(), 1);
-
-        press(&mut e, LEFT - 28., TOP + 23.);
-        press(&mut e, LEFT - 28., TOP + 23.);
-        press(&mut e, 65., TOP + 90.);
-        assert!(matches!(e.grip.unwrap().source, Source::New(p) if p == Gear));
+        assert_eq!(
+            SHORTCUTS[craft::parts().iter().position(|p| p.jet()).unwrap()],
+            b'-'
+        );
     }
 
     #[test]
     fn catalogue_tooltips_show_the_full_title_within_the_panel() {
         let input = test_input();
-        for p in PARTS {
+        for &p in craft::parts() {
             let mut frame = Frame::default();
-            info(&mut Canvas::new(&mut frame, &input), p, TOP);
+            info(&mut Canvas::new(&mut frame, &input), p, TOP, 0.);
             let config = astral_explorers::craft::Config::for_part(p);
             let name = &frame.texts[0];
             assert_eq!(name.text, config::title(p, config));
@@ -1355,9 +1449,36 @@ mod tests {
     }
 
     #[test]
+    fn tooltips_show_both_isp_ratings_only_for_motors() {
+        for &part in craft::parts() {
+            let mut frame = Frame::default();
+            info(&mut Canvas::new(&mut frame, &test_input()), part, TOP, 1.);
+            let spec = part.spec();
+            let rows: Vec<_> = frame
+                .texts
+                .windows(2)
+                .filter(|w| w[0].text.starts_with("Isp"))
+                .collect();
+            if spec.thrust == 0. {
+                assert!(rows.is_empty());
+                continue;
+            }
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0][0].text, "Isp (1 atm)");
+            assert_eq!(
+                rows[0][1].text,
+                format!("{:.0} s", spec.isp_sea_level.unwrap_or(spec.isp))
+            );
+            assert_eq!(rows[1][0].text, "Isp (vacuum)");
+            assert_eq!(rows[1][1].text, format!("{:.0} s", spec.isp));
+            assert!(rows[1][0].y > rows[0][0].y);
+        }
+    }
+
+    #[test]
     fn every_catalogue_tile_renders_a_loose_part_on_the_pickup_frame() {
         let mut e = Editor::default();
-        for part in PARTS {
+        for &part in craft::parts() {
             let frame = grab(&mut e, part);
             let draft = e.lifted().unwrap();
             assert_eq!(draft.craft.floating_part(draft.index), Some(part));
@@ -1390,22 +1511,32 @@ mod tests {
         e.replace(Craft::empty());
         let history = e.undo.len();
         grab(&mut e, Tank);
-        let id = e.lifted().unwrap().index;
-        let cam = camera(&e);
-        for (mx, my) in [(360., 440.), (935., 370.)] {
-            let mut frame = place(&mut e, (mx, my), false, false);
-            let input = Input {
-                mx,
-                my,
-                ..test_input()
-            };
-            assert_eq!(cam.pick(&mut Canvas::new(&mut frame, &input)), Some(id));
+        let at = (935., 370.);
+        for cursor in [(360., 440.), at] {
+            let frame = place(&mut e, cursor, false, false);
+            assert_eq!(frame.scene[11], 0.);
+            assert!(
+                !frame
+                    .texts
+                    .iter()
+                    .any(|t| t.text.contains("park in the bay"))
+            );
             assert!(e.craft.is_empty() && e.craft.floating_count() == 0);
             assert_eq!(e.undo.len(), history);
         }
-        place(&mut e, cam.socket(0.), false, true);
+        place(&mut e, at, false, true);
         assert_eq!(e.craft.part(0), Some(Tank));
         assert_eq!(e.craft.floating_count(), 0);
+        let mut frame = draw(&mut e, test_input());
+        let input = Input {
+            mx: at.0,
+            my: at.1,
+            ..test_input()
+        };
+        assert_eq!(
+            camera(&e).pick(&mut Canvas::new(&mut frame, &input)),
+            Some(0)
+        );
         let original = e.craft.clone();
         grab(&mut e, Radial);
         place(&mut e, (65., TOP + 90.), false, true);
@@ -1419,6 +1550,176 @@ mod tests {
         e.history(true);
         assert_eq!(e.craft, original);
         assert_eq!(e.undo.len(), history + 1);
+    }
+
+    #[test]
+    fn first_click_suspends_a_live_stack_and_keeps_the_root_fixed_as_it_grows() {
+        let mut e = Editor::default();
+        e.replace(Craft::empty());
+        e.orbit.yaw = 0.69;
+        e.orbit.elevation = 0.29;
+        let at = (530., 364.);
+        grab(&mut e, Tank);
+        let preview = place(&mut e, at, false, false);
+        place(&mut e, at, false, true);
+        let placed = draw(&mut e, test_input());
+        assert_eq!(e.report.mass, Tank.spec().dry + Tank.spec().fuel);
+        let origin = e.view.tip;
+        let root_height = Tank.spec().height;
+        let above_deck = |f: &Frame| f.scene[57] - f.scene[72];
+        assert!(above_deck(&placed) > root_height + 5.);
+        assert_eq!(preview.scene[56..59], placed.scene[56..59]);
+        let center = camera(&e).socket(root_height * 0.5);
+        assert!((center.0 - at.0).hypot(center.1 - at.1) < 0.01);
+
+        let lower = camera(&e).socket(root_height);
+        grab(&mut e, Engine);
+        let preview = place(&mut e, lower, false, false);
+        assert_eq!(preview.scene[71..74], placed.scene[71..74]);
+        assert_eq!(preview.scene[56..59], placed.scene[56..59]);
+        place(&mut e, lower, false, true);
+        assert_eq!(e.craft.part(1), Some(Engine));
+        assert_eq!(e.view.tip, origin);
+        let top = camera(&e).socket(0.);
+        grab(&mut e, Part::Capsule);
+        place(&mut e, top, false, true);
+        assert_eq!(e.craft.part(1), Some(Tank));
+        let center =
+            |e: &Editor, i: usize| e.view.tip + floating::vec3(e.report.instances()[i].center());
+        let root = center(&e, 1);
+        assert_eq!(e.view.root, 1);
+        e.history(true);
+        assert_eq!(e.view.root, 0);
+        assert_eq!(e.view.tip, origin);
+        assert!((center(&e, 0) - root).len() < 1e-5);
+        e.history(false);
+        assert_eq!(center(&e, 1), root);
+        assert_eq!(e.view.root, 1);
+        e.remove(0);
+        assert_eq!(e.view.root, 0);
+        assert!((center(&e, 0) - root).len() < 1e-5);
+
+        // The editor frame contributes no offsets to the pad vehicle.
+        let mut keyboard = Editor::default();
+        keyboard.replace(Craft::empty());
+        keyboard.auto_add(Tank, false);
+        let start = keyboard.view.tip;
+        keyboard.auto_add(Engine, false);
+        assert_eq!(keyboard.view.tip, start);
+        assert_eq!(keyboard.craft.encode(), e.craft.encode());
+        assert_eq!(keyboard.report.instances(), e.report.instances());
+    }
+
+    #[test]
+    fn moving_the_original_part_keeps_the_assembly_live_and_parked_hardware_still() {
+        let mut e = Editor::default();
+        e.replace(Craft::empty());
+        e.auto_add(Tank, false);
+        e.auto_add(Engine, false);
+        e.auto_add(Part::Capsule, false);
+        e.orbit.yaw = 0.65;
+        e.orbit.elevation = 0.33;
+        grab(&mut e, Booster);
+        place(&mut e, (938., 374.), false, true);
+        assert_eq!(e.view.root, 1);
+        let parked = |e: &Editor| e.view.tip + floating::vec3(e.view.parked(&e.craft)[0].center());
+        let before = parked(&e);
+        let origin = e.view.tip;
+        let craft = e.craft.clone();
+        let history = e.undo.len();
+        let [x, y, z] = e.report.instances()[1].center();
+        let at = camera(&e).project(x, -y, z);
+        let start = (at.0 + 5., at.1 - 9.);
+        let end = (start.0 - 122., start.1 + 54.);
+        for cancel in [true, false] {
+            place(&mut e, start, false, true);
+            assert_eq!(e.selected, Some(1));
+            let ghost = place(&mut e, end, false, false);
+            assert_eq!(ghost.scene[11], 1.);
+            assert_eq!(e.view.tip, origin);
+            assert_eq!(e.undo.len(), history);
+            if cancel {
+                keypress(&mut e, 27, false);
+                assert!(e.grip.is_none());
+                assert_eq!(e.view.tip, origin);
+            } else {
+                let placed = place(&mut e, end, false, true);
+                assert_eq!(placed.scene[56..59], ghost.scene[56..59]);
+            }
+        }
+        let moved = camera(&e).project(x, -y, z);
+        assert!((moved.0 + 5. - end.0).hypot(moved.1 - 9. - end.1) < 0.01);
+        assert_eq!(e.undo.len(), history + 1);
+        assert_eq!(e.craft, craft);
+        assert_eq!(e.report.instances(), craft.check().instances());
+        assert!((parked(&e) - before).len() < 1e-5);
+        let destination = e.view.tip;
+        assert_ne!(destination, origin);
+        e.history(true);
+        assert_eq!(e.view.tip, origin);
+        e.history(false);
+        assert_eq!(e.view.tip, destination);
+    }
+
+    #[test]
+    fn translating_the_first_part_moves_the_vehicle_in_the_bay_only() {
+        let mut e = Editor {
+            selected: Some(0),
+            ..Editor::default()
+        };
+        keypress(&mut e, b'T', false);
+        let cam = camera(&e);
+        let origin = e.view.tip;
+        let [x, y, z] = e.report.instances()[0].center();
+        let (mx, my) = cam.project(x + 1.7, -y, z);
+        draw(
+            &mut e,
+            Input {
+                mx,
+                my,
+                pressed: true,
+                down: true,
+                ..test_input()
+            },
+        );
+        assert!(e.handle.is_some());
+        let end = cam.project(x + 2.7, -y, z);
+        let ghost = drag(&mut e, end, false, false);
+        assert_eq!(e.view.tip, origin);
+        assert!(e.undo.is_empty());
+        let drop = drag(&mut e, end, false, true);
+        assert_eq!(drop.scene[56..59], ghost.scene[56..59]);
+        assert!((e.view.tip.x - origin.x - 1.).abs() < 1e-5);
+        assert_eq!(e.craft, Craft::default());
+        assert_eq!(e.undo.len(), 1);
+        keypress(&mut e, b'Z', false);
+        assert_eq!(e.view.tip, origin);
+    }
+
+    #[test]
+    fn parked_hardware_stays_at_its_bay_position_when_the_nose_changes() {
+        let mut e = Editor::default();
+        e.replace(Craft::empty());
+        grab(&mut e, Tank);
+        place(&mut e, (520., 440.), false, true);
+        grab(&mut e, Booster);
+        place(&mut e, (936., 370.), false, true);
+        let index = e.selected.unwrap();
+        assert!(e.craft.is_floating(index));
+        let parked = |e: &Editor| {
+            let part = e.focus_part(&e.craft, &e.report, index).unwrap();
+            e.view.tip + floating::vec3(part.center())
+        };
+        let before = parked(&e);
+        e.auto_add(Part::Capsule, false);
+        assert_eq!(e.craft.part(0), Some(Part::Capsule));
+        assert!((parked(&e) - before).len() < 1e-5);
+        keypress(&mut e, b'C', false);
+        let cam = camera(&e);
+        let [x, y, z] = e.view.parked(&e.craft)[0].center();
+        let at = cam.project(x, -y, z);
+        place(&mut e, at, false, true);
+        assert!(matches!(e.grip.as_ref().unwrap().source, Source::Existing(i) if i == index));
     }
 
     #[test]
@@ -1763,6 +2064,72 @@ mod tests {
     }
 
     #[test]
+    fn pressure_buttons_update_stages_totals_and_previews_without_editing_the_craft() {
+        fn click(e: &mut Editor, sea_level: bool) -> Frame {
+            let mut input = test_input();
+            let b = Editor::pressure_button(input.height, sea_level);
+            input.mx = b.cx();
+            input.my = b.cy();
+            input.pressed = true;
+            draw(e, input)
+        }
+        fn check(frame: &Frame, report: &Report) {
+            let numbers = |unit: &str| {
+                frame
+                    .texts
+                    .iter()
+                    .filter(|t| t.text.ends_with(unit))
+                    .map(|t| t.text.clone())
+                    .collect::<Vec<_>>()
+            };
+            let expected: Vec<_> = report
+                .groups
+                .iter()
+                .map(|g| g.dv)
+                .chain([report.dv])
+                .map(|dv| format!("{dv:.0} m/s"))
+                .collect();
+            assert_eq!(numbers(" m/s"), expected);
+            let thrust: Vec<_> = report
+                .groups
+                .iter()
+                .map(|g| format!("{:.0} kN", g.stage.thrust / 1000.))
+                .collect();
+            assert_eq!(numbers(" kN"), thrust);
+            let twr = frame
+                .texts
+                .windows(2)
+                .find(|pair| pair[0].text == "TWR")
+                .unwrap();
+            assert_eq!(twr[1].text.trim(), format!("{:.2}", report.twr()));
+        }
+
+        let mut e = Editor::default();
+        let vacuum = e.craft.check();
+        let sea = vacuum.at_pressure(1.);
+        assert!(sea.dv < vacuum.dv && sea.twr() < vacuum.twr());
+        check(&draw(&mut e, test_input()), &vacuum);
+        check(&click(&mut e, true), &sea);
+        check(&draw(&mut e, test_input()), &sea);
+        assert_eq!(e.report.dv, vacuum.dv);
+        assert_eq!(e.craft, Craft::default());
+        assert!(e.undo.is_empty());
+
+        e.replace(Craft::empty());
+        e.auto_add(Tank, false);
+        grab(&mut e, Engine);
+        let at = camera(&e).socket(Tank.spec().height);
+        let preview = place(&mut e, at, false, false);
+        assert_eq!(e.craft.count(), 1);
+        place(&mut e, at, false, true);
+        assert_eq!(e.craft.count(), 2);
+        let expected = e.report.at_pressure(1.);
+        check(&preview, &expected);
+        check(&draw(&mut e, test_input()), &expected);
+        check(&click(&mut e, false), &e.report);
+    }
+
+    #[test]
     fn staging_drag_moves_actions_and_whole_rows_and_can_be_cancelled() {
         let mut e = Editor::default();
         let press = |e: &mut Editor, mx, my| {
@@ -1926,7 +2293,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_shortcut_leaves_the_original_assembly_on_the_pad() {
+    fn copy_shortcut_leaves_the_original_assembly_in_place() {
         let mut e = Editor {
             selected: Some(6),
             ..Editor::default()

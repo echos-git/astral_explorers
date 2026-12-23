@@ -1085,7 +1085,8 @@ mod tests {
         assert_eq!(f.stages().len(), 3);
         assert_eq!(
             f.stages()[1].thrust,
-            Part::Main.spec().thrust + Part::Booster.spec().thrust
+            Part::Main.spec().thrust_at_pressure(f.pressure_atm())
+                + Part::Booster.spec().thrust_at_pressure(f.pressure_atm())
         );
         f.ground.loss[9] = 1.;
         f.apply_wear();
@@ -1098,7 +1099,10 @@ mod tests {
         assert_eq!(intact.group(1).actions, [8]);
         assert!(f.stage());
         assert_eq!(f.debris().len(), 1);
-        assert_eq!(f.stages()[0].thrust, Part::Engine.spec().thrust);
+        assert_eq!(
+            f.stages()[0].thrust,
+            Part::Engine.spec().thrust_at_pressure(f.pressure_atm())
+        );
         assert!(!f.stage());
     }
 
@@ -1335,7 +1339,14 @@ mod tests {
                 assert!(f.altitude() > 0.54);
             }
             let output = f.stages[0].available_thrust();
-            assert!((output - 650. * f64::from(100 - damage)).abs() < 1e-6);
+            assert!(
+                (output
+                    - Part::Engine.spec().thrust_at_pressure(f.pressure_atm())
+                        * f64::from(100 - damage)
+                        / 100.)
+                    .abs()
+                    < 1e-6
+            );
             f.step(3.);
             assert_eq!(f.status, Status::Landed, "{speed} m/s, {:?}", f.stress);
             assert_eq!(f.pending_work(), 0.);
@@ -1381,7 +1392,7 @@ mod tests {
         }
         let mut f = Flight::try_new(&craft).unwrap();
         f.launch();
-        f.step(0.75);
+        f.step(0.85);
         f.set_throttle(0.);
         let mass = f.mass();
         let fuel = f.propellants(6);

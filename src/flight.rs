@@ -1098,6 +1098,7 @@ impl Flight {
             flight.stages[row].had_action = flight.has_stage_action(row);
         }
         flight.seat_on_pad();
+        flight.refresh_pressure();
         Ok(flight)
     }
     pub fn group(&self, row: usize) -> &Group {
@@ -1262,7 +1263,9 @@ impl Flight {
     }
     /// Remaining ideal burns, in the same order as the VAB rows.
     pub fn stage_delta_v(&self) -> Vec<f64> {
-        self.layout.routing.forecast(self.stages.len())
+        self.layout
+            .routing
+            .forecast(self.stages.len(), self.pressure_atm())
     }
     pub fn delta_v(&self) -> f64 {
         self.stage_delta_v().iter().sum()
@@ -1270,7 +1273,9 @@ impl Flight {
     /// Ideal full-power time to deliver an impulse without staging. Includes
     /// individual motor cutoffs and changes of feed. Returns None if short.
     pub fn burn_time(&self, dv: f64) -> Option<f64> {
-        self.layout.routing.burn_time(self.stages.len() - 1, dv)
+        self.layout
+            .routing
+            .burn_time(self.stages.len() - 1, dv, self.pressure_atm())
     }
 
     /// Kilograms of liquid fuel, oxidizer and solid propellant in the
@@ -1530,6 +1535,7 @@ impl Flight {
     }
 
     fn ignite(&mut self) {
+        self.refresh_pressure();
         self.topology += 1;
         if self.ground.on_pad() && !self.terrain.has_launch_deck() {
             self.ground.release();
@@ -1563,6 +1569,7 @@ impl Flight {
         } else if self.ground.on_pad() {
             self.seat_on_pad();
         }
+        self.refresh_pressure();
     }
     pub fn set_autopilot(&mut self, on: bool) {
         self.hold = Hold::Inertial;
@@ -1673,6 +1680,7 @@ impl Flight {
         }
         self.attitude.fins = Vec3::ZERO;
         self.stress = self.structure.retained(&self.stages);
+        self.refresh_pressure();
     }
 
     pub fn stage(&mut self) -> bool {
@@ -1998,6 +2006,7 @@ impl Flight {
             }
             return;
         }
+        self.refresh_pressure();
         while self.time < target && matches!(self.status, Status::Flying | Status::Crashed) {
             let lost = self.status == Status::Crashed;
             let initial = self.electricity();
@@ -2261,6 +2270,7 @@ impl Flight {
                 self.ground.hulls[self.stages.len() - 1].probed(old.time, self.time);
             }
             self.contact_step(elapsed, applied);
+            self.refresh_pressure();
             if self.stress.damage >= 1. {
                 self.break_attachments();
             }
@@ -2423,7 +2433,9 @@ mod tests {
         f.set_throttle(0.8);
         f.step(1.);
         let remaining = 14500. - 288000. / (335. * G0);
-        assert_eq!(f.thrust(), 548000.);
+        let core = |f: &Flight| 0.8 * Part::Main.spec().thrust_at_pressure(f.pressure_atm());
+        let boosters = 2. * Part::Booster.spec().thrust_at_pressure(f.pressure_atm());
+        assert!((f.thrust() - core(&f) - boosters).abs() < 1e-7);
         assert!((f.stages()[1].fuel - remaining).abs() < 1e-8);
         f.attitude.momentum = f.direction() * 5000.;
         let spin = f.angular_velocity();
@@ -2442,7 +2454,7 @@ mod tests {
         assert_eq!(f.throttle, 0.8);
         assert!((f.mass() - (5700. + remaining)).abs() < 1e-8);
         assert!((f.stages()[1].fuel - remaining).abs() < 1e-8);
-        assert_eq!(f.thrust(), 288000.);
+        assert!((f.thrust() - core(&f)).abs() < 1e-7);
         f.step(1.);
         assert!(f.stages()[1].fuel < 14500.);
         assert!(f.stage());
@@ -2724,7 +2736,10 @@ mod tests {
         assert_eq!(f.stages().len(), 2);
         assert_eq!(f.thrust(), 0.);
         assert!(f.stage());
-        assert_eq!(f.thrust(), Part::Engine.spec().thrust);
+        assert_eq!(
+            f.thrust(),
+            Part::Engine.spec().thrust_at_pressure(f.pressure_atm())
+        );
         assert_eq!(f.debris().len(), 1);
     }
 
@@ -2743,7 +2758,10 @@ mod tests {
         f.apply_failures(burned);
         assert_eq!(f.stages().len(), 2);
         assert_eq!(f.group(0).actions, [4]);
-        assert_eq!(f.thrust(), 620_000.);
+        let atm = f.pressure_atm();
+        let thrust = Part::Main.spec().thrust_at_pressure(atm)
+            + 2. * Part::Booster.spec().thrust_at_pressure(atm);
+        assert!((f.thrust() - thrust).abs() < 1e-7);
         assert!(f.stage());
         assert_eq!(f.debris()[0].instances().len(), 6);
         assert_eq!(f.stages().len(), 1);

@@ -1091,10 +1091,12 @@ fn center_wedges(pair: &mut [Constraint]) {
 struct BodySweep {
     solids: Range<usize>,
     bend: Vec3,
-    free: Option<rotation::FreeSpin>,
+    free: Option<swing::FreeTurn>,
     drift: Vec3,
     ground: f64,
     unloads: bool,
+    // Upper bound on the instantaneous displacement of any surface.
+    flex_jump: f64,
 }
 
 struct Proxy {
@@ -1218,6 +1220,7 @@ const CLOSING: f64 = 0.025;
 const SLOP: f64 = 0.00005;
 // An open gap of SLOP can close over this interval below CLOSING.
 const SHORT_IMPACT: f64 = CONTROL_DT / 8.;
+const FLEX_INTERVAL: f64 = 1e-6;
 
 /// A small displacement does not imply persistent support. A thin feature
 /// can enter and leave the contact band entirely within one slow step.
@@ -1432,7 +1435,46 @@ impl Workspace {
         }
         let old = start.collider(id);
         let new = end.collider(id);
-        let origin = old.props.center;
+        let projected = new.hull.pushed_since(start.time);
+        let momentum = |f: &Flight| {
+            if let Some(ship) = f.ship(id) {
+                ship.angular_momentum()
+            } else {
+                f.piece(id).angular_momentum()
+            }
+        };
+        let coast = dt > 0.
+            && !projected
+            && !old.rest
+            && old.spin != Vec3::ZERO
+            && new.coast.is_some()
+            && momentum(start) == momentum(end);
+        let elastic = |f: &Flight| {
+            if let Some(ship) = f.ship(id) {
+                !ship.ground.transmitting
+                    && !ship.structure.vibrating()
+                    && ship.stress.utilization <= 1.
+            } else {
+                f.piece(id).static_elastic()
+            }
+        };
+        // With a static elastic response the entire step uses loads
+        // evaluated at the start. Every positive prefix therefore ends
+        // at the same local shape, even on a grazing approach.
+        let static_flex = coast
+            && start.time + FLEX_INTERVAL < end.time
+            && new.coast.is_some_and(|c| c.epoch <= start.time)
+            && !old.gear.requested()
+            && !new.hull.poses().is_empty()
+            && old.hull.poses() != new.hull.poses()
+            && old.props.mass == new.props.mass
+            && elastic(start)
+            && elastic(end);
+        let origin = if static_flex {
+            new.props.center
+        } else {
+            old.props.center
+        };
         let center = old.pos;
         let x = old.basis;
         let y = new.basis;
@@ -1460,38 +1502,32 @@ impl Workspace {
         // A ground response moves the endpoint independently of any
         // smooth acceleration. Treat its position and angular correction
         // as part of the chord, never as a sudden continuous reversal.
-        let projected = new.hull.pushed_since(start.time);
         let bend = if projected {
             Vec3::ZERO
         } else {
             old.spin - spin
         };
-        // The same constant inertia and angular momentum must hold
-        // across the whole coast. Keep the endpoint approximation for
-        // thrust, flex and contact, including any projected ground pose.
-        let momentum = |f: &Flight| {
-            if let Some(ship) = f.ship(id) {
-                ship.angular_momentum()
-            } else {
-                f.piece(id).angular_momentum()
-            }
-        };
-        let free = if dt > 0.
-            && !projected
-            && new.coast.is_some()
-            && !old.rest
-            && old.spin != Vec3::ZERO
-            && old.props.inertia == new.props.inertia
-            && momentum(start) == momentum(end)
-            && old.hull.poses() == new.hull.poses()
+        // The bulk turn integrates with the starting inertia. A new
+        // elastic pose changes inertia only after that turn is complete.
+        let free = if coast
+            && (static_flex
+                || old.props.inertia == new.props.inertia && old.hull.poses() == new.hull.poses())
         {
-            rotation::FreeSpin::new(x, momentum(start), old.props.inertia)
-                .filter(|s| s.precession.cross(s.roll) != Vec3::ZERO)
+            let final_spin = if static_flex {
+                y.world(y.omega(momentum(start), old.props.inertia))
+            } else {
+                new.spin
+            };
+            swing::FreeTurn::new(&old, final_spin, momentum(start), spin, dt)
         } else {
             None
         };
-        let free_rate = free.map(|_| old.spin.len());
-        let deviation = if free.is_some() { 0. } else { bend.len() };
+        let (free_rate, deviation) = match &free {
+            Some(swing::FreeTurn::Symmetric(_)) => (Some(old.spin.len()), 0.),
+            Some(swing::FreeTurn::Asymmetric { speed, .. }) => (None, *speed),
+            None => (None, bend.len()),
+        };
+        let mut flex_jump = 0_f64;
         let index = self.solids.len();
         let stroke = if dt > 0. && old.gear.requested() {
             old.gear.through(new.gear, dt)
@@ -1502,9 +1538,19 @@ impl Workspace {
             if s.leg() && old.gear == Gear::Missing {
                 continue;
             }
-            let initial = old.hull.pose(s.slot);
+            let old_pose = old.hull.pose(s.slot);
             let final_pose = new.hull.pose(s.slot);
             let shape = old.hull.member_piece(s, old.gear);
+            let initial = if static_flex {
+                let (p, r) = shape.bounds();
+                let delta = (old_pose.point(p) - old.props.center) - (final_pose.point(p) - origin);
+                // angle_to has magnitude 2 sin(θ/2). Multiplied by
+                // the radius it bounds motion about this piece's center.
+                flex_jump = flex_jump.max(delta.len() + r * old_pose.angle_to(final_pose).len());
+                final_pose
+            } else {
+                old_pose
+            };
             let piece = placed(shape, initial, origin, x);
             let (offset, radius) = piece.bounds();
             let mut path = Path {
@@ -1577,6 +1623,7 @@ impl Workspace {
             solids: index..self.solids.len(),
             bend,
             free,
+            flex_jump,
             ground: new.hull.onset(),
             // A static elastic deflection disappears on the first
             // unloaded step, regardless of the length of that step.
@@ -1667,17 +1714,22 @@ impl Workspace {
             let bv = start.collider(b);
             let d = bv.pos - av.pos;
             let dv = bv.vel - av.vel;
-            if self.sweeps[a].unloads || self.sweeps[b].unloads {
-                // Sweep the recoil itself, then use the relaxed geometry
-                // on the coast. Keep the transition within 1 µs and aim
-                // for at most half a millimetre of relative rigid motion.
+            // Resolve initial elastic motion or recoil separately when
+            // it could make contact. Aim for at most 1 µs and 0.5 mm
+            // of relative rigid motion, down to one clock increment.
+            let transition = || {
                 let tip = |v: &View<'_>| v.spin.len() * v.hull.radius(v.props.center);
                 let speed = dv.len() + tip(&av) + tip(&bv);
-                let t = start.time + (0.0005 / speed.max(500.));
-                if t > start.time && t < end.time {
-                    return Err(t - start.time);
-                }
+                let t = start.time + (0.0005 / speed).min(FLEX_INTERVAL);
+                let t = t.max(start.time.next_up());
+                (t < end.time).then_some(t - start.time)
+            };
+            if (self.sweeps[a].unloads || self.sweeps[b].unloads)
+                && let Some(span) = transition()
+            {
+                return Err(span);
             }
+            let jump = self.sweeps[a].flex_jump + self.sweeps[b].flex_jump;
             // For constant acceleration the departure from the chord
             // is drift * t * (1 - t/dt), largest at the midpoint.
             let drift = self.sweeps[b].drift - self.sweeps[a].drift;
@@ -1689,6 +1741,18 @@ impl Workspace {
                 for y in &self.solids[self.sweeps[b].solids.clone()] {
                     let v = y.path.velocity - x.path.velocity;
                     let delta = d + (y.center - x.center);
+                    // Work back from the deflected poses. Only skip the
+                    // initial transition if a separating plane clears
+                    // the full deflection, or motion is sub-nanometre.
+                    if jump > 1e-9 && x.overlaps(y, delta, Vec3::ZERO, 0., jump) {
+                        let skin = jump + encounter::TOL;
+                        if !matches!(encounter::proximity(x.path,y.path,skin),
+                            encounter::Proximity::Apart(lower) if lower >= skin)
+                            && let Some(span) = transition()
+                        {
+                            return Err(span);
+                        }
+                    }
                     // An earlier hit shortens the linear and uniform
                     // rotation sweeps. The quadratic departure from
                     // either chord can peak before that hit, so keep

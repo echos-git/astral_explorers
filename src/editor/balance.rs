@@ -158,14 +158,8 @@ impl Balance {
         );
     }
 
-    pub(super) fn markers(
-        &self,
-        g: &mut Canvas,
-        camera: &spatial::Camera,
-        report: &Report,
-        lift: f32,
-    ) {
-        let point = |v: Vec3| camera.project(v.x as f32, -v.y as f32 - lift, v.z as f32);
+    pub(super) fn markers(&self, g: &mut Canvas, camera: &spatial::Camera, report: &Report) {
+        let point = |v: Vec3| camera.project(v.x as f32, -v.y as f32, v.z as f32);
         if self.thrust
             && let Some((center, axis)) = thrust_line(report)
         {

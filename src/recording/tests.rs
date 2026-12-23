@@ -262,13 +262,14 @@ fn all_commands_have_bounded_unambiguous_records() {
 #[test]
 #[ignore = "requires an installed ASTRAL_KSP_PARTS catalogue"]
 fn installed_catalogue_is_required_only_for_tapes_using_local_hardware() {
-    let local = crate::craft::PARTS
-        .into_iter()
-        .find(|part| part.axial() && !part.spec().model.is_empty())
+    let local = crate::craft::parts()
+        .iter()
+        .copied()
+        .find(|part| part.axial() && part.spec().imported)
         .unwrap();
     let mut craft = Craft::empty();
     craft.insert(local, 0).unwrap();
-    let stock = checksum(include_bytes!("../../content/parts.toml"));
+    let stock = crate::craft::catalogue_stamp(false);
     assert_eq!(catalogue(&vernier(), &Start::Orbit), stock);
     let stamp = catalogue(&craft, &Start::Orbit);
     assert_ne!(stamp, stock);

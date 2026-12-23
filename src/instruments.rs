@@ -1093,7 +1093,7 @@ impl Mission {
         g.txt(x + 34., y + 9., 11., WHITE, BOLD, "VEHICLE DAMAGE");
         if let Some(part) = f.last_break {
             well(g, rect(x + 11., y + 26., 222., 23.));
-            g.txt(x + 19., y + 30., 12., WHITE, NORMAL, part.spec().title);
+            g.txt(x + 19., y + 30., 12., WHITE, NORMAL, &part.spec().title);
             let (color, text) = if f.supported_break {
                 (AMBER, "SEAM LOST")
             } else {
@@ -1133,7 +1133,7 @@ impl Mission {
             let spec = part.spec();
             let top = y + 26. + offset + 24. * row as f32;
             well(g, rect(x + 11., top, 222., 23.));
-            g.txt(x + 19., top + 4., 12., WHITE, NORMAL, spec.title);
+            g.txt(x + 19., top + 4., 12., WHITE, NORMAL, &spec.title);
             if f.overheated(slot) {
                 g.right(x + 224., top + 4., 12., RED, MONO, "BURNED OUT");
             } else if loss == 100 {
@@ -1232,7 +1232,7 @@ impl Mission {
                 WHITE
             };
             g.txt(x + 19., y - 44., 10., SILVER, BOLD, "HEAT");
-            g.txt(x + 60., y - 45., 11., WHITE, NORMAL, spec.title);
+            g.txt(x + 60., y - 45., 11., WHITE, NORMAL, &spec.title);
         } else {
             g.txt(x + 19., y - 44., 10., SILVER, BOLD, "HOTTEST PART");
         }
@@ -1258,7 +1258,7 @@ impl Mission {
         };
         g.txt(x + 19., y - 17., 10., SILVER, BOLD, "JOINT");
         if let Some(part) = stress.part {
-            g.txt(x + 64., y - 18., 11., WHITE, NORMAL, part.spec().title);
+            g.txt(x + 64., y - 18., 11., WHITE, NORMAL, &part.spec().title);
         }
         g.right(
             x + 224.,

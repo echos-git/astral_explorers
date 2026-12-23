@@ -1206,7 +1206,7 @@ impl<'a> UniformSweep<'a> {
     }
 }
 
-fn proximity(a: Path, b: Path, skin: f64) -> Proximity {
+pub(crate) fn proximity(a: Path, b: Path, skin: f64) -> Proximity {
     let delta = b.center - a.center;
     let d = delta + b.piece.offset - a.piece.offset;
     let diameter = a.piece.size() + b.piece.size() + skin;

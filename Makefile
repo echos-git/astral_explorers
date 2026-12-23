@@ -6,7 +6,8 @@ REPORT := $(or $(CARGO_TARGET_DIR),target)/headless
 .PHONY: app headless
 app:
 	cargo build --release --locked
-	mkdir -p "$(APP)/Contents/MacOS"
+	mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
+	install -m 644 content/parts.toml "$(APP)/Contents/Resources/parts.toml"
 	install -m 644 native/Info.plist "$(APP)/Contents/Info.plist"
 	install -m 755 target/release/astral-explorers "$(APP)/Contents/MacOS/astral-explorers"
 	codesign --force --sign - "$(APP)"

@@ -590,19 +590,24 @@ mod tests {
 
     #[test]
     fn paired_squeeze_respects_extension_stop_and_floor() {
-        // Course 23 of rover_stress. The coasting vehicle is forced
-        // sideways, trapping its right front wheel against the deck.
-        let mut road = Road::paired();
+        // Start at course 23, just before the partner's right front
+        // wheel is pinched against the deck. Small changes much earlier
+        // in the drive can send the vehicles past one another instead.
+        let mut road =
+            Road::from_checkpoint(include_bytes!("../benchmarks/rover/course23-304.ktr")).unwrap();
+        assert_eq!(road.control_tick(), 304);
         let mut depth = 0_f64;
         let mut extension = 0_f64;
         let mut load = 0_f64;
-        for i in 0..332 {
-            let command = Input {
-                pedal: Pedal::Forward,
-                steering: if (166..249).contains(&i) { -1 } else { 0 },
-            };
-            road.drive(command, if i < 249 { command } else { Input::default() })
-                .unwrap();
+        for _ in 304..332 {
+            road.drive(
+                Input {
+                    pedal: Pedal::Forward,
+                    steering: 0,
+                },
+                Input::default(),
+            )
+            .unwrap();
             let w = road.partner().unwrap().wheels[1];
             depth = depth.max(RunningGear::RADIUS - w.pose.center.y);
             extension = extension.max(-w.stroke);

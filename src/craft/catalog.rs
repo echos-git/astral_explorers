@@ -6,245 +6,25 @@ use std::num::NonZeroU16;
 #[repr(transparent)]
 pub struct Part(NonZeroU16);
 
-/// Reusable socket and geometry templates shared by contact and both renderers.
-#[derive(Clone, Copy, Debug)]
-pub enum Profile {
-    Module { radial: bool },
-    Pod,
-    Tank { banded: bool },
-    Legs,
-    Engine { cluster: bool },
-    Separator,
-    Adapter { top_width: f32 },
-    Rail,
-    Booster,
-    Jet,
-}
+mod spec;
 use Profile::*;
+pub use spec::{PartCategory, Profile, Spec};
+mod load;
+pub(crate) use load::catalogue_stamp;
+pub use load::{load_parts, parts};
 
-// Keep geometry, mass and attachment data together in the first 64 bytes.
-// Strings and load coefficients are primarily used by UI or at launch.
-#[repr(C)]
-pub struct Spec {
-    pub dry: f64,
-    pub fuel: f64,
-    pub thrust: f64,
-    pub isp: f64,
-    pub height: f32,
-    pub width: f32,
-    pub profile: Profile,
-    pub wall_offset_cm: i16,
-    pub code: u16,
-    stageable: bool,
-    pub solid: bool,
-    pub fins: bool,
-    pub crush_depth: f32,
-    /// Multiplier on the elastic compliance of this member's shell.
-    pub flex: f32,
-    pub impact: f64,
-    pub heat_limit: f64,
-    pub face_cd: f64,
-    pub side_cd: f64,
-    /// Seats, electric charge (EC), EC/s rates, wheel authority (N m) and wall depth (m).
-    pub chute_area: f64,
-    pub deploy_altitude: f64,
-    pub min_pressure: f64,
-    pub crew: u16,
-    pub probe: bool,
-    pub cabin: bool,
-    /// Local Z span in metres. The jet socket rotates this axis along the stack.
-    pub mount_depth: f32,
-    pub charge: f64,
-    pub capacity: f64,
-    pub drain: f64,
-    pub solar: f64,
-    pub generator: f64,
-    pub alternator: f64,
-    pub torque: f64,
-    pub roll_torque: f64,
-    pub wheel_drain: f64,
-    pub model: &'static str,
-    pub label: &'static str,
-    pub title: &'static str,
-    pub kind: &'static str,
-    /// Optional alternate display names in liquid and solid modes.
-    pub booster_titles: Option<&'static [&'static str; 2]>,
-}
-
-impl Spec {
-    const DEFAULT: Self = Self {
-        chute_area: 0.,
-        deploy_altitude: 0.,
-        min_pressure: 0.,
-        crew: 0,
-        probe: false,
-        cabin: false,
-        mount_depth: 0.,
-        charge: 0.,
-        capacity: 0.,
-        drain: 0.,
-        solar: 0.,
-        generator: 0.,
-        alternator: 0.,
-        torque: 0.,
-        roll_torque: 0.,
-        wheel_drain: 0.,
-        model: "",
-        code: 0,
-        stageable: false,
-        solid: false,
-        booster_titles: None,
-        label: "",
-        title: "",
-        kind: "",
-        profile: Separator,
-        dry: 0.,
-        fuel: 0.,
-        thrust: 0.,
-        isp: 0.,
-        height: 0.,
-        width: 0.,
-        wall_offset_cm: 0,
-        fins: false,
-        crush_depth: 0.,
-        flex: 1.,
-        impact: 0.,
-        heat_limit: 1100.,
-        face_cd: 0.82,
-        side_cd: 0.45,
-    };
-
-    // Check authored data once at compile time, including the bounds assumed
-    // by the procedural meshes and their matching collision envelopes.
-    const fn checked(mut self) -> Self {
-        assert!(!self.label.is_empty() && !self.title.is_empty() && !self.kind.is_empty());
-        assert!(self.dry.is_finite() && self.dry > 0.);
-        assert!(self.impact.is_finite() && self.impact > 0.);
-        assert!(self.flex.is_finite() && self.flex > 0.);
-        assert!(self.heat_limit.is_finite() && self.heat_limit > 288.);
-        assert!(self.face_cd.is_finite() && self.face_cd >= 0.);
-        assert!(self.side_cd.is_finite() && self.side_cd >= 0.);
-        assert!(self.width.is_finite() && self.width > 0.);
-        assert!(self.height.is_finite() && self.height > 0.);
-        let local = !self.model.is_empty();
-        if matches!(self.profile, Tank { .. })
-            || matches!(self.profile, Booster) && (!local || self.solid || self.fuel != 0.)
-        {
-            assert!(self.fuel.is_finite() && self.fuel > 0.);
-        } else {
-            assert!(self.fuel == 0.);
-        }
-        if matches!(self.profile, Engine { .. } | Booster | Jet) {
-            assert!(self.thrust.is_finite() && self.thrust > 0.);
-            assert!(self.isp.is_finite() && self.isp > 0.);
-            let base = if local {
-                0.
-            } else if matches!(self.profile, Jet) {
-                0.2
-            } else {
-                0.51
-            };
-            assert!(self.crush_depth >= 0. && self.crush_depth < self.height - base);
-        } else {
-            assert!(self.thrust == 0. && self.isp == 0. && self.crush_depth == 0.);
-        }
-        assert!(self.wall_offset_cm == 0 || matches!(self.profile, Tank { .. }));
-        assert!(!self.fins || matches!(self.profile, Engine { cluster: true }));
-        assert!(!(self.solid || self.booster_titles.is_some()) || matches!(self.profile, Booster));
-        assert!(self.charge >= 0. && self.charge <= self.capacity);
-        assert!(self.alternator == 0. || self.thrust > 0.);
-        assert!(
-            self.drain >= 0. && self.solar >= 0. && self.generator >= 0. && self.alternator >= 0.
-        );
-        assert!(self.wheel_drain >= 0. && self.torque >= 0. && self.roll_torque >= 0.);
-        assert!((self.torque > 0.) == (self.wheel_drain > 0.));
-        if self.roll_torque == 0. {
-            self.roll_torque = self.torque;
-        }
-        assert!(self.mount_depth >= 0.);
-        assert!(
-            self.mount_depth == 0.
-                || matches!(
-                    self.profile,
-                    Module { radial: true } | Rail | Jet | Booster | Tank { .. }
-                )
-        );
-        if self.mount_depth == 0. {
-            self.mount_depth = if matches!(self.profile, Rail) {
-                super::RAIL_DEPTH
-            } else {
-                self.width
-            };
-        }
-        assert!(!self.probe || self.crew == 0);
-        assert!(!self.cabin || self.crew > 0);
-        match self.profile {
-            // Local meshes supply their own measured bounds. The shapes
-            // below have fixed dimensions only for procedural stock meshes.
-            Module { .. }
-            | Booster
-            | Jet
-            | Engine { cluster: false }
-            | Rail
-            | Separator
-            | Tank { .. }
-                if local =>
-            {
-                assert!(self.height >= 0.05 && self.height <= 650.);
-                assert!(self.width >= 0.05 && self.width <= 650.);
-                assert!(self.mount_depth >= 0.05 && self.mount_depth <= 650.);
-            }
-            Module { .. } => assert!(self.height <= 650.),
-            Pod => assert!(self.height == 3.25 && self.width == 2.65),
-            Legs => assert!(self.height == 0.65 && self.width == 2.65),
-            Booster => {
-                assert!(self.height == 6.86 && self.width == 1.42);
-                assert!(self.crush_depth < 0.90);
-            }
-            Tank { .. } => {
-                // Leave room for the VAB's cm offsets and tank fittings.
-                assert!(self.height >= 0.5 && self.height <= 650. && self.width > 0.14);
-                assert!((self.wall_offset_cm as f32).abs() <= self.height * 50. - 5.);
-            }
-            Engine { cluster } => {
-                assert!(self.width >= if cluster { 2.55 } else { 1.56 });
-                assert!(!self.fins || self.height >= 1.82 && self.width == 3.4);
-            }
-            Separator => assert!(self.height >= 0.32 && self.width > 0.08),
-            Adapter { top_width } => {
-                assert!(self.height > 0.24 && top_width > 0. && top_width <= self.width);
-            }
-            Rail => assert!(self.height >= 1. && self.width >= 0.44),
-            Jet => assert!(self.height == 0.52 && self.width == 0.52),
-        }
-        assert!(self.chute_area >= 0. && self.deploy_altitude >= 0. && self.min_pressure >= 0.);
-        assert!(
-            self.chute_area == 0.
-                || self.deploy_altitude > 0. && matches!(self.profile, Module { .. })
-        );
-        self.stageable = self.chute_area > 0.
-            || matches!(
-                self.profile,
-                Engine { .. } | Booster | Jet | Rail | Separator
-            );
-        self
-    }
-}
-
-macro_rules! catalog {
-    ($($(#[$attr:meta])* $name:ident ($code:literal) {
-        profile: $profile:expr, $($field:ident: $value:expr,)*
-    })+) => {
-        static SPECS: &[Spec] = &[$(
-            $(#[$attr])*
-            Spec { code: $code, profile: $profile, $($field: $value,)* ..Spec::DEFAULT }.checked(),
-        )+];
-
-        // Names are conveniences for presets, historical migrations and tests.
-        // Catalogue traversal and gameplay never need a list of these names.
+// Only the presets referenced directly from Rust need a fixed slot. File
+// order remains the order of the tiles, independent of these handles.
+macro_rules! presets {
+    ($($(#[$attr:meta])* $name:ident = $code:expr),+ $(,)?) => {
+        #[repr(u16)]
+        enum Slot { $($(#[$attr])* $name,)+ }
+        const PRESETS: &[(u16, &str)] = &[
+            $($(#[$attr])* ($code, stringify!($name)),)+
+        ];
         #[allow(non_upper_case_globals)]
         impl Part {
-            $($(#[$attr])* pub const $name: Self = Self::from_code($code).unwrap();)+
+            $($(#[$attr])* pub const $name: Self = Self::at(Slot::$name as usize);)+
         }
         #[allow(non_upper_case_globals)]
         pub mod stock {
@@ -253,39 +33,71 @@ macro_rules! catalog {
         }
     };
 }
-include!(concat!(env!("OUT_DIR"), "/parts.rs"));
-
-pub static PARTS: [Part; SPECS.len()] = {
-    assert!(SPECS.len() <= u16::MAX as usize);
-    let mut parts = [Part(NonZeroU16::MIN); SPECS.len()];
-    let mut i = 0;
-    while i < parts.len() {
-        parts[i] = Part(NonZeroU16::new((i + 1) as u16).unwrap());
-        i += 1;
-    }
-    parts
-};
-
-static BY_CODE: [Option<Part>; 65536] = {
-    let mut slots = [None; 65536];
-    let mut i = 0;
-    while i < SPECS.len() {
-        let code = SPECS[i].code as usize;
-        assert!(slots[code].is_none(), "duplicate part code");
-        slots[code] = Some(PARTS[i]);
-        i += 1;
-    }
-    slots
-};
+presets! {
+    Capsule = b'A' as u16,
+    Tank = b'B' as u16,
+    Gear = b'C' as u16,
+    Engine = b'D' as u16,
+    Split = b'E' as u16,
+    Core = b'F' as u16,
+    Booster = b'G' as u16,
+    Main = b'H' as u16,
+    Adapter = b'I' as u16,
+    Radial = b'1' as u16,
+    Jet = b'J' as u16,
+    Probe = b'P' as u16,
+    Battery = b'L' as u16,
+    Solar = b'S' as u16,
+    Wheel = b'W' as u16,
+    Cabin = b'V' as u16,
+    Generator = b'N' as u16,
+    Parachute = b'R' as u16,
+    SideChute = b'U' as u16,
+    #[cfg(test)] SpinTank = 0xFF01,
+    #[cfg(test)] TestTank = 0xFE,
+    #[cfg(test)] TestRail = 0xFF,
+}
 
 impl Part {
-    pub const fn from_code(code: u16) -> Option<Self> {
-        BY_CODE[code as usize]
+    const fn at(slot: usize) -> Self {
+        Self(NonZeroU16::new(slot as u16 + 1).unwrap())
+    }
+
+    pub fn from_code(code: u16) -> Option<Self> {
+        load::catalogue()
+            .by_code
+            .get(code as usize)
+            .copied()
+            .flatten()
     }
 
     #[inline]
-    pub const fn spec(self) -> &'static Spec {
-        &SPECS[self.0.get() as usize - 1]
+    pub fn spec(self) -> &'static Spec {
+        &load::catalogue().specs[self.0.get() as usize - 1]
+    }
+
+    /// Hand-written parts may omit the tab when the primary function
+    /// already identifies it. Imported parts specify the editor category.
+    pub fn category(self) -> PartCategory {
+        use PartCategory::*;
+        let s = self.spec();
+        if let Some(category) = s.category {
+            return category;
+        }
+        match s.profile {
+            Pod => Pods,
+            Tank { .. } => FuelTanks,
+            Engine { .. } | Booster => Engines,
+            Jet => Control,
+            Adapter { .. } => Structural,
+            Separator | Rail => Coupling,
+            Legs => Ground,
+            Module { .. } if self.command() => Pods,
+            Module { .. } if s.cabin || self.chute() => Utility,
+            Module { .. } if s.torque > 0. || s.roll_torque > 0. => Control,
+            Module { .. } if s.capacity > 0. || s.solar > 0. || s.generator > 0. => Electrical,
+            Module { .. } => Structural,
+        }
     }
 
     pub fn motor(self) -> bool {
@@ -364,7 +176,7 @@ impl Part {
 #[cfg(test)]
 mod tests {
     use super::{
-        PARTS, Part,
+        Part, parts,
         stock::{Engine, TestRail, TestTank},
     };
     use crate::{
@@ -376,7 +188,7 @@ mod tests {
     fn handles_stay_compact_and_save_codes_round_trip() {
         assert_eq!(size_of::<Part>(), 2);
         assert_eq!(size_of::<Option<Part>>(), 2);
-        for &part in &PARTS {
+        for &part in parts() {
             assert_eq!(Part::from_code(part.spec().code), Some(part));
         }
         // The stock wire codes predate the catalogue. Tile order may change.
@@ -391,7 +203,7 @@ mod tests {
     fn installed_parts_assemble_save_and_fly() {
         use super::stock::Tank;
         let mut count = 0;
-        for &part in PARTS.iter().filter(|p| !p.spec().model.is_empty()) {
+        for &part in parts().iter().filter(|p| p.spec().imported) {
             let mut craft = Craft::empty();
             craft.insert(Tank, 0).unwrap();
             if !part.surface() {

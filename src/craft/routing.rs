@@ -31,7 +31,7 @@ struct Site {
     solid: bool,
     role: EngineRole,
     thrust: f64,
-    isp: f64,
+    spec: &'static Spec,
     axis: Vec3,
     loss: u8,
     loaded: bool,
@@ -119,15 +119,21 @@ impl Site {
 #[derive(Debug)]
 pub(crate) struct Routing {
     sites: Vec<Site>,
+    pub(crate) pressure_atm: f64,
     tanks: Tanks,
 }
 
-reuse_clone!(Routing { sites, tanks });
+reuse_clone!(Routing {
+    sites,
+    pressure_atm,
+    tanks
+});
 
 impl Default for Routing {
     fn default() -> Self {
         Self {
             sites: Vec::new(),
+            pressure_atm: 0.,
             tanks: [[0.; 3]; MAX_PARTS],
         }
     }
@@ -218,6 +224,7 @@ struct Line {
 #[derive(Debug)]
 pub(crate) struct ReleasedFeed {
     lines: Vec<Line>,
+    pub pressure_atm: f64,
     pub thrust: f64,
     pub flow: f64,
     pub duration: f64,
@@ -225,6 +232,7 @@ pub(crate) struct ReleasedFeed {
 
 reuse_clone!(ReleasedFeed {
     lines,
+    pressure_atm,
     thrust,
     flow,
     duration,
@@ -268,6 +276,7 @@ impl ReleasedFeed {
         }
         Self {
             lines,
+            pressure_atm: self.pressure_atm,
             thrust: 0.,
             flow: 0.,
             duration: f64::INFINITY,
@@ -321,7 +330,7 @@ impl ReleasedFeed {
             .iter()
             .enumerate()
             .map(|(i, p)| (i, &p.site, &p.tank));
-        let burn = Routing::schedule(0, Valves::direct(1.), connected);
+        let burn = Routing::schedule(0, Valves::direct(1.), self.pressure_atm, connected);
         self.thrust = burn.thrust;
         self.flow = burn.flow;
         self.duration = burn.duration;
@@ -421,7 +430,7 @@ impl Routing {
                 solid: config.solid,
                 role: config.role,
                 thrust: s.thrust * f64::from(config.limit) * 0.01,
-                isp: s.isp,
+                spec: s,
                 axis: Vec3::new(x.into(), y.into(), z.into()),
                 loss: 0,
                 incoming_leak: 0.,
@@ -551,15 +560,16 @@ impl Routing {
         debug_assert_eq!(lines.len(), slots.count_ones() as usize);
         ReleasedFeed {
             lines,
+            pressure_atm: self.pressure_atm,
             thrust: 0.,
             flow: 0.,
             duration: f64::INFINITY,
         }
     }
 
-    fn calculate(&self, row: usize, tanks: &Tanks, throttle: f64) -> Pulse {
+    fn calculate(&self, row: usize, tanks: &Tanks, throttle: f64, atm: f64) -> Pulse {
         let connected = self.connected(row).map(|(id, site)| (id, site, &tanks[id]));
-        Self::schedule(row, Valves::direct(throttle), connected)
+        Self::schedule(row, Valves::direct(throttle), atm, connected)
     }
 
     fn supply<'a>(
@@ -594,7 +604,13 @@ impl Routing {
             }
             let max = site.limit(row);
             if max > 0. && supplies[site.network].usable() > EMPTY {
-                visit(slot, site.role.main(), max, (site.isp * G0).recip());
+                let isp = site.spec.isp_at_pressure(self.pressure_atm);
+                visit(
+                    slot,
+                    site.role.main(),
+                    max * (isp / site.spec.isp),
+                    (isp * G0).recip(),
+                );
             }
         }
     }
@@ -603,6 +619,7 @@ impl Routing {
         Self::schedule(
             row,
             valves,
+            self.pressure_atm,
             self.connected(row).map(|(i, p)| (i, p, &self.tanks[i])),
         )
     }
@@ -610,6 +627,7 @@ impl Routing {
     fn schedule<'a>(
         row: usize,
         valves: Valves<'_>,
+        atm: f64,
         connected: impl Iterator<Item = (usize, &'a Site, &'a [f64; 3])> + Clone,
     ) -> Pulse {
         let mut circuits = Self::supply(connected.clone());
@@ -632,11 +650,14 @@ impl Routing {
             if available <= EMPTY {
                 continue;
             }
-            let force = limit * valves.get(i, p);
-            if force <= 0. {
+            let vacuum = limit * valves.get(i, p);
+            if vacuum <= 0. {
                 continue;
             }
-            let rate = force / (p.isp * G0);
+            // Throttle sets mass flow. Back pressure changes the force
+            // per kilogram, never the duration of a tank or solid charge.
+            let rate = vacuum / (p.spec.isp * G0);
+            let force = vacuum * (p.spec.isp_at_pressure(atm) / p.spec.isp);
             if p.solid {
                 burn.rates[id][2] = rate;
                 burn.duration = burn.duration.min(available / rate);
@@ -674,7 +695,7 @@ impl Routing {
         self.connected(row).nth(slot).map(|(id, _)| self.tanks[id])
     }
     pub(crate) fn pulse(&self, row: usize, throttle: f64) -> Pulse {
-        self.calculate(row, &self.tanks, throttle)
+        self.calculate(row, &self.tanks, throttle, self.pressure_atm)
     }
     pub(crate) fn consume(&mut self, burn: &Pulse, elapsed: f64) {
         burn.debit(&mut self.tanks, elapsed);
@@ -733,8 +754,8 @@ impl Routing {
         self.spent_drop(row, &self.tanks)
     }
 
-    fn next_interval(&self, row: usize, tanks: &mut Tanks) -> Option<Interval> {
-        let burn = self.calculate(row, tanks, 1.);
+    fn next_interval(&self, row: usize, tanks: &mut Tanks, atm: f64) -> Option<Interval> {
+        let burn = self.calculate(row, tanks, 1., atm);
         if burn.flow <= 0. {
             return None;
         }
@@ -753,12 +774,12 @@ impl Routing {
 
     /// Fly an ideal full-power sequence on a scratch inventory. Actual
     /// staging is manual and can interrupt any of these intervals early.
-    pub(crate) fn forecast(&self, count: usize) -> Vec<f64> {
+    pub(crate) fn forecast(&self, count: usize, atm: f64) -> Vec<f64> {
         let mut tanks = self.tanks;
         let mut result = vec![0.; count];
         for row in (0..count).rev() {
             while !self.spent_drop(row, &tanks)
-                && let Some(interval) = self.next_interval(row, &mut tanks)
+                && let Some(interval) = self.next_interval(row, &mut tanks, atm)
             {
                 result[row] += interval.delta_v();
             }
@@ -767,14 +788,14 @@ impl Routing {
     }
 
     /// A maneuver assumes no stage action during the commanded burn.
-    pub(crate) fn burn_time(&self, row: usize, mut dv: f64) -> Option<f64> {
+    pub(crate) fn burn_time(&self, row: usize, mut dv: f64, atm: f64) -> Option<f64> {
         if !dv.is_finite() || dv < 0. {
             return None;
         }
         let mut tanks = self.tanks;
         let mut elapsed = 0.;
         while dv > 0. {
-            let interval = self.next_interval(row, &mut tanks)?;
+            let interval = self.next_interval(row, &mut tanks, atm)?;
             let available = interval.delta_v();
             if dv <= available {
                 let used = -interval.mass * (-dv / interval.exhaust).exp_m1();
@@ -804,10 +825,52 @@ mod tests {
     }
     fn launch(c: &Craft) -> Flight {
         let mut f = Flight::try_new(c).unwrap();
-        close(f.delta_v(), c.check().dv);
+        close(f.delta_v(), c.check().at_pressure(1.).dv);
         f.launch();
         f
     }
+    fn vacuum(c: &Craft) -> Flight {
+        let mut f = Flight::try_new(c).unwrap();
+        f.orbit_test();
+        f.set_throttle(1.);
+        close(f.delta_v(), c.check().dv);
+        f
+    }
+
+    #[test]
+    fn static_pressure_changes_thrust_and_delta_v_but_not_propellant_flow() {
+        let c = stack(&[Capsule, Tank, Engine]);
+        let report = c.check();
+        let mass_ratio = report.mass / (report.mass - Tank.spec().fuel);
+        for (atm, isp) in [(0., 330.), (0.5, 295.), (1., 260.)] {
+            let r = report.at_pressure(atm);
+            let thrust = 65_000. * isp / 330.;
+            close(r.dv, isp * G0 * mass_ratio.ln());
+            close(r.groups[0].dv, r.dv);
+            close(r.groups[0].stage.thrust, thrust);
+            close(r.twr(), thrust / (report.mass * VALE_G));
+        }
+        let mut pad = launch(&c);
+        let mut space = vacuum(&c);
+        close(pad.stages()[0].thrust, 65_000. * 260. / 330.);
+        close(space.stages()[0].thrust, 65_000.);
+        let dt = 0.25;
+        let used = dt * 65_000. / (330. * G0);
+        let dv = 260. * G0 * (report.mass / (report.mass - used)).ln();
+        close(pad.burn_time(dv).unwrap(), dt);
+        pad.step(dt);
+        space.step(dt);
+        close(pad.mass(), report.mass - used);
+        close(space.mass(), pad.mass());
+        assert!(pad.pressure_atm() < 1. && pad.pressure_atm() > 0.);
+        let isp = 330. - 70. * pad.pressure_atm();
+        close(pad.stages()[0].thrust, 65_000. * isp / 330.);
+        close(
+            pad.delta_v(),
+            isp * G0 * (pad.mass() / (report.mass - Tank.spec().fuel)).ln(),
+        );
+    }
+
     fn set(c: &mut Craft, i: usize, edit: impl FnOnce(&mut Config)) {
         let mut config = c.config(i).unwrap();
         edit(&mut config);
@@ -894,7 +957,7 @@ mod tests {
     fn maneuver_timing_matches_flight_through_solid_burnout() {
         let mut c = Craft::default();
         set(&mut c, 8, |s| s.fuel = 1);
-        let mut f = launch(&c);
+        let mut f = vacuum(&c);
         let initial = f.delta_v();
         let dt = 2.;
         let before = f.mass();
@@ -928,12 +991,18 @@ mod tests {
         let left = 45. - 65000. / (335. * G0);
         for slot in [9, 11] {
             close(f.propellants(slot).unwrap()[2], left);
-            close(f.stages()[2].engine_output(slot, 0.), 65000.);
+            close(
+                f.stages()[2].engine_output(slot, 0.),
+                0.5 * Booster.spec().thrust_at_pressure(f.pressure_atm()),
+            );
         }
         f.step(2.);
         assert_eq!(f.propellants(6), core);
         assert_eq!(f.propellants(9), Some([0.; 3]));
-        assert_eq!(f.stages()[2].thrust, 360000.);
+        close(
+            f.stages()[2].thrust,
+            Main.spec().thrust_at_pressure(f.pressure_atm()),
+        );
         f.set_throttle(1.);
         f.step(0.1);
         assert_ne!(f.propellants(6), core);
@@ -990,14 +1059,15 @@ mod tests {
     #[test]
     fn supported_lower_stage_burns_down_to_liftoff_mass() {
         let mut f = launch(&stack(&[Capsule, Tank, Engine, Split, Core, Main]));
-        f.set_throttle(0.42);
+        let throttle = 151_200. / Main.spec().thrust_at_pressure(1.);
+        f.set_throttle(throttle);
         assert!(f.stage());
         let wet = f.debris()[0].mass();
         f.step(5.);
         let lower = &f.debris()[0];
         assert!(lower.pos.len() - crate::flight::VALE_RADIUS < 6.);
         assert!(!lower.parked());
-        close(lower.mass(), wet - 151_200. * 5. / (335. * G0));
+        close(lower.mass(), wet - throttle * 360_000. * 5. / (335. * G0));
         // The upper load would keep the lower stage pinned. Fly the
         // upper stage off, then let the booster reach liftoff mass.
         assert!((f.altitude() - 8.25).abs() < 0.002);
@@ -1006,7 +1076,10 @@ mod tests {
         let lower = &f.debris()[0];
         assert!(f.altitude() > 100.);
         assert!(lower.pos.len() - crate::flight::VALE_RADIUS > 12.);
-        close(lower.engine_output(2), 151_200.);
+        close(
+            lower.engine_output(2),
+            throttle * Main.spec().thrust_at_pressure(lower.pressure_atm()),
+        );
     }
 
     #[test]
@@ -1074,7 +1147,9 @@ mod tests {
         );
         close(
             f.delta_v(),
-            330. * G0 * (f.mass() / (f.mass() - 2200. + drawn)).ln(),
+            Engine.spec().isp_at_pressure(f.pressure_atm())
+                * G0
+                * (f.mass() / (f.mass() - 2200. + drawn)).ln(),
         );
     }
     #[test]
@@ -1090,7 +1165,7 @@ mod tests {
             s.fuel = 1;
             s.oxidizer = 1
         });
-        let mut f = launch(&c);
+        let mut f = vacuum(&c);
         let wet = f.mass();
         let before = f.delta_v();
         f.step(1.);

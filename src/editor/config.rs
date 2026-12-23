@@ -6,7 +6,8 @@ use astral_explorers::craft::{Config, EngineRole};
 pub(super) fn title(part: Part, config: Config) -> &'static str {
     let spec = part.spec();
     spec.booster_titles
-        .map_or(spec.title, |names| names[usize::from(config.solid)])
+        .as_ref()
+        .map_or(&spec.title, |names| &names[usize::from(config.solid)])
 }
 
 // The catalogue tooltip expands to show the full name. Fixed panels can
@@ -22,7 +23,7 @@ pub(super) fn fitted_title(
     if crate::platform::measure(name, size, font) <= width {
         name
     } else {
-        part.spec().label
+        &part.spec().label
     }
 }
 
@@ -358,7 +359,7 @@ impl Editor {
             format_args!("{kg:.1} {unit}"),
         );
         if !editable(part) {
-            g.txt(x, r.y + 76., 13., WHITE, BOLD, part.spec().kind);
+            g.txt(x, r.y + 76., 13., WHITE, BOLD, &part.spec().kind);
             g.txt(
                 x,
                 r.y + 96.,
@@ -387,7 +388,7 @@ impl Editor {
         for (row, &field) in Field::fields(part, config).iter().enumerate() {
             let bar = track(r, part, row);
             let live = window.drag.is_some_and(|(held, _)| held == field);
-            field.draw(g, bar, part, config, live);
+            field.draw(g, bar, part, config, live, self.estimates.pressure_atm());
         }
         if liquid_motor(part, config) {
             g.txt(x, r.bottom() - 75., 13., STEEL, BOLD, "Role");
@@ -413,7 +414,7 @@ impl Editor {
 }
 
 impl Field {
-    fn draw(self, g: &mut Canvas, bar: Rect, part: Part, c: Config, live: bool) {
+    fn draw(self, g: &mut Canvas, bar: Rect, part: Part, c: Config, live: bool, atm: f64) {
         let [liquid, oxidizer, solid] = c.amounts(part);
         let value = self.value(c);
         let (name, color, amount) = match self {
@@ -423,7 +424,7 @@ impl Field {
             Limit => (
                 "Thrust limiter",
                 AMBER,
-                part.spec().thrust * f64::from(c.limit) / 100000.,
+                part.spec().thrust_at_pressure(atm) * f64::from(c.limit) / 100000.,
             ),
             Priority => ("Drain priority", STEEL, 0.),
         };
@@ -496,7 +497,7 @@ mod tests {
     fn at(e: &Editor, i: usize) -> (f32, f32) {
         let g = test_input();
         let bay = rect(0., TOP, g.width, g.height - TOP - FOOT);
-        let camera = spatial::bay_camera(bay, &e.orbit, e.report.size);
+        let camera = e.view.camera(bay, &e.orbit);
         let [x, y, z] = e.focus_part(&e.craft, &e.report, i).unwrap().center();
         camera.project(x, -y, z)
     }
@@ -630,11 +631,12 @@ mod tests {
     #[test]
     fn default_srb_can_switch_to_liquid_and_unlink_its_controls() {
         let mut e = Editor::default();
+        let b = catalogue::tile(test_input().height, 6);
         let f = draw(
             &mut e,
             Input {
-                mx: 63.,
-                my: 409.,
+                mx: b.cx(),
+                my: b.cy(),
                 ..test_input()
             },
         );

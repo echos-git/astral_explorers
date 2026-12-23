@@ -2,6 +2,8 @@
 //! Keep only the models referenced by this assembly and its detached hardware.
 //! Moving a part or rebuilding its mesh after damage requires no file reads.
 use super::Vertex;
+#[path = "thumbnail_mesh.rs"]
+mod thumbnail;
 use astral_explorers::render::ALBEDO_BYTES;
 use std::{
     collections::BTreeMap,
@@ -9,6 +11,7 @@ use std::{
     io::{self, Read},
     path::{Path, PathBuf},
 };
+pub(crate) use thumbnail::render as render_thumbnail;
 
 // Bits 8..15 carry the one-based texture layer instead of a gear hinge
 // offset. Bits 25..26 carry soot instead of a fin station. Never set bit 27.
@@ -279,15 +282,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a build with a locally converted part catalogue"]
+    #[ignore = "requires a locally converted part catalogue"]
     fn installed_catalogue_meshes() {
         use super::super::{Mesh, build};
-        use astral_explorers::craft::{Instance, PARTS};
+        use astral_explorers::craft::{Instance, parts};
         let mut mesh = Mesh::default();
         let mut maps = std::collections::BTreeSet::new();
         let (mut models, mut triangles, mut textured) = (0, 0, 0);
-        for &part in PARTS.iter().filter(|p| !p.spec().model.is_empty()) {
-            let path = part.spec().model;
+        for &part in parts().iter().filter(|p| !p.spec().model.is_empty()) {
+            let path = part.spec().model.as_ref();
             let item = Instance {
                 index: 5,
                 part,

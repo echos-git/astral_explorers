@@ -49,3 +49,22 @@ Run `cargo test --locked --lib t02_precessing_tank`. A T-22 coasts at 100 km wit
 | 1,024 s | 1 | 0.871 | 3.18 × 10⁻¹² |
 
 Axis error is the Euclidean distance between unit vectors. After 1,024 s the previous midpoint update had 0.416% relative kinetic energy drift. [Analytic free rotation](../../src/rotation.rs) reduced this to 8.88 × 10⁻¹⁶ on the same M3 Max. Eligibility requires exactly equal transverse moments, zero cross moments and zero external torque. Only a single symmetric part can use the longer [quiet coast](../../src/ground.rs) while tumbling. Multi-part assemblies still sample internal loads. Forced and asymmetric rotations retain the midpoint integrator.
+
+## Driven turns and free tumbling
+
+Run `cargo test --locked --lib t02_driven_turn`. The [attitude update](../../src/rotation.rs) keeps the analytic coast of a symmetric body. For driven or asymmetric turns it projects the changing inertial angular momentum into the moving frame at the start of each substep. The old midpoint update reused one momentum across the whole trial. It also selected the step count from the midpoint rate, which can be small through a reversal.
+
+For a step of duration *h*, differentiate the body equations *L′ = T − ω × L* and *T′ = T × ω* with *ω = I⁻¹L*. Here *T* is the body representation of the constant inertial torque. Expand the rotation vector through fifth order, including the cross products of successive derivatives. The resulting turn uses a single Rodrigues rotation with two small-angle polynomials. Each step starts with at most 0.08 radians of extrapolated spin and 0.0064 radians of angular acceleration times *h*². The inverse inertia norm bounds the contribution of torque as its axis turns. Shortening a contact trial only cuts the last substep it reaches.
+
+The independent reference starts from the identity basis. At every stage of classical fourth-order Runge–Kutta, form *ω = Σᵢ eᵢ (eᵢ · (L₀ + T₀ t)) / Iᵢ* from the three world axes and advance each by *eᵢ′ = ω × eᵢ*. The test stores the resulting right and nose vectors. Error is the larger Euclidean distance between matching unit vectors. Halving the reference step changed any component by at most 2.4 × 10⁻¹¹. The first three cases cover 1/60 s.
+
+| Motion | Reference steps | Error at `6a0f7a2` | Revised error |
+|---|---:|---:|---:|
+| Reversal on a spherical body | 512 | 5.56 × 10⁻⁴ | 6.9 × 10⁻¹² |
+| Asymmetric driven turn | 512 | 5.82 × 10⁻³ | 4.2 × 10⁻⁹ |
+| Torque turning into a slender body's roll axis | 4,096 | 1.97 | 7.3 × 10⁻¹¹ |
+| Asymmetric coast for 2 s | 8,192 | 2.38 × 10⁻³ | 3.5 × 10⁻⁹ |
+
+A free body with moments (80, 1, 80.5) and starting momentum (4, 4, 550) advanced through 512 two-second coasts. Absolute relative kinetic energy drift fell from 79.2 to 9.30 × 10⁻⁷. This checks energy separately from orientation and does not impose a phase bound after 1,024 s.
+
+A diagnostic build counted 2,868,747 numerical pose queries over all 168 [crash cases](../encounters/README.md#measuring-crash-ticks). Of these 2,855,562 used one substep and the largest count was 15. A work limit of 2,048 steps per query bounds the cost of extreme spin. Above it the remaining phase is approximated around the midpoint momentum. Free tumbling beyond that limit still needs a long-duration treatment.

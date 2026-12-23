@@ -294,7 +294,7 @@ impl History {
         g.right(end, y + 22., 10., RED, MONO, "100%");
         g.right(end, y + 45., 11., MUTED, MONO, "12 s");
         if let Some((i, wall, _)) = bearing {
-            let [a, b] = wall.slots.map(|i| group.instances[i].part.spec().label);
+            let [a, b] = wall.slots.map(|i| &group.instances[i].part.spec().label);
             g.txt(
                 x,
                 y + 68.,
@@ -320,7 +320,7 @@ impl History {
         };
         let kind = if load.weld { "WELD" } else { "MOUNT" };
         let path = if looped { "  LOOP" } else { "" };
-        let [a, b] = load.slots.map(|i| group.instances[i].part.spec().label);
+        let [a, b] = load.slots.map(|i| &group.instances[i].part.spec().label);
         g.txt(
             x,
             y + 68.,

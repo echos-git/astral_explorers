@@ -61,8 +61,26 @@ With or without the bounds a mounted tire penetrated the floor by
 
 ## Loaded suspension stops
 
-Use `cargo test --frozen --lib paired_squeeze -- --nocapture` to reproduce
-the first 332 ticks of course 23. The lead rover drives into a coasting
+The [checkpoint at tick 304](course23-304.ktr) starts just before the
+wheel reaches its stop. Load it and run through tick 332 with
+`cargo test --frozen --lib paired_squeeze -- --nocapture`.
+Repeat with `CARGO_PROFILE_TEST_OPT_LEVEL=0`. A full drive from the start
+can diverge before the squeeze. In one unoptimized run the suspension
+extended just 71.83 mm and never loaded the stop. From tick 304, both
+builds reproduced 0.12116 mm floor intrusion and 0.12231 mm overtravel
+at tick 317. Peak support at the stop was 1,984 N at tick 329. The test
+keeps both 0.2 mm bounds and the 500 N minimum load.
+
+To reproduce the input, take `Road::paired()` at `5c0dda7` on Apple
+Silicon using the normal development profile. Call `drive` with forward
+input for both vehicles. For zero-based samples 166 through 248, steer
+both at −1. From sample 249 return steering to zero and give the
+partner `Input::default()`. Write `road.checkpoint()?` after sample 303.
+The fixture contains one 15,226-byte KTR state, with SHA-256
+`7c39e5900174a0b0f7abe39cef3165e23bdbb3bde3a9c3a5a5e84de4624f1126`.
+Run `rover_stress 24 pair` for full drives from the starting line.
+
+The lead rover drives into a coasting
 rover. The second rover's front wheel is trapped against the deck while
 the suspension reaches full extension. With the original 40 projections
 its floor penetration peaked at 0.37949 mm on tick 315. The solver now

@@ -263,6 +263,36 @@ static void diffuseLayers(Renderer *r,Fixture *frame,MTLRenderPassDescriptor *pa
     }
 }
 
+// Paint one thumbnail below the HUD triangle and one above. Change the
+// visible set without touching the craft or the geometry of the UI.
+static void thumbnailLayers(Renderer *r,Fixture *frame,MTLRenderPassDescriptor *pass){
+    prepare(r,224,YES,r->_revision+1);
+    Packet *p=&frame->data;
+    Thumbnail tiles[]={{8,48,32,0,0},{8,48,16,3,1}};
+    enum { Page=128*128*4 };
+    NSMutableData *pixels=[NSMutableData dataWithLength:2*Page];
+    uint8_t *rgba=pixels.mutableBytes;
+    p->thumbnails=tiles;p->thumbnailCount=2;
+    p->thumbnailPixels=rgba;p->thumbnailPages=2;
+    for(int i=0;i<Page;i+=4){
+        rgba[i+1]=rgba[i+3]=255;
+        if(i<Page/2)rgba[Page+i]=rgba[Page+i+3]=128;
+    }
+    for(int draw=0;draw<2;draw++){
+        p->thumbnailRevision++;
+        require([r render:pass drawable:nil queued:NULL],"thumbnail draw");
+        NSData *out=readColor(pass);
+        const uint8_t *bgra=out.bytes;
+        const uint8_t *top=bgra+4*(224*53+13);
+        require(!memcmp(bgra+4*(224*76+36),"\x00\xff\x00\xff",4),"thumbnail below HUD");
+        require(!memcmp(bgra+4*(224*60+13),"\x95\x43\x21\xff",4),"thumbnail transparency and orientation");
+        int red=draw?16:144;
+        require(abs(top[2]-red)<=1 && abs(top[1]-33)<=1 && abs(top[0]-74)<=1,
+                "premultiplied thumbnail above HUD and page replacement");
+        for(int i=Page;i<Page*2;i+=4)rgba[i]=0;
+    }
+}
+
 static void exercise(id<MTLDevice> dev,NSString *code,NSUInteger samples){
     Fixture frame;
     Renderer *r=[Renderer new];
@@ -308,6 +338,7 @@ static void exercise(id<MTLDevice> dev,NSString *code,NSUInteger samples){
     skyChanges(r,&frame.data,c);
     bursts(r,&frame.data,c);
     diffuseLayers(r,&frame,c);
+    thumbnailLayers(r,&frame,c);
     fprintf(stderr,"%lux MSAA: 5 then 1 in flight, 6 allocation failures, 6 ring reuses, sky, effect and texture checks passed\n",samples);
 }
 

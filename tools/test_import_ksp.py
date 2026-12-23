@@ -5,8 +5,10 @@ from tempfile import TemporaryDirectory
 import tomllib
 import unittest
 
-from import_ksp import bake_model, run
-from ksp.catalogue import definition, Unsupported
+from PIL import Image
+
+from import_ksp import bake_model, record, run
+from ksp.catalogue import definition, isp_ratings, Unsupported
 from ksp.config import parse
 
 
@@ -58,6 +60,7 @@ class ConfigTests(unittest.TestCase):
     def test_probe_has_separate_storage_idle_draw_and_wheel_cost(self):
         fields, radial, _ = definition(part(PROBE), {"#test": 'Unit "Atlas" node'})
         self.assertFalse(radial)
+        self.assertEqual(fields["category"], "pods")
         self.assertTrue(fields["probe"])
         self.assertEqual(fields["label"], "Atlas")
         self.assertEqual(fields["dry"], 250)
@@ -72,6 +75,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_cabin_is_not_a_command_station(self):
         cabin, _, _ = definition(part("CrewCapacity = 3", "Utility"), {})
+        self.assertEqual(cabin["category"], "utility")
         self.assertEqual(cabin["crew"], 3)
         self.assertTrue(cabin["cabin"])
         pod, _, _ = definition(part("CrewCapacity = 2\nMODULE { name = ModuleCommand }"), {})
@@ -108,7 +112,9 @@ class ConfigTests(unittest.TestCase):
                 PROPELLANT { name = Oxidizer }
                 atmosphereCurve {
                     key = 1 240
+                    key = 7 0.001
                     key = 0 300 0 0
+                    key = 0.5 275 -41.5 -52
                 }
             }
             MODULE {
@@ -120,21 +126,41 @@ class ConfigTests(unittest.TestCase):
             }
         """
         engine, _, _ = definition(part(motor, "Engine"), {})
+        self.assertEqual(engine["category"], "engines")
         self.assertEqual(engine["thrust"], 14000)
         self.assertEqual(engine["isp"], 300)
+        self.assertEqual(engine["isp_sea_level"], 240)
+        saved = tomllib.loads(record(engine))["parts"][0]
+        self.assertEqual(saved["isp_curve"], [
+            [0, 300, 0, 0], [0.5, 275, -41.5, -52], [1, 240], [7, 0.001]
+        ])
+        with self.assertRaisesRegex(ValueError, "invalid Isp"):
+            definition(part(motor.replace("1 240", "1 nan"), "Engine"), {})
         self.assertEqual(engine["alternator"], 1.5)
         self.assertEqual(engine["profile"]["shape"], "engine")
         legacy, _, _ = definition(part(motor, "Propulsion"), {})
         self.assertEqual(legacy, engine)
-        tank, _, _ = definition(part("""
+        resources = """
             RESOURCE { name = LiquidFuel
                 amount = 45 }
             RESOURCE { name = Oxidizer
                 amount = 55 }
-        """, "FuelTank"), {})
+        """
+        tank, _, _ = definition(part(resources, "FuelTank"), {})
+        self.assertEqual(tank["category"], "fuel_tanks")
         self.assertEqual(tank["fuel"], 500)
+        legacy, _, _ = definition(part(resources + motor, "Propulsion"), {})
+        self.assertEqual(legacy, tank)
         with self.assertRaises(Unsupported):
             definition(part(motor.replace("Oxidizer", "IntakeAir"), "Engine"), {})
+
+    def test_invalid_atmosphere_curve_keys(self):
+        for key in ("0 300", "-1 300", "nan 300", "2", "2 0", "2 300 1",
+                    "2 300 inf 0", "2 300 1 2 3", "2 bad"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                isp_ratings(part(f"atmosphereCurve {{ key = 0 300\n key = {key} }}"))
+        with self.assertRaisesRegex(ValueError, "missing vacuum"):
+            isp_ratings(part("atmosphereCurve { key = 1 300 }"))
 
     def test_generators_and_solid_charges(self):
         generator, _, _ = definition(part("""
@@ -158,8 +184,23 @@ class ConfigTests(unittest.TestCase):
         """, "Engine"), {})
         self.assertTrue(radial)
         self.assertTrue(booster["solid"])
+        self.assertEqual(booster["isp"], 250)
+        self.assertEqual(booster["isp_curve"], [[0, 250]])
+        self.assertNotIn("isp_sea_level", booster)
         self.assertEqual(booster["fuel"], 600)
         self.assertEqual(booster["profile"]["shape"], "booster")
+
+    def test_editor_tabs_follow_source_even_when_profiles_match(self):
+        rail = "attachRules = 0,1,0,0,1\nMODULE { name = ModuleAnchoredDecoupler }"
+        for category, expected, body in (
+            ("Structural", "structural", rail),
+            ("Coupling", "coupling", rail),
+            ("Structural", "structural", ""),
+            ("Aero", "aerodynamics", ""),
+        ):
+            with self.subTest(category=category, body=body):
+                fields, _, _ = definition(part(body, category), {})
+                self.assertEqual(fields["category"], expected)
 
     def test_excluded_categories_do_not_import_auxiliary_batteries(self):
         for category in ("Science", "Cargo", "Robotics", "none", "Ground"):
@@ -179,6 +220,78 @@ class SampleModel:
         destination.write_bytes(self.data)
 
 
+class ThumbnailTests(unittest.TestCase):
+    def setUp(self):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.game = Path(temporary.name) / "GameData"
+        self.output = Path(temporary.name) / "private"
+        (self.game / "Squad/Parts").mkdir(parents=True)
+        parts = self.game / "SquadExpansion/Test/Parts"
+        self.icons = parts / "@thumbs"
+        self.icons.mkdir(parents=True)
+        self.cfg = parts / "Beam/part.cfg"
+        self.cfg.parent.mkdir()
+
+    def convert(self, modules=""):
+        self.cfg.write_text("PART { name = test_beam\n category = Structural\n mass = 0.5\n"
+                            + modules + " }")
+        result, = run(self.game, self.output, lambda *a, **kw: SampleModel())
+        self.assertEqual(result["status"], "imported")
+        fields, = tomllib.loads((self.output / "parts.toml").read_text())["parts"]
+        return result, fields
+
+    def test_base_variant_top_down_alpha_and_framing(self):
+        modules = """MODULE {
+            name = ModulePartVariants
+            baseVariant = Long
+            VARIANT { name = Short }
+            VARIANT { name = Long }
+        }"""
+        Image.new("RGBA", (16, 16), "green").save(self.icons / "test.beam_icon0.png")
+        source = Image.new("RGBA", (256, 256))
+        source.paste((255, 0, 0, 128), (50, 20, 90, 60))
+        source.paste((0, 0, 255, 255), (50, 60, 90, 100))
+        source.save(self.icons / "test.beam_icon1.png")
+        result, fields = self.convert(modules)
+        self.assertEqual(result["thumbnail"], "SquadExpansion/Test/Parts/@thumbs/test.beam_icon1.png")
+        self.assertRegex(fields["thumbnail"], r"^models/[0-9a-f]{16}\.thumb$")
+        pixels = (self.output / fields["thumbnail"]).read_bytes()
+        self.assertEqual(len(pixels), 128 * 128 * 4)
+        icon = Image.frombytes("RGBA", (128, 128), pixels)
+        self.assertEqual(icon.getbbox(), (34, 4, 94, 124))
+        self.assertEqual(icon.getpixel((64, 32)), (255, 0, 0, 128))
+        self.assertEqual(icon.getpixel((64, 96)), (0, 0, 255, 255))
+        # An older base name should select variant zero, as it does for meshes.
+        _, updated = self.convert(modules.replace("baseVariant = Long", "baseVariant = Old"))
+        self.assertNotEqual(fields["thumbnail"], updated["thumbnail"])
+        self.assertEqual((self.output / fields["thumbnail"]).read_bytes(), pixels)
+
+    def test_nested_thumbnails_and_missing_or_invalid_cache(self):
+        nested = self.cfg.parent / "@thumbs/test.beam_icon.png"
+        nested.parent.mkdir()
+        for case in ("missing", "corrupt", "empty", "external"):
+            with self.subTest(case=case):
+                if case == "corrupt":
+                    nested.write_bytes(b"invalid PNG")
+                elif case == "empty":
+                    Image.new("RGBA", (8, 8)).save(nested)
+                elif case == "external":
+                    nested.unlink()
+                    outside = self.game.parent / "outside.png"
+                    Image.new("RGBA", (8, 8), "blue").save(outside)
+                    nested.symlink_to(outside)
+                result, fields = self.convert()
+                self.assertNotIn("thumbnail", fields)
+                self.assertIsNone(result["thumbnail"])
+                self.assertIn("thumbnail skipped", result["notes"][-1])
+        nested.unlink()
+        Image.new("RGBA", (8, 8), "blue").save(nested)
+        result, fields = self.convert()
+        self.assertEqual(result["thumbnail"], "SquadExpansion/Test/Parts/Beam/@thumbs/test.beam_icon.png")
+        self.assertTrue((self.output / fields["thumbnail"]).is_file())
+
+
 class ConversionTests(unittest.TestCase):
     def test_radial_hardware_uses_separate_span_and_depth(self):
         def read_model(game, cfg, node, radial):
@@ -188,29 +301,32 @@ class ConversionTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             output = Path(temporary)
             (output / "models").mkdir()
-            for shape, category, body in (
-                ("rail", "Coupling", """attachRules = 0,1,0,0,1
-                    MODULE { name = ModuleAnchoredDecoupler }"""),
-                ("jet", "Control", """MODULE {
-                    name = ModuleRCSFX
-                    thrusterPower = 2
-                    PROPELLANT { name = LiquidFuel }
-                    PROPELLANT { name = Oxidizer }
-                    atmosphereCurve { key = 0 250 }
-                }"""),
-                ("booster", "Propulsion", """MODULE {
+            solid = """MODULE {
                     name = ModuleEngines
                     maxThrust = 5
                     PROPELLANT { name = SolidFuel }
                     atmosphereCurve { key = 0 250 }
                 }
                 RESOURCE { name = SolidFuel
-                    amount = 3 }"""),
+                    amount = 3 }"""
+            for shape, category, tab, body in (
+                ("rail", "Coupling", "coupling", """attachRules = 0,1,0,0,1
+                    MODULE { name = ModuleAnchoredDecoupler }"""),
+                ("jet", "Control", "control", """MODULE {
+                    name = ModuleRCSFX
+                    thrusterPower = 2
+                    PROPELLANT { name = LiquidFuel }
+                    PROPELLANT { name = Oxidizer }
+                    atmosphereCurve { key = 0 250 }
+                }"""),
+                ("booster", "Propulsion", "engines", solid),
+                ("booster", "Utility", "utility", solid),
             ):
-                with self.subTest(shape=shape):
+                with self.subTest(shape=shape, category=category):
                     node = part(body, category)
                     fields, radial, _ = definition(node, {})
                     self.assertEqual(fields["profile"]["shape"], shape)
+                    self.assertEqual(fields["category"], tab)
                     bake_model(None, None, node, fields, radial, output, read_model)
                     self.assertEqual(fields["width"], 0.5)
                     self.assertEqual(fields["mount_depth"], 1.5)
@@ -248,6 +364,7 @@ class ConversionTests(unittest.TestCase):
             original = catalogue.read_bytes()
             self.assertIn("*", (output / ".gitignore").read_text().splitlines())
             item = tomllib.loads(original.decode())["parts"][0]
+            self.assertEqual(item["category"], "electrical")
             self.assertEqual(item["title"], 'Unit "A" \\ \\')
             self.assertEqual(item["width"], 0.5)
             self.assertEqual(item["mount_depth"], 1.5)

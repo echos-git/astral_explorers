@@ -1,6 +1,6 @@
 //! Inspect a single captured draw without a window, graphics libraries or
 //! simulation. Build with --no-default-features on the checking machine.
-use astral_explorers::render::{ALBEDO_BYTES, PATCH_VERTICES, RecordedFrame};
+use astral_explorers::render::{ALBEDO_BYTES, PATCH_VERTICES, RecordedFrame, THUMBNAIL_BYTES};
 use std::{env, io, time::Instant};
 
 fn main() -> io::Result<()> {
@@ -17,7 +17,7 @@ fn main() -> io::Result<()> {
     let encoded = start.elapsed();
     let h = &f.header;
     println!(
-        "KFR3 pixels={}x{} viewport={}x{} mode={} shader_time={} revision={}",
+        "KFR4 pixels={}x{} viewport={}x{} mode={} shader_time={} revision={}",
         h.pixels[0], h.pixels[1], h.viewport[0], h.viewport[1], h.scene[2], h.scene[7], h.revision
     );
     println!(
@@ -29,6 +29,11 @@ fn main() -> io::Result<()> {
         h.active_count,
         f.draws.len(),
         f.poses.len()
+    );
+    println!(
+        "thumbnails={} thumbnail_pages={}",
+        f.thumbnails.len(),
+        f.thumbnail_pixels.len() / THUMBNAIL_BYTES,
     );
     println!(
         "patches={} trees={} sprites={} effects={} textures={} bytes={} load_us={} encode_us={}",

@@ -65,6 +65,19 @@ fragment float4 fontFragment(Raster in [[stage_in]],texture2d<float> font [[text
     return float4(in.color.rgb,in.color.a*font.sample(ss,in.uv).r);
 }
 
+struct Thumbnail {float x,y,size; uint before,page;};
+struct ThumbnailRaster {float4 p [[position]]; float2 uv; uint page [[flat]];};
+vertex ThumbnailRaster thumbnailVertex(uint id [[vertex_id]],constant Thumbnail &icon [[buffer(0)]],
+                                       constant float2 &size [[buffer(1)]]){
+    float2 uv=float2(id&1,id>>1);
+    float2 p=float2(icon.x,icon.y)+uv*icon.size;
+    return {float4(p/size*float2(2,-2)+float2(-1,1),0,1),uv,icon.page};
+}
+fragment float4 thumbnailFragment(ThumbnailRaster in [[stage_in]],texture2d_array<float> art [[texture(0)]]){
+    constexpr sampler ss(coord::normalized,filter::linear,mip_filter::linear,address::clamp_to_edge);
+    return art.sample(ss,in.uv,in.page);
+}
+
 // Positions are model-local metres. Both camera and craft translations are
 // rebased before conversion to float on the CPU.
 struct HullVertex { packed_float3 pos, normal; uint color, part; };

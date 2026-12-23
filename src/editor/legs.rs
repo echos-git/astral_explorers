@@ -443,7 +443,7 @@ impl Preview {
                 MONO,
                 format_args!("{limit:.3} s"),
             );
-            let label = self.instances[slots[1]].part.spec().title;
+            let label = &self.instances[slots[1]].part.spec().title;
             g.txt(left, y + 236., 15., WHITE, BOLD, label);
             g.right(
                 right,

@@ -20,7 +20,7 @@ flights without the multi-worker replay. No window or graphics device
 is needed. Use the same build for exact comparisons. A physics change
 can legitimately change the contact log.
 
-The current inputs include the electrical equipment catalogue. The five recordings retain the same landing tick and contact log.
+The electrical equipment catalogue update preserved the landing tick and contact log.
 
 Earlier inputs used the catalogue with per-part shell flex
 introduced at `9fae6a2`. The catalogue stamp covers the whole file,
@@ -50,11 +50,58 @@ The release build at `85af8b3` reproduced the new log and landed on tick
 1,289,236 at 1.502735 m/s with 48.0162% fuel. All 80 scheduled runs and
 88 restores matched.
 
+## Driven rotation timing
+
+The [revised turn integration](../orbit/README.md#driven-turns-and-free-tumbling) advances the same controls to touchdown at tick 1,289,230, six ticks earlier than `6a0f7a2`. All five previous recordings still replay to their original endpoints. Only the Lune recording's final tick count and checksum changed. The command bytes are identical.
+
+The nine contact groups keep the order and identities of all 12 pairs.
+The two controlled encounters are unchanged. Across the ten Lune debris contacts, the largest differences are 108 µs in time, 61.54 mm in position, 0.089 m/s in closing speed, 134 N·s in impulse and 6.05 kJ in dissipated energy. All 80 scheduled replays and 88 checkpoint restores reproduced the revised reference. [Saving and restoring](FLIGHT.md) at ticks 1,289,229 and 1,289,230 reproduced the frame data and rendered pixels byte for byte.
+
+On the M3 Max, four alternating release runs per build using the command
+above with `--cpu --record-only` gave median thread CPU totals of
+4.301 and 4.235 s for Kestrel. Run-to-run variation exceeded the
+difference. From tick 1,287,532 through touchdown the median rose
+from 100 to 115 ms in total. The different debris trajectories affect
+the amount of contact work in that interval.
+
+## Tumbling debris
+
+[Tracking the changing rotation axis](../encounters/README.md#tumbling-twin-tanks)
+on a rigid coast kept the five recordings byte-identical and preserved
+all nine contact groups and 12 pairs in order. Comparing with `1dc6945`,
+the six changed Lune impact times moved by at most 2.781 µs. The largest
+changes were 1.52 mm in position, 0.00145 m/s in closing speed, 2.16 N·s in
+impulse and 51 J in dissipated energy. The older and newer part catalogue
+loaders both reproduced the same contact log before the turn correction.
+
+## Elastic debris
+
+Tracking [the onset of weld flex](../encounters/README.md#first-contact-under-flex)
+adds one contact point for bodies 1 and 2 within the third debris group
+on descent. The seven debris groups retain their order. The four other
+recordings and the controlled encounters match `75aa5b8`. Only the
+end tick and checksum changed in the Lune recording.
+
+At tick 1,287,450, branch the flight and remove the distant stage in the
+copy. Its breakup over 55 km away makes guidance run extra times on the
+original branch. Both landers first touch at tick 1,288,793, within
+3 nanometres per second of the same speed. The original settles at
+1,289,232 and the isolated lander at 1,289,239. This difference measures
+sensitivity to the length of a physics step during independent events.
+
+## Pressure-dependent engine performance
+
+The stock motors now lose thrust in atmosphere at the same propellant flow.
+The reference run with `--cpu --record-only` landed Kestrel 118 ticks later,
+with 20 contact groups among the released parts. The orbital encounters
+kept their tick counts and contact payloads. All five files carry the new
+catalogue stamp. The timing and worker counts below describe earlier runs.
+
 ## Coverage
 
 | Recording | Tick count | What happens |
 |---|---:|---|
-| [Kestrel](lune.kmr) | 1,289,236 | Launch, release two stages, cross to Lune, brake and land at 1.503 m/s with 48.02% fuel. Peak 4.691 g |
+| [Kestrel](lune.kmr) | 1,289,350 | Launch, release two stages, cross to Lune, brake and land at 1.500 m/s with 48.01% fuel. Peak 4.691 g |
 | [Formation](formation.kmr) | 145 | A co-orbiting unlit target stays clear for over 120 s |
 | [Closing](closing.kmr) | 92 | Contact at 26.608177295 s, closing at 1.006 m/s |
 | [Impact](impact.kmr) | 68 | Contact at 6.107438100 s, closing at 25.005 m/s |
@@ -75,7 +122,7 @@ restore a private playback copy immediately before each change and advance
 it across the boundary. All 80 runs and 88 restores matched.
 
 [Contact groups](contacts.txt) start with the index of the first accepted
-pair. Equal accepted times share one record. There are ten pair starts
+pair. Equal accepted times share one record. There are eleven pair starts
 at seven distinct instants between pieces of released hardware during
 Kestrel's final descent. Two other groups cover the slow and fast hits.
 A finite contact begins with zero impulse. Later compression can update

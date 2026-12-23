@@ -83,6 +83,8 @@ fn frame() -> RecordedFrame {
             seed: 0x7598_5ca3,
         }],
         albedo: Vec::new(),
+        thumbnails: Vec::new(),
+        thumbnail_pixels: Vec::new(),
     }
 }
 
@@ -95,8 +97,8 @@ fn seal(mut bytes: Vec<u8>) -> Vec<u8> {
 fn t08_record_matches_fixed_byte_offsets_and_retains_float_bits() {
     let original = frame();
     let bytes = original.encode().unwrap();
-    assert_eq!(bytes.len(), 3600);
-    assert_eq!(&bytes[..4], b"KFR\x03");
+    assert_eq!(bytes.len(), 3608);
+    assert_eq!(&bytes[..4], b"KFR\x04");
     assert_eq!(&bytes[4..8], &2880_u32.to_le_bytes());
     assert_eq!(&bytes[20..28], &[16, 50, 84, 118, 152, 186, 220, 254]);
     assert_eq!(&bytes[404..408], &[3, 0, 0, 0]);
@@ -142,6 +144,49 @@ fn t08_texture_layers_are_self_contained_and_checked() {
     assert!(f.encode().is_err());
     f.vertices[1].part = 0;
     f.albedo.pop();
+    assert!(f.encode().is_err());
+}
+
+#[test]
+fn t08_thumbnails_preserve_page_sharing_and_shape_order() {
+    let mut f = frame();
+    let tile = Thumbnail {
+        x: 21.,
+        y: 34.,
+        size: 42.,
+        before: 0,
+        page: 0,
+    };
+    f.thumbnails = vec![tile, Thumbnail { before: 3, ..tile }];
+    assert!(f.encode().is_err());
+    f.thumbnail_pixels.resize(THUMBNAIL_BYTES, 0);
+    f.thumbnail_pixels[..4].copy_from_slice(&[15, 64, 32, 128]);
+    let mut bytes = f.encode().unwrap();
+    assert_eq!(RecordedFrame::decode(&bytes).unwrap(), f);
+    bytes.truncate(bytes.len() - 4);
+    // Two 20-byte draws from offset 3600. Change one field and recompute the CRC.
+    for (offset, word) in [
+        (3600, f32::NAN.to_bits()),
+        (3608, 0),
+        (3612, 1), // splits a triangle
+        (3616, 1), // missing page
+        (3632, 6), // beyond the final vertex
+    ] {
+        let mut bad = bytes.clone();
+        bad[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
+        assert!(
+            RecordedFrame::decode(&seal(bad)).is_err(),
+            "offset {offset}"
+        );
+    }
+    f.thumbnails.reverse();
+    assert!(f.encode().is_err());
+    f.thumbnails = vec![tile; MAX_THUMBNAILS];
+    f.encode().unwrap();
+    f.thumbnails.push(tile);
+    assert!(f.encode().is_err());
+    f.thumbnails.pop();
+    f.thumbnail_pixels.pop();
     assert!(f.encode().is_err());
 }
 

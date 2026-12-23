@@ -34,6 +34,27 @@ impl Basis {
             right: (right - nose * nose.dot(right)).normalized(),
         }
     }
+    /// Rodrigues' formula for the short turns in the attitude integrator.
+    /// For |v| <= 0.12 the first omitted sine coefficient times |v|^10
+    /// is below 1.6e-17. Fall back to sin_cos outside that interval.
+    fn short_turn(self, v: Vec3) -> Self {
+        let s = v.dot(v);
+        if s > 0.12 * 0.12 {
+            return self.turn(v);
+        }
+        let sinc = 1. + s * (-1. / 6. + s * (1. / 120. + s * (-1. / 5040. + s / 362880.)));
+        let cosc = 0.5 + s * (-1. / 24. + s * (1. / 720. + s * (-1. / 40320. + s / 3628800.)));
+        let rotate = |x| {
+            let d = v.cross(x);
+            x + d * sinc + v.cross(d) * cosc
+        };
+        let nose = rotate(self.nose).normalized();
+        let right = rotate(self.right);
+        Self {
+            nose,
+            right: (right - nose * nose.dot(right)).normalized(),
+        }
+    }
     pub(super) fn omega(self, momentum: Vec3, inertia: Inertia) -> Vec3 {
         inertia.inverse.apply(self.local(momentum))
     }
@@ -65,6 +86,82 @@ impl FreeSpin {
     fn pose(self, basis: Basis, dt: f64) -> Basis {
         basis.turn(self.roll * dt).turn(self.precession * dt)
     }
+}
+
+/// Propagate an inertial angular momentum under constant inertial torque.
+/// Choose each interval from its initial rates so a shorter contact probe
+/// follows the same substeps until the last, partial turn.
+fn turning_pose(mut basis: Basis, momentum: Vec3, torque: Vec3, i: Inertia, dt: f64) -> Basis {
+    const ANGLE: f64 = 0.08;
+    const CURVE: f64 = ANGLE * ANGLE;
+    // The torque can turn into the low-inertia axis of a slender
+    // vehicle within this very step. Bound its acceleration in every
+    // orientation before accounting for the gyroscopic term below.
+    let mut limit = dt;
+    if torque != Vec3::ZERO {
+        let bound = i.inverse.norm_bound();
+        let a2 = torque.dot(torque) * (bound * bound);
+        if a2 * (dt * dt) * (dt * dt) > CURVE * CURVE {
+            limit = (CURVE / a2.sqrt()).sqrt();
+        }
+    }
+    let mut elapsed = 0.;
+    for _ in 0..2048 {
+        let left = dt - elapsed;
+        let l = basis.local(momentum + torque * elapsed);
+        let spin = i.inverse.apply(l);
+        let couple = basis.local(torque);
+        let rate = couple - spin.cross(l);
+        let accel = i.inverse.apply(rate);
+        let mut h = left.min(limit);
+        let w2 = spin.dot(spin);
+        if w2 * h * h > ANGLE * ANGLE {
+            h = ANGLE / w2.sqrt();
+        }
+        let a2 = accel.dot(accel);
+        if a2 * (h * h) * (h * h) > CURVE * CURVE {
+            h = (CURVE / a2.sqrt()).sqrt();
+        }
+
+        // Differentiate body momentum L' = T - w × L and the rotating
+        // components of the applied torque T' = T × w. Scale derivatives
+        // by h so a..e are h*w, h²*w', ... , h⁵*w''''.
+        let t = couple * h;
+        let a = spin * h;
+        let l1 = rate * h;
+        let b = accel * (h * h);
+        let t1 = t.cross(a);
+        let l2 = t1 - a.cross(l1) - b.cross(l);
+        let c = i.inverse.apply(l2) * h;
+        let t2 = t1.cross(a) + t.cross(b);
+        let l3 = t2 - a.cross(l2) - b.cross(l1) * 2. - c.cross(l);
+        let d = i.inverse.apply(l3) * h;
+        let t3 = t2.cross(a) + t1.cross(b) * 2. + t.cross(c);
+        let l4 = t3 - a.cross(l3) - b.cross(l2) * 3. - c.cross(l1) * 3. - d.cross(l);
+        let e = i.inverse.apply(l4) * h;
+
+        // The logarithm r of the turn obeys
+        // r' = w + r × w / 2 + r × (r × w) / 12 + ... in body axes.
+        // Keep through h⁵. The cross terms capture a changing spin axis.
+        let ab = a.cross(b);
+        let ac = a.cross(c);
+        let fifth = e * 6. + a.cross(d * 9. + ac - a.cross(ab)) + b.cross(c * 6. - ab * 3.);
+        let angle = a + b * 0.5 + (c * 4. + d + ab * 2. + ac + fifth * (1. / 30.)) * (1. / 24.);
+        basis = basis.short_turn(basis.world(angle));
+        if h >= left {
+            return basis;
+        }
+        elapsed += h;
+    }
+
+    // Bound the work of an extreme spin. Approximate any remaining
+    // turns about the midpoint momentum. On a free coast this holds
+    // body momentum and energy fixed, losing only the unresolved tumble.
+    let left = dt - elapsed;
+    let mid = momentum + torque * (elapsed + 0.5 * left);
+    let axis = mid.normalized();
+    let omega = basis.world(basis.omega(mid, i));
+    basis.turn(axis * (omega.dot(axis) * left))
 }
 
 fn diag(a: Vec3, b: Vec3) -> Vec3 {
@@ -396,16 +493,7 @@ impl Attitude {
         {
             return spin.pose(self.basis, dt);
         }
-        let mut basis = self.basis;
-        let half = self.momentum + torque * (dt * 0.5);
-        let steps = ((basis.omega(half, i).len() * dt / 0.08).ceil() as usize).clamp(1, 256);
-        let h = dt / steps as f64;
-        for _ in 0..steps {
-            let rate = basis.world(basis.omega(half, i));
-            let mid = basis.turn(rate * (h * 0.5));
-            basis = basis.turn(mid.world(mid.omega(half, i)) * h);
-        }
-        basis
+        turning_pose(self.basis, self.momentum, torque, i, dt)
     }
     pub fn integrate(&mut self, torque: Vec3, i: Inertia, dt: f64) {
         self.apply_pose(self.pose_at(torque, i, dt), torque, dt);
@@ -435,6 +523,69 @@ impl Attitude {
 mod tests {
     use super::*;
     use crate::craft::Part;
+
+    #[test]
+    fn t02_driven_turn_and_free_tumble() {
+        use crate::inertia::Tensor;
+        let inertia =
+            |x, y, z| Inertia::new(Tensor::symmetric(|v| Vec3::new(x * v.x, y * v.y, z * v.z)));
+        let mut body = Attitude::new(0);
+        // Independent RK4 integration of right, nose and front as three
+        // world vectors, with L(t) projected onto each axis at every
+        // sample. See benchmarks/orbit for step counts and convergence.
+        let asymmetric = inertia(2., 3., 4.);
+        for (i, l, torque, dt, right, nose) in [
+            (
+                inertia(1., 1., 1.),
+                Vec3::new(2., -6., 0.),
+                Vec3::Y * 720.,
+                CONTROL_DT,
+                Vec3::new(0.999999845710, -0.000555423296, -0.000009256369),
+                Vec3::new(0.000555423296, 0.999444526741, 0.033321606677),
+            ),
+            (
+                asymmetric,
+                Vec3::new(61., 19., -28.),
+                Vec3::new(-1500., 720., 2640.),
+                CONTROL_DT,
+                Vec3::new(0.989748242267, -0.004417220801, -0.142754702512),
+                Vec3::new(0.059690477959, 0.920836476684, 0.385353383338),
+            ),
+            (
+                inertia(3000., 1., 3000.5),
+                Vec3::new(-19500., -4.7, -20703.45),
+                Vec3::new(270000., -50., -252042.),
+                CONTROL_DT,
+                Vec3::new(-0.860439567781, 0.060998288033, -0.505888287129),
+                Vec3::new(0.126118920103, 0.987412394897, -0.095450408044),
+            ),
+            (
+                asymmetric,
+                Vec3::new(6., 12., 8.),
+                Vec3::ZERO,
+                2.,
+                Vec3::new(-0.455143174465, 0.110562004281, 0.883527438140),
+                Vec3::new(0.161506920653, 0.986052775221, -0.040192524938),
+            ),
+        ] {
+            body.momentum = l;
+            let p = body.pose_at(torque, i, dt);
+            let error = (p.right - right).len().max((p.nose - nose).len());
+            assert!(
+                error < 3e-8,
+                "axis error {error:e} at {dt} s with torque {torque:?}"
+            );
+        }
+        let slender = inertia(80., 1., 80.5);
+        body.momentum = Vec3::new(4., 4., 550.);
+        let energy = |b: &Attitude| b.basis.local(b.momentum).dot(b.omega(slender)) * 0.5;
+        let initial = energy(&body);
+        for _ in 0..512 {
+            body.integrate(Vec3::ZERO, slender, 2.);
+        }
+        let drift = (energy(&body) / initial - 1.).abs();
+        assert!(drift < 2e-6, "energy drift {drift:e}");
+    }
 
     #[test]
     fn t02_precessing_tank_keeps_phase_at_warp() {

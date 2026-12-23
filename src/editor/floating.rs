@@ -7,26 +7,82 @@ use astral_explorers::{
 };
 use spatial::Camera;
 
-pub(super) fn draw_bay(
-    g: &mut Canvas,
-    bay: Rect,
-    orbit: &spatial::Orbit,
-    craft: &Craft,
-    report: &Report,
-    size: StackSize,
-    lift: f32,
-) -> Camera {
-    if craft.floating_count() == 0 {
-        return spatial::bay(g, bay, orbit, report.instances(), size);
+impl BayView {
+    pub(super) fn assembly(size: StackSize) -> Self {
+        // Leave room below a new vehicle for several stages. Long loaded
+        // designs still have clearance for inspecting the engine bells.
+        let tip = Vec3::Y * (f64::from(size.axial) + 3.).max(20.);
+        Self {
+            root: 0,
+            tip,
+            focus: tip,
+            height: 0.,
+        }
+        .framed(size)
     }
-    // Preview raises the tip by lift. Compensate so other parked groups
-    // remain stationary while an insertion opens the stack.
-    let mut instances = craft.floating_instances(size.axial + lift);
-    instances.extend_from_slice(report.instances());
-    spatial::bay(g, bay, orbit, &instances, size)
+
+    pub(super) fn framed(self, size: StackSize) -> Self {
+        let center = 0.5 * f64::from(size.overhang - size.axial);
+        Self {
+            focus: self.tip + Vec3::Y * center,
+            height: size.height().max(10.),
+            ..self
+        }
+    }
+
+    /// Keep the whole stack visible as it grows. Small edits, including
+    /// the first click, leave the camera still. Only raise a very long
+    /// vehicle when its tail would reach the deck.
+    pub(super) fn fit(mut self, size: StackSize) -> Self {
+        self.tip.y = self.tip.y.max(f64::from(size.axial) + 1.);
+        let half = f64::from(self.height) * 0.6;
+        if self.tip.y - f64::from(size.axial) < self.focus.y - half
+            || self.tip.y + f64::from(size.overhang) > self.focus.y + half
+            || size.height() > self.height
+        {
+            self.framed(size)
+        } else {
+            self
+        }
+    }
+
+    /// Translate only the assembly origin. Keep the camera and detached
+    /// groups in deck space, and use the same clearance as fit().
+    pub(super) fn shifted(mut self, offset: Vec3, size: StackSize) -> Self {
+        self.tip = self.tip + offset;
+        self.tip.y = self.tip.y.max(f64::from(size.axial) + 1.);
+        self
+    }
+
+    // Detached groups store deck coordinates. The mesh and the picker
+    // take coordinates relative to the active stack's tip.
+    pub(super) fn parked(self, craft: &Craft) -> Vec<Instance> {
+        let mut parts = craft.floating_instances(self.tip.y as f32);
+        for v in &mut parts {
+            v.x -= self.tip.x as f32;
+            v.z -= self.tip.z as f32;
+        }
+        parts
+    }
+
+    pub(super) fn draw_assembly(
+        self,
+        g: &mut Canvas,
+        bay: Rect,
+        orbit: &spatial::Orbit,
+        craft: &Craft,
+        report: &Report,
+    ) -> Camera {
+        if craft.floating_count() == 0 {
+            return self.draw(g, bay, orbit, report.instances(), false);
+        }
+        let mut instances = self.parked(craft);
+        instances.extend_from_slice(report.instances());
+        self.draw(g, bay, orbit, &instances, false)
+    }
 }
 
-fn vec3([x, y, z]: [f32; 3]) -> Vec3 {
+pub(super) fn vec3([x, y, z]: [f32; 3]) -> Vec3 {
     Vec3::new(f64::from(x), f64::from(y), f64::from(z))
 }
 
@@ -61,11 +117,52 @@ fn over_hull(origin: Vec3, ray: Vec3, part: Instance) -> bool {
 }
 
 impl Editor {
+    pub(super) fn pick_up_vehicle(&mut self, g: &Canvas, camera: &Camera) {
+        let root = self.view.root;
+        let center = self.view.tip + vec3(self.report.instances()[root].center());
+        let mut grip = Grip::new(Source::Existing(root), self.craft.clone(), root, self.view);
+        // Use the point actually clicked so an off-centre pick never jumps.
+        grip.vehicle_grab = Some(camera.bay_point(g.mx, g.my, center));
+        self.grip = Some(grip);
+    }
+
+    pub(super) fn move_vehicle(
+        &mut self,
+        g: &mut Canvas,
+        bay: Rect,
+        work: Rect,
+        inside: bool,
+        grab: Vec3,
+    ) {
+        let camera = self.view.camera(bay, &self.orbit);
+        let point = camera.bay_point(
+            g.mx.clamp(work.x, work.right()),
+            g.my.clamp(work.y, work.bottom()),
+            grab,
+        );
+        let view = self.view.shifted(point - grab, self.report.size);
+        let camera = view.draw_assembly(g, bay, &self.orbit, &self.craft, &self.report);
+        self.balance
+            .markers(g, &camera, self.estimates.report(&self.report));
+        spatial::preview(g, view.root);
+        if inside && g.i.pressed {
+            self.commit_move(view);
+        }
+    }
+
+    pub(super) fn commit_move(&mut self, view: BayView) {
+        self.grip = None;
+        self.handle = None;
+        if (view.tip - self.view.tip).len() > 1e-8 {
+            self.remember(self.craft.clone());
+            self.view = view;
+        }
+    }
+
     /// Put a duplicate beside the vehicle, within the current camera view.
     pub(super) fn duplicate(&mut self, g: &Canvas, index: usize) {
         let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
-        let size = self.report.size;
-        let camera = spatial::bay_camera(bay, &self.orbit, size);
+        let camera = self.view.camera(bay, &self.orbit);
         let source = self.focus_part(&self.craft, &self.report, index).unwrap();
         let [x, y, z] = source.center();
         let (u, v) = camera.project(x, -y, z);
@@ -74,7 +171,7 @@ impl Editor {
             bay.cx() + side * ((g.w - LEFT - RIGHT) * 0.30),
             v.clamp(bay.y + 156., bay.bottom() - 118.),
         );
-        let point = camera.bay_point(cursor.0, cursor.1, size.height() * 0.5);
+        let point = camera.bay_point(cursor.0, cursor.1, self.view.focus);
         let edit = self
             .craft
             .duplicated(index, [0; 3])
@@ -101,9 +198,9 @@ impl Grip {
     // or a close zoom makes the hull much wider than the tile.
     pub(super) fn beside_picker(&self, camera: &Camera, work: Rect, y: f32) -> (f32, f32) {
         use handle::Perspective;
-        let size = self.lifted.report.size;
+        let view = self.lifted.view;
         let spec = self.lifted.craft.part(self.lifted.index).unwrap().spec();
-        let center = Vec3::Y * f64::from(size.height() * 0.5 - size.axial);
+        let center = view.focus - view.tip;
         let scale = camera.view_scale(camera.view_point(center).z) as f32;
         let inset = (spec.width * scale * 0.65 + 12.).min(work.w * 0.3);
         let half = (spec.height * scale * 0.6).min(work.h * 0.35);
@@ -122,8 +219,8 @@ impl Grip {
             .iter()
             .any(|&part| over_hull(origin, ray, part))
             && !lifted
-                .craft
-                .floating_instances(lifted.report.size.axial)
+                .view
+                .parked(&lifted.craft)
                 .into_iter()
                 .any(|v| v.index != lifted.index && over_hull(origin, ray, v))
     }
@@ -136,7 +233,7 @@ impl Grip {
         let lifted = &self.lifted;
         let (mut craft, index) = lifted.craft.parked(lifted.index, [0; 3], self.turns)?;
         craft.tilt(index, self.tilt)?;
-        let point = camera.bay_point(mx, my, lifted.report.size.height() * 0.5);
+        let point = camera.bay_point(mx, my, lifted.view.focus);
         let origin = craft
             .floating_instances(0.)
             .into_iter()
@@ -151,7 +248,7 @@ impl Grip {
             craft,
             index,
             report: lifted.report.clone(),
-            lift: 0.,
+            view: lifted.view,
         })
     }
 }
@@ -163,11 +260,8 @@ mod tests {
 
     fn camera(e: &Editor) -> Camera {
         let i = test_input();
-        spatial::bay_camera(
-            rect(0., TOP, i.width, i.height - TOP - FOOT),
-            &e.orbit,
-            e.report.size,
-        )
+        e.view
+            .camera(rect(0., TOP, i.width, i.height - TOP - FOOT), &e.orbit)
     }
 
     fn move_part(e: &mut Editor, from: (f32, f32), to: (f32, f32), ctrl: bool) {
@@ -208,7 +302,7 @@ mod tests {
         assert_eq!(e.report.mass, 4960.);
         // After a camera orbit a child still selects the whole parked group.
         e.orbit.yaw = 0.;
-        let group = e.craft.floating_instances(e.report.size.axial);
+        let group = e.view.parked(&e.craft);
         let [x, y, z] = group
             .iter()
             .find(|v| v.part == Part::Booster && v.x > group[0].x)
@@ -219,7 +313,7 @@ mod tests {
         move_part(&mut e, child, moved, false);
         assert_eq!(e.selected, Some(i));
         let parked = e.craft.clone();
-        let [x, y, z] = e.craft.floating_instances(e.report.size.axial)[0].center();
+        let [x, y, z] = e.view.parked(&e.craft)[0].center();
         let p = camera(&e).project(x, -y, z);
         assert!((p.0 - moved.0).hypot(p.1 - moved.1) < 1.);
         let seam = camera(&e).socket(
@@ -243,12 +337,12 @@ mod tests {
         let mut e = Editor::default();
         let pod = camera(&e).socket(2.1);
         let occupied = camera(&e).socket(7.35);
-        move_part(&mut e, pod, occupied, false);
+        move_part(&mut e, pod, occupied, true);
         assert_eq!(e.craft, Craft::default());
         assert!(e.undo.is_empty());
         assert!(e.grip.take().is_some());
         let parked = (375., 340.);
-        move_part(&mut e, pod, parked, false);
+        move_part(&mut e, pod, parked, true);
         assert_eq!(e.craft.floating_count(), 1);
         move_part(&mut e, parked, (75., 195.), false);
         assert_eq!(e.craft, Craft::default().removed(0).unwrap());
@@ -257,7 +351,7 @@ mod tests {
     }
 
     #[test]
-    fn lone_root_can_move_twice_before_restarting_the_stack() {
+    fn lone_root_can_move_twice_and_ctrl_still_detaches_it() {
         let mut e = Editor::default();
         let mut c = Craft::empty();
         c.insert(Part::Tank, 0).unwrap();
@@ -266,12 +360,16 @@ mod tests {
         let left = (345., 274.);
         let right = (955., 301.);
         move_part(&mut e, center, left, false);
-        assert!(e.craft.is_empty() && e.report.stages().is_err());
+        assert_eq!(e.craft, c);
         move_part(&mut e, left, right, false);
+        assert_eq!(e.craft, c);
+        assert!(e.report.mass > 0.);
+        move_part(&mut e, right, left, true);
+        assert!(e.craft.is_empty() && e.report.stages().is_err());
         assert_eq!(e.craft.floating_count(), 1);
         assert_eq!(e.report.mass, 0.);
         let pad = camera(&e).socket(0.);
-        move_part(&mut e, right, pad, false);
+        move_part(&mut e, left, pad, false);
         assert_eq!(e.craft, c);
     }
 
@@ -286,7 +384,7 @@ mod tests {
             let [x, y, z] = v.center();
             camera(&e).project(x, -y, z)
         };
-        let start = project(&e.craft.floating_instances(e.report.size.axial)[0]);
+        let start = project(&e.view.parked(&e.craft)[0]);
         let booster = project(
             e.report
                 .instances()

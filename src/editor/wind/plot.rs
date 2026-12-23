@@ -99,7 +99,7 @@ impl Preview {
             self.pinned = Some((slot + 1) % self.instances.len());
         }
         let instance = self.instances[slot];
-        g.txt(x, y + 30., 16., WHITE, BOLD, instance.part.spec().label);
+        g.txt(x, y + 30., 16., WHITE, BOLD, &instance.part.spec().label);
         g.right(
             end,
             y + 31.,

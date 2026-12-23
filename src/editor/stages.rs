@@ -1,12 +1,42 @@
 //! Row zero is at the top. Each additional strip of four icons belongs to
 //! the same row, so even a crowded stage can be reached with the wheel.
 use super::*;
+use std::sync::Arc;
 
 const ROW: f32 = 74.;
 const WRAP: f32 = 43.;
 const HEADER: f32 = 44.;
 const FOOTER: f32 = 29.;
 const COLUMNS: usize = 4;
+
+// Craft::check builds a fresh immutable group list after each edit.
+// Holding the source Arc also lets a free-moving preview reuse the same
+// prediction as its lifted assembly, without changing the launch report.
+#[derive(Default)]
+pub(super) struct Estimates {
+    pub sea_level: bool,
+    sea: Option<(Arc<Vec<craft::Group>>, Box<Report>)>,
+}
+
+impl Estimates {
+    pub(super) fn pressure_atm(&self) -> f64 {
+        if self.sea_level { 1. } else { 0. }
+    }
+
+    pub(super) fn report<'a>(&'a mut self, vacuum: &'a Report) -> &'a Report {
+        if !self.sea_level {
+            return vacuum;
+        }
+        if self
+            .sea
+            .as_ref()
+            .is_none_or(|(source, _)| !Arc::ptr_eq(source, &vacuum.groups))
+        {
+            self.sea = Some((vacuum.groups.clone(), Box::new(vacuum.at_pressure(1.))));
+        }
+        &self.sea.as_ref().unwrap().1
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Drag {
@@ -21,7 +51,7 @@ impl Editor {
             Some(edit) => (&edit.craft, &edit.report, Some(edit.index)),
             None => (&self.craft, &self.report, self.selected),
         };
-        let groups = &report.groups;
+        let groups = &self.estimates.report(report).groups;
         if groups.is_empty() {
             return;
         }

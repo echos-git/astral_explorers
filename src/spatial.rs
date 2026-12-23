@@ -37,7 +37,7 @@ impl DebrisMesh {
     fn plumes(d: &Debris) -> impl Iterator<Item = Plume> + '_ {
         d.instances().iter().enumerate().map(|(slot, v)| {
             let power = if v.firing {
-                (d.engine_output(slot) / v.part.spec().thrust) as f32
+                (d.engine_output(slot) / v.part.spec().thrust_at_pressure(d.pressure_atm())) as f32
             } else {
                 0.
             };
@@ -176,7 +176,7 @@ impl Model {
             instances
                 .iter()
                 .chain(debris.iter().flat_map(|d| d.instances()))
-                .map(|i| i.part.spec().model),
+                .map(|i| i.part.spec().model.as_ref()),
         );
         vehicle::build(&mut self.mesh, instances, deployed, damage);
         // Pick only physical hardware. The deck and exhaust aren't editable.
@@ -222,6 +222,7 @@ impl Model {
         let mut outputs = [Plume::default(); MAX_PARTS];
         let mut firing = false;
         let stage = f.stages().last().unwrap();
+        let atm = f.pressure_atm();
         let count = if matches!(f.status, Status::Flying | Status::Crashed) {
             for (slot, (v, plume)) in instances.iter().zip(&mut outputs).enumerate() {
                 if stage.reaction_motor(slot) {
@@ -231,7 +232,7 @@ impl Model {
                 }
                 let available = stage.engine_output(slot, 1.);
                 if available > 0. {
-                    plume.power = (available / v.part.spec().thrust) as f32;
+                    plume.power = (available / v.part.spec().thrust_at_pressure(atm)) as f32;
                     plume.fixed = stage.engine_output(slot, 0.) > 0.;
                     firing |= stage.engine_output(slot, f.throttle) > 0.;
                 }
@@ -257,8 +258,9 @@ impl Model {
             f.gear(),
             |i| f.part_heat(i),
             |i| {
-                (i < count && stage.reaction_motor(i))
-                    .then(|| (f.engine_output(i) / instances[i].part.spec().thrust) as f32)
+                (i < count && stage.reaction_motor(i)).then(|| {
+                    (f.engine_output(i) / instances[i].part.spec().thrust_at_pressure(atm)) as f32
+                })
             },
         );
         self.active_flex = count as usize;
@@ -502,9 +504,9 @@ impl Camera {
     }
     /// Intersect a pointer ray with a view-parallel plane through the bay.
     /// The resulting position is in metres relative to the deck, Y-up.
-    pub fn bay_point(&self, mx: f32, my: f32, height: f32) -> Vec3 {
+    pub fn bay_point(&self, mx: f32, my: f32, focus: Vec3) -> Vec3 {
         let (_, ray) = self.ray(mx, my);
-        let plane = Vec3::Y * (1. + f64::from(height));
+        let plane = Vec3::Y + focus;
         let distance = (plane - self.eye).dot(self.forward);
         self.eye + ray * distance - Vec3::Y
     }
@@ -560,38 +562,59 @@ pub fn stage_hover(g: &mut Canvas, index: usize) {
     }
     scene[74] = (index + 1) as f32;
 }
-/// Keep the target joint under the pointer as the tentative stack grows.
-/// A new nose lifts the tip relative to the camera. A deeper base lifts
-/// both the eye and the vehicle, keeping the deck beneath the new tail.
-pub fn preview(g: &mut Canvas, index: usize, tip_lift: f32, base_drop: f32) {
-    let s = &mut g.f.scene;
-    s[11] = index as f32;
-    s[57] += tip_lift;
-    s[21] += base_drop;
-    s[72] -= base_drop;
-    s[42] += tip_lift + base_drop;
+pub fn preview(g: &mut Canvas, index: usize) {
+    g.f.scene[11] = index as f32;
 }
 
-pub fn bay_camera(bay: Rect, orbit: &Orbit, size: StackSize) -> Camera {
-    let h = f64::from(size.height());
-    let target = Vec3::Y * (h * (0.5 + orbit.lift) + 1.);
-    Camera::new(
-        orbit,
-        bay,
-        target,
-        Vec3::Y * (f64::from(size.axial) + 1.),
-        (h + 1.).max(11.) / 0.72,
-        0.,
-    )
+/// The origin of the assembly and the camera's framing are independent.
+/// Both positions are in metres above the turntable, with Y pointing up.
+#[derive(Clone, Copy, Debug)]
+pub struct BayView {
+    /// Index of the first part placed, even if the stack grows above it.
+    pub root: usize,
+    pub tip: Vec3,
+    pub focus: Vec3,
+    pub height: f32,
 }
-pub fn bay(
-    g: &mut Canvas,
-    bay: Rect,
-    orbit: &Orbit,
-    instances: &[Instance],
-    size: StackSize,
-) -> Camera {
-    bay_pose(g, bay, orbit, instances, size, false)
+
+impl BayView {
+    fn on_deck(size: StackSize) -> Self {
+        Self {
+            root: 0,
+            tip: Vec3::Y * f64::from(size.axial),
+            focus: Vec3::Y * f64::from(size.height()) * 0.5,
+            height: size.height(),
+        }
+    }
+
+    pub fn camera(self, bay: Rect, orbit: &Orbit) -> Camera {
+        let h = f64::from(self.height);
+        Camera::new(
+            orbit,
+            bay,
+            self.focus + Vec3::Y * (1. + h * orbit.lift),
+            self.tip + Vec3::Y,
+            (h + 1.).max(11.) / 0.72,
+            0.,
+        )
+    }
+
+    pub fn draw(
+        self,
+        g: &mut Canvas,
+        bay: Rect,
+        orbit: &Orbit,
+        instances: &[Instance],
+        gear_down: bool,
+    ) -> Camera {
+        let cam = self.camera(bay, orbit);
+        g.f.model.update(instances, gear_down, true, &[], &[], &[]);
+        let s = &mut g.f.scene;
+        s[42] = self.tip.y as f32;
+        put(s, 39, Vec3::new(-0.43, 0.72, 0.62).normalized());
+        cam.submit(s, Vec3::X, Vec3::Y, Vec3::Y);
+        cam
+    }
 }
 
 /// Inspect the same articulated mesh as flight. The editor animates
@@ -626,13 +649,7 @@ pub fn bay_pose(
     size: StackSize,
     gear_down: bool,
 ) -> Camera {
-    let cam = bay_camera(bay, orbit, size);
-    g.f.model.update(instances, gear_down, true, &[], &[], &[]);
-    let s = &mut g.f.scene;
-    s[42] = size.axial;
-    put(s, 39, Vec3::new(-0.43, 0.72, 0.62).normalized());
-    cam.submit(s, Vec3::X, Vec3::Y, Vec3::Y);
-    cam
+    BayView::on_deck(size).draw(g, bay, orbit, instances, gear_down)
 }
 
 /// Only the body near the eye can resolve metre-scale grain. Reduce its
@@ -836,11 +853,8 @@ mod tests {
             lift: 0.12,
             ..Orbit::default()
         };
-        let camera = bay_camera(
-            rect(0., 64., 1440., 790.),
-            &orbit,
-            Craft::default().check().size,
-        );
+        let camera = BayView::on_deck(Craft::default().check().size)
+            .camera(rect(0., 64., 1440., 790.), &orbit);
         let (mx, my) = camera.project(2.17, 11.5, -1.2);
         let (origin, direction) = camera.ray(mx, my);
         let target = Vec3::new(2.17, -11.5, -1.2);

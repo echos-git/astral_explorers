@@ -13,6 +13,7 @@ mod platform;
 mod sound;
 mod spatial;
 mod terrain_quality;
+mod thumbnails;
 mod ui_scale;
 mod vehicle;
 mod view_bytes;
@@ -181,6 +182,7 @@ fn main() -> Result<(), &'static str> {
         };
         return platform::replay(&source, &out);
     }
+    astral_explorers::craft::load_parts()?;
     let mut game = Game::default();
     if matches!(mode.as_deref(), None | Some("--capture")) {
         game.ui_scale = ui_scale::UiScale::startup(mode.is_none())?;
@@ -271,14 +273,17 @@ fn main() -> Result<(), &'static str> {
                 && let Some(option) = args.next()
             {
                 match option.as_str() {
+                    "--category" => {
+                        let name = args.next().ok_or("--category requires a part category")?;
+                        game.editor.capture_category(&name)?;
+                    }
                     "--jets" => game.editor.load_jets(),
                     "--legs" | "--blocked-legs" => {
                         if option == "--blocked-legs" {
                             let craft = astral_explorers::craft::Craft::decode(include_str!(
                                 "../examples/gear-fit.craft"
                             ))?;
-                            game.editor.report = craft.check();
-                            game.editor.craft = craft;
+                            game.editor.replace(craft);
                         }
                         game.editor.capture_legs(seconds(args.next(), 2.4)?)?;
                     }
@@ -301,15 +306,14 @@ fn main() -> Result<(), &'static str> {
                             craft = craft.with_welds(seams)?;
                             game.editor.show_loads();
                         }
-                        game.editor.report = craft.check();
-                        game.editor.craft = craft;
+                        game.editor.replace(craft);
                         if option == "--welds" {
                             game.editor.open_welds();
                         }
                     }
                     _ => {
                         return Err(
-                            "Expected --welds, --loads, --wind, --jets, --legs, --blocked-legs or --rendezvous",
+                            "Expected --category, --welds, --loads, --wind, --jets, --legs, --blocked-legs or --rendezvous",
                         );
                     }
                 }
@@ -323,8 +327,7 @@ fn main() -> Result<(), &'static str> {
                 } else {
                     "KSP7 0 Aa"
                 })?;
-                game.editor.report = craft.check();
-                game.editor.craft = craft;
+                game.editor.replace(craft);
             }
             let replay = matches!(mode.as_str(), "recording" | "saved-flight");
             if replay {
@@ -614,7 +617,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|timeline FILE TICK TRACE.csv [--map]|pad|flight|entry|crash|scrape|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node | --focus-body vale|lune]]"
+                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--category NAME|--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|timeline FILE TICK TRACE.csv [--map]|pad|flight|entry|crash|scrape|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node | --focus-body vale|lune]]"
             );
             std::process::exit(2)
         }

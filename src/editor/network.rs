@@ -68,13 +68,8 @@ impl Editor {
         let setup = &mut self.network;
         let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
         g.scene(0, bay, time);
-        spatial::bay(
-            g,
-            bay,
-            &self.orbit,
-            self.report.instances(),
-            self.report.size,
-        );
+        self.view
+            .draw(g, bay, &self.orbit, self.report.instances(), false);
         rails(g);
         g.txt(
             26.,
