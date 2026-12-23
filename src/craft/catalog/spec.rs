@@ -1,6 +1,23 @@
 //! Runtime part records. Decode and validate these once before publishing the catalogue.
 use serde::{Deserialize, Deserializer, de};
 
+/// The assembly tab can differ from a part's physical role. For example,
+/// a launch escape tower is a solid motor filed under Utility.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PartCategory {
+    Pods,
+    FuelTanks,
+    Engines,
+    Control,
+    Structural,
+    Coupling,
+    Aerodynamics,
+    Ground,
+    Electrical,
+    Utility,
+}
+
 /// Reusable socket and geometry templates shared by contact and both renderers.
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
@@ -103,6 +120,7 @@ pub struct Spec {
     pub solid: bool,
     #[serde(default)]
     pub fins: bool,
+    pub category: Option<PartCategory>,
     #[serde(default)]
     pub crush_depth: f32,
     /// Multiplier on the elastic compliance of this member's shell.
@@ -419,7 +437,7 @@ impl Spec {
 
 #[cfg(test)]
 mod tests {
-    use super::{Profile, Spec};
+    use super::{PartCategory, Profile, Spec};
 
     fn parse(profile: &str, extra: &str) -> Result<Spec, String> {
         let input = format!(
@@ -439,6 +457,17 @@ mod tests {
         toml::from_str::<Spec>(&input)
             .map_err(|e| e.to_string())?
             .checked()
+    }
+
+    #[test]
+    fn picker_category_is_independent_of_shape() {
+        let part = parse(
+            r#"shape = "module""#,
+            "code = 1\ncategory = \"aerodynamics\"",
+        )
+        .unwrap();
+        assert_eq!(part.category, Some(PartCategory::Aerodynamics));
+        assert!(parse(r#"shape = "module""#, "code = 1\ncategory = \"typo\"").is_err());
     }
 
     #[test]

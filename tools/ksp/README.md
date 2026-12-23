@@ -25,7 +25,9 @@ For assembly thumbnails the converter checks each part's `@thumbs` folders up to
 
 The assembly bay loads each image on first use. For the other 12 parts it renders a lit, angled preview from the converted mesh and diffuse maps. It also uses this preview if the local thumbnail file is missing. The catalogue, staging list and drag cursor share the cached image. Native Astral parts keep their original drawings.
 
-The local KSP 1.12.x test installation yielded 156 base parts and 62 expansion parts from 489 part records, with 271 exclusions and no errors. Different versions or expansion sets can change the totals. The converter recognizes the older `Propulsion` category for tanks and motors. It reads DDS, PNG and TGA textures, including assets with obsolete MBM references that now ship as DDS. Native MBM files are unsupported. Run `python3.14 -B -m unittest discover -s tools` for synthetic configuration and model checks without KSP.
+The converter preserves each part’s KSP editor category. For example, the Vernor goes in **Command and Control** and the Launch Escape System goes in **Utility**. Older `Propulsion` entries go in **Fuel Tanks** or **Engines** according to their function. Re-run the converter and relaunch to pick up these categories on an existing installation. The VAB hides empty tabs.
+
+The local KSP 1.12.x test installation yielded 156 base parts and 62 expansion parts from 489 part records, with 271 exclusions and no errors. Different versions or expansion sets can change the totals. The converter reads DDS, PNG and TGA textures, including assets with obsolete MBM references that now ship as DDS. Native MBM files are unsupported. Run `python3.14 -B -m unittest discover -s tools` for synthetic configuration and model checks without KSP.
 
 To check the installed catalogue, run the following command on macOS. It assembles and saves a design for every imported part, steps the flight simulation, checks recording compatibility, decodes every mesh and texture reference and checks the framing and transparency of the thumbnails.
 

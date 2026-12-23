@@ -265,6 +265,10 @@ fn main() -> Result<(), &'static str> {
                 && let Some(option) = args.next()
             {
                 match option.as_str() {
+                    "--category" => {
+                        let name = args.next().ok_or("--category requires a part category")?;
+                        game.editor.capture_category(&name)?;
+                    }
                     "--jets" => game.editor.load_jets(),
                     "--legs" | "--blocked-legs" => {
                         if option == "--blocked-legs" {
@@ -301,7 +305,7 @@ fn main() -> Result<(), &'static str> {
                     }
                     _ => {
                         return Err(
-                            "Expected --welds, --loads, --wind, --jets, --legs, --blocked-legs or --rendezvous",
+                            "Expected --category, --welds, --loads, --wind, --jets, --legs, --blocked-legs or --rendezvous",
                         );
                     }
                 }
@@ -605,7 +609,7 @@ fn main() -> Result<(), &'static str> {
         }
         _ => {
             eprintln!(
-                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|timeline FILE TICK TRACE.csv [--map]|pad|flight|entry|crash|scrape|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node | --focus-body vale|lune]]"
+                "Usage: astral-explorers [--mission | --replay-frame FRAME.kfr PATH | --capture PATH [bay [--category NAME|--welds|--loads|--wind|--jets]|recording FILE [--tick N] [--map] [--save-flight DIR]|saved-flight DIR|timeline FILE TICK TRACE.csv [--map]|pad|flight|entry|crash|scrape|splash|jets|slide|program FILE|rendezvous [--impact|--formation]|map [--rendezvous [--impact|--formation]]] [SECONDS] [MAP_AZIMUTH TILT ZOOM [X Y [--right-click]] | --camera MODE ZOOM] [--menu] [--ground] [--loads] [--aero] [--node MET PROGRADE NORMAL RADIAL]... [--focus-node | --focus-body vale|lune]]"
             );
             std::process::exit(2)
         }

@@ -129,6 +129,19 @@ def equipment(fields, modules, resources, notes):
 
 LIQUID = {"LiquidFuel", "Oxidizer"}
 MOTORS = {"ModuleEngines", "ModuleEnginesFX", "ModuleRCSFX"}
+# Preserve the editor tab independently of the physics profile. For example,
+# the escape tower is a solid motor in Utility and the Vernor is in Control.
+CATEGORIES = {
+    "pods": "pods",
+    "fueltank": "fuel_tanks",
+    "engine": "engines",
+    "control": "control",
+    "structural": "structural",
+    "coupling": "coupling",
+    "aero": "aerodynamics",
+    "electrical": "electrical",
+    "utility": "utility",
+}
 
 
 def propulsion(part, fields, modules, resources, radial, notes):
@@ -220,8 +233,7 @@ def classify(category, part, fields, modules, resources, radial, notes):
 def definition(part: Node, titles: dict[str, str]):
     """Return TOML fields, whether to align a wall model, and conversion notes."""
     category = part.get("category", "none").lower()
-    if category not in {"pods", "electrical", "control", "utility", "engine",
-                        "propulsion", "fueltank", "coupling", "structural", "aero"}:
+    if category not in CATEGORIES and category != "propulsion":
         raise Unsupported(f"excluded category {category}")
     if part.get("TechHidden", "").lower() == "true":
         raise Unsupported("hidden part")
@@ -240,6 +252,9 @@ def definition(part: Node, titles: dict[str, str]):
     radial = rules[:2] == ["0", "1"]
     notes = []
     shape, kind = classify(category, part, fields, modules, resources, radial, notes)
+    if category == "propulsion":
+        category = "fueltank" if shape == "tank" else "engine"
+    fields["category"] = CATEGORIES[category]
     if shape in {"booster", "jet", "rail"}:
         radial = True
     fields["profile"] = dict(shape=shape)

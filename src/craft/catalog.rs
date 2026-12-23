@@ -8,7 +8,7 @@ pub struct Part(NonZeroU16);
 
 mod spec;
 use Profile::*;
-pub use spec::{Profile, Spec};
+pub use spec::{PartCategory, Profile, Spec};
 mod load;
 pub(crate) use load::catalogue_stamp;
 pub use load::{load_parts, parts};
@@ -74,6 +74,30 @@ impl Part {
     #[inline]
     pub fn spec(self) -> &'static Spec {
         &load::catalogue().specs[self.0.get() as usize - 1]
+    }
+
+    /// Hand-written parts may omit the tab when the primary function
+    /// already identifies it. Imported parts specify the editor category.
+    pub fn category(self) -> PartCategory {
+        use PartCategory::*;
+        let s = self.spec();
+        if let Some(category) = s.category {
+            return category;
+        }
+        match s.profile {
+            Pod => Pods,
+            Tank { .. } => FuelTanks,
+            Engine { .. } | Booster => Engines,
+            Jet => Control,
+            Adapter { .. } => Structural,
+            Separator | Rail => Coupling,
+            Legs => Ground,
+            Module { .. } if self.command() => Pods,
+            Module { .. } if s.cabin || self.chute() => Utility,
+            Module { .. } if s.torque > 0. || s.roll_torque > 0. => Control,
+            Module { .. } if s.capacity > 0. || s.solar > 0. || s.generator > 0. => Electrical,
+            Module { .. } => Structural,
+        }
     }
 
     pub fn motor(self) -> bool {

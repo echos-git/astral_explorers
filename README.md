@@ -51,7 +51,7 @@ In flight, time warp slows as the craft descends through the minimum altitudes b
 
 ## Power a spacecraft
 
-Open **Command** in the assembly bay. Build a **Relay** probe with a **Cell 500** battery, a **Gyro** wheel and a T-22. Attach **Helio** panels to the tank wall. Click **Orbit**, switch off SAS with **T** and hold **S** for a brief pulse. The lower right shows stored electric charge (EC), capacity and net EC/s. Hover over a tile in the bay for part ratings.
+In the assembly bay, pick **Relay** from **Pods**. Add a **Cell 500** battery from **Electrical**, a **Gyro** wheel from **Command and Control** and a T-22 from **Fuel Tanks**. Go back to **Electrical** and attach **Helio** panels to the tank wall. Click **Orbit**, switch off SAS with **T** and hold **S** for a brief pulse. The lower right shows stored electric charge (EC), capacity and net EC/s. Hover over a tile in the bay for part ratings.
 
 - **Relay** uses 0.1 EC/s continuously. If the bus goes dead, probe command, steering and liquid throttle shut off. Sunlight can bring control back. A crewed pod keeps command without power. Aster has three nominal seats and the Vista cabin adds four. There is no crew roster. Bare test rigs without any command part retain direct controls.
 - Wheels provide torque on all three axes without propellant or momentum saturation. Power use follows the largest commanded axis fraction. Aster includes a wheel. A tank alone cannot turn in a vacuum.
@@ -60,7 +60,7 @@ Open **Command** in the assembly bay. Build a **Relay** probe with a **Cell 500*
 
 ## Recover a capsule
 
-Add **Cirrus** above Aster or attach a pair of **Nimbus** packs to its sides from **Landing**. The bay puts parachutes on the last staging row by default. Press **Space** on their row to arm them. A pack waits for descent in Vale's atmosphere, at least 0.04 atm of pressure and dynamic pressure at or below 12 kPa. The canopy opens partway above 1,000 m over the surface and spreads to full diameter over six seconds below it. Opening too low can still end in a crash. Above 24 kPa an open pack tears. Touchdown releases open canopies.
+Open **Utility** and add **Cirrus** above Aster or attach a pair of **Nimbus** packs to its sides. The bay puts parachutes on the last staging row by default. Press **Space** on their row to arm them. A pack waits for descent in Vale's atmosphere, at least 0.04 atm of pressure and dynamic pressure at or below 12 kPa. The canopy opens partway above 1,000 m over the surface and spreads to full diameter over six seconds below it. Opening too low can still end in a crash. Above 24 kPa an open pack tears. Touchdown releases open canopies.
 
 Run `cargo run --locked -- --capture target/cirrus.png chute 8` for an eight-second view of the 480 m drop test. The trajectory preview holds the current opening fixed.
 
@@ -136,7 +136,9 @@ Press **Esc** to pause. Choose **Save run** (**S**) and wait for **Run saved**. 
 
 **Any nonempty design can go to the pad.** Try a tank on its own. A stage with no fuel or no exposed motor stays on the rotating pad. An underpowered motor can burn fuel until the craft becomes light enough to lift off. You can still stage on the pad and press **Z** to throttle up.
 
-The tabs down the left side filter the parts list. The grid tab shows **All parts**. Scroll over the parts list or drag its scrollbar to browse longer categories. The keys **1–9**, **0**, **−** and **=** follow the first twelve visible tiles. The top-left tools select placement, translation, rotation and welding. Use the row above the symmetry wheel to check mass, thrust, loads, aerodynamics and landing gear. The bottom bar shows vehicle totals and previews changes while you place a part.
+The grid tab shows **All parts**. Hover over a tab on the left to see its name. The tabs follow KSP’s order and hide empty categories. Look for probes in **Pods**, reaction wheels and RCS thrusters in **Command and Control**, landing legs in **Ground** and parachutes and passenger cabins in **Utility**. To capture a tab, run `cargo run --locked -- --capture target/electrical.png bay --category Electrical`.
+
+Scroll over the parts list or drag its scrollbar to browse longer categories. The keys **1–9**, **0**, **−** and **=** follow the first twelve visible tiles. The top-left tools select placement, translation, rotation and welding. Use the row above the symmetry wheel to check mass, thrust, loads, aerodynamics and landing gear. The bottom bar shows vehicle totals and previews changes while you place a part.
 
 **Demo** restores Kestrel. To rebuild it, choose **New**, **Auto** and **2×**, then press **1 2 3 4 5 9 6 7 8**. The stack decoupler (5) creates a stage break. The fixed adaptor (9) widens the stack from 2.65 to 3.40 m. Each can be used on its own.
 
@@ -358,6 +360,8 @@ heat_limit = 850
 Set `flex` to change how far this part's shell deforms under the same force or torque. The value must be finite and positive. All stock parts use the default of `1.0`. With `0.8`, the shell contributes 20% less elastic motion in compression, shear, bending and twist. Width and length still matter. The neighboring part and the fitting contribute their own motion. This setting leaves yield and impact ratings unchanged, although greater travel can reach a deflection limit sooner. The assembly step bakes each part's contribution into its connections.
 
 Use a unique name starting with an uppercase ASCII letter and a permanent code. A quoted ASCII character uses its byte value, so `"1"` is code 49. You can also use an integer from 0 to 65535. Never reuse a retired code. Codes `0xFE`, `0xFF` and `0xFF01` belong to the `[[test_parts]]` fixtures. Order controls the assembly tiles. The picker shows three parts per row and scrolls when the list exceeds the available height. Reordering preserves saved designs.
+
+By default the assembly bay groups a part by its primary function. To choose a tab explicitly, set `category = "electrical"` or use one of `pods`, `fuel_tanks`, `engines`, `control`, `structural`, `coupling`, `aerodynamics`, `ground` or `utility`. This setting only affects the picker.
 
 The [loader](src/craft/catalog/load.rs) reads and validates both manifests once at launch. It rejects unknown fields, duplicate names or codes, missing preset identities and invalid [ratings and dimensions](src/craft/catalog/spec.rs). Keep the names and codes of [built-in presets](src/craft/catalog.rs) stable. Additional entries only need TOML. Running flights and recordings keep their original catalogue until exit.
 

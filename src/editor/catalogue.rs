@@ -2,73 +2,68 @@
 //! same order. Keep the picker separate from the controls below it.
 use super::*;
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+use Category::{All, Group};
+use craft::PartCategory::{self, *};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Category {
     #[default]
     All,
-    Command,
-    Tanks,
-    Engines,
-    Coupling,
-    Landing,
+    Group(PartCategory),
 }
 
 impl Category {
-    const TABS: [Self; 6] = [
-        Self::All,
-        Self::Command,
-        Self::Tanks,
-        Self::Engines,
-        Self::Coupling,
-        Self::Landing,
+    const TABS: [Self; 11] = [
+        All,
+        Group(Pods),
+        Group(FuelTanks),
+        Group(Engines),
+        Group(Control),
+        Group(Structural),
+        Group(Coupling),
+        Group(Aerodynamics),
+        Group(Ground),
+        Group(Electrical),
+        Group(Utility),
     ];
 
     fn name(self) -> &'static str {
         match self {
-            Self::All => "All parts",
-            Self::Command => "Command",
-            Self::Tanks => "Fuel tanks",
-            Self::Engines => "Engines",
-            Self::Coupling => "Coupling",
-            Self::Landing => "Landing",
+            All => "All parts",
+            Group(Pods) => "Pods",
+            Group(FuelTanks) => "Fuel Tanks",
+            Group(Engines) => "Engines",
+            Group(Control) => "Command and Control",
+            Group(Structural) => "Structural",
+            Group(Coupling) => "Coupling",
+            Group(Aerodynamics) => "Aerodynamics",
+            Group(Ground) => "Ground",
+            Group(Electrical) => "Electrical",
+            Group(Utility) => "Utility",
         }
     }
 
     fn includes(self, part: Part) -> bool {
-        self == Self::All
-            || self
-                == match part.spec().profile {
-                    Profile::Module { .. } if part.chute() => Self::Landing,
-                    _ if part.command() || part.spec().crew > 0 => Self::Command,
-                    Profile::Module { .. }
-                        if part.spec().crew == 0
-                            && !part.spec().probe
-                            && part.spec().torque == 0.
-                            && part.spec().capacity == 0.
-                            && part.spec().solar == 0.
-                            && part.spec().generator == 0. =>
-                    {
-                        Self::Coupling
-                    }
-                    Profile::Pod | Profile::Module { .. } => Self::Command,
-                    Profile::Tank { .. } => Self::Tanks,
-                    Profile::Engine { .. } | Profile::Booster | Profile::Jet => Self::Engines,
-                    Profile::Separator | Profile::Rail | Profile::Adapter { .. } => Self::Coupling,
-                    Profile::Legs => Self::Landing,
-                }
+        self == All || self == Group(part.category())
+    }
+
+    fn tabs(parts: &[Part]) -> impl Iterator<Item = Self> + Clone {
+        Self::TABS.into_iter().filter(move |&category| {
+            category == All || parts.iter().any(|&part| category.includes(part))
+        })
     }
 
     fn icon(self, g: &mut Canvas, r: Rect, c: Color) {
         let (x, y) = (r.cx(), r.cy());
         match self {
-            Self::All => {
+            All => {
                 for dx in [-10., 1.] {
                     for dy in [-10., 1.] {
                         bevel(g, rect(x + dx, y + dy, 9., 9.), 1., c, mix(c, BLACK, 0.25));
                     }
                 }
             }
-            Self::Command => {
+            Group(Pods) => {
                 g.quad(
                     [
                         (x - 4., y - 9.),
@@ -81,13 +76,13 @@ impl Category {
                 g.fill(rect(x - 5., y - 4., 10., 4.), BLACK);
                 g.fill(rect(x - 11., y + 9., 22., 2.), c);
             }
-            Self::Tanks => {
+            Group(FuelTanks) => {
                 g.rounded(rect(x - 8., y - 11., 16., 22.), 4., c);
                 for dy in [-6., 4.] {
                     g.fill(rect(x - 8., y + dy, 16., 2.), BLACK);
                 }
             }
-            Self::Engines => {
+            Group(Engines) => {
                 g.fill(rect(x - 9., y - 10., 18., 4.), c);
                 g.quad(
                     [
@@ -102,7 +97,26 @@ impl Category {
                     g.line((x + dx, y + 8.), (x + dx, y + 12.), 2., GOLD);
                 }
             }
-            Self::Coupling => {
+            Group(Control) => {
+                g.ring(x, y, 8.5, 2., c);
+                for sign in [-1., 1.] {
+                    g.line((x + 6. * sign, y), (x + 12. * sign, y), 2., c);
+                    g.line((x, y + 6. * sign), (x, y + 12. * sign), 2., c);
+                }
+                g.circle(x, y, 3., GOLD);
+            }
+            Group(Structural) => {
+                for dx in [-8., 6.] {
+                    g.fill(rect(x + dx, y - 11., 2., 22.), c);
+                }
+                for dy in [-11., -1., 9.] {
+                    g.fill(rect(x - 8., y + dy, 16., 2.), c);
+                }
+                for dy in [-10., 10.] {
+                    g.line((x - 7., y + dy), (x + 7., y), 2., c);
+                }
+            }
+            Group(Coupling) => {
                 for dy in [-9., 5.] {
                     g.fill(rect(x - 11., y + dy, 22., 4.), c);
                 }
@@ -110,7 +124,38 @@ impl Category {
                     g.line((x + dx, y + 3.), (x + dx + 3., y - 3.), 3., GOLD);
                 }
             }
-            Self::Landing => legs::icon(g, x, y, 12.),
+            Group(Aerodynamics) => {
+                for sign in [-1., 1.] {
+                    g.triangle((x, y - 12.), (x + 12. * sign, y + 9.), (x, y + 4.), c);
+                }
+                g.line((x, y - 4.), (x, y + 9.), 2., STEEL);
+            }
+            Group(Ground) => legs::icon(g, x, y, 12.),
+            Group(Electrical) => {
+                g.quad(
+                    [
+                        (x, y - 12.),
+                        (x + 7., y - 12.),
+                        (x, y + 1.),
+                        (x - 9., y + 1.),
+                    ],
+                    [c; 4],
+                );
+                g.triangle((x - 1., y - 2.), (x + 9., y - 2.), (x - 5., y + 13.), c);
+            }
+            Group(Utility) => {
+                for dx in [-10., 0., 10.] {
+                    g.line((x + dx, y - 2.), (x, y + 8.), 1.6, c);
+                }
+                g.rounded(rect(x - 3., y + 6., 6., 5.), 1., GOLD);
+                let mut previous = (x - 11., y - 1.);
+                for i in 1..=12 {
+                    let (s, co) = (i as f32 * std::f32::consts::PI / 12.).sin_cos();
+                    let next = (x - 11. * co, y - 1. - 10. * s);
+                    g.triangle((x, y - 1.), previous, next, c);
+                    previous = next;
+                }
+            }
         }
     }
 }
@@ -236,6 +281,14 @@ fn part_icon(g: &mut Canvas, b: Rect, p: Part, color: Color) {
 }
 
 impl Editor {
+    pub(crate) fn capture_category(&mut self, name: &str) -> Result<(), &'static str> {
+        self.category = Category::tabs(craft::parts())
+            .find(|tab| tab.name().eq_ignore_ascii_case(name))
+            .ok_or("Unknown or empty part category. Use the name shown in the assembly bay.")?;
+        self.catalogue_scroll = Scroll::default();
+        Ok(())
+    }
+
     pub(super) fn catalogue(&mut self, g: &mut Canvas, parts: &[Part]) -> Option<(Part, f32)> {
         let r = bounds(g.h);
         let holding = self.grip.is_some();
@@ -243,7 +296,8 @@ impl Editor {
         g.fill(rect(0., r.y + 43., 47., r.h - 43.), 0x1c2126ff);
         g.fill(rect(r.right() - 2., r.y, 2., r.h), BLACK);
         let mut hint = None;
-        for (i, category) in Category::TABS.into_iter().enumerate() {
+        let tabs = Category::tabs(parts).enumerate();
+        for (i, category) in tabs.clone() {
             let b = tab(i);
             if g.clicked(b) {
                 self.category = category;
@@ -253,7 +307,7 @@ impl Editor {
                 hint = Some(category.name());
             }
         }
-        for (i, category) in Category::TABS.into_iter().enumerate() {
+        for (i, category) in tabs {
             let b = tab(i);
             let selected = category == self.category;
             key(g, b, "", selected);
@@ -280,8 +334,10 @@ impl Editor {
         let head = rect(0., TOP, LEFT, 43.);
         g.gradient(head, 0x47525aff, 0x343a40ff);
         g.fill(rect(0., head.bottom(), LEFT, 1.), BLACK);
-        g.txt(14., head.y + 11., 16., WHITE, BOLD, self.category.name());
         let badge = rect(LEFT - 65., head.y + 9., 54., 25.);
+        let name = self.category.name();
+        let size = 16. * ((badge.x - 22.) / crate::platform::measure(name, 16., BOLD)).min(1.);
+        g.txt(14., head.cy() - size * 0.65, size, WHITE, BOLD, name);
         well(g, badge);
         g.center(
             badge.cx(),
@@ -476,7 +532,7 @@ mod tests {
         e.catalogue_scroll.row = 1.;
         press(&mut e, tab(2));
         assert_eq!(e.catalogue_scroll.row, 0.);
-        assert!(e.category == Category::Tanks);
+        assert!(e.category == Group(FuelTanks));
         let mut input = test_input();
         input.hits[b'1' as usize] = 1;
         e.draw(&mut Canvas::new(&mut Frame::default(), &input), 0.);
@@ -489,11 +545,80 @@ mod tests {
     }
 
     #[test]
+    fn stock_parts_follow_their_primary_function() {
+        use astral_explorers::craft::stock::*;
+        for (category, parts) in [
+            (Pods, &[Capsule, Probe][..]),
+            (FuelTanks, &[Tank, Core]),
+            (Engines, &[Engine, Main, Booster]),
+            (Control, &[Jet, Wheel]),
+            (Structural, &[Adapter]),
+            (Coupling, &[Split, Radial]),
+            (Ground, &[Gear]),
+            (Electrical, &[Battery, Generator, Solar]),
+            (Utility, &[Cabin, Parachute, SideChute]),
+        ] {
+            for &part in parts {
+                assert_eq!(part.category(), category, "{}", part.spec().title);
+            }
+        }
+    }
+
+    #[test]
+    fn category_clicks_filter_tiles_and_skip_empty_groups() {
+        use astral_explorers::craft::stock::{Battery, Jet, Parachute, Solar, Wheel};
+        let parts = [Jet, Solar, Wheel, Parachute, Battery];
+        let mut editor = Editor::default();
+        assert!(Category::tabs(&parts).eq([
+            All,
+            Group(Control),
+            Group(Electrical),
+            Group(Utility)
+        ]));
+        for (i, name, expected) in [
+            (1, "Command and Control", &[Jet, Wheel][..]),
+            (2, "Electrical", &[Solar, Battery]),
+            (3, "Utility", &[Parachute]),
+            (0, "All parts", &parts),
+        ] {
+            let button = tab(i);
+            let mut input = Input {
+                mx: button.cx(),
+                my: button.cy(),
+                pressed: true,
+                ..test_input()
+            };
+            let mut frame = Frame::default();
+            editor.catalogue(&mut Canvas::new(&mut frame, &input), &parts);
+            assert_eq!(editor.category.name(), name);
+            let title = frame.texts.iter().find(|t| t.text == name).unwrap();
+            assert!(title.x + crate::platform::measure(name, title.size, BOLD) < LEFT - 65.);
+            assert!(
+                frame
+                    .texts
+                    .iter()
+                    .any(|t| t.text == format!("{:02}", expected.len()))
+            );
+            input.pressed = false;
+            for j in 0..=expected.len() {
+                let b = tile(input.height, j);
+                input.mx = b.cx();
+                input.my = b.cy();
+                assert_eq!(
+                    draw_list(&mut editor, &parts, &input),
+                    expected.get(j).copied()
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_last_full_row_clears_the_controls_and_each_part_has_one_category() {
         for h in [850., 1020., 1458.] {
             let last = tile(h, rows(h) * COLUMNS - 1);
             assert!(last.bottom() <= bounds(h).bottom() - 30.);
             assert!(last.right() < LEFT);
+            assert!(tab(Category::TABS.len() - 1).bottom() <= bounds(h).bottom() - HELP);
         }
         for &p in craft::parts() {
             assert_eq!(

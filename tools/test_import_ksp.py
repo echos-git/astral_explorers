@@ -60,6 +60,7 @@ class ConfigTests(unittest.TestCase):
     def test_probe_has_separate_storage_idle_draw_and_wheel_cost(self):
         fields, radial, _ = definition(part(PROBE), {"#test": 'Unit "Atlas" node'})
         self.assertFalse(radial)
+        self.assertEqual(fields["category"], "pods")
         self.assertTrue(fields["probe"])
         self.assertEqual(fields["label"], "Atlas")
         self.assertEqual(fields["dry"], 250)
@@ -74,6 +75,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_cabin_is_not_a_command_station(self):
         cabin, _, _ = definition(part("CrewCapacity = 3", "Utility"), {})
+        self.assertEqual(cabin["category"], "utility")
         self.assertEqual(cabin["crew"], 3)
         self.assertTrue(cabin["cabin"])
         pod, _, _ = definition(part("CrewCapacity = 2\nMODULE { name = ModuleCommand }"), {})
@@ -122,6 +124,7 @@ class ConfigTests(unittest.TestCase):
             }
         """
         engine, _, _ = definition(part(motor, "Engine"), {})
+        self.assertEqual(engine["category"], "engines")
         self.assertEqual(engine["thrust"], 14000)
         self.assertEqual(engine["isp"], 300)
         self.assertEqual(engine["isp_sea_level"], 240)
@@ -131,13 +134,17 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(engine["profile"]["shape"], "engine")
         legacy, _, _ = definition(part(motor, "Propulsion"), {})
         self.assertEqual(legacy, engine)
-        tank, _, _ = definition(part("""
+        resources = """
             RESOURCE { name = LiquidFuel
                 amount = 45 }
             RESOURCE { name = Oxidizer
                 amount = 55 }
-        """, "FuelTank"), {})
+        """
+        tank, _, _ = definition(part(resources, "FuelTank"), {})
+        self.assertEqual(tank["category"], "fuel_tanks")
         self.assertEqual(tank["fuel"], 500)
+        legacy, _, _ = definition(part(resources + motor, "Propulsion"), {})
+        self.assertEqual(legacy, tank)
         with self.assertRaises(Unsupported):
             definition(part(motor.replace("Oxidizer", "IntakeAir"), "Engine"), {})
 
@@ -167,6 +174,18 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("isp_sea_level", booster)
         self.assertEqual(booster["fuel"], 600)
         self.assertEqual(booster["profile"]["shape"], "booster")
+
+    def test_editor_tabs_follow_source_even_when_profiles_match(self):
+        rail = "attachRules = 0,1,0,0,1\nMODULE { name = ModuleAnchoredDecoupler }"
+        for category, expected, body in (
+            ("Structural", "structural", rail),
+            ("Coupling", "coupling", rail),
+            ("Structural", "structural", ""),
+            ("Aero", "aerodynamics", ""),
+        ):
+            with self.subTest(category=category, body=body):
+                fields, _, _ = definition(part(body, category), {})
+                self.assertEqual(fields["category"], expected)
 
     def test_excluded_categories_do_not_import_auxiliary_batteries(self):
         for category in ("Science", "Cargo", "Robotics", "none", "Ground"):
@@ -267,29 +286,32 @@ class ConversionTests(unittest.TestCase):
         with TemporaryDirectory() as temporary:
             output = Path(temporary)
             (output / "models").mkdir()
-            for shape, category, body in (
-                ("rail", "Coupling", """attachRules = 0,1,0,0,1
-                    MODULE { name = ModuleAnchoredDecoupler }"""),
-                ("jet", "Control", """MODULE {
-                    name = ModuleRCSFX
-                    thrusterPower = 2
-                    PROPELLANT { name = LiquidFuel }
-                    PROPELLANT { name = Oxidizer }
-                    atmosphereCurve { key = 0 250 }
-                }"""),
-                ("booster", "Propulsion", """MODULE {
+            solid = """MODULE {
                     name = ModuleEngines
                     maxThrust = 5
                     PROPELLANT { name = SolidFuel }
                     atmosphereCurve { key = 0 250 }
                 }
                 RESOURCE { name = SolidFuel
-                    amount = 3 }"""),
+                    amount = 3 }"""
+            for shape, category, tab, body in (
+                ("rail", "Coupling", "coupling", """attachRules = 0,1,0,0,1
+                    MODULE { name = ModuleAnchoredDecoupler }"""),
+                ("jet", "Control", "control", """MODULE {
+                    name = ModuleRCSFX
+                    thrusterPower = 2
+                    PROPELLANT { name = LiquidFuel }
+                    PROPELLANT { name = Oxidizer }
+                    atmosphereCurve { key = 0 250 }
+                }"""),
+                ("booster", "Propulsion", "engines", solid),
+                ("booster", "Utility", "utility", solid),
             ):
-                with self.subTest(shape=shape):
+                with self.subTest(shape=shape, category=category):
                     node = part(body, category)
                     fields, radial, _ = definition(node, {})
                     self.assertEqual(fields["profile"]["shape"], shape)
+                    self.assertEqual(fields["category"], tab)
                     bake_model(None, None, node, fields, radial, output, read_model)
                     self.assertEqual(fields["width"], 0.5)
                     self.assertEqual(fields["mount_depth"], 1.5)
@@ -327,6 +349,7 @@ class ConversionTests(unittest.TestCase):
             original = catalogue.read_bytes()
             self.assertIn("*", (output / ".gitignore").read_text().splitlines())
             item = tomllib.loads(original.decode())["parts"][0]
+            self.assertEqual(item["category"], "electrical")
             self.assertEqual(item["title"], 'Unit "A" \\ \\')
             self.assertEqual(item["width"], 0.5)
             self.assertEqual(item["mount_depth"], 1.5)
