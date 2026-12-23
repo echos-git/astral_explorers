@@ -95,13 +95,50 @@ The stock motors now lose thrust in atmosphere at the same propellant flow.
 The reference run with `--cpu --record-only` landed Kestrel 118 ticks later,
 with 20 contact groups among the released parts. The orbital encounters
 kept their tick counts and contact payloads. All five files carry the new
-catalogue stamp. The timing and worker counts below describe earlier runs.
+catalogue stamp. The historical timings below use an earlier version.
+
+## Independent descent
+
+On [a clear pilot path](../../src/intercraft.rs), advance the active craft
+once over an ordinary control interval. Keep that result private. The
+detached bodies may need shorter steps for impacts, a fracture or a
+rebound. Check every new track against the pilot's whole sweep. If a
+possible interaction appears, discard the trial and its events and
+repeat on the common clock. Target tracking, shared supports, tank
+ruptures and warp still use that clock.
+
+Run `cargo test --locked --lib t05_debris_ricochet`. Two dry tanks approach one another on paths that clear a powered stack. From 1 km away the
+stack's state matches a solo burn. From 9 m away a scattered tank reaches
+the stack. Both impact records, the time, position, velocity and angular
+momentum match a direct common-clock solve including the fuel pulse.
+Stepping again continues the wreck.
+
+On the pressure-dependent engine model, clone the guided flight after
+tick 1,287,750 and clear the debris list and target in the copy. Check
+position, velocity, attitude, momentum, fuel, throttle and status on
+every following tick. The original flight resolved distant impacts over
+55 km away. Both vehicles first touched down at tick 1,289,096 and
+settled at 1,289,360. They matched exactly across all 1,610 ticks.
+
+At `fa09722`, repeatedly updating the pilot on the debris clock changed
+the lander's position by up to 12.32 mm and advanced settling by ten
+ticks. Only the final tick and checksum of `lune.kmr` changed. All 22
+contact groups and the other four recordings matched byte for byte.
+
+For the [crash sweep](../encounters/README.md), compare a clone before
+each tick with a second clone forced onto the common clock. At the first
+changed tick in 17 runs, the debris kinematics and collision records
+matched in all 17. In 15 cases the pilot matched a third, solo clone
+exactly. In the other two cases, tank explosions split the interval.
+Both clocks reached the same unresolved ground approach in the steered,
+powered release at tick 115 of the two-booster configuration, 345 ticks
+into the run. Check that case separately.
 
 ## Coverage
 
 | Recording | Tick count | What happens |
 |---|---:|---|
-| [Kestrel](lune.kmr) | 1,289,350 | Launch, release two stages, cross to Lune, brake and land at 1.500 m/s with 48.01% fuel. Peak 4.691 g |
+| [Kestrel](lune.kmr) | 1,289,360 | Launch, release two stages, cross to Lune, brake and land at 1.500 m/s with 48.01% fuel. Peak 4.691 g |
 | [Formation](formation.kmr) | 145 | A co-orbiting unlit target stays clear for over 120 s |
 | [Closing](closing.kmr) | 92 | Contact at 26.608177295 s, closing at 1.006 m/s |
 | [Impact](impact.kmr) | 68 | Contact at 6.107438100 s, closing at 25.005 m/s |
@@ -119,11 +156,11 @@ time, coast epoch, orientation, momentum, gear, mass, throttle, translation,
 warp, stop reason, wear, inventories, heat, debris motion, impact records,
 cut energy, pending work, touchdown and peak load. The 60 Hz replays also
 restore a private playback copy immediately before each change and advance
-it across the boundary. All 80 runs and 88 restores matched.
+it across the boundary. All 80 runs and 112 restores matched.
 
 [Contact groups](contacts.txt) start with the index of the first accepted
-pair. Equal accepted times share one record. There are eleven pair starts
-at seven distinct instants between pieces of released hardware during
+pair. Equal accepted times share one record. There are 23 pair starts
+at 20 distinct instants between pieces of released hardware during
 Kestrel's final descent. Two other groups cover the slow and fast hits.
 A finite contact begins with zero impulse. Later compression can update
 its impulse without a new onset. This log observes the solver and never

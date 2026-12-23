@@ -136,12 +136,12 @@ compare_flight_checkpoint() {
     cmp "$p.png" "$p-copy.png"
 }
 compare_flight_checkpoint lune 0
-compare_flight_checkpoint lune 21501 --camera chase 1.4 --aero
-compare_flight_checkpoint lune 65717 --loads
-compare_flight_checkpoint lune 994303 --map 77 38 4 --node 16600 1 2 3 --focus-node
-compare_flight_checkpoint lune 1287531
-compare_flight_checkpoint lune 1289231 --camera locked 0.8
-compare_flight_checkpoint lune 1289232
+compare_flight_checkpoint lune 21662 --camera chase 1.4 --aero
+compare_flight_checkpoint lune 65843 --loads
+compare_flight_checkpoint lune 994604 --map 77 38 4 --node 16600 1 2 3 --focus-node
+compare_flight_checkpoint lune 1287862
+compare_flight_checkpoint lune 1289359 --camera locked 0.8
+compare_flight_checkpoint lune 1289360
 compare_flight_checkpoint formation 145 --map
 compare_flight_checkpoint closing 31
 compare_flight_checkpoint impact 7

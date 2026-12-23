@@ -328,6 +328,15 @@ struct Track {
     fixed: Option<Body>,
 }
 
+/// Swept centre line and the full tick's radial bound for a vehicle
+/// whose controls have already been sampled on an unpublished trial.
+struct PilotPath {
+    start: f64,
+    pos: Vec3,
+    vel: Vec3,
+    radius: f64,
+}
+
 impl Track {
     fn new(id: usize, view: &View<'_>, time: f64, dt: f64) -> Self {
         let mut radius = view.hull.radius(view.props.center);
@@ -353,6 +362,10 @@ impl Track {
         if !view.rest && (near_surface || in_air) {
             radius += 2. * dt * (speed + 200.);
         }
+        Self::span(id, pos, vel, radius, dt, view.rest.then_some(view.body))
+    }
+
+    fn span(id: usize, pos: Vec3, vel: Vec3, radius: f64, dt: f64, fixed: Option<Body>) -> Self {
         let x = pos.x + vel.x * dt;
         Self {
             id,
@@ -361,7 +374,7 @@ impl Track {
             radius,
             left: pos.x.min(x) - radius,
             right: pos.x.max(x) + radius,
-            fixed: view.rest.then_some(view.body),
+            fixed,
         }
     }
 }
@@ -1318,6 +1331,8 @@ pub(super) struct Workspace {
     index: intercept::Index,
     stats: EncounterStats,
     trial: Option<Box<Flight>>,
+    spare: Option<Box<Flight>>,
+    reserved: Option<PilotPath>,
     tracks: Vec<Track>,
     pairs: Vec<[usize; 2]>,
     sweeps: Vec<BodySweep>,
@@ -1358,8 +1373,15 @@ impl Workspace {
         self.tracks.clear();
         self.pairs.clear();
         for id in 0..=world.debris.len() {
-            self.tracks
-                .push(Track::new(id, &world.collider(id), world.time, dt));
+            let track = if id == 0
+                && let Some(p) = &self.reserved
+            {
+                let pos = p.pos + p.vel * (world.time - p.start);
+                Track::span(id, pos, p.vel, p.radius, dt, None)
+            } else {
+                Track::new(id, &world.collider(id), world.time, dt)
+            };
+            self.tracks.push(track);
         }
         let axis = intercept::sweep_axis(
             self.tracks
@@ -2442,6 +2464,17 @@ impl Workspace {
         self.trial_until(world, VehicleStep::Free(target), warp)
     }
 
+    fn advance_pilot(&self, trial: &mut Flight, step: VehicleStep<'_>, warp: Option<usize>) {
+        if self.reserved.is_none() {
+            trial.advance_loaded(step, warp);
+            return;
+        }
+        let VehicleStep::Free(time) = step else {
+            unreachable!("a reserved pilot cannot participate in a contact")
+        };
+        trial.time = time;
+    }
+
     fn trial_until(
         &mut self,
         world: &Flight,
@@ -2449,12 +2482,12 @@ impl Workspace {
         warp: Option<usize>,
     ) -> Box<Flight> {
         let mut trial = self.snapshot(world);
-        trial.advance_loaded(step, warp);
+        self.advance_pilot(&mut trial, step, warp);
         while let Some(earlier) = trial.advance_pieces() {
             assert!(earlier > world.time && earlier < trial.time);
             self.stats.refinements += 1;
             trial.as_mut().clone_from(world);
-            trial.advance_vehicle(earlier, warp);
+            self.advance_pilot(&mut trial, VehicleStep::Free(earlier), warp);
         }
         trial
     }
@@ -2466,8 +2499,83 @@ impl Workspace {
             self.trial = Some(trial);
         } else {
             // Parked bodies and inert singletons cannot interrupt the pilot.
+            if self.reserved.is_some() {
+                world.time = target;
+                assert!(world.advance_pieces().is_none());
+                return;
+            }
             assert!(world.unopposed(target, warp).is_none());
         }
+    }
+
+    /// Once the active vehicle is clear of all swept tracks, a collision
+    /// *between* pieces should not cost another guidance update. Keep the
+    /// full pilot step speculative until all pieces reach the same time.
+    fn advance_apart(&mut self, world: &mut Flight, target: f64) -> bool {
+        if world.status != Status::Flying
+            || world.tracking_target()
+            || world.ground.transmitting
+            || world.supports.iter().any(|s| s.upper == 0 || s.lower == 0)
+            || self.pairs.is_empty() && !world.debris.iter().any(Debris::can_interrupt)
+        {
+            return false;
+        }
+        let mut next = self.snapshot(world);
+        next.advance_vehicle(target, None);
+        // The ordinary one-pass case needs neither a second world copy
+        // nor a separate pass over the tracks.
+        if self.pairs.is_empty() && next.time == target && next.advance_pieces().is_none() {
+            std::mem::swap(world, &mut next);
+            self.trial = Some(next);
+            world.commit_piece_cuts();
+            return true;
+        }
+        if next.time != target
+            || next.status != world.status
+            || next.topology != world.topology
+            || next.debris.len() != world.debris.len()
+            || next.ground.transmitting
+            || next.rupturing()
+        {
+            self.trial = Some(next);
+            return false;
+        }
+        if self.pairs.is_empty() {
+            next.debris.clone_from(&world.debris);
+        }
+        // Only the pieces' clock moves during the private solve. Guard the
+        // whole pilot path throughout, including after every rebound or cut.
+        let pilot = self.tracks.iter().find(|p| p.id == 0).unwrap();
+        let end = next.collider(0);
+        let drift = (end.pos - pilot.pos - pilot.vel * (target - world.time)).len();
+        let radius = pilot.radius.max(drift + end.hull.radius(end.props.center));
+        self.reserved = Some(PilotPath {
+            start: world.time,
+            pos: pilot.pos,
+            vel: pilot.vel,
+            radius,
+        });
+        next.time = world.time;
+        let count = self.starts.len();
+        let stats = self.stats;
+        self.trial = self.spare.take();
+        self.propagate(&mut next, target, None, 0, false);
+        self.reserved = None;
+        self.spare = self.trial.take();
+        let complete = next.time == target && !self.stats.limited;
+        if complete {
+            std::mem::swap(world, &mut next);
+        } else {
+            // A redirected or newly released piece can enter the pilot's
+            // path. Retry on the common clock from the original state.
+            self.starts.truncate(count);
+            self.stats = stats;
+            self.loaded.clear();
+            self.interrupted = None;
+            self.candidates(world, target - world.time);
+        }
+        self.trial = Some(next);
+        complete
     }
 
     pub fn advance(
@@ -2477,10 +2585,22 @@ impl Workspace {
         warp: Option<usize>,
         burning: usize,
     ) {
-        use intercept::Screen;
         // Several tank pulses can divide one requested interval. Preserve
         // the accepted contacts and charge them to the same warp budget.
         self.stats = world.encounters;
+        self.propagate(world, target, warp, burning, true);
+        world.encounters = self.stats;
+    }
+
+    fn propagate(
+        &mut self,
+        world: &mut Flight,
+        target: f64,
+        warp: Option<usize>,
+        burning: usize,
+        mut allow_apart: bool,
+    ) {
+        use intercept::Screen;
         let began = world.time;
         let initial_hits = world.collision_count;
         let long = target - world.time > CONTROL_DT + 1e-9;
@@ -2499,7 +2619,11 @@ impl Workspace {
             Supported,
         }
         let mut phase = Phase::Free;
-        let mut local_through = world.time;
+        let mut local_through = if self.reserved.is_some() {
+            target
+        } else {
+            world.time
+        };
         while world.time < target && world.status != Status::Pad {
             // Only accepted common epochs reach this point. Return before
             // another sweep can carry a new source past its neighbours.
@@ -2567,9 +2691,25 @@ impl Workspace {
             }
             if local {
                 self.candidates(world, until - start);
+                if self.pairs.first().is_some_and(|pair| pair[0] == 0) {
+                    if self.reserved.is_some() {
+                        return;
+                    }
+                } else if allow_apart
+                    && start == began
+                    && until == target
+                    && warp.is_none()
+                    && !long
+                    && burning == 0
+                    && impacts == initial_hits
+                    && self.advance_apart(world, target)
+                {
+                    return;
+                }
             } else {
                 self.pairs.clear();
             }
+            allow_apart = false;
             // One impact can drive a loose part into another surface
             // already touching it. Check that exact pose before advancing
             // every other body on a trial which would be discarded. Only
@@ -2725,7 +2865,6 @@ impl Workspace {
                 break;
             }
         }
-        world.encounters = self.stats;
     }
 }
 
@@ -3231,6 +3370,75 @@ mod tests {
                 assert_eq!(piece.impact_damage(), [100]);
                 assert_eq!(piece.propellants(0).unwrap(), [0.; 3]);
             }
+        }
+    }
+
+    #[test]
+    fn t05_debris_ricochet_can_rejoin_a_powered_pilot() {
+        let mut tank = Craft::decode("KSP7 0 Ba").unwrap();
+        tank.set_config(
+            0,
+            crate::craft::Config {
+                fuel: 0,
+                oxidizer: 0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut source = Flight::try_new(&tank).unwrap();
+        source.orbit_test();
+        source.set_sas(false);
+        let width = f64::from(Part::Tank.spec().width);
+        let mut pilot = Flight::try_new(&Craft::decode("KSP7 0 BaDa").unwrap()).unwrap();
+        pilot.orbit_test();
+        pilot.set_sas(false);
+        pilot.set_throttle(1.);
+        let mut alone = pilot.clone();
+        alone.step(CONTROL_DT);
+
+        // A glancing collision between two dry tanks scatters one
+        // toward the pilot. Neither original trajectory intersects it.
+        let side = 0.46_f64;
+        let n = Vec3::new(0., side, (1. - side * side).sqrt());
+        for range in [1000., 9.] {
+            let mut f = pilot.clone();
+            let mut b = debris::release_whole(&source);
+            b.pos = f.pos - (n + Vec3::Y * 0.3).normalized() * range;
+            let mut a = b.clone();
+            a.pos = b.pos - n * width - Vec3::Y;
+            a.vel = f.vel + Vec3::Y * 1800.;
+            f.debris.extend([a, b]);
+            let mut w = Workspace::default();
+            w.candidates(&f, CONTROL_DT);
+            assert_eq!(w.pairs, [[1, 2]]);
+            let mut shared = f.clone();
+            f.step(CONTROL_DT);
+            assert!(!f.encounters.limited);
+            assert_eq!(f.collision_starts()[0].bodies, [1, 2]);
+            if range > 10. {
+                assert_eq!(f.collision_count, 1);
+                assert_eq!((f.time, f.pos, f.vel), (alone.time, alone.pos, alone.vel));
+                assert_eq!(f.fuel_fraction(), alone.fuel_fraction());
+            } else {
+                let mut ordinary = Workspace::default();
+                ordinary.propagate(&mut shared, CONTROL_DT, None, 0, false);
+                // The piloted tank ruptures at the second contact.
+                // Apply the same post-contact pulse as Flight::step.
+                if shared.rupturing() {
+                    shared.combust(0.);
+                }
+                assert_eq!(f.collision_count, 2);
+                assert_eq!(f.collision_starts()[1].bodies, [0, 2]);
+                assert_eq!(f.collision_starts(), ordinary.starts);
+                assert_eq!(
+                    (f.time, f.pos, f.vel),
+                    (shared.time, shared.pos, shared.vel)
+                );
+                assert_eq!(f.angular_momentum(), shared.angular_momentum());
+                f.step_to(CONTROL_DT);
+                assert_eq!(f.time, CONTROL_DT);
+            }
+            assert!(f.debris.iter().all(|p| p.time == f.time));
         }
     }
 
