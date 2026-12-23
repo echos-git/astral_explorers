@@ -1,0 +1,43 @@
+# Cooperative flight
+
+[Plan 50](../WORK_PLAN.md#m5--prove-cooperative-play-and-visual-quality) · [T10](validation.md#t10--cooperative-play) · [Flight solver](simulation.md#piloted-formations)
+
+## The host boundary
+
+The [session](../src/multiplayer.rs) owns one [formation](../src/fleet.rs). A station holds an assignment to a ship, the pilot’s held input, selected target and lease term. A new design creates a ship once. Neither a disconnect nor a cut removes its slot. Future launch sites can change initial conditions without changing control messages. A future handover needs a new term, neutral controls and a fresh assignment. Docking still needs its own contact-time transaction.
+
+The transport identifies the station. An order supplies the last displayed host tick, lease, assembly revision, vote round and a strictly increasing sequence. The writer accepts edges at its next uncommitted control boundary. It rejects future stamps, old terms and retries. It also rejects inputs more than 120 control ticks old and actuation for an obsolete assembly. Neutral stick releases and the collective brake remain usable through a cut or a lag spike on the same lease. The continuous rover setpoint queue cannot stand in for discrete launch and staging edges.
+
+A departing pilot loses steering, throttle, RCS and automatic guidance. The ship coasts or falls, and released hardware retains its actual settings. A returning pilot gets a fresh lease. Camera motion, presentation settings and maneuver previews stay local. The chosen maneuver direction is a control input to that ship alone.
+
+## Consent
+
+- A request names a physics or time warp rate, or an absolute maneuver epoch. The proposer votes once. The host has one vote like every other pilot.
+- Period and Option-period acknowledge the displayed request regardless of its mode. A click on the same rate works too. Votes are idempotent within a round. A stale increase cannot approve a different proposal. At 1×, comma dismisses a proposal. At higher rates it steps below the effective rate immediately, even if the selected rate is above an altitude limit.
+- A change in membership cancels consent and returns to 1×. A contact, safety stop or expired node discards pending consent. A disconnect never supplies the last vote.
+- A waiting stack or settled wreck allows physics warp like a landed ship. The presence of any vehicle in the atmosphere selects physics warp for the group. Ignition from a clamp restores 1× and clears a pending request.
+- The chosen rate is a ceiling. Apply the most restrictive physical limit across the formation. A node request cuts only the proposing ship’s engines and disarms its jets after consent. Stop every ship at the same epoch. Any pilot may cancel or resume at 1×.
+
+## Private LAN experiment
+
+The first [adapter](../src/lan.rs) uses Rust standard library TCP on explicitly selected addresses. It connects one host and up to three guests on a trusted network. No discovery, accounts, encryption or external services. Keep the listener off public interfaces outside a trusted LAN. A guest supplies a random, process-local reconnect ticket. The host associates it with one station. Tickets never enter the shared trace. A new process cannot take over a disconnected ship. There are four ship slots per flight including unoccupied ships.
+
+[Wire format](../src/lan/wire.rs) AEL v1 uses little-endian fields with a 32-bit payload length. A join carries the protocol tag, ticket, KMR model and catalogue checks, start site and bounded KSP7 design. The host validates it before insertion. Controls reuse fixed-size KMR edges and a separate target-cycle tag. Reject terrain, suspend and program records before decoding. Orders name no recipient. Only an accepted edge enters the reliable stream, with its station, sequence and host tick. A bad header, oversized frame, lost connection or five seconds without traffic closes that link. Disconnects enter the same stream.
+
+The host polls nonblocking sockets on its control worker. Each link owns its partial reads and writes. Limit input service to 64 messages per guest per tick. A stalled reader retains its cursor in one shared journal. The host appends accepted joins, departures and orders in commit order. It sends a clock and checksum once caught up. There is no local prediction. Guests simulate only up to announced boundaries on their worker, checking the host time, collision cursor, ballot, ship revisions, masses, poses and velocities. A mismatch stops playback. Never apply collisions a second time.
+
+This initial same-build implementation replays the prefix from launch to join or rejoin. Each poll admits at most 30 ticks and checks a 2 ms wall budget before starting each tick. One expensive tick can exceed it. A lagging peer may fall behind indefinitely. The 16 MiB event log is a session limit. Cross-build correction, compact snapshots, long-session catch-up, docking and undocking are still open. Full [T10](validation.md#t10--cooperative-play) remains the gate for a production transport.
+
+## Desktop flight
+
+[Assembly](../src/editor/network.rs) owns the editable craft and a ticket for the last host address. Opening setup reads local interfaces. Only pressing Host or Join starts a [flight worker](../src/network_flight.rs). The worker owns the connection, control queue and solver. It stays live through a local menu and polls sockets at maneuver stops. The display keeps the last verified state during a partial read. An input arriving with a new frame carries the stamp of the frame visible when the key was pressed.
+
+A [pilot view](../src/debris.rs) copies one vehicle, the common releases and a passive image of each other ship into the existing rendezvous renderer. This gives the map the usual immediate-cutoff forecast. Target selection also updates the real pilot’s tracking reference. The display cannot advance the clock, substitute a design or save a local fork of the session. A fresh assignment keeps the original key layout even if the pilot reopens the bay with a different design.
+
+### Reproduce
+
+Run `RUSTC_WRAPPER= cargo test --frozen --no-default-features --lib t10_ -- --include-ignored --nocapture`. Only the opt-in loopback test opens sockets. It starts a three-part ship, admits three independently controlled Verniers, checks a four-way vote, reduces warp, burns on the fourth station, drops the connection, catches up from the journal and resends an old order. Each comparison waits for the server-effective event and the same tick on all three peers. The trace size includes framed events, excluding ephemeral clocks, connection setup and TCP overhead. This checks multiple sockets on one machine. It does not measure a physical LAN.
+
+Run `RUSTC_WRAPPER= cargo run --frozen --no-default-features --release --example lan_loopback` for a [four-process check](../examples/lan_loopback.rs). The host advances 360 ticks before launching the guests. Each guest reports its time to first verified clock. After receiving the proposal, P2, P3 and P4 wait at least 20, 80 and 500 ms respectively before agreeing. These waits simulate pilot response time. They do not introduce packet loss or model network latency. P4 reduces 50× to 10×. At 10× the guests each switch off their own SAS. The host stops on the first tick with all three changes. Each guest must independently verify and print that tick. Timing and final tick numbers can differ between runs.
+
+On macOS run `RUSTC_WRAPPER= cargo test --frozen t10_ -- --include-ignored --nocapture` to include the bay and desktop worker checks. They exercise typed address edits, preserved construction, two launch designs, the notification in all three views, keyboard acceptance, a menu brake, rejoining the original ship and host shutdown. For a two-Mac check follow the [playable route](../README.md#fly-together-on-a-lan), request warp on one Mac and wait before agreeing on the other. Check both clocks before and after agreement. Repeat with a third pilot holding out, disconnect that pilot and check that the rate returns to 1×.

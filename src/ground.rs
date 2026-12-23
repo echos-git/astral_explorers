@@ -57,6 +57,7 @@ pub(super) struct Ground {
     pub(super) hulls: Vec<Hull>,
     // Fractions remain unquantized, including through a stage cut.
     pub(super) loss: [f64; MAX_PARTS],
+    pub(super) longitude: f64,
     last_touch: f64,
     pad: Option<(Hull, Vec3)>,
     support: Support,
@@ -70,6 +71,7 @@ pub(super) struct Ground {
 reuse_clone!(Ground {
     hulls,
     loss,
+    longitude,
     last_touch,
     pad,
     support,
@@ -177,6 +179,7 @@ impl Ground {
                 })
                 .collect(),
             loss: [0.; MAX_PARTS],
+            longitude: 0.,
             last_touch: f64::NEG_INFINITY,
             pad,
             support: Support::Pad,
@@ -808,7 +811,7 @@ impl Flight {
     }
 
     pub(super) fn seat_on_pad(&mut self) {
-        let (s, c) = (Body::Vale.angular_speed() * self.time).sin_cos();
+        let (s, c) = (Body::Vale.angular_speed() * self.time + self.ground.longitude).sin_cos();
         self.attitude.basis.nose = Vec3::new(s, c, 0.);
         self.attitude.basis.right = Vec3::new(c, -s, 0.);
         let props = self.airframe.properties(&self.stages);

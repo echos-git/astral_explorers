@@ -1038,19 +1038,69 @@ impl Debris {
 }
 
 impl Flight {
+    /// Build the renderer's existing rendezvous view. Only this disposable
+    /// copy has other pilots projected as passive hulls for map forecasts.
+    /// The writer retains each full vehicle and all of its control state.
+    pub(crate) fn present_ship(&self, pilot: usize, target: Option<usize>, into: &mut Flight) {
+        into.copy_vehicle(self.ship(pilot).unwrap());
+        into.companions.clear();
+        into.debris.clone_from(&self.debris);
+        into.last_collision = self.last_collision;
+        into.collision_count = self.collision_count;
+        for (i, ship) in self.ships().enumerate() {
+            if i == pilot {
+                continue;
+            }
+            if target == Some(i) {
+                into.target = Some(into.debris.len());
+            }
+            let count = ship.display_group().instances.len();
+            let mut piece = Debris::split(
+                ship,
+                ship.airframe.properties(&ship.stages),
+                u64::MAX >> (MAX_PARTS - count),
+            );
+            piece.pos = ship.pos;
+            piece.vel = ship.vel;
+            piece.motion = if ship.status == Status::Pad {
+                Motion::Rest(Parked::new(ship.arc(), ship.attitude.basis))
+            } else {
+                ship.ground
+                    .stationary()
+                    .map_or(Motion::Free(ship.coast), Motion::Rest)
+            };
+            into.debris.push(piece);
+        }
+    }
+
     pub fn debris(&self) -> &[Debris] {
         &self.debris
     }
 
     // No survivor may run past another body's first break. Return the
     // earlier endpoint for a retry on the unpublished world.
-    pub(super) fn advance_pieces(&mut self) -> Option<f64> {
+    pub(super) fn advance_pieces(&mut self, warp: Option<usize>, sweep: bool) -> Option<f64> {
         let mut earliest = self.time;
+        for ship in &mut self.companions {
+            if sweep {
+                let mut until = earliest;
+                ship.advance_loaded(VehicleStep::Sweep(&mut until), warp);
+            } else {
+                ship.advance_vehicle(earliest, warp);
+            }
+            earliest = earliest.min(ship.time);
+        }
         for piece in &mut self.debris {
             piece.step_to(earliest, &self.terrain);
             earliest = earliest.min(piece.time);
         }
-        (earliest < self.time).then_some(earliest)
+        if earliest < self.time {
+            return Some(earliest);
+        }
+        // Pieces first exist at this accepted endpoint. Never fly a newly
+        // shed component over an interval it spent on the parent ship.
+        self.gather_releases();
+        None
     }
 
     // Until the last instant these parts belonged to their original

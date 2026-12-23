@@ -361,6 +361,11 @@ impl Index {
         stats: &mut EncounterStats,
     ) -> bool {
         debug_assert!(f.time >= self.from && target <= self.through);
+        // A second active controller can hit a cutoff or stage change.
+        // Advance all ships on the synchronized trial path in that case.
+        if !f.companions.is_empty() {
+            return false;
+        }
         debug_assert_eq!(f.debris.len() + 1, self.certified.len());
         if f.debris.iter().any(Debris::can_split) {
             return false;
@@ -409,14 +414,18 @@ impl Index {
         budget: &mut usize,
     ) -> Screen {
         let start = f.time;
-        if f.autopilot || f.under_thrust() {
+        if std::iter::once(f)
+            .chain(&f.companions)
+            .any(|s| s.autopilot || s.under_thrust() || s.status == Status::Pad)
+        {
             return Screen::Local;
         }
         let mut dt = HORIZON;
         self.keys.clear();
-        for id in 0..=f.debris.len() {
+        for id in 0..f.body_count() {
             let mut view = f.collider(id);
-            if id == 0 && view.thrust > 0. && !view.rest && f.jets_idle_in_vacuum() {
+            if view.thrust > 0. && !view.rest && f.ship(id).is_some_and(Flight::jets_idle_in_vacuum)
+            {
                 // Key::new must still exclude air and the patch horizon
                 // ends before any ground, air or impact torque can act.
                 view.thrust = 0.;

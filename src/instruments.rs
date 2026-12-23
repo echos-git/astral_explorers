@@ -150,7 +150,8 @@ pub(super) fn remove_maneuver(width: f32, height: f32) -> Rect {
 impl Mission {
     pub(super) fn over_dial(&self, g: &Canvas) -> bool {
         let center = g.w * 0.5;
-        g.over(gear_panel(g.w))
+        self.network.is_some() && (g.over(Self::lan_panel(g)) || g.over(rect(0., 0., 260., 82.)))
+            || g.over(gear_panel(g.w))
             || g.over(rect(center - 237., g.h - 253., 395., 253.))
             || self.chart.selected_node().is_some()
                 && (g.over(maneuver_panel(g.w, g.h))
@@ -247,7 +248,8 @@ impl Mission {
         let show_limit =
             effective_rate < rates[index] || mode == WarpMode::Time && self.run.sim.under_thrust();
         let (limit, reason) = if hovered.is_some() || show_limit {
-            self.run.warp_limit(mode)
+            self.brief()
+                .map_or_else(|| self.run.warp_limit(mode), |b| (b.limit.0, b.limit.1))
         } else {
             (f64::INFINITY, "")
         };
@@ -293,6 +295,13 @@ impl Mission {
         }
         let stopped = self.run.warp_stop();
         if hovered.is_some() || show_limit || stopped.is_some() {
+            let label;
+            let reason = if let Some(b) = self.brief() {
+                label = format!("P{}  {reason}", b.limit.2 + 1);
+                &label
+            } else {
+                reason
+            };
             g.rounded(rect(9., 82., 244., 19.), 4., 0x101719ed);
             if let Some(i) = hovered {
                 let speed = rates[i];
@@ -521,7 +530,13 @@ impl Mission {
         if key(
             g,
             rect(x + 195., 8., 59., 34.),
-            if self.paused() { "PLAY" } else { "PAUSE" },
+            if self.paused() {
+                "PLAY"
+            } else if self.network.is_some() {
+                "1x  P"
+            } else {
+                "PAUSE"
+            },
             self.paused(),
         ) {
             self.toggle_pause();
@@ -537,7 +552,6 @@ impl Mission {
         if self.tools.open {
             return self.ground_menu(g);
         }
-        use crate::checkpoint_jobs::Notice;
         let r = rect(g.w * 0.5 - 194., g.h * 0.5 - 306., 388., 612.);
         g.fill(rect(0., 0., g.w, g.h), 0x040c1588);
         panel(g, r);
@@ -546,63 +560,10 @@ impl Mission {
         g.center(r.cx(), r.y + 14., 15., WHITE, BOLD, "FLIGHT MENU");
         let row = |y| rect(r.x + 19., r.y + y, r.w - 38., 44.);
         let slot = row(101.);
-        let w = (slot.w - 10.) * 0.5;
-        if self.files.notice.busy() {
-            well(g, slot);
-            if self.files.notice == Notice::Saving {
-                g.center(slot.cx(), slot.y + 14., 14., AMBER, BOLD, "SAVING FLIGHT");
-            } else {
-                let percent = self.files.percent();
-                g.center(
-                    slot.cx(),
-                    slot.y + 14.,
-                    14.,
-                    AMBER,
-                    BOLD,
-                    format_args!("LOADING FLIGHT   {percent}%"),
-                );
-            }
+        if self.network.is_some() {
+            self.network_menu(g, Rect { h: 72., ..slot });
         } else {
-            if key(g, rect(slot.x, slot.y, w, slot.h), "SAVE FLIGHT   S", false) {
-                self.save_run();
-            }
-            if key(
-                g,
-                rect(slot.right() - w, slot.y, w, slot.h),
-                "LOAD FLIGHT   L",
-                false,
-            ) {
-                self.load_run();
-            }
-        }
-        let y = slot.bottom() + 9.;
-        match self.files.notice {
-            Notice::Saved(n) => g.center(
-                r.cx(),
-                y,
-                13.,
-                MINT,
-                MONO,
-                format_args!("Flight saved   #{n}"),
-            ),
-            Notice::Loaded(n) => g.center(
-                r.cx(),
-                y,
-                13.,
-                MINT,
-                MONO,
-                format_args!("Flight loaded   #{n}"),
-            ),
-            Notice::Error(message) => g.center(r.cx(), y, 13., AMBER, BOLD, message),
-            Notice::Loading => g.center(r.cx(), y, 13., SILVER, NORMAL, "Close menu to cancel"),
-            _ => g.center(
-                r.cx(),
-                y,
-                13.,
-                SILVER,
-                NORMAL,
-                "One saved flight across all designs",
-            ),
+            self.save_menu(g, slot);
         }
         clouds.selector(g, row(183.));
         crate::terrain_quality::selector(
@@ -636,6 +597,48 @@ impl Mission {
         );
         if key(g, row(47.), "CLOSE MENU    ESC", true) {
             self.set_menu(false);
+        } else if let Some(b) = self.brief() {
+            g.center(
+                r.cx(),
+                r.y + 436.,
+                14.,
+                WHITE,
+                BOLD,
+                "Period   Request / agree to warp",
+            );
+            g.center(
+                r.cx(),
+                r.y + 463.,
+                14.,
+                WHITE,
+                BOLD,
+                "Comma   Decline / slow     P   1x",
+            );
+            let host = b.pilot == 0;
+            g.center(
+                r.cx(),
+                r.y + 506.,
+                13.,
+                AMBER,
+                NORMAL,
+                if host {
+                    "Leaving ends this flight for everyone."
+                } else {
+                    "Rejoin from this bay to recover your ship."
+                },
+            );
+            if key(
+                g,
+                row(541.),
+                if host {
+                    "END HOSTED FLIGHT"
+                } else {
+                    "LEAVE FLIGHT"
+                },
+                false,
+            ) {
+                return Action::Revert;
+            }
         } else if key(g, row(419.), "GROUND TEST    G", false) || g.hit(b'G') {
             self.files.cancel_load();
             self.tools.open = true;
@@ -645,6 +648,68 @@ impl Mission {
             return Action::Revert;
         }
         Action::Stay
+    }
+
+    fn save_menu(&mut self, g: &mut Canvas, slot: Rect) {
+        use crate::checkpoint_jobs::Notice;
+        let w = (slot.w - 10.) * 0.5;
+        if self.files.notice.busy() {
+            well(g, slot);
+            if self.files.notice == Notice::Saving {
+                g.center(slot.cx(), slot.y + 14., 14., AMBER, BOLD, "SAVING FLIGHT");
+            } else {
+                let percent = self.files.percent();
+                g.center(
+                    slot.cx(),
+                    slot.y + 14.,
+                    14.,
+                    AMBER,
+                    BOLD,
+                    format_args!("LOADING FLIGHT   {percent}%"),
+                );
+            }
+        } else {
+            if key(g, rect(slot.x, slot.y, w, slot.h), "SAVE FLIGHT   S", false) {
+                self.save_run();
+            }
+            if key(
+                g,
+                rect(slot.right() - w, slot.y, w, slot.h),
+                "LOAD FLIGHT   L",
+                false,
+            ) {
+                self.load_run();
+            }
+        }
+        let y = slot.bottom() + 9.;
+        match self.files.notice {
+            Notice::Saved(n) => g.center(
+                slot.cx(),
+                y,
+                13.,
+                MINT,
+                MONO,
+                format_args!("Flight saved   #{n}"),
+            ),
+            Notice::Loaded(n) => g.center(
+                slot.cx(),
+                y,
+                13.,
+                MINT,
+                MONO,
+                format_args!("Flight loaded   #{n}"),
+            ),
+            Notice::Error(message) => g.center(slot.cx(), y, 13., AMBER, BOLD, message),
+            Notice::Loading => g.center(slot.cx(), y, 13., SILVER, NORMAL, "Close menu to cancel"),
+            _ => g.center(
+                slot.cx(),
+                y,
+                13.,
+                SILVER,
+                NORMAL,
+                "One saved flight across all designs",
+            ),
+        }
     }
 
     fn landing_instruments(&mut self, g: &mut Canvas, enabled: bool) {
@@ -1587,6 +1652,8 @@ impl Mission {
             NORMAL,
             if self.run.warp() == Warp::AtNode {
                 "Blue diamond    Maneuver direction"
+            } else if self.network.is_some() {
+                "5   Next ship      P   1x      X   Cut"
             } else if f.has_rcs() && f.status == Status::Flying {
                 "1   Slide      2   Run file      X   Cut"
             } else if f.status == Status::Flying {
@@ -1604,6 +1671,7 @@ impl Mission {
             screw(g, r.right() - 18., r.y + 20.);
             well(g, rect(r.x + 8., r.y + 35., r.w - 16., r.h - 43.));
             g.txt(r.x + 18., r.y + 12., 14., WHITE, BOLD, "FLIGHT CONTROLS");
+            let lan = self.network.is_some();
             for (i, (key, name)) in [
                 ("Space", "Ignite / separate"),
                 ("S Up  W Down", "A/D yaw    Q/E roll"),
@@ -1615,8 +1683,22 @@ impl Mission {
                 ("I K   J L   U O", "Fore / lateral / vertical"),
                 (", / .", "Warp down / up"),
                 ("Option + .", "Physics warp in space"),
-                ("M / P", "Map / pause"),
-                ("Esc", "Flight menu / reset"),
+                (
+                    "M / P",
+                    if lan {
+                        "Map / return to 1x"
+                    } else {
+                        "Map / pause"
+                    },
+                ),
+                (
+                    "Esc",
+                    if lan {
+                        "Flight menu / leave"
+                    } else {
+                        "Flight menu / reset"
+                    },
+                ),
                 ("V", "Cycle flight camera"),
                 ("Drag / C", "Orbit / reset view"),
                 ("Scroll", "Zoom"),
@@ -1625,8 +1707,16 @@ impl Mission {
                 ("SAS symbols", "Direction hold"),
                 ("Click path", "Add maneuver in map"),
                 ("Right-click node", "Shift orbit / delete"),
-                ("1 / X", "Slide program / cut"),
-                ("Drop .pilot / 2", "Select / run or reload"),
+                if lan {
+                    ("5", "Next ship")
+                } else {
+                    ("1 / X", "Slide program / cut")
+                },
+                if lan {
+                    (". / ,", "Agree / decline warp")
+                } else {
+                    ("Drop .pilot / 2", "Select / run or reload")
+                },
             ]
             .iter()
             .enumerate()

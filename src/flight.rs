@@ -50,8 +50,11 @@ pub mod mechanism;
 #[path = "road.rs"]
 pub mod road;
 pub use intercept::EncounterStats;
+#[path = "fleet.rs"]
+mod fleet;
 #[path = "intercraft.rs"]
 mod intercraft;
+pub use fleet::Site;
 pub use intercraft::Collision;
 #[cfg(test)]
 #[path = "orbit_fixture.rs"]
@@ -945,9 +948,12 @@ pub struct Flight {
     pub supported_break: bool,
     /// Joules dissipated at opened seams throughout the flight.
     pub cut_energy: f64,
+    // During a fleet step, additional piloted hulls precede all fragments.
+    pub(crate) companions: Vec<Flight>,
     debris: Vec<Debris>,
     // Released bodies keep their slot through later staging and cuts.
     target: Option<usize>,
+    pub(crate) tracked_ship: Option<Sample>,
     contacts: intercraft::Workspace,
     manifold: intercraft::History,
     supports: Vec<intercraft::SupportLink>,
@@ -962,7 +968,21 @@ pub struct Flight {
     guide: guidance::Guidance,
 }
 
-reuse_clone!(Flight {
+// The solver snapshots the entire formation. A pilot display copies only
+// its own hull and receives the shared fragments once, from the root.
+macro_rules! vehicle_fields {
+    ($($field:ident),+ $(,)?) => {
+        reuse_clone!(Flight { $($field,)+ companions, debris });
+
+        impl Flight {
+            fn copy_vehicle(&mut self, from: &Self) {
+                $(self.$field.clone_from(&from.$field);)+
+            }
+        }
+    };
+}
+
+vehicle_fields!(
     time,
     pos,
     vel,
@@ -995,8 +1015,8 @@ reuse_clone!(Flight {
     topology,
     supported_break,
     cut_energy,
-    debris,
     target,
+    tracked_ship,
     contacts,
     manifold,
     supports,
@@ -1009,7 +1029,7 @@ reuse_clone!(Flight {
     gear,
     coast,
     guide,
-});
+);
 impl Flight {
     pub fn try_new(craft: &Craft) -> Result<Self, &'static str> {
         if craft.count() > MAX_PARTS {
@@ -1048,8 +1068,10 @@ impl Flight {
             topology: 0,
             supported_break: false,
             cut_energy: 0.,
+            companions: Vec::new(),
             debris: Vec::new(),
             target: None,
+            tracked_ship: None,
             contacts: intercraft::Workspace::default(),
             manifold: intercraft::History::default(),
             supports: Vec::new(),
@@ -1325,7 +1347,7 @@ impl Flight {
     }
     pub fn orbital_reference(&self) -> bool {
         match self.reference {
-            Reference::Target if self.target().is_some() => false,
+            Reference::Target if self.target_sample().is_some() => false,
             Reference::Auto | Reference::Target => {
                 if self.body == Body::Vale {
                     self.center_altitude() > ATMOSPHERE
@@ -1339,7 +1361,7 @@ impl Flight {
     }
     pub fn reference_velocity(&self) -> Vec3 {
         if self.reference == Reference::Target
-            && let Some(target) = self.target()
+            && let Some(target) = self.target_sample()
         {
             return self.vel - target.vel;
         }
@@ -1365,7 +1387,7 @@ impl Flight {
     }
     pub fn set_hold(&mut self, hold: Hold) {
         if !self.has_control()
-            || matches!(hold, Hold::Target | Hold::AntiTarget) && self.target().is_none()
+            || matches!(hold, Hold::Target | Hold::AntiTarget) && self.target_sample().is_none()
             || hold == Hold::Maneuver && self.maneuver_direction.is_none()
         {
             return;
@@ -1380,7 +1402,7 @@ impl Flight {
         let vector = match hold {
             Hold::Inertial => return None,
             Hold::Maneuver => return self.maneuver_direction,
-            Hold::Target | Hold::AntiTarget => self.target()?.pos - self.pos,
+            Hold::Target | Hold::AntiTarget => self.target_sample()?.pos - self.pos,
             Hold::Stability => return self.attitude.stability.map(|target| target.nose),
             Hold::Upright => return Some(self.up()),
             Hold::Prograde | Hold::Retrograde => self.reference_velocity(),
@@ -1486,13 +1508,20 @@ impl Flight {
         if self.status != Status::Pad {
             return;
         }
+        self.orbit_at(0.);
+    }
+
+    fn orbit_at(&mut self, angle: f64) {
         self.set_sas(true);
         self.set_throttle(0.);
         let radius = ORBIT_TEST_RADIUS;
-        self.pos = Vec3::Y * radius;
-        self.vel = Vec3::X * (VALE_MU / radius).sqrt();
-        self.attitude.basis.nose = Vec3::X;
-        self.attitude.basis.right = Vec3::Y * -1.;
+        let (s, c) = angle.sin_cos();
+        let radial = Vec3::new(s, c, 0.);
+        let tangent = Vec3::new(c, -s, 0.);
+        self.pos = radial * radius;
+        self.vel = tangent * (VALE_MU / radius).sqrt();
+        self.attitude.basis.nose = tangent;
+        self.attitude.basis.right = radial * -1.;
         self.attitude.momentum = Vec3::ZERO;
         self.ground.release();
         self.ignite();
@@ -1676,6 +1705,10 @@ impl Flight {
     }
 
     pub fn physics_warp_limit(&self) -> (f64, &'static str) {
+        self.physics_limit(false)
+    }
+
+    pub(crate) fn physics_limit(&self, formation: bool) -> (f64, &'static str) {
         if self.rupturing() {
             return (1., "Tank rupture");
         }
@@ -1685,7 +1718,12 @@ impl Flight {
         if self.gear.moving() || (self.gear.stalled() && !self.grounded()) {
             return (1., "Landing gear");
         }
-        if self.status == Status::Landed {
+        // In a formation the clock keeps running for other pilots.
+        // A clamped stack or settled wreck follows the rotating surface.
+        if self.status == Status::Landed
+            || formation
+                && (self.status == Status::Pad || self.status == Status::Crashed && self.grounded())
+        {
             return (16., "");
         }
         if self.status != Status::Flying {
@@ -1840,7 +1878,7 @@ impl Flight {
     /// Until ignition the stack is restrained to the launch deck. Gear
     /// can move the supports without advancing the mission clock.
     pub fn step(&mut self, dt: f64) {
-        if self.status != Status::Pad {
+        if self.status != Status::Pad || !self.companions.is_empty() {
             self.step_to(self.time + dt);
         } else if self.gear.moving() && dt.is_finite() && dt > 0. {
             self.gear = self.gear.after(dt);
@@ -1854,8 +1892,8 @@ impl Flight {
     }
     /// Advance a slice only while its time-warp rate is permitted.
     pub fn time_warp_to(&mut self, target: f64, rate: f64) {
-        if rate <= self.time_warp_limit().0
-            && let Some(band) = TIME_WARP_RATES.iter().position(|&entry| entry == rate)
+        if let Some(band) = TIME_WARP_RATES.iter().position(|&entry| entry == rate)
+            && !self.below_warp_band(band)
         {
             self.advance_to(target, Some(band));
         } else {
@@ -1865,7 +1903,10 @@ impl Flight {
     fn advance_to(&mut self, target: f64, warp_band: Option<usize>) {
         self.encounters = EncounterStats::default();
         self.contacts.starts.clear();
-        if !target.is_finite() || target <= self.time {
+        if !target.is_finite()
+            || target <= self.time
+            || (self.status == Status::Pad && self.companions.is_empty())
+        {
             return;
         }
         // Resolve a new rupture where it happened, before the pieces
@@ -1881,12 +1922,12 @@ impl Flight {
                 target
             };
             let long = warp_band.is_some() || end - start > CONTROL_DT + 1e-9;
-            let alone = self.debris.is_empty();
+            let alone = self.debris.is_empty() && self.companions.is_empty();
             let leaking = self.begin_leaks();
             if alone {
                 self.advance_vehicle(end, warp_band);
             }
-            if !self.debris.is_empty()
+            if (!alone || !self.debris.is_empty())
                 && self.time < end
                 && (!alone || self.rupture_count() == active)
             {
@@ -1906,9 +1947,7 @@ impl Flight {
             let impact = self.collision_count != impacts;
             if self.encounters.limited
                 || status != self.status
-                || warp_band.is_some_and(|band| {
-                    impact || opened || TIME_WARP_RATES[band] > self.time_warp_limit().0
-                })
+                || warp_band.is_some_and(|band| impact || opened || self.below_warp_band(band))
                 || (self.time < end && !opened && !(long && impact))
                 || (elapsed == 0. && !opened)
             {
@@ -1922,7 +1961,7 @@ impl Flight {
     /// constructing an unpublished trial. Stop at a change of topology.
     fn unopposed(&mut self, target: f64, warp_band: Option<usize>) -> Option<f64> {
         self.advance_vehicle(target, warp_band);
-        self.advance_pieces()
+        self.advance_pieces(warp_band, false)
     }
     // Losing the pilot disables new commands. The same physical graph
     // keeps moving, burning and breaking, even with no other craft nearby.
@@ -1947,6 +1986,14 @@ impl Flight {
             VehicleStep::Sweep(end) => (*end, None, Some(end)),
             VehicleStep::Contact(t, load) => (t, Some(load), None),
         };
+        // A restrained stack can wait on the rotating apron while another
+        // pilot flies. The solo pad clock is still parked in Flight::step.
+        if self.status == Status::Pad {
+            self.gear = self.gear.after(target - self.time);
+            self.time = target;
+            self.seat_on_pad();
+            return;
+        }
         let bodies = self.debris.len();
         let burning = self.layout.routing.ruptures(self.stages.len() - 1).count();
         if self.ground.stationary().is_some() {

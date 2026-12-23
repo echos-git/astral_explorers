@@ -104,6 +104,11 @@ impl Default for Chart {
 }
 
 impl Chart {
+    pub fn change_target(&mut self) {
+        self.partner_source = None;
+        self.passes = Default::default();
+    }
+
     pub fn record(&mut self, f: &Flight) {
         // A burn or atmospheric drag invalidates even a hidden map's forecast.
         self.dirty |= f.throttle > 0.
