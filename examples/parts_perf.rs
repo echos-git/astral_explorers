@@ -1,5 +1,5 @@
 //! One fresh process per sample. See benchmarks/parts/README.md.
-use astral_explorers::craft::{Craft, PARTS};
+use astral_explorers::craft::{Craft, parts};
 use astral_explorers::flight::Flight;
 use std::{hint::black_box, time::Instant};
 
@@ -16,7 +16,7 @@ fn time<R>(n: usize, mut f: impl FnMut() -> R) -> f64 {
 
 fn main() {
     let start = Instant::now();
-    let catalogue = black_box(&PARTS[..]);
+    let catalogue = black_box(parts());
     let init_ns = start.elapsed().as_nanos();
     let craft = Craft::default();
     let report = black_box(&craft).check();

@@ -23,7 +23,8 @@ use crate::flight::{G0, Stage, VALE_G};
 pub use assembly::{Placement, PlacementError, Source};
 use std::f32::consts::TAU;
 
-pub use catalog::{PARTS, Part, Profile, Spec, stock};
+pub(crate) use catalog::catalogue_stamp;
+pub use catalog::{Part, Profile, Spec, load_parts, parts, stock};
 #[cfg(test)]
 use stock::Radial;
 use stock::{Adapter, Booster, Capsule, Core, Engine, Gear, Main, Split, Tank};

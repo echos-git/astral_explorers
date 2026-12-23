@@ -173,6 +173,7 @@ fn main() -> Result<(), &'static str> {
         };
         return platform::replay(&source, &out);
     }
+    astral_explorers::craft::load_parts()?;
     let mut game = Game::default();
     if matches!(mode.as_deref(), None | Some("--capture")) {
         game.ui_scale = ui_scale::UiScale::startup(mode.is_none())?;

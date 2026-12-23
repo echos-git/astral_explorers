@@ -98,7 +98,7 @@ pub(super) fn draw(
     g.rounded(r, 5., BACK);
     g.txt(x, y, 12., WHITE, BOLD, "AIR FORCES");
     let title = if let Some((slot, _, _)) = hovered {
-        group.instances[slot].part.spec().label
+        group.instances[slot].part.spec().label.as_ref()
     } else if f.air_data().is_none() {
         "VACUUM"
     } else if peak == 0. {

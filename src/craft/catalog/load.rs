@@ -1,0 +1,311 @@
+//! One immutable snapshot per process. Parse and check both manifests before
+//! publishing any handles. Models and textures remain on-demand renderer data.
+use super::{PRESETS, Part, Spec};
+use crate::checkpoint::checksum;
+use serde::Deserialize;
+use std::{
+    collections::{HashMap, HashSet},
+    env, fs,
+    path::{Component, Path, PathBuf},
+    sync::LazyLock,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Manifest {
+    parts: Vec<Spec>,
+    #[serde(default)]
+    test_parts: Vec<Spec>,
+}
+
+pub(super) struct Catalogue {
+    pub(super) specs: Box<[Spec]>,
+    pub(super) by_code: Box<[Option<Part>]>,
+    tiles: Box<[Part]>,
+    stock_crc: u32,
+    local_crc: u32,
+}
+
+fn override_path(key: &str) -> Option<PathBuf> {
+    env::var_os(key)
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+fn stock_path() -> PathBuf {
+    if let Some(path) = override_path("ASTRAL_STOCK_PARTS") {
+        return path;
+    }
+    if let Ok(exe) = env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        if dir.ends_with("Contents/MacOS") {
+            return dir.with_file_name("Resources").join("parts.toml");
+        }
+        let adjacent = dir.join("content/parts.toml");
+        if adjacent.is_file() {
+            return adjacent;
+        }
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("content/parts.toml")
+}
+
+fn read(path: &Path) -> Result<(Manifest, u32), String> {
+    let text = fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let file: Manifest = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    if file.parts.is_empty() {
+        return Err(format!(
+            "{}: expected at least one playable part",
+            path.display()
+        ));
+    }
+    Ok((file, checksum(text.as_bytes())))
+}
+
+// Repeatedly walking every ancestor of the same models directory can
+// cost more than decoding the entire manifest. Resolve each parent once,
+// then check each leaf without following a link outside the catalogue.
+fn resolve_models(root: &Path, parts: &mut [Spec], imported: bool) -> Result<(), String> {
+    let mut dirs = HashMap::<PathBuf, PathBuf>::new();
+    for part in parts {
+        if !imported && part.model.is_empty() {
+            continue;
+        }
+        if imported && part.code <= 255 {
+            return Err(format!("{}: local part codes must be above 255", part.name));
+        }
+        let path = Path::new(&*part.model);
+        if path.as_os_str().is_empty()
+            || !path.components().all(|c| matches!(c, Component::Normal(_)))
+        {
+            return Err(format!("{}: expected a relative model path", part.name));
+        }
+        let context = |e| format!("{}: {}: {e}", part.name, path.display());
+        let parent = path.parent().unwrap();
+        let dir = if let Some(dir) = dirs.get(parent) {
+            dir
+        } else {
+            let dir = root.join(parent).canonicalize().map_err(context)?;
+            dirs.entry(parent.to_owned()).or_insert(dir)
+        };
+        if !dir.starts_with(root) {
+            return Err(format!("{}: model directory outside catalogue", part.name));
+        }
+        let mut model = dir.join(path.file_name().unwrap());
+        let meta = model.symlink_metadata().map_err(context)?;
+        if meta.is_symlink() {
+            model = model.canonicalize().map_err(context)?;
+            if !model.starts_with(root) || !model.is_file() {
+                return Err(format!("{}: invalid model link", part.name));
+            }
+        } else if !meta.is_file() {
+            return Err(format!("{}: expected a model file", part.name));
+        }
+        part.model = model.to_str().ok_or("non-UTF8 model path")?.into();
+        part.imported = imported;
+    }
+    Ok(())
+}
+
+impl Catalogue {
+    fn read(stock: &Path, local: Option<&Path>) -> Result<Self, String> {
+        let (mut base, stock_crc) = read(stock)?;
+        if cfg!(test) {
+            base.parts.append(&mut base.test_parts);
+        }
+        if base.parts.iter().any(|s| !s.model.is_empty()) {
+            let path = stock
+                .canonicalize()
+                .map_err(|e| format!("{}: {e}", stock.display()))?;
+            resolve_models(path.parent().unwrap(), &mut base.parts, false)?;
+        }
+        let mut local_crc = 0;
+        if let Some(path) = local {
+            let path = path
+                .canonicalize()
+                .map_err(|e| format!("ASTRAL_KSP_PARTS {}: {e}", path.display()))?;
+            let (mut extra, crc) = read(&path)?;
+            if !extra.test_parts.is_empty() {
+                return Err("expected playable parts only in ASTRAL_KSP_PARTS".into());
+            }
+            resolve_models(path.parent().unwrap(), &mut extra.parts, true)?;
+            base.parts.append(&mut extra.parts);
+            local_crc = crc;
+        }
+        Self::index(base.parts, stock_crc, local_crc)
+    }
+
+    fn index(specs: Vec<Spec>, stock_crc: u32, local_crc: u32) -> Result<Self, String> {
+        if specs.len() > u16::MAX as usize {
+            return Err("expected at most 65535 parts".into());
+        }
+        let mut specs = specs
+            .into_iter()
+            .map(Spec::checked)
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut names = HashSet::with_capacity(specs.len());
+        let mut order = Vec::with_capacity(specs.len());
+        for part in &specs {
+            let name = &*part.name;
+            if !name.starts_with(|c: char| c.is_ascii_uppercase())
+                || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                || matches!(name, "Self" | "Part")
+            {
+                return Err(format!("invalid part name {name:?}"));
+            }
+            if !names.insert(name) {
+                return Err(format!("duplicate part name {name}"));
+            }
+            order.push(part.code as usize);
+        }
+        // Resolve preset slots by permanent code even when the file is
+        // reordered. Keep the original order separately for the picker.
+        for (slot, &(code, name)) in PRESETS.iter().enumerate() {
+            let index = specs
+                .iter()
+                .position(|s| s.code == code && &*s.name == name)
+                .ok_or_else(|| format!("missing preset {name} with code 0x{code:04X}"))?;
+            specs.swap(slot, index);
+        }
+        let mut by_code = vec![None; order.iter().max().copied().unwrap_or(0) + 1];
+        for (slot, spec) in specs.iter().enumerate() {
+            if by_code[spec.code as usize]
+                .replace(Part::at(slot))
+                .is_some()
+            {
+                return Err(format!(
+                    "{}: duplicate part code 0x{:04X}",
+                    spec.name, spec.code
+                ));
+            }
+        }
+        let tiles = order
+            .into_iter()
+            .map(|code| by_code[code].unwrap())
+            .collect();
+        Ok(Self {
+            specs: specs.into(),
+            by_code: by_code.into(),
+            tiles,
+            stock_crc,
+            local_crc,
+        })
+    }
+}
+
+static LOADED: LazyLock<Result<Catalogue, String>> =
+    LazyLock::new(|| Catalogue::read(&stock_path(), override_path("ASTRAL_KSP_PARTS").as_deref()));
+
+/// Validate the complete catalogue before creating a game or worker.
+pub fn load_parts() -> Result<(), &'static str> {
+    LOADED.as_ref().map(|_| ()).map_err(String::as_str)
+}
+
+#[inline]
+pub(super) fn catalogue() -> &'static Catalogue {
+    LOADED.as_ref().expect("invalid part catalogue")
+}
+
+pub fn parts() -> &'static [Part] {
+    &catalogue().tiles
+}
+
+pub(crate) fn catalogue_stamp(imported: bool) -> u32 {
+    let data = catalogue();
+    data.stock_crc ^ if imported { data.local_crc } else { 0 }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base() -> Vec<Spec> {
+        let (mut file, _) = read(&stock_path()).unwrap();
+        file.parts.append(&mut file.test_parts);
+        file.parts
+    }
+
+    #[test]
+    fn reorder_preserves_handles_and_additions_get_new_slots() {
+        let mut rows = base();
+        rows.reverse();
+        let mut custom = base().remove(0);
+        custom.code = u16::MAX;
+        custom.name = "Custom".into();
+        rows.insert(0, custom);
+        let expected: Vec<_> = rows.iter().map(|s| s.code).collect();
+        let data = Catalogue::index(rows, 0, 0).unwrap();
+        for (&id, &code) in data.tiles.iter().zip(&expected) {
+            assert_eq!(data.specs[id.0.get() as usize - 1].code, code);
+            assert_eq!(data.by_code[code as usize], Some(id));
+        }
+        assert_eq!(data.by_code[b'A' as usize], Some(Part::Capsule));
+        assert_eq!(data.by_code[b'B' as usize], Some(Part::Tank));
+        assert_eq!(data.tiles.len(), expected.len());
+    }
+
+    #[test]
+    fn invalid_bindings_do_not_publish_a_catalogue() {
+        let check = |rows, message| {
+            let err = Catalogue::index(rows, 0, 0).err().unwrap();
+            assert!(err.contains(message), "{err}");
+        };
+        let mut rows = base();
+        rows.retain(|s| s.code != b'B' as u16);
+        check(rows, "missing preset Tank");
+        let mut rows = base();
+        rows.push(base().remove(0));
+        check(rows, "duplicate part name");
+        let mut rows = base();
+        let mut duplicate = base().remove(0);
+        duplicate.name = "Duplicate".into();
+        rows.push(duplicate);
+        check(rows, "duplicate part code");
+    }
+
+    #[test]
+    fn manifest_edits_are_isolated_to_the_next_load() {
+        let dir = env::temp_dir().join(format!("astral-parts-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let extra = dir.join("parts.toml");
+        let source = r#"
+[[parts]]
+name = "Example"
+code = 65535
+profile = { shape = "module" }
+model = "sample.aem"
+dry = 1
+impact = 1000
+width = 1
+height = 1
+label = "Test"
+title = "Test module"
+kind = "Structure"
+"#;
+        let load = || Catalogue::read(&stock_path(), Some(&extra));
+        fs::write(&extra, source).unwrap();
+        assert!(load().err().unwrap().contains("sample.aem"));
+        fs::write(dir.join("sample.aem"), b"renderer reads geometry later").unwrap();
+        let first = load().unwrap();
+        fs::write(&extra, source.replace("dry = 1", "dry = 5")).unwrap();
+        let second = load().unwrap();
+        assert_eq!(first.stock_crc, second.stock_crc);
+        assert_ne!(first.local_crc, second.local_crc);
+        let dry =
+            |data: &Catalogue| data.specs[data.by_code[65535].unwrap().0.get() as usize - 1].dry;
+        assert_eq!((dry(&first), dry(&second)), (1., 5.));
+        fs::write(&extra, source.replace("sample.aem", "../sample.aem")).unwrap();
+        assert!(load().err().unwrap().contains("relative model"));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(
+                stock_path().canonicalize().unwrap(),
+                dir.join("escaped.aem"),
+            )
+            .unwrap();
+            fs::write(&extra, source.replace("sample.aem", "escaped.aem")).unwrap();
+            assert!(load().err().unwrap().contains("invalid model link"));
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
+}

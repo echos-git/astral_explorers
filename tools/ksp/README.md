@@ -1,24 +1,25 @@
 # Import parts from a local KSP 1 installation
 
-Run the converter from the Astral Explorers checkout with Python 3.11 or newer and Pillow. The converter reads your own installation and writes a private catalogue, meshes and textures to the ignored `target/ksp` directory. It never launches KSP, runs plugins or edits the installation. Keep the generated data, builds made with that catalogue and any KFR frame captures local. A KFR includes the displayed geometry and textures. The converter puts a Git ignore file in new output directories, including custom ones.
+Run the converter from the Astral Explorers checkout with Python 3.11 or newer and Pillow. The converter reads your own installation and writes a private catalogue, meshes and textures to the ignored `target/ksp` directory. It never launches KSP, runs plugins or edits the installation. Keep the generated data and any KFR frame captures showing imported parts local. A KFR includes the displayed geometry and textures. The converter puts a Git ignore file in new output directories, including custom ones.
 
 On macOS with the Steam library in its usual location, use the following commands. Replace `python3.14` with the interpreter that has Pillow installed.
 
 ```sh
 KSP="$HOME/Library/Application Support/Steam/steamapps/common/Kerbal Space Program"
 python3.14 -B tools/import_ksp.py "$KSP"
-ASTRAL_KSP_PARTS="$PWD/target/ksp/parts.toml" cargo run --locked --release
+cargo build --locked --release
+ASTRAL_KSP_PARTS="$PWD/target/ksp/parts.toml" target/release/astral-explorers
 ```
 
-If you need Pillow, create an isolated environment with `python3 -m venv target/import-env`, then run `target/import-env/bin/python -m pip install Pillow==12.1.0`. Use `target/import-env/bin/python` for the converter. A normal build with `ASTRAL_KSP_PARTS` unset uses the original catalogue.
+If you need Pillow, create an isolated environment with `python3 -m venv target/import-env`, then run `target/import-env/bin/python -m pip install Pillow==12.1.0`. Use `target/import-env/bin/python` for the converter. Build the game once. The same executable loads the stock catalogue when `ASTRAL_KSP_PARTS` is unset. Switching files, editing a definition or repeating the conversion only requires a relaunch.
 
-You can also pass the `GameData` directory directly. Use `--output DIRECTORY` to select an empty private directory outside KSP or refresh a previous import. The converter checks the resolved destination even when `GameData` is a symlink. Keep `parts.toml` and the adjacent `models` directory together. If you move them, point `ASTRAL_KSP_PARTS` at the new `parts.toml` and rebuild before playing. Re-run the converter after changing the installation or cleaning `target`. The part codes derive from the original internal names, so adding an expansion does not renumber the base catalogue. Load designs with the same parts installed.
+You can also pass the `GameData` directory directly. Use `--output DIRECTORY` to select an empty private directory outside KSP or refresh a previous import. The converter checks the resolved destination even when `GameData` is a symlink. Keep `parts.toml` and the adjacent `models` directory together. If you move them, point `ASTRAL_KSP_PARTS` at the new `parts.toml` and relaunch the game. Re-run the converter after changing the installation or cleaning `target`. The part codes derive from the original internal names, so adding an expansion does not renumber the base catalogue. Load designs with the same parts installed.
 
 ## Check the result
 
 `report.json` lists the source configurations, internal part names, simplified features and reasons for skips from the last successful run. Unsupported parts count as skips. A conversion error or an empty import gives a nonzero exit code and prints details to stderr. The previous catalogue, report and assets stay in place, even when only one part fails. Fix the reported issue and rerun the same command.
 
-Each successful import reuses unchanged files and gives changed meshes and textures new filenames before replacing the catalogue. Older files stay available for previous builds. For a clean set of files, choose a fresh output directory.
+Each successful import reuses unchanged files and gives changed meshes and textures new filenames before replacing the catalogue. Older files stay available for running sessions. For a clean set of files, choose a fresh output directory.
 
 The local KSP 1.12.x test installation yielded 156 base parts and 62 expansion parts from 489 part records, with 271 exclusions and no errors. Different versions or expansion sets can change the totals. The converter recognizes the older `Propulsion` category for tanks and motors. It reads DDS, PNG and TGA textures, including assets with obsolete MBM references that now ship as DDS. Native MBM files are unsupported. Run `python3.14 -B -m unittest discover -s tools` for synthetic configuration and model checks without KSP.
 

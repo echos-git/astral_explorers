@@ -12,7 +12,7 @@ mod rendezvous;
 mod stages;
 mod weld;
 mod wind;
-use astral_explorers::craft::{Craft, PARTS, Part, PlacementError, Profile, Report, Source};
+use astral_explorers::craft::{self, Craft, Part, PlacementError, Profile, Report, Source};
 use placement::{Candidate, Tools};
 use std::collections::VecDeque;
 use std::{fs, io, path::PathBuf};
@@ -1008,7 +1008,7 @@ impl Editor {
         let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
         g.scene(0, bay, time);
         self.tools.input(g, ready);
-        let hover = self.catalogue(g, &PARTS);
+        let hover = self.catalogue(g, craft::parts());
         // Text is composited after all plates, so hide the ruler behind the
         // open specification panel, including its floating height label.
         let preview = self.in_bay(g, bay, hover.is_none());
@@ -1079,7 +1079,7 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
     let x = r.x + 14.;
     let size = 16. * ((r.w - 28.) / measured).min(1.);
     g.txt(x, y + 10., size, WHITE, BOLD, name);
-    g.txt(x, y + 33., 12., AMBER, MONO, spec.kind);
+    g.txt(x, y + 33., 12., AMBER, MONO, &spec.kind);
     well(g, rect(r.x + 7., y + 56., r.w - 14., r.h - 63.));
     let mut line = |j: usize, name: &str, value: std::fmt::Arguments| {
         let yy = y + 68. + j as f32 * 27.;
@@ -1229,7 +1229,7 @@ mod tests {
         aligned(&e);
     }
     fn grab(e: &mut Editor, part: Part) -> Frame {
-        let index = PARTS.iter().position(|&p| p == part).unwrap();
+        let index = craft::parts().iter().position(|&p| p == part).unwrap();
         let tile = e.catalogue_scroll.reveal(test_input().height, index);
         let frame = draw(
             e,
@@ -1274,13 +1274,16 @@ mod tests {
     #[test]
     fn stock_shortcuts_keep_their_original_order() {
         assert_eq!(&SHORTCUTS[..10], b"1234567890");
-        assert_eq!(SHORTCUTS[PARTS.iter().position(|p| p.jet()).unwrap()], b'-');
+        assert_eq!(
+            SHORTCUTS[craft::parts().iter().position(|p| p.jet()).unwrap()],
+            b'-'
+        );
     }
 
     #[test]
     fn catalogue_tooltips_show_the_full_title_within_the_panel() {
         let input = test_input();
-        for p in PARTS {
+        for &p in craft::parts() {
             let mut frame = Frame::default();
             info(&mut Canvas::new(&mut frame, &input), p, TOP);
             let config = astral_explorers::craft::Config::for_part(p);
@@ -1297,7 +1300,7 @@ mod tests {
     #[test]
     fn every_catalogue_tile_renders_a_loose_part_on_the_pickup_frame() {
         let mut e = Editor::default();
-        for part in PARTS {
+        for &part in craft::parts() {
             let frame = grab(&mut e, part);
             let draft = e.lifted().unwrap();
             assert_eq!(draft.craft.floating_part(draft.index), Some(part));

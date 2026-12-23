@@ -279,15 +279,15 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires a build with a locally converted part catalogue"]
+    #[ignore = "requires a locally converted part catalogue"]
     fn installed_catalogue_meshes() {
         use super::super::{Mesh, build};
-        use astral_explorers::craft::{Instance, PARTS};
+        use astral_explorers::craft::{Instance, parts};
         let mut mesh = Mesh::default();
         let mut maps = std::collections::BTreeSet::new();
         let (mut models, mut triangles, mut textured) = (0, 0, 0);
-        for &part in PARTS.iter().filter(|p| !p.spec().model.is_empty()) {
-            let path = part.spec().model;
+        for &part in parts().iter().filter(|p| !p.spec().model.is_empty()) {
+            let path = part.spec().model.as_ref();
             let item = Instance {
                 index: 5,
                 part,

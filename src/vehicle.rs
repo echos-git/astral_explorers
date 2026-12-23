@@ -810,7 +810,7 @@ fn generate(
         match spec.profile {
             _ if !spec.model.is_empty() && !plume => {
                 if !b.out.imports.append(
-                    spec.model,
+                    &spec.model,
                     &mut b.out.vertices,
                     &mut b.out.indices,
                     b.part,
@@ -818,7 +818,7 @@ fn generate(
                     wear,
                 ) {
                     // Keep a visible, selectable hull even if the user has
-                    // removed a locally converted model since the build.
+                    // removed a locally converted model since startup.
                     b.lathe(&[(0., 0., IRON), (0., r, PANEL), (h, r, IRON), (h, 0., 0)]);
                 }
             }

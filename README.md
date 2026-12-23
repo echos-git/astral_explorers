@@ -325,16 +325,17 @@ If you own KSP 1, the [local converter](tools/ksp/README.md) reads stock and ins
 
 ```sh
 python3.14 -B tools/import_ksp.py "$HOME/Library/Application Support/Steam/steamapps/common/Kerbal Space Program"
-ASTRAL_KSP_PARTS="$PWD/target/ksp/parts.toml" cargo run --locked --release
+cargo build --locked --release
+ASTRAL_KSP_PARTS="$PWD/target/ksp/parts.toml" target/release/astral-explorers
 ```
 
-Check `target/ksp/report.json` for details about skipped parts and simplified features. Keep converted files, local builds and KFR captures private.
+Check `target/ksp/report.json` for details about skipped parts and simplified features. Keep converted files and KFR captures with imported hardware private.
 
-Set `ASTRAL_KSP_PARTS` to the path of a converted `parts.toml` when running Cargo. Leave it unset for an ordinary build. The game appends the local parts to the assembly tabs, reads the referenced meshes and textures from disk, and stores part codes in designs. Recordings of flights that use imported hardware require the same catalogue. Stock flights work in both builds.
+Build once. At launch, `ASTRAL_KSP_PARTS` selects an optional local catalogue. Leave it unset for stock parts alone. The game appends local parts to the assembly tabs and loads meshes and textures on demand. After a new import, relaunch the same executable. Recordings that use local hardware require the same manifests. Stock recordings work with either selection.
 
 ## Add a part
 
-Add a `[[parts]]` record in [content/parts.toml](content/parts.toml) and run `cargo build`. This short tank can mount on a wall, hold fuel and accept stack attachments.
+Add a `[[parts]]` record in [content/parts.toml](content/parts.toml) and restart the game. This short tank can mount on a wall, hold fuel and accept stack attachments.
 
 ```toml
 [[parts]]
@@ -357,9 +358,13 @@ Set `flex` to change how far this part's shell deforms under the same force or t
 
 Use a unique name starting with an uppercase ASCII letter and a permanent code. A quoted ASCII character uses its byte value, so `"1"` is code 49. You can also use an integer from 0 to 65535. Never reuse a retired code. Codes `0xFE`, `0xFF` and `0xFF01` belong to the `[[test_parts]]` fixtures. Order controls the assembly tiles. The picker shows three parts per row and scrolls when the list exceeds the available height. Reordering preserves saved designs.
 
-The [build script](build/parts.rs) parses TOML, rejects unknown fields and duplicate names or codes, and generates the static [catalogue](src/craft/catalog.rs). The Rust compiler checks dimensions, propellant, engine ratings, heat limits and impact energy. Profiles supply the attachment rules, mesh and collision shape. Procedural pods, landing legs and side boosters have fixed dimensions. Imported meshes use measured dimensions. New shapes and new kinds of behavior need Rust support.
+The [loader](src/craft/catalog/load.rs) reads and validates both manifests once at launch. It rejects unknown fields, duplicate names or codes, missing preset identities and invalid [ratings and dimensions](src/craft/catalog/spec.rs). Keep the names and codes of [built-in presets](src/craft/catalog.rs) stable. Additional entries only need TOML. Running flights and recordings keep their original catalogue until exit.
 
-Each craft stores a two-byte handle per part type. The editor and flight setup index shared immutable definitions directly. TOML parsing runs only during the build. Fill levels, throttle limits, poses and damage stay with the hardware. Run `cargo test` for the stock and test-only parts, and `cargo run --release --example parts_perf` to measure lookup, assembly and flight setup.
+The checkout executable reads `content/parts.toml` from the project, preferring `content/parts.toml` beside the executable if present. `make app` copies the stock catalogue into the signed bundle’s `Contents/Resources`. To try another file with either executable, set `ASTRAL_STOCK_PARTS` to its path at launch. For example, run `ASTRAL_STOCK_PARTS="$PWD/content/parts.toml" "target/Astral Explorers.app/Contents/MacOS/astral-explorers"`. Leave the signed bundle intact.
+
+The game checks dimensions, propellant, engine ratings, heat limits and impact energy. Profiles supply the attachment rules, mesh and collision shape. Procedural pods, landing legs and side boosters have fixed dimensions. Imported meshes use measured dimensions. New shapes and new kinds of behavior need Rust support.
+
+Each craft stores a two-byte handle per part type. The editor and flight setup index shared immutable definitions directly. Fill levels, throttle limits, poses and damage stay with the hardware. Run `cargo test` for the stock and test-only parts, and `cargo run --release --example parts_perf` to [measure startup, lookup, assembly, flight setup and guided ticks](benchmarks/parts/README.md).
 
 ## Engineering conventions
 

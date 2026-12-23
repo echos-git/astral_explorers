@@ -205,7 +205,7 @@ impl Scroll {
 // Wrap longer names at a space when possible. The tooltip still shows
 // the full part title, including for imported hardware.
 fn part_icon(g: &mut Canvas, b: Rect, p: Part, color: Color) {
-    let label = p.spec().label;
+    let label: &str = &p.spec().label;
     let width = b.w - 5.;
     let measure = |s: &str| crate::platform::measure(s, 11., BOLD);
     let split = if measure(label) > width {
@@ -492,7 +492,7 @@ mod tests {
             assert!(last.bottom() <= bounds(h).bottom() - 30.);
             assert!(last.right() < LEFT);
         }
-        for p in PARTS {
+        for &p in craft::parts() {
             assert_eq!(
                 Category::TABS[1..]
                     .iter()

@@ -6,7 +6,8 @@ use astral_explorers::craft::{Config, EngineRole};
 pub(super) fn title(part: Part, config: Config) -> &'static str {
     let spec = part.spec();
     spec.booster_titles
-        .map_or(spec.title, |names| names[usize::from(config.solid)])
+        .as_ref()
+        .map_or(&spec.title, |names| &names[usize::from(config.solid)])
 }
 
 // The catalogue tooltip expands to show the full name. Fixed panels can
@@ -22,7 +23,7 @@ pub(super) fn fitted_title(
     if crate::platform::measure(name, size, font) <= width {
         name
     } else {
-        part.spec().label
+        &part.spec().label
     }
 }
 
@@ -358,7 +359,7 @@ impl Editor {
             format_args!("{kg:.1} {unit}"),
         );
         if !editable(part) {
-            g.txt(x, r.y + 76., 13., WHITE, BOLD, part.spec().kind);
+            g.txt(x, r.y + 76., 13., WHITE, BOLD, &part.spec().kind);
             g.txt(
                 x,
                 r.y + 96.,

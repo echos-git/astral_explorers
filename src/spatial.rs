@@ -176,7 +176,7 @@ impl Model {
             instances
                 .iter()
                 .chain(debris.iter().flat_map(|d| d.instances()))
-                .map(|i| i.part.spec().model),
+                .map(|i| i.part.spec().model.as_ref()),
         );
         vehicle::build(&mut self.mesh, instances, deployed, damage);
         // Pick only physical hardware. The deck and exhaust aren't editable.

@@ -1,0 +1,451 @@
+//! Runtime part records. Decode and validate these once before publishing the catalogue.
+use serde::{Deserialize, Deserializer, de};
+
+/// Reusable socket and geometry templates shared by contact and both renderers.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Profile {
+    Module {
+        #[serde(default)]
+        radial: bool,
+    },
+    #[serde(deserialize_with = "no_parameters")]
+    Pod,
+    Tank {
+        #[serde(default)]
+        banded: bool,
+    },
+    #[serde(deserialize_with = "no_parameters")]
+    Legs,
+    Engine {
+        #[serde(default)]
+        cluster: bool,
+    },
+    #[serde(deserialize_with = "no_parameters")]
+    Separator,
+    Adapter {
+        top_width: f32,
+    },
+    #[serde(deserialize_with = "no_parameters")]
+    Rail,
+    #[serde(deserialize_with = "no_parameters")]
+    Booster,
+    #[serde(deserialize_with = "no_parameters")]
+    Jet,
+}
+
+// Serde otherwise discards extra fields on internally tagged unit variants.
+fn no_parameters<'de, D: Deserializer<'de>>(input: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Empty {}
+    Empty::deserialize(input).map(|_| ())
+}
+
+fn save_code<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(
+        untagged,
+        expecting = "a single ASCII character or an integer from 0 to 65535"
+    )]
+    enum Code {
+        Number(u16),
+        Letter(char),
+    }
+    match Code::deserialize(input)? {
+        Code::Number(n) => Ok(n),
+        Code::Letter(c) if c.is_ascii() => Ok(c as u16),
+        Code::Letter(_) => Err(de::Error::custom("part code must be ASCII")),
+    }
+}
+
+fn default_flex() -> f32 {
+    1.
+}
+fn default_heat_limit() -> f64 {
+    1100.
+}
+fn default_face_cd() -> f64 {
+    0.82
+}
+fn default_side_cd() -> f64 {
+    0.45
+}
+
+// Keep geometry, mass and attachment data together in the first 64 bytes.
+// Strings and load coefficients are primarily used by UI or at launch.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[repr(C)]
+pub struct Spec {
+    pub dry: f64,
+    #[serde(default)]
+    pub fuel: f64,
+    #[serde(default)]
+    pub thrust: f64,
+    #[serde(default)]
+    pub isp: f64,
+    pub height: f32,
+    pub width: f32,
+    pub profile: Profile,
+    #[serde(default)]
+    pub wall_offset_cm: i16,
+    #[serde(deserialize_with = "save_code")]
+    pub code: u16,
+    #[serde(skip)]
+    pub(super) stageable: bool,
+    #[serde(skip)]
+    pub(crate) imported: bool,
+    #[serde(default)]
+    pub solid: bool,
+    #[serde(default)]
+    pub fins: bool,
+    #[serde(default)]
+    pub crush_depth: f32,
+    /// Multiplier on the elastic compliance of this member's shell.
+    #[serde(default = "default_flex")]
+    pub flex: f32,
+    pub impact: f64,
+    #[serde(default = "default_heat_limit")]
+    pub heat_limit: f64,
+    #[serde(default = "default_face_cd")]
+    pub face_cd: f64,
+    #[serde(default = "default_side_cd")]
+    pub side_cd: f64,
+    #[serde(default)]
+    pub chute_area: f64,
+    #[serde(default)]
+    pub deploy_altitude: f64,
+    #[serde(default)]
+    pub min_pressure: f64,
+    #[serde(default)]
+    pub crew: u16,
+    #[serde(default)]
+    pub probe: bool,
+    #[serde(default)]
+    pub cabin: bool,
+    /// Local Z span in metres. The jet socket rotates this axis along the stack.
+    #[serde(default)]
+    pub mount_depth: f32,
+    /// Stored charge and capacity in EC, rates in EC/s, wheel authority in N m.
+    #[serde(default)]
+    pub charge: f64,
+    #[serde(default)]
+    pub capacity: f64,
+    #[serde(default)]
+    pub drain: f64,
+    #[serde(default)]
+    pub solar: f64,
+    #[serde(default)]
+    pub generator: f64,
+    #[serde(default)]
+    pub alternator: f64,
+    #[serde(default)]
+    pub torque: f64,
+    #[serde(default)]
+    pub roll_torque: f64,
+    #[serde(default)]
+    pub wheel_drain: f64,
+    #[serde(default)]
+    pub model: Box<str>,
+    pub name: Box<str>,
+    pub label: Box<str>,
+    pub title: Box<str>,
+    pub kind: Box<str>,
+    /// Optional alternate display names in liquid and solid modes.
+    pub booster_titles: Option<[Box<str>; 2]>,
+}
+
+impl Spec {
+    pub(super) fn checked(mut self) -> Result<Self, String> {
+        use Profile::*;
+
+        let require = |ok: bool, reason: &str| {
+            if ok {
+                Ok(())
+            } else {
+                Err(format!("{}: {reason}", self.name))
+            }
+        };
+        require(
+            !self.label.is_empty() && !self.title.is_empty() && !self.kind.is_empty(),
+            "label, title and kind must be nonempty",
+        )?;
+        for (field, value) in [
+            ("dry", self.dry),
+            ("impact", self.impact),
+            ("flex", self.flex.into()),
+            ("width", self.width.into()),
+            ("height", self.height.into()),
+        ] {
+            if !value.is_finite() || value <= 0. {
+                return Err(format!(
+                    "{}: {field} must be finite and positive",
+                    self.name
+                ));
+            }
+        }
+        for (field, value) in [
+            ("face_cd", self.face_cd),
+            ("side_cd", self.side_cd),
+            ("fuel", self.fuel),
+            ("thrust", self.thrust),
+            ("isp", self.isp),
+            ("crush_depth", self.crush_depth.into()),
+            ("mount_depth", self.mount_depth.into()),
+            ("charge", self.charge),
+            ("capacity", self.capacity),
+            ("drain", self.drain),
+            ("solar", self.solar),
+            ("generator", self.generator),
+            ("alternator", self.alternator),
+            ("wheel_drain", self.wheel_drain),
+            ("torque", self.torque),
+            ("roll_torque", self.roll_torque),
+            ("chute_area", self.chute_area),
+            ("deploy_altitude", self.deploy_altitude),
+            ("min_pressure", self.min_pressure),
+        ] {
+            if !value.is_finite() || value < 0. {
+                return Err(format!(
+                    "{}: {field} must be finite and nonnegative",
+                    self.name
+                ));
+            }
+        }
+        require(
+            self.heat_limit.is_finite() && self.heat_limit > 288.,
+            "heat_limit must be finite and above 288 K",
+        )?;
+
+        let local = !self.model.is_empty();
+        match self.profile {
+            Booster if local && !self.solid => {} // A radial motor can have an external feed.
+            Tank { .. } | Booster => require(self.fuel > 0., "fuel must be positive")?,
+            _ => require(self.fuel == 0., "only tanks and boosters may store fuel")?,
+        }
+        if matches!(self.profile, Engine { .. } | Booster | Jet) {
+            require(
+                self.thrust > 0. && self.isp > 0.,
+                "thrust and isp must be positive",
+            )?;
+            let base = if local {
+                0.
+            } else if matches!(self.profile, Jet) {
+                0.2
+            } else {
+                0.51
+            };
+            require(
+                self.crush_depth < self.height - base,
+                "crush_depth leaves no room for the motor",
+            )?;
+        } else {
+            require(
+                self.thrust == 0. && self.isp == 0. && self.crush_depth == 0.,
+                "thrust, isp and crush_depth require a motor",
+            )?;
+        }
+        require(
+            self.wall_offset_cm == 0 || matches!(self.profile, Tank { .. }),
+            "wall_offset_cm requires a tank",
+        )?;
+        require(
+            !self.fins || matches!(self.profile, Engine { cluster: true }),
+            "fins require a clustered engine",
+        )?;
+        require(
+            !(self.solid || self.booster_titles.is_some()) || matches!(self.profile, Booster),
+            "solid and booster_titles require a booster",
+        )?;
+        require(self.charge <= self.capacity, "charge exceeds capacity")?;
+        require(
+            self.alternator == 0. || self.thrust > 0.,
+            "alternator requires thrust",
+        )?;
+        require(
+            (self.torque > 0.) == (self.wheel_drain > 0.),
+            "torque and wheel_drain must both be positive or both zero",
+        )?;
+        if self.roll_torque == 0. {
+            self.roll_torque = self.torque;
+        }
+        if self.mount_depth == 0. {
+            self.mount_depth = if matches!(self.profile, Rail) {
+                crate::craft::RAIL_DEPTH
+            } else {
+                self.width
+            };
+        } else {
+            require(
+                matches!(
+                    self.profile,
+                    Module { radial: true } | Rail | Jet | Booster | Tank { .. }
+                ),
+                "mount_depth requires a surface mount",
+            )?;
+        }
+        require(
+            !self.probe || self.crew == 0,
+            "a probe cannot have crew seats",
+        )?;
+        require(!self.cabin || self.crew > 0, "a cabin requires crew seats")?;
+        require(
+            self.chute_area == 0.
+                || self.deploy_altitude > 0. && matches!(self.profile, Module { .. }),
+            "chute_area requires a module with positive deploy_altitude",
+        )?;
+        self.stageable = self.chute_area > 0.
+            || matches!(
+                self.profile,
+                Engine { .. } | Booster | Jet | Rail | Separator
+            );
+        self.check_dimensions()
+            .map_err(|reason| format!("{}: {reason}", self.name))?;
+        Ok(self)
+    }
+
+    fn check_dimensions(&self) -> Result<(), &'static str> {
+        use Profile::*;
+        let (h, w) = (self.height, self.width);
+        // Local meshes provide measured bounds. Procedural meshes also
+        // require enough room for their fixed fittings and collision shapes.
+        if !self.model.is_empty()
+            && matches!(
+                self.profile,
+                Module { .. }
+                    | Booster
+                    | Jet
+                    | Engine { cluster: false }
+                    | Rail
+                    | Separator
+                    | Tank { .. }
+            )
+        {
+            if [h, w, self.mount_depth]
+                .iter()
+                .all(|x| (0.05..=650.).contains(x))
+            {
+                return Ok(());
+            }
+            return Err("model height, width and mount_depth must each be 0.05–650 m");
+        }
+
+        match self.profile {
+            Module { .. } if h > 650. => Err("module height exceeds 650 m"),
+            Pod if h != 3.25 || w != 2.65 => Err("pod requires height 3.25 m and width 2.65 m"),
+            Legs if h != 0.65 || w != 2.65 => Err("legs require height 0.65 m and width 2.65 m"),
+            Booster if h != 6.86 || w != 1.42 => {
+                Err("booster requires height 6.86 m and width 1.42 m")
+            }
+            Booster if self.crush_depth >= 0.90 => Err("booster crush_depth must be below 0.9 m"),
+            Tank { .. } if !(0.5..=650.).contains(&h) || w <= 0.14 => {
+                Err("tank requires height 0.5–650 m and width above 0.14 m")
+            }
+            Tank { .. } if f32::from(self.wall_offset_cm).abs() > h * 50. - 5. => {
+                Err("wall_offset_cm must leave 5 cm at both ends of the tank")
+            }
+            Engine { cluster: true } if w < 2.55 => Err("cluster width must be at least 2.55 m"),
+            Engine { .. } if w < 1.56 => Err("engine width must be at least 1.56 m"),
+            Engine { .. } if self.fins && (h < 1.82 || w != 3.4) => {
+                Err("fins require height at least 1.82 m and width 3.4 m")
+            }
+            Separator if h < 0.32 || w <= 0.08 => {
+                Err("separator requires height at least 0.32 m and width above 0.08 m")
+            }
+            Adapter { .. } if h <= 0.24 => Err("adapter height must exceed 0.24 m"),
+            Adapter { top_width } if !top_width.is_finite() || top_width <= 0. || top_width > w => {
+                Err("profile.top_width must be finite, positive and no larger than width")
+            }
+            Rail if h < 1. || w < 0.44 => Err("rail requires at least 1 m height and 0.44 m width"),
+            Jet if h != 0.52 || w != 0.52 => Err("jet requires height and width of 0.52 m"),
+            _ => Ok(()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Profile, Spec};
+
+    fn parse(profile: &str, extra: &str) -> Result<Spec, String> {
+        let input = format!(
+            r#"
+            name = "Test"
+            profile = {{ {profile} }}
+            dry = 2
+            impact = 120
+            height = 1
+            width = 1
+            label = "Example"
+            title = "Example unit"
+            kind = "Fixture"
+            {extra}
+        "#
+        );
+        toml::from_str::<Spec>(&input)
+            .map_err(|e| e.to_string())?
+            .checked()
+    }
+
+    #[test]
+    fn codes_defaults_and_derived_values() {
+        let part = parse(
+            r#"shape = "module""#,
+            "code = \"Q\"\ntorque = 500\nwheel_drain = 1\nchute_area = 14\ndeploy_altitude = 600",
+        )
+        .unwrap();
+        assert!(matches!(part.profile, Profile::Module { radial: false }));
+        assert!(part.stageable && part.model.is_empty());
+        assert_eq!(part.code, u16::from(b'Q'));
+        assert_eq!(part.roll_torque, 500.);
+        assert_eq!(part.mount_depth, part.width);
+        assert_eq!(
+            (part.flex, part.heat_limit, part.face_cd, part.side_cd),
+            (1., 1100., 0.82, 0.45)
+        );
+
+        let rail = parse(r#"shape = "rail""#, "code = 0xFFFF").unwrap();
+        assert_eq!(rail.code, u16::MAX);
+        assert_eq!(rail.mount_depth, crate::craft::RAIL_DEPTH);
+    }
+
+    #[test]
+    fn reject_unknown_fields_bad_codes_and_invalid_equipment() {
+        let module = r#"shape = "module""#;
+        for extra in [
+            "code = -1",
+            "code = 65536",
+            "code = \"é\"",
+            "code = \"AB\"",
+            "code = 1\nstageable = true",
+            "code = 1\nunknown = 3",
+        ] {
+            assert!(parse(module, extra).is_err(), "{extra}");
+        }
+        for profile in [
+            r#"shape = "rail", radial = true"#,
+            r#"shape = "tank", typo = 1"#,
+        ] {
+            assert!(
+                parse(profile, "code = 1")
+                    .unwrap_err()
+                    .contains("unknown field")
+            );
+        }
+        for (extra, field) in [
+            ("capacity = inf", "capacity"),
+            ("solar = nan", "solar"),
+            ("heat_limit = 288", "heat_limit"),
+            ("charge = 3\ncapacity = 2", "charge"),
+            ("torque = 10", "wheel_drain"),
+            ("chute_area = 1", "deploy_altitude"),
+            ("crew = 2\nprobe = true", "probe"),
+        ] {
+            let error = parse(module, &format!("code = 1\n{extra}")).unwrap_err();
+            assert!(error.contains("Test") && error.contains(field), "{error}");
+        }
+        let adapter = parse(r#"shape = "adapter", top_width = nan"#, "code = 1");
+        assert!(adapter.unwrap_err().contains("top_width"));
+    }
+}

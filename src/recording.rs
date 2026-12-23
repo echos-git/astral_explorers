@@ -219,19 +219,11 @@ impl<'a> Reader<'a> {
 
 fn catalogue(craft: &Craft, start: &Start) -> u32 {
     // A local catalogue should not invalidate stock-only mission tapes.
-    let imported = |c: &Craft| {
-        (0..c.logical_len()).any(|i| c.part(i).is_some_and(|p| !p.spec().model.is_empty()))
-    };
-    let stock = checksum(include_bytes!("../content/parts.toml"));
-    if imported(craft) || matches!(start, Start::Rendezvous(other, _) if imported(other)) {
-        stock
-            ^ checksum(include_bytes!(concat!(
-                env!("OUT_DIR"),
-                "/local-parts.toml"
-            )))
-    } else {
-        stock
-    }
+    let imported =
+        |c: &Craft| (0..c.logical_len()).any(|i| c.part(i).is_some_and(|p| p.spec().imported));
+    crate::craft::catalogue_stamp(
+        imported(craft) || matches!(start, Start::Rendezvous(other, _) if imported(other)),
+    )
 }
 
 impl Recording {

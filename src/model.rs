@@ -380,7 +380,7 @@ fn catalogue_and_stage_icons_fit_their_tiles() {
     let mut frame = Frame::default();
     let input = test_input();
     let mut g = Canvas::new(&mut frame, &input);
-    for p in astral_explorers::craft::PARTS {
+    for &p in astral_explorers::craft::parts() {
         for (size, bound) in [(24., 13.), (56., 32.)] {
             g.f.vertices.clear();
             icon(&mut g, p, 0., 0., size);

@@ -46,13 +46,14 @@ def collect(args):
     identities = {}
     samples = {}
     with args.output.open("x", newline="") as stream:
-        writer = csv.DictWriter(stream, fieldnames=[
+        writer = csv.DictWriter(stream, lineterminator="\n", fieldnames=[
             "catalogue", "block", "phase", "order", "mode", "n", "fingerprint", *STARTUP, *WARM
         ])
         writer.writeheader()
         for catalogue, block in schedule:
             env = os.environ.copy()
             env.pop("ASTRAL_KSP_PARTS", None)
+            env.pop("ASTRAL_STOCK_PARTS", None)
             if catalogue == "extra":
                 env["ASTRAL_KSP_PARTS"] = str(args.extra_manifest)
             builds = [("prebuilt", prebuilt[catalogue]), ("dynamic", args.dynamic)]

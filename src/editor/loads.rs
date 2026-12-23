@@ -148,7 +148,7 @@ impl Preview {
             g.ring(x, y, 11., 2., GOLD);
         }
         let group = report.groups.last().unwrap();
-        let [a, b] = slots.map(|i| group.instances[i].part.spec().label);
+        let [a, b] = slots.map(|i| &group.instances[i].part.spec().label);
         let route = self.loads.alternate_path(self.focus);
         let path = if route.is_some() { "  /  LOOP" } else { "" };
         g.center(

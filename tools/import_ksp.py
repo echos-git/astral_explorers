@@ -55,7 +55,7 @@ def bake_model(game_data, cfg, part, fields, radial, output, read_model):
         fields["mount_depth"] = dimension(model.depth)
     else:
         fields["width"] = dimension(model.width)
-    # Existing builds keep using the original files until rebuilt. Give a
+    # Running sessions keep using their original files until exit. Give a
     # changed mesh a different name, just as textures have content-based IDs.
     mesh = output / "models" / f"{fields['code']}.aem"
     model.write(mesh)

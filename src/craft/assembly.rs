@@ -715,7 +715,7 @@ mod tests {
                 top: true,
             },
         ] {
-            for p in PARTS {
+            for &p in parts() {
                 assert!(craft.placed(New(p), target, false).is_err());
                 let edit = craft.placed(New(p), target, true);
                 assert_eq!(edit.is_ok(), p.inline(), "{p:?}");
