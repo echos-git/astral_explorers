@@ -392,3 +392,11 @@ For an independent time reference, start at the midpoint orientation specified i
 | 0.1 µm | 8284.414175 | 8204.523017 |
 
 At `f03710c` the quadratic sweep reported a hit across a 1 µm gap and called real contacts up to 242.3 µs early in these two turns. The revised checks retained all eight impacts within 0.45 µs of the reference. Both tangencies and all four misses produced no impulse. The two other tested spin directions also passed. This isolates a fixed shape. Changing elastic deflection needs a separate check.
+
+## First contact under flex
+
+Run `cargo test --locked --lib t02_weld_flex`. Spin the [twin tanks](#tumbling-twin-tanks) with elastic joints enabled. For these coasts, the static structural solve uses the starting loads at any positive step length. Interpolating the flex from zero across a full tick misses the rim moving outward and reports early hits when it retracts.
+
+Locate the peak by minimizing the cap gap over shortened steps. The two turns peak at 8,327.66 and 8,336.68 µs with the rim respectively 94.812 µm beyond and 27.796 µm short of the rigid tangent. Place the cap 0.1 µm outside that reach, then 0.1 and 10 µm inside. Swap which side is piloted. Both missed across the gap. All impacts matched direct support projections to within 1 µs. The released twin changed velocity by half as much as the single tank in the opposite direction.
+
+The [sweep](../../src/intercraft.rs) uses the deflected shape and mass centre through the turn. Bulk attitude still uses the starting inertia. If a separating plane cannot clear the initial displacement, sweep that transition over at most 1 µs, targeting 0.5 mm or less of rigid travel within clock precision. An initial 10 µm gap closed about 0.10 µs into the transition. Both vehicles finished the tick. Vibration, yielding, propulsion and moving gear remain on the general path.

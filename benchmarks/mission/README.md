@@ -74,11 +74,26 @@ changes were 1.52 mm in position, 0.00145 m/s in closing speed, 2.16 N·s in
 impulse and 51 J in dissipated energy. The older and newer part catalogue
 loaders both reproduced the same contact log before the turn correction.
 
+## Elastic debris
+
+Tracking [the onset of weld flex](../encounters/README.md#first-contact-under-flex)
+adds one contact point for bodies 1 and 2 within the third debris group
+on descent. The seven debris groups retain their order. The four other
+recordings and the controlled encounters match `75aa5b8`. Only the
+end tick and checksum changed in the Lune recording.
+
+At tick 1,287,450, branch the flight and remove the distant stage in the
+copy. Its breakup over 55 km away makes guidance run extra times on the
+original branch. Both landers first touch at tick 1,288,793, within
+3 nanometres per second of the same speed. The original settles at
+1,289,232 and the isolated lander at 1,289,239. This difference measures
+sensitivity to the length of a physics step during independent events.
+
 ## Coverage
 
 | Recording | Tick count | What happens |
 |---|---:|---|
-| [Kestrel](lune.kmr) | 1,289,230 | Launch, release two stages, cross to Lune, brake and land at 1.503 m/s with 48.02% fuel. Peak 4.691 g |
+| [Kestrel](lune.kmr) | 1,289,232 | Launch, release two stages, cross to Lune, brake and land at 1.503 m/s with 48.02% fuel. Peak 4.691 g |
 | [Formation](formation.kmr) | 145 | A co-orbiting unlit target stays clear for over 120 s |
 | [Closing](closing.kmr) | 92 | Contact at 26.608177295 s, closing at 1.006 m/s |
 | [Impact](impact.kmr) | 68 | Contact at 6.107438100 s, closing at 25.005 m/s |
@@ -99,7 +114,7 @@ restore a private playback copy immediately before each change and advance
 it across the boundary. All 80 runs and 88 restores matched.
 
 [Contact groups](contacts.txt) start with the index of the first accepted
-pair. Equal accepted times share one record. There are ten pair starts
+pair. Equal accepted times share one record. There are eleven pair starts
 at seven distinct instants between pieces of released hardware during
 Kestrel's final descent. Two other groups cover the slow and fast hits.
 A finite contact begins with zero impulse. Later compression can update

@@ -17,7 +17,7 @@ pub(super) enum FreeTurn {
 impl FreeTurn {
     pub(super) fn new(
         old: &View<'_>,
-        end: &View<'_>,
+        final_spin: Vec3,
         momentum: Vec3,
         spin: Vec3,
         dt: f64,
@@ -46,9 +46,9 @@ impl FreeTurn {
         // of the log using the inverse left Jacobian.
         let r = spin * dt;
         let rr = r.dot(r);
-        let cross = r.cross(end.spin);
+        let cross = r.cross(final_spin);
         let last =
-            end.spin - cross * 0.5 + r.cross(cross) * (1. / 12. + rr * (1. / 720. + rr / 30240.));
+            final_spin - cross * 0.5 + r.cross(cross) * (1. / 12. + rr * (1. / 720. + rr / 30240.));
         let c = spin - last - bend - a - b;
         // For k = 0..3, u^(k+1)(1-u) has first derivative bounded
         // by 1 and second derivative bounded by 2(k+1) on [0,1].
@@ -765,6 +765,67 @@ mod tests {
                 } else {
                     assert!(w.contacts.is_empty(), "spurious strike at {depth:e}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn t02_weld_flex_on_the_first_turn() {
+        let dt = CONTROL_DT;
+        let mut w = Workspace::default();
+        let gap = |f: &Flight| {
+            f.debris[0].pos.x
+                - f.pos.x
+                - f.collider(0).reach(Vec3::X)
+                - f.collider(1).reach(Vec3::X * -1.)
+        };
+        // Locate the cap using a shortened physics step at maximum
+        // reach. Flex extends the first assembly and retracts the second.
+        for (axial, across, peak) in [(-2.7, 5.6, 0.00832766), (4.7, 4.1, 0.00833668)] {
+            let (mut f, cap) = twin_tanks(axial, across);
+            f.debris[0].pos = cap;
+            let clearance = gap(&w.trial(&f, peak, None));
+            for depth in [1e-5, 1e-7, -1e-7] {
+                let mut pair = f.clone();
+                pair.debris[0].pos.x -= clearance + depth;
+                let mut single = Flight::try_new(&Craft::decode("KSP7 0 Ba").unwrap()).unwrap();
+                single.orbit_test();
+                single.set_sas(false);
+                single.attitude.basis = pair.collider(1).basis;
+                single.pos = pair.debris[0].pos;
+                single.vel = pair.vel;
+                single.debris.push(debris::release_whole(&pair));
+                let mut transfer = Vec3::ZERO;
+                for (mut world, mass) in [(pair, 1.), (single, 2.)] {
+                    let end = w.trial(&world, dt, None);
+                    w.candidates(&world, dt);
+                    let at = w.first(&world, &end, dt, false).unwrap();
+                    assert_eq!(w.contacts.len(), usize::from(depth > 0.));
+                    if depth > 0. && mass == 1. {
+                        assert!(gap(&w.trial(&world, at - 1e-6, None)) > 0.);
+                        assert!(gap(&w.trial(&world, at + 1e-6, None)) < 0.);
+                    }
+                    world.step_to(dt);
+                    assert!(world.time == dt && !world.encounters.limited);
+                    let dv = world.debris[0].vel - end.debris[0].vel;
+                    assert_eq!(dv.len() > 1e-5, depth > 0.);
+                    transfer = transfer + dv * mass;
+                }
+                assert!(transfer.len() < 1e-6, "{transfer:?}");
+            }
+            if clearance < 0. {
+                // The initial deflection alone spans a 10 µm gap.
+                f.debris[0].pos.x += 1e-5 - gap(&f);
+                let end = w.trial(&f, dt, None);
+                w.candidates(&f, dt);
+                let short = w.first(&f, &end, dt, false).unwrap_err();
+                assert!(short <= 1e-6);
+                let near = w.trial(&f, short, None);
+                let at = w.first(&f, &near, short, false).unwrap();
+                assert!(at > 0. && at < short);
+                f.step_to(dt);
+                assert!(f.time == dt && !f.encounters.limited);
+                assert!((f.debris[0].vel - end.debris[0].vel).x > 0.1);
             }
         }
     }

@@ -294,6 +294,12 @@ impl Debris {
         !self.parked() && (self.frame.is_some() || self.feed.masses().any(|kg| kg > 0.))
     }
 
+    pub(super) fn static_elastic(&self) -> bool {
+        self.frame
+            .as_ref()
+            .is_some_and(|f| !f.transient() && f.stress.utilization <= 1.)
+    }
+
     /// No transient or stored elastic response can move these pieces
     /// on an unpowered, non-rotating arc above the atmosphere.
     pub(super) fn quiet_frame(&self) -> bool {
@@ -1070,6 +1076,12 @@ impl Flight {
     }
 }
 
+#[cfg(test)]
+pub(super) fn release_whole(f: &Flight) -> Debris {
+    let mask = (1 << f.layout.instances().len()) - 1;
+    Debris::split(f, f.airframe.properties(&f.stages), mask)
+}
+
 #[test]
 fn t02_cutoff_inside_an_encounter() {
     let orbit = |code| {
@@ -1087,10 +1099,6 @@ fn t02_cutoff_inside_an_encounter() {
     let scale = pulse.thrust / rocket.mass() * cutoff.powi(2);
     assert!((cutoff - 0.5 * CONTROL_DT).abs() < 1e-12);
     let target = orbit("KSP7 0 Ba");
-    let release = |f: &Flight| {
-        let mask = (1 << f.layout.instances().len()) - 1;
-        Debris::split(f, f.airframe.properties(&f.stages), mask)
-    };
     let span = rocket.collider(0).reach(Vec3::X) + target.collider(0).reach(Vec3::X * -1.);
     for released in [false, true] {
         let (pilot, other, sign) = if released {
@@ -1099,7 +1107,7 @@ fn t02_cutoff_inside_an_encounter() {
             (&rocket, &target, 1.)
         };
         let mut launch = pilot.clone();
-        launch.debris.push(release(other));
+        launch.debris.push(release_whole(other));
         // Strike under power, during recoil, then on the coast.
         for fraction in [0.125, 0.5, 0.75] {
             launch.debris[0].pos = launch.pos + Vec3::X * (sign * (span + fraction * scale));
