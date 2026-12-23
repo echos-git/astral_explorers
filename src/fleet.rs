@@ -176,6 +176,13 @@ mod tests {
         assert_eq!(a.collision_count, 1);
         let hit = a.last_collision.unwrap();
         assert_eq!(hit.bodies, [0, 1]);
+        for ship in a.ships() {
+            assert!(
+                ship.events().iter().any(|e| e.cockpit
+                    && e.time == hit.time
+                    && matches!(e.cue, Cue::Impact { .. }))
+            );
+        }
         assert!(hit.impulse.len() > 0.4 * momentum);
         assert!((a.vel - b.vel).dot(a.pos - b.pos) >= -1e-6);
         assert!(a.debris.is_empty());

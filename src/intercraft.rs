@@ -2216,6 +2216,12 @@ impl Workspace {
         for patch in self.contacts.chunk_by(|a, b| a.ids == b.ids) {
             if let Some(sample) = Constraint::feedback(patch, world, &self.motion) {
                 world.feedback.contact(sample);
+                for (i, ship) in world.companions.iter_mut().enumerate() {
+                    ship.feedback.contact(feedback::Contact {
+                        cockpit: patch[0].ids.contains(&(i + 1)),
+                        ..sample
+                    });
+                }
             }
             // Quiet supports and sliding corrections should not pay for
             // two frame solves. Only an actual approach can start a pulse.

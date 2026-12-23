@@ -61,7 +61,7 @@ impl Flight {
             direction,
             rate,
         };
-        self.feedback.push(e);
+        self.feedback.share(&mut self.companions, &[body], e);
     }
 
     pub(super) fn combust(&mut self, dt: f64) {
@@ -79,7 +79,7 @@ impl Flight {
             let kg = combustible(spent);
             if (self.time * 10.).floor() > ((self.time - dt) * 10.).floor() || spent == amounts {
                 if kg > 0. {
-                    self.feedback.push(e);
+                    self.feedback.share(&mut self.companions, &[body], e);
                 } else {
                     self.vent(body, slot, rate);
                 }
@@ -100,7 +100,7 @@ impl Flight {
             let kg = combustible(removed);
             if kg > 0. {
                 e.cue = Cue::Explosion { part, kg };
-                self.feedback.push(e);
+                self.feedback.share(&mut self.companions, &[body], e);
                 self.blast(body, slot, kg, true);
             } else {
                 self.vent(body, slot, removed.iter().sum());

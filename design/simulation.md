@@ -81,6 +81,8 @@ Already resting contacts use the sustained solve. Do not replay restitution. A z
 
 The first ship owns the shared encounter workspace. Each additional ship keeps its own attitude, guidance, feed and structural state. Advance each on a private trial, retry at the earliest interruption and append releases in ship order. A first pointing pulse or a guidance cut can stop a trial with no elapsed time. Keep that ship’s instantaneous change and restore every other body to the start. Recheck each ship’s rate limit before the next coast. All ships and fragments participate in the same swept contacts and tank effects. The two-body compression shortcut requires a single pilot and one passive body. Multiple pilots use the general contact solver. Ship slots survive a disconnect. Fragment indices follow all ships, so insertion shifts their support and impact references and invalidates cached pairs.
 
+Shared impacts, sliding, released hardware and tank effects keep the same inertial source and epoch for each observer. Only a participant gets the cockpit sound path. Expire each pilot’s observations on the common clock.
+
 ## 5. Builder, mechanisms and structures
 
 ### From authored parts to a loaded vehicle
