@@ -140,8 +140,8 @@ compare_flight_checkpoint lune 21501 --camera chase 1.4 --aero
 compare_flight_checkpoint lune 65717 --loads
 compare_flight_checkpoint lune 994303 --map 77 38 4 --node 16600 1 2 3 --focus-node
 compare_flight_checkpoint lune 1287531
-compare_flight_checkpoint lune 1289235 --camera locked 0.8
-compare_flight_checkpoint lune 1289236
+compare_flight_checkpoint lune 1289229 --camera locked 0.8
+compare_flight_checkpoint lune 1289230
 compare_flight_checkpoint formation 145 --map
 compare_flight_checkpoint closing 31
 compare_flight_checkpoint impact 7

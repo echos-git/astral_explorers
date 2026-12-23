@@ -101,7 +101,7 @@ only the affected windows, in the same order.
 The stage1 window spans main engine cutoff at tick 21,502. The stage2
 window spans separation at 65,718, when the active part count falls
 from ten to four. Entry and map cover the same switch to Lune at 994,304.
-The landing window ends on touchdown at 1,289,236.
+These measurements used touchdown at tick 1,289,236. The [revised recording](README.md#driven-rotation-timing) lands six ticks earlier.
 
 The first pass had 18 intervals over 25 ms, including 12 hitches. The
 repeat had 12 and six respectively. The slowest step took 8.699 ms on
