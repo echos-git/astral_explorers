@@ -28,15 +28,23 @@ def ec_rate(module, kind="RESOURCE"):
                if resource.get("name") == "ElectricCharge")
 
 
-def vacuum_isp(motor):
+def isp_ratings(motor):
     curve = motor.node("atmosphereCurve")
+    ratings = {}
     for key in curve.all("key") if curve else ():
         fields = key.split()
-        if len(fields) >= 2 and float(fields[0]) == 0:
-            isp = float(fields[1])
-            if isp > 0 and math.isfinite(isp):
-                return isp
-    raise ValueError("missing vacuum Isp in atmosphereCurve")
+        if len(fields) < 2:
+            continue
+        pressure = float(fields[0])
+        if pressure not in (0, 1):
+            continue
+        isp = float(fields[1])
+        if not math.isfinite(isp) or isp <= 0:
+            raise ValueError(f"invalid Isp at {pressure:g} atm")
+        ratings["isp" if pressure == 0 else "isp_sea_level"] = isp
+    if "isp" not in ratings:
+        raise ValueError("missing vacuum Isp in atmosphereCurve")
+    return ratings
 
 
 def title_for(part, titles):
@@ -135,7 +143,7 @@ def propulsion(part, fields, modules, resources, radial, notes):
         notes.append("only compatible rocket mode available")
     jet = motor.get("name") == "ModuleRCSFX"
     thrust = number(motor, "thrusterPower" if jet else "maxThrust")
-    fields.update(thrust=1000 * thrust, isp=vacuum_isp(motor))
+    fields.update(thrust=1000 * thrust, **isp_ratings(motor))
     if alternator := modules.get("ModuleAlternator"):
         fields.update(alternator=ec_rate(alternator))
     if jet:

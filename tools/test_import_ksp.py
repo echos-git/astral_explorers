@@ -124,6 +124,9 @@ class ConfigTests(unittest.TestCase):
         engine, _, _ = definition(part(motor, "Engine"), {})
         self.assertEqual(engine["thrust"], 14000)
         self.assertEqual(engine["isp"], 300)
+        self.assertEqual(engine["isp_sea_level"], 240)
+        with self.assertRaisesRegex(ValueError, "invalid Isp"):
+            definition(part(motor.replace("1 240", "1 nan"), "Engine"), {})
         self.assertEqual(engine["alternator"], 1.5)
         self.assertEqual(engine["profile"]["shape"], "engine")
         legacy, _, _ = definition(part(motor, "Propulsion"), {})
@@ -160,6 +163,8 @@ class ConfigTests(unittest.TestCase):
         """, "Engine"), {})
         self.assertTrue(radial)
         self.assertTrue(booster["solid"])
+        self.assertEqual(booster["isp"], 250)
+        self.assertNotIn("isp_sea_level", booster)
         self.assertEqual(booster["fuel"], 600)
         self.assertEqual(booster["profile"]["shape"], "booster")
 

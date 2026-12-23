@@ -155,6 +155,9 @@ pub struct Spec {
     pub label: Box<str>,
     pub title: Box<str>,
     pub kind: Box<str>,
+    /// Specific impulse at one atmosphere in seconds. Single-rating
+    /// motors have the same specific impulse at both pressures.
+    pub isp_sea_level: Option<f64>,
     /// Optional alternate display names in liquid and solid modes.
     pub booster_titles: Option<[Box<str>; 2]>,
 }
@@ -230,6 +233,12 @@ impl Spec {
             Booster if local && !self.solid => {} // A radial motor can have an external feed.
             Tank { .. } | Booster => require(self.fuel > 0., "fuel must be positive")?,
             _ => require(self.fuel == 0., "only tanks and boosters may store fuel")?,
+        }
+        if let Some(isp) = self.isp_sea_level {
+            require(
+                self.thrust > 0. && isp.is_finite() && isp > 0.,
+                "isp_sea_level requires a motor and a finite positive value",
+            )?;
         }
         if matches!(self.profile, Engine { .. } | Booster | Jet) {
             require(

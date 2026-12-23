@@ -1068,7 +1068,8 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
         ("Full draw", spec.wheel_drain, "EC/s"),
     ];
     let extra = equipment.iter().filter(|v| v.1 > 0.).count();
-    let h = if spec.thrust > 0. { 211. } else { 156. } + extra as f32 * 27.;
+    let stats = if spec.thrust > 0. { 6 } else { 3 };
+    let h = 75. + (stats + extra) as f32 * 27.;
     let height = h + if config::editable(p) { 28. } else { 0. };
     let y = y.min(g.h - FOOT - height - 6.);
     let name = config::title(p, astral_explorers::craft::Config::for_part(p));
@@ -1095,15 +1096,16 @@ fn info(g: &mut Canvas, p: Part, y: f32) {
     );
     if spec.thrust > 0. {
         line(3, "Thrust", format_args!("{:.0} kN", spec.thrust / 1000.));
-        line(4, "Isp", format_args!("{:.0} s", spec.isp));
+        line(
+            4,
+            "Isp (1 atm)",
+            format_args!("{:.0} s", spec.isp_sea_level.unwrap_or(spec.isp)),
+        );
+        line(5, "Isp (vacuum)", format_args!("{:.0} s", spec.isp));
     }
     for (i, (name, amount, unit)) in equipment.into_iter().filter(|v| v.1 > 0.).enumerate() {
         let decimals = if amount.fract() == 0. { 0 } else { 3 };
-        line(
-            i + if spec.thrust > 0. { 5 } else { 3 },
-            name,
-            format_args!("{amount:.decimals$} {unit}"),
-        );
+        line(i + stats, name, format_args!("{amount:.decimals$} {unit}"));
     }
     if config::editable(p) {
         g.center(
@@ -1294,6 +1296,33 @@ mod tests {
             assert!(right <= input.width - RIGHT);
             let short = config::fitted_title(p, config, 191., 15., BOLD);
             assert!(platform::measure(short, 15., BOLD) <= 191.);
+        }
+    }
+
+    #[test]
+    fn tooltips_show_both_isp_ratings_only_for_motors() {
+        for &part in craft::parts() {
+            let mut frame = Frame::default();
+            info(&mut Canvas::new(&mut frame, &test_input()), part, TOP);
+            let spec = part.spec();
+            let rows: Vec<_> = frame
+                .texts
+                .windows(2)
+                .filter(|w| w[0].text.starts_with("Isp"))
+                .collect();
+            if spec.thrust == 0. {
+                assert!(rows.is_empty());
+                continue;
+            }
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows[0][0].text, "Isp (1 atm)");
+            assert_eq!(
+                rows[0][1].text,
+                format!("{:.0} s", spec.isp_sea_level.unwrap_or(spec.isp))
+            );
+            assert_eq!(rows[1][0].text, "Isp (vacuum)");
+            assert_eq!(rows[1][1].text, format!("{:.0} s", spec.isp));
+            assert!(rows[1][0].y > rows[0][0].y);
         }
     }
 

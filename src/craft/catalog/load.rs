@@ -258,6 +258,18 @@ mod tests {
     }
 
     #[test]
+    fn sea_level_ratings_require_a_motor_and_positive_finite_seconds() {
+        for invalid in [0., -1., f64::NAN, f64::INFINITY] {
+            let mut motor = base().into_iter().find(|s| s.thrust > 0.).unwrap();
+            motor.isp_sea_level = Some(invalid);
+            assert!(motor.checked().unwrap_err().contains("isp_sea_level"));
+        }
+        let mut tank = base().into_iter().find(|s| s.thrust == 0.).unwrap();
+        tank.isp_sea_level = Some(240.);
+        assert!(tank.checked().unwrap_err().contains("isp_sea_level"));
+    }
+
+    #[test]
     fn invalid_bindings_do_not_publish_a_catalogue() {
         let check = |rows, message| {
             let err = Catalogue::index(rows, 0, 0).err().unwrap();
