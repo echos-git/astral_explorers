@@ -10,9 +10,11 @@
 
 Use [WORK_PLAN.md](WORK_PLAN.md) for priorities, milestone order, task IDs, dependencies and exit checks. Read **Current priority** first. The MVP covers a single craft from assembly through landing on Lune. The M0–M6 backlog also includes later work such as intercraft physics and multiplayer.
 
-Check the [live tracker](TRACKER.md) before starting. Find the relevant work-plan IDs and compare their deliverables and exit checks with the code and [validation criteria](design/validation.md). Mark the slice you take as active. Keep the queue, affected rows and verification log current as you work. Include the tracker update in the same commit as the feature or fix, with a reproducible check, observed result and remaining gaps. Mark a task verified only when its whole exit check passes.
+Use the [task index](tracker/README.md) to find the relevant files, such as [task 32](tracker/32.md) for pilot controls, trajectory planning and warp. Read each task’s queue, evidence and gaps alongside the code, its work-plan exit check and the [validation criteria](design/validation.md).
 
-For example, task **32** covers pilot controls, trajectory planning and warp. Check the existing flight and map behavior before choosing which part to implement next.
+- Mark the slice **Active** in the lead task’s queue before starting. Add a `## Queue` section when needed. Use the [queue search](tracker/README.md#find-work) to see work across tasks.
+- Keep status, queue entries and verification in the affected `tracker/<ID>.md` files. Leave the shared index unchanged for routine updates.
+- In the same commit as the feature or fix, record a reproducible check, the observed result and remaining gaps. For shared work, write the result once and link to it from the other affected tasks. Close completed queue entries and mark a task **Verified** only when its whole exit check passes.
 
 [research/tasks.md](research/tasks.md) records the original literature review assignments. For the findings behind a decision, use the [physics synthesis](research/P-INDEX.md) or [language synthesis](research/L-INDEX.md).
 

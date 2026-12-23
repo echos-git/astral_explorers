@@ -1,10 +1,10 @@
 # Work plan · From review to playable prototype
 
-See the [live tracker](TRACKER.md) for current work, completed slices, verification results and remaining gaps by task ID.
+Use the [task index](tracker/README.md) to find current work, completed slices, verification results and remaining gaps by ID.
 
 [Project brief](README.md) · [Architecture](ARCHITECTURE.md) · [Positions](design/coordinates.md) · [Simulation rules](design/simulation.md) · [Test definitions and budgets](design/validation.md)
 
-**Current priority.** Preserve [the single-craft mission](README.md) as an end-to-end regression. Decouple physics from rendering and uncap interactive rendering. Next implement basic intercraft interaction, then full intracraft physics, then improved aerodynamics and heating. Continue down the remaining feature list in dependency order. Keep the [tracker](TRACKER.md) current. Measure representative workloads throughout, keep hot data contiguous and leave room for SIMD.
+**Current priority.** Preserve [the single-craft mission](README.md) as an end-to-end regression. Decouple physics from rendering and uncap interactive rendering. Next implement basic intercraft interaction, then full intracraft physics, then improved aerodynamics and heating. Continue down the remaining feature list in dependency order. Update the [affected task files](tracker/README.md#record-progress) as you work. Measure representative workloads throughout, keep hot data contiguous and leave room for SIMD.
 
 **Platform scope.** Use Rust and Cargo throughout. Metal on macOS is the only renderer for M0–M6. Keep the simulation headless and replayable frame descriptions independent of the graphics API. Vulkan work is deferred.
 

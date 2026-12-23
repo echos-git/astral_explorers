@@ -449,7 +449,7 @@ Design a ridiculous vehicle, understand why it flies or falls apart, change it, 
 
 ## Longer-term prototype requirements
 
-The guided mission is now the baseline regression. Current priorities are independent simulation and uncapped rendering, basic intercraft interaction, full intracraft physics, then aerodynamics and heating. See the [live queue](TRACKER.md) for progress into the remaining prototype goals.
+The guided mission is now the baseline regression. Current priorities are independent simulation and uncapped rendering, basic intercraft interaction, full intracraft physics, then aerodynamics and heating. Use the [task index](tracker/README.md) to find queued work, progress and verification results by work-plan ID. For example, [task 32](tracker/32.md) covers pilot controls, trajectories and warp. Record progress in the affected task files so independent updates can merge cleanly.
 
 1. Target **60 fps at the MacBook Pro's native resolution**. The reference M3 Max panel reports 3456 × 2234. Budget 5 ms for physics per displayed frame at 1×. Exercise a 500-part player craft, ten nearby 50-part craft and 1,000 distant coasters. Stress at 2,000 active parts. Qualify the prototype on Metal. Vulkan is outside the MVP.
 2. Tracked craft and substantial debris remain eligible for collision offscreen and under warp. The intercept solver decides whether fixed tracks can plausibly meet. Refine only possible encounters. Slow or stop warp before an unresolved encounter. Cosmetic fragments can be dropped.
