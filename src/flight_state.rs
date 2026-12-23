@@ -242,6 +242,26 @@ pub(super) fn observed(run: &Run) -> Vec<u8> {
             );
         }
     }
+    // Keep the seated KFS v3 representation byte-compatible.
+    if let Some(eva) = f.eva() {
+        out.0.extend(b"EVA");
+        out.byte(eva.motion as u8);
+        for v in [eva.feet, eva.velocity, eva.facing, eva.thrust] {
+            out.vector(v);
+        }
+        out.number(eva.stride);
+        out.byte(u8::from(eva.moving));
+        let suit = f.suit().unwrap();
+        out.number(suit.mass());
+        dynamics(
+            &mut out,
+            suit.sample(),
+            suit.coast_epoch(),
+            suit.right(),
+            suit.direction(),
+            suit.angular_momentum(),
+        );
+    }
     out.0.extend(f.terrain().encode());
     out.0
 }

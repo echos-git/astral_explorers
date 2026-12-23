@@ -144,6 +144,16 @@ mod tests {
         assert_eq!(game.ui_scale, UiScale(100));
         click(&mut game, &mut frame, "-");
         click(&mut game, &mut frame, "RESET TO LAUNCH PAD");
+        // The navball belongs to the vehicle. Board after the reset.
+        let mut walk = test_input();
+        walk.keys[b'W' as usize] = 1;
+        game.render(&walk, &mut frame);
+        assert!(game.mission().run.sim.eva().is_some());
+        game.mission().advance(3.2);
+        let mut board = test_input();
+        board.hits[b'B' as usize] = 1;
+        game.render(&board, &mut frame);
+        assert!(game.mission().run.sim.eva().is_none());
         let i = test_input();
         game.render(&i, &mut frame);
         assert_eq!(game.ui_scale, UiScale(90));

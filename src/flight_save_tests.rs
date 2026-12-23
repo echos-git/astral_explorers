@@ -125,3 +125,36 @@ fn t09_cold_replay_can_stop_midway_and_warm_replay_requires_the_same_tape() {
     assert!(Arc::ptr_eq(&warm, &cold));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn astronaut_save_restores_both_flights_and_the_braking_controller() {
+    use astral_explorers::pilot::Sticks;
+    let mut s = Session::new(Craft::decode("KSP7 0 AaBaDa").unwrap(), Start::Orbit).unwrap();
+    s.command(Command::Eva);
+    s.command(Command::Sticks(Sticks {
+        pitch: 1,
+        ..Default::default()
+    }));
+    for _ in 0..60 {
+        s.tick();
+    }
+    s.command(Command::Sticks(Sticks::default()));
+    s.command(Command::BrakeSuit);
+    s.tick();
+    s.command(Command::Suspend(true));
+    let m = Mission::from_run(s.run().clone());
+    let bytes = encode(&s, &Display::capture(&m)).unwrap();
+    let saved = decode(&bytes).unwrap();
+    let mut replay = saved.tape.resume().unwrap();
+    assert_eq!(saved.expected, state::observed(replay.run()));
+    for session in [&mut s, &mut replay] {
+        session.command(Command::Suspend(false));
+        for _ in 0..70 {
+            session.tick();
+        }
+    }
+    assert_eq!(state::observed(s.run()), state::observed(replay.run()));
+    assert_eq!(s.run().sim.eva(), replay.run().sim.eva());
+    let f = &s.run().sim;
+    assert!((f.eva().unwrap().velocity - f.hatch().unwrap().velocity).len() < 0.01);
+}

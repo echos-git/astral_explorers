@@ -30,7 +30,10 @@ and replaces the entire mission together at a frame boundary.
   craft and debris with the original writer. It includes SI samples,
   attitude, angular momentum, coast epochs, topology, last collision
   and collision count, control state, mass, per-part stores, damage,
-  gear, loads and terrain. It never feeds those readings back as forces
+  gear, loads and terrain. While a pilot is outside, the check includes
+  the EVA motion, boot position and velocity, facing, stride, thrust,
+  suit mass and suit dynamics before the terrain. Seated runs keep their
+  original layout. The check never feeds those readings back as forces
   or reissues impacts.
 - The [display](../../src/flight_save.rs) stores the view, both cameras,
   sampled trail, focus, maneuver nodes and selection, burn cue,

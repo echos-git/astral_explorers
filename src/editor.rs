@@ -95,6 +95,8 @@ pub enum Destination {
 }
 
 pub enum Departure {
+    Boarding,
+    // Seated start for mission regressions and pre-roll captures.
     Pad,
     Splash,
     Orbit,
@@ -960,7 +962,7 @@ impl Editor {
         } else if enabled && (orbit || g.hit(b'I')) {
             Some(Destination::Flight(Departure::Orbit))
         } else if enabled && (g.clicked(launch) || g.hit(13)) {
-            Some(Destination::Flight(Departure::Pad))
+            Some(Destination::Flight(Departure::Boarding))
         } else {
             None
         }
