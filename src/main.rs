@@ -271,8 +271,7 @@ fn main() -> Result<(), &'static str> {
                             let craft = astral_explorers::craft::Craft::decode(include_str!(
                                 "../examples/gear-fit.craft"
                             ))?;
-                            game.editor.report = craft.check();
-                            game.editor.craft = craft;
+                            game.editor.replace(craft);
                         }
                         game.editor.capture_legs(seconds(args.next(), 2.4)?)?;
                     }
@@ -295,8 +294,7 @@ fn main() -> Result<(), &'static str> {
                             craft = craft.with_welds(seams)?;
                             game.editor.show_loads();
                         }
-                        game.editor.report = craft.check();
-                        game.editor.craft = craft;
+                        game.editor.replace(craft);
                         if option == "--welds" {
                             game.editor.open_welds();
                         }
@@ -317,8 +315,7 @@ fn main() -> Result<(), &'static str> {
                 } else {
                     "KSP7 0 Aa"
                 })?;
-                game.editor.report = craft.check();
-                game.editor.craft = craft;
+                game.editor.replace(craft);
             }
             let replay = matches!(mode.as_str(), "recording" | "saved-flight");
             if replay {

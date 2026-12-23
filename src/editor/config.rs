@@ -497,7 +497,7 @@ mod tests {
     fn at(e: &Editor, i: usize) -> (f32, f32) {
         let g = test_input();
         let bay = rect(0., TOP, g.width, g.height - TOP - FOOT);
-        let camera = spatial::bay_camera(bay, &e.orbit, e.report.size);
+        let camera = e.view.camera(bay, &e.orbit);
         let [x, y, z] = e.focus_part(&e.craft, &e.report, i).unwrap().center();
         camera.project(x, -y, z)
     }

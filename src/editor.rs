@@ -14,6 +14,7 @@ mod weld;
 mod wind;
 use astral_explorers::craft::{self, Craft, Part, PlacementError, Profile, Report, Source};
 use placement::{Candidate, Tools};
+use spatial::BayView;
 use std::collections::VecDeque;
 use std::{fs, io, path::PathBuf};
 
@@ -68,14 +69,14 @@ struct Grip {
     tilt: [i16; 3],
 }
 impl Grip {
-    fn new(source: Source, craft: Craft, index: usize) -> Self {
+    fn new(source: Source, craft: Craft, index: usize, view: BayView) -> Self {
         Self {
             source,
             lifted: Box::new(Candidate {
                 report: craft.check(),
                 craft,
                 index,
-                lift: 0.,
+                view,
             }),
             turns: 0,
             tilt: [0; 3],
@@ -108,6 +109,7 @@ pub struct Editor {
     part_window: Option<config::Window>,
     right_click: Option<(usize, f32, f32)>,
     orbit: spatial::Orbit,
+    view: BayView,
     tools: Tools,
     balance: balance::Balance,
     loads: Option<loads::Preview>,
@@ -117,8 +119,8 @@ pub struct Editor {
     catalogue_scroll: catalogue::Scroll,
     stage_scroll: usize,
     stage_drag: Option<stages::Drag>,
-    undo: VecDeque<Craft>,
-    redo: Vec<Craft>,
+    undo: VecDeque<(Craft, BayView)>,
+    redo: Vec<(Craft, BayView)>,
     notice: Option<(&'static str, f32)>,
 }
 impl Default for Editor {
@@ -126,6 +128,7 @@ impl Default for Editor {
         let craft = Craft::default();
         let report = craft.check();
         Self {
+            view: BayView::assembly(report.size),
             craft,
             report,
             revision: 0,
@@ -212,24 +215,29 @@ impl Editor {
         if self.undo.len() == 64 {
             self.undo.pop_front();
         }
-        self.undo.push_back(previous);
+        self.undo.push_back((previous, self.view));
         self.redo.clear();
     }
     fn commit(&mut self, craft: Craft, report: Report, selected: Option<usize>) {
+        self.commit_at(craft, report, selected, self.view);
+    }
+    fn commit_at(&mut self, craft: Craft, report: Report, selected: Option<usize>, view: BayView) {
         let previous = std::mem::replace(&mut self.craft, craft);
         let dropped = self.craft.welds().len() < previous.welds().len();
         self.remember(previous);
+        self.view = view.fit(report.size);
         self.changed(report, selected);
         if dropped {
             self.notify("Welds removed");
         }
     }
-    fn replace(&mut self, c: Craft) {
+    pub(crate) fn replace(&mut self, c: Craft) {
         self.orbit = spatial::Orbit::bay();
         self.category = catalogue::Category::All;
         self.catalogue_scroll = catalogue::Scroll::default();
         let report = c.check();
-        self.commit(c, report, None);
+        let view = BayView::assembly(report.size);
+        self.commit_at(c, report, None, view);
     }
 
     pub(crate) fn load_jets(&mut self) {
@@ -242,8 +250,11 @@ impl Editor {
         } else {
             self.redo.pop()
         };
-        if let Some(old) = old {
-            let other = std::mem::replace(&mut self.craft, old);
+        if let Some((old, view)) = old {
+            let other = (
+                std::mem::replace(&mut self.craft, old),
+                std::mem::replace(&mut self.view, view),
+            );
             if back {
                 self.redo.push(other)
             } else {
@@ -265,7 +276,8 @@ impl Editor {
         match self.craft.removed(i) {
             Ok(craft) => {
                 let report = craft.check();
-                self.commit(craft, report, None);
+                let view = self.after_pickup(i, &craft);
+                self.commit_at(craft, report, None, view);
             }
             Err(problem) => self.notify(problem),
         }
@@ -292,6 +304,14 @@ impl Editor {
             }
         }
     }
+    fn after_pickup(&self, index: usize, remaining: &Craft) -> BayView {
+        let mut view = self.view;
+        if index == 0 && !remaining.is_empty() {
+            // Removing the nose leaves the next piece in the same place.
+            view.tip.y -= f64::from(self.craft.part(0).unwrap().spec().height);
+        }
+        view
+    }
     fn pick_up(&mut self, index: usize, copying: bool) {
         let draft = if copying {
             self.craft.duplicated(index, [0; 3])
@@ -310,7 +330,12 @@ impl Editor {
                 } else {
                     Source::Existing(index)
                 };
-                self.grip = Some(Grip::new(source, craft, id));
+                let view = if copying {
+                    self.view
+                } else {
+                    self.after_pickup(index, &craft)
+                };
+                self.grip = Some(Grip::new(source, craft, id, view));
             }
             Err(reason) => self.notify(reason),
         }
@@ -326,6 +351,14 @@ impl Editor {
 
     fn lifted(&self) -> Option<&Candidate> {
         self.grip.as_ref().map(|grip| grip.lifted.as_ref())
+    }
+
+    fn reset_view(&mut self) {
+        self.orbit = spatial::Orbit::bay();
+        self.view = self.view.framed(self.report.size);
+        if let Some(grip) = &mut self.grip {
+            grip.lifted.view = grip.lifted.view.framed(grip.lifted.report.size);
+        }
     }
 
     fn keys(&mut self, g: &Canvas) {
@@ -349,7 +382,7 @@ impl Editor {
             return;
         }
         if g.hit(b'C') {
-            self.orbit = spatial::Orbit::bay();
+            self.reset_view();
         }
         if control(g)
             && g.hit(b'D')
@@ -449,11 +482,11 @@ impl Editor {
         if let Some(grip) = &self.grip {
             let craft = &grip.lifted.craft;
             let report = &grip.lifted.report;
-            let size = report.size;
+            let view = grip.lifted.view;
             let mut ghost = Vec::new();
             let beside_picker = g.over(rect(0., TOP, LEFT, g.h - TOP));
             if inside || beside_picker {
-                let camera = spatial::bay_camera(bay, &self.orbit, size);
+                let camera = view.camera(bay, &self.orbit);
                 let candidate = if beside_picker {
                     let point = grip.beside_picker(&camera, work, g.my);
                     grip.free_preview(&camera, point)
@@ -469,21 +502,14 @@ impl Editor {
                 match candidate {
                     Ok(edit) => {
                         let parked = edit.craft.is_floating(edit.index);
-                        let view = floating::draw_bay(
-                            g,
-                            bay,
-                            &self.orbit,
-                            &edit.craft,
-                            &edit.report,
-                            size,
-                            edit.lift,
-                        );
-                        self.balance.markers(g, &view, &edit.report, edit.lift);
+                        let camera =
+                            edit.view
+                                .draw_assembly(g, bay, &self.orbit, &edit.craft, &edit.report);
+                        self.balance.markers(g, &camera, &edit.report);
                         if parked {
                             spatial::highlight(g, None, Some(edit.index));
                         } else {
-                            let base_drop = edit.report.size.axial - size.axial - edit.lift;
-                            spatial::preview(g, edit.index, edit.lift, base_drop);
+                            spatial::preview(g, edit.index);
                         }
                         if parked && inside {
                             let y = work.y + 87.;
@@ -498,7 +524,7 @@ impl Editor {
                             );
                         }
                         if inside && g.i.pressed {
-                            self.commit(edit.craft, edit.report, Some(edit.index));
+                            self.commit_at(edit.craft, edit.report, Some(edit.index), edit.view);
                             return None;
                         }
                         return Some(edit);
@@ -519,7 +545,7 @@ impl Editor {
             }
             // Keep the lifted group off its old socket, including over the
             // catalog. Draw any blocked copies last for translucent blending.
-            let mut visible = craft.floating_instances(size.axial);
+            let mut visible = view.parked(craft);
             visible.retain(|v| v.index != grip.lifted.index);
             visible.extend_from_slice(report.instances());
             for v in &mut ghost {
@@ -527,17 +553,19 @@ impl Editor {
             }
             let blocked = !ghost.is_empty();
             visible.extend(ghost);
-            let camera = spatial::bay(g, bay, &self.orbit, &visible, size);
+            let camera = view.draw(g, bay, &self.orbit, &visible, false);
             if blocked {
-                spatial::preview(g, BLOCKED, 0., 0.);
+                spatial::preview(g, BLOCKED);
             }
-            self.balance.markers(g, &camera, report, 0.);
+            self.balance.markers(g, &camera, report);
             return None;
         }
         let size = self.report.size;
         let height = size.height();
-        let camera = floating::draw_bay(g, bay, &self.orbit, &self.craft, &self.report, size, 0.);
-        self.balance.markers(g, &camera, &self.report, 0.);
+        let camera = self
+            .view
+            .draw_assembly(g, bay, &self.orbit, &self.craft, &self.report);
+        self.balance.markers(g, &camera, &self.report);
         self.part_click(g, &camera, inside);
         let hover = if inside && !g.i.right_down && (!g.i.down || g.i.pressed) {
             camera.pick(g)
@@ -934,7 +962,7 @@ impl Editor {
             format_args!("{:.0}%", self.orbit.zoom * 100.),
         );
         if key(g, rect(x + 136., y + 7., 60., 30.), "Reset", false) {
-            self.orbit = spatial::Orbit::bay();
+            self.reset_view();
         }
     }
     pub(crate) fn show_loads(&mut self) {
@@ -1206,11 +1234,8 @@ mod tests {
     }
     fn camera(e: &Editor) -> spatial::Camera {
         let i = test_input();
-        spatial::bay_camera(
-            rect(0., TOP, i.width, i.height - TOP - FOOT),
-            &e.orbit,
-            e.report.size,
-        )
+        e.view
+            .camera(rect(0., TOP, i.width, i.height - TOP - FOOT), &e.orbit)
     }
     #[test]
     fn bay_opens_and_resets_facing_north() {
@@ -1362,22 +1387,32 @@ mod tests {
         e.replace(Craft::empty());
         let history = e.undo.len();
         grab(&mut e, Tank);
-        let id = e.lifted().unwrap().index;
-        let cam = camera(&e);
-        for (mx, my) in [(360., 440.), (935., 370.)] {
-            let mut frame = place(&mut e, (mx, my), false, false);
-            let input = Input {
-                mx,
-                my,
-                ..test_input()
-            };
-            assert_eq!(cam.pick(&mut Canvas::new(&mut frame, &input)), Some(id));
+        let at = (935., 370.);
+        for cursor in [(360., 440.), at] {
+            let frame = place(&mut e, cursor, false, false);
+            assert_eq!(frame.scene[11], 0.);
+            assert!(
+                !frame
+                    .texts
+                    .iter()
+                    .any(|t| t.text.contains("park in the bay"))
+            );
             assert!(e.craft.is_empty() && e.craft.floating_count() == 0);
             assert_eq!(e.undo.len(), history);
         }
-        place(&mut e, cam.socket(0.), false, true);
+        place(&mut e, at, false, true);
         assert_eq!(e.craft.part(0), Some(Tank));
         assert_eq!(e.craft.floating_count(), 0);
+        let mut frame = draw(&mut e, test_input());
+        let input = Input {
+            mx: at.0,
+            my: at.1,
+            ..test_input()
+        };
+        assert_eq!(
+            camera(&e).pick(&mut Canvas::new(&mut frame, &input)),
+            Some(0)
+        );
         let original = e.craft.clone();
         grab(&mut e, Radial);
         place(&mut e, (65., TOP + 90.), false, true);
@@ -1391,6 +1426,86 @@ mod tests {
         e.history(true);
         assert_eq!(e.craft, original);
         assert_eq!(e.undo.len(), history + 1);
+    }
+
+    #[test]
+    fn first_click_suspends_a_live_stack_and_keeps_the_root_fixed_as_it_grows() {
+        let mut e = Editor::default();
+        e.replace(Craft::empty());
+        e.orbit.yaw = 0.69;
+        e.orbit.elevation = 0.29;
+        let at = (530., 364.);
+        grab(&mut e, Tank);
+        let preview = place(&mut e, at, false, false);
+        place(&mut e, at, false, true);
+        let placed = draw(&mut e, test_input());
+        assert_eq!(e.report.mass, Tank.spec().dry + Tank.spec().fuel);
+        let origin = e.view.tip;
+        let root_height = Tank.spec().height;
+        let above_deck = |f: &Frame| f.scene[57] - f.scene[72];
+        assert!(above_deck(&placed) > root_height + 5.);
+        assert_eq!(preview.scene[56..59], placed.scene[56..59]);
+        let center = camera(&e).socket(root_height * 0.5);
+        assert!((center.0 - at.0).hypot(center.1 - at.1) < 0.01);
+
+        let lower = camera(&e).socket(root_height);
+        grab(&mut e, Engine);
+        let preview = place(&mut e, lower, false, false);
+        assert_eq!(preview.scene[71..74], placed.scene[71..74]);
+        assert_eq!(preview.scene[56..59], placed.scene[56..59]);
+        place(&mut e, lower, false, true);
+        assert_eq!(e.craft.part(1), Some(Engine));
+        assert_eq!(e.view.tip, origin);
+        let top = camera(&e).socket(0.);
+        grab(&mut e, Part::Capsule);
+        place(&mut e, top, false, true);
+        assert_eq!(e.craft.part(1), Some(Tank));
+        let center =
+            |e: &Editor, i: usize| e.view.tip + floating::vec3(e.report.instances()[i].center());
+        let root = center(&e, 1);
+        e.history(true);
+        assert_eq!(e.view.tip, origin);
+        assert!((center(&e, 0) - root).len() < 1e-5);
+        e.history(false);
+        assert_eq!(center(&e, 1), root);
+        e.remove(0);
+        assert!((center(&e, 0) - root).len() < 1e-5);
+
+        // The editor frame contributes no offsets to the pad vehicle.
+        let mut keyboard = Editor::default();
+        keyboard.replace(Craft::empty());
+        keyboard.auto_add(Tank, false);
+        let start = keyboard.view.tip;
+        keyboard.auto_add(Engine, false);
+        assert_eq!(keyboard.view.tip, start);
+        assert_eq!(keyboard.craft.encode(), e.craft.encode());
+        assert_eq!(keyboard.report.instances(), e.report.instances());
+    }
+
+    #[test]
+    fn parked_hardware_stays_at_its_bay_position_when_the_nose_changes() {
+        let mut e = Editor::default();
+        e.replace(Craft::empty());
+        grab(&mut e, Tank);
+        place(&mut e, (520., 440.), false, true);
+        grab(&mut e, Booster);
+        place(&mut e, (936., 370.), false, true);
+        let index = e.selected.unwrap();
+        assert!(e.craft.is_floating(index));
+        let parked = |e: &Editor| {
+            let part = e.focus_part(&e.craft, &e.report, index).unwrap();
+            e.view.tip + floating::vec3(part.center())
+        };
+        let before = parked(&e);
+        e.auto_add(Part::Capsule, false);
+        assert_eq!(e.craft.part(0), Some(Part::Capsule));
+        assert!((parked(&e) - before).len() < 1e-5);
+        keypress(&mut e, b'C', false);
+        let cam = camera(&e);
+        let [x, y, z] = e.view.parked(&e.craft)[0].center();
+        let at = cam.project(x, -y, z);
+        place(&mut e, at, false, true);
+        assert!(matches!(e.grip.as_ref().unwrap().source, Source::Existing(i) if i == index));
     }
 
     #[test]
@@ -1898,7 +2013,7 @@ mod tests {
     }
 
     #[test]
-    fn copy_shortcut_leaves_the_original_assembly_on_the_pad() {
+    fn copy_shortcut_leaves_the_original_assembly_in_place() {
         let mut e = Editor {
             selected: Some(6),
             ..Editor::default()

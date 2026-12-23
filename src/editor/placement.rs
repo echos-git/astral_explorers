@@ -117,7 +117,7 @@ pub(super) struct Candidate {
     pub craft: Craft,
     pub index: usize,
     pub report: Report,
-    pub lift: f32,
+    pub view: BayView,
 }
 
 impl Editor {
@@ -215,7 +215,21 @@ impl Editor {
         result
     }
     pub(super) fn auto_add(&mut self, p: Part, ctrl: bool) {
-        self.apply(self.automatic(p, ctrl))
+        match self.automatic(p, ctrl) {
+            Ok((craft, index)) => {
+                let report = craft.check();
+                let mut view = self.view;
+                if index == 0 {
+                    if self.craft.is_empty() {
+                        view.tip = view.focus - floating::vec3(report.instances()[0].center());
+                    } else {
+                        view.tip.y += f64::from(p.spec().height);
+                    }
+                }
+                self.commit_at(craft, report, Some(index), view);
+            }
+            Err(reason) => self.notify(reason),
+        }
     }
 
     pub(super) fn placement_target(
@@ -306,11 +320,15 @@ impl Editor {
             if !p.axial() {
                 return Err("Start with a stack part".into());
             }
-            let (x, y) = camera.socket(0.);
-            let hot = (g.mx - x).hypot(g.my - y) < 64.;
-            marker(g, x, y, MINT, hot);
-            if !hot {
-                return Err("Click the center node to start".into());
+            // New parts start a live vehicle anywhere in the work area.
+            // A detached part can still be parked or returned to its socket.
+            if matches!(grip.source, Source::Existing(_)) {
+                let (x, y) = camera.socket(0.);
+                let hot = (g.mx - x).hypot(g.my - y) < 64.;
+                marker(g, x, y, MINT, hot);
+                if !hot {
+                    return Err("Click the green socket to restart the stack".into());
+                }
             }
             First
         } else if let Some((x, y, point, color)) = target {
@@ -332,17 +350,23 @@ impl Editor {
             tilt[1] += i16::from(grip.turns) * 15;
         }
         let (next, index) = craft.preview_placement(source, target, ctrl, grip.turns, tilt)?;
-        // Keep the target joint in place when a whole column is added above it.
-        let old_height = report.size.axial;
         let report = next.check();
-        let lift = match target {
-            First => report.size.axial * 0.5,
+        let mut view = grip.lifted.view;
+        match target {
+            First => {
+                let point = camera.bay_point(g.mx, g.my, view.focus);
+                view.tip = point - floating::vec3(report.instances()[index].center());
+            }
             Node {
                 index: 0,
                 top: true,
-            } => report.size.axial - old_height,
-            _ => 0.,
-        };
+            } => {
+                // Depth of the original nose after grafting a part or a subtree.
+                let previous = next.stack_len() - craft.stack_len();
+                view.tip.y += f64::from(report.instances()[previous].depth);
+            }
+            _ => {}
+        }
         let kind = match target {
             First => "Root",
             Rail(_) => "Rail",
@@ -368,7 +392,7 @@ impl Editor {
             craft: next,
             index,
             report,
-            lift,
+            view,
         })
     }
 }
@@ -387,11 +411,8 @@ mod tests {
         };
         craft.set_pose(0, pose).unwrap();
         let report = craft.check();
-        let camera = spatial::bay_camera(
-            rect(0., 64., 1440., 790.),
-            &spatial::Orbit::bay(),
-            report.size,
-        );
+        let camera = BayView::assembly(report.size)
+            .camera(rect(0., 64., 1440., 790.), &spatial::Orbit::bay());
         let host = report.instances()[0];
         let hit = host.point([0., -3.53, 1.7]);
         let cursor = project(&camera, hit);

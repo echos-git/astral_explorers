@@ -340,7 +340,9 @@ impl Editor {
             if hot && g.i.pressed {
                 self.tools.tool = Tool::Place;
                 match self.craft.loose_part(p) {
-                    Ok((craft, id)) => self.grip = Some(Grip::new(Source::New(p), craft, id)),
+                    Ok((craft, id)) => {
+                        self.grip = Some(Grip::new(Source::New(p), craft, id, self.view))
+                    }
                     Err(reason) => self.notify(reason),
                 }
             }

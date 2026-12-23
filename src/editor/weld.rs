@@ -288,19 +288,13 @@ impl Editor {
         let bay = rect(0., TOP, g.w, g.h - TOP - FOOT);
         let work = rect(0., TOP, g.w - WIDTH - 24., bay.h);
         if g.hit(b'C') {
-            self.orbit = spatial::Orbit::bay();
+            self.reset_view();
         }
         self.orbit.update_bay(g, work, false);
         g.scene(0, bay, time);
-        let camera = floating::draw_bay(
-            g,
-            bay,
-            &self.orbit,
-            &self.craft,
-            &self.report,
-            self.report.size,
-            0.,
-        );
+        let camera = self
+            .view
+            .draw_assembly(g, bay, &self.orbit, &self.craft, &self.report);
         spatial::highlight(g, None, None);
         plan.panel(g, &camera, work);
         let selected = plan.rows.iter().filter(|r| r.selected).count();
@@ -399,10 +393,9 @@ mod tests {
         };
         draw(&mut editor, hit(b'V'));
         let input = test_input();
-        let camera = spatial::bay_camera(
+        let camera = editor.view.camera(
             rect(0., TOP, input.width, input.height - TOP - FOOT),
             &editor.orbit,
-            editor.report.size,
         );
         let (mx, my) = project(&camera, live.rows[0].site.socket);
         draw(

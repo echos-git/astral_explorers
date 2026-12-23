@@ -454,7 +454,7 @@ mod tests {
         orbit.yaw = yaw;
         orbit.elevation = elevation;
         orbit.zoom = zoom;
-        spatial::bay_camera(rect(0., TOP, 1340., 850. - TOP - FOOT), &orbit, report.size)
+        BayView::assembly(report.size).camera(rect(0., TOP, 1340., 850. - TOP - FOOT), &orbit)
     }
 
     fn grips(tool: &Handles) -> impl Iterator<Item = (usize, Ball)> + '_ {

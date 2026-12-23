@@ -98,8 +98,10 @@ impl Editor {
         let mut craft = self.craft.clone();
         craft.set_pose(index, pose).ok()?;
         let report = craft.check();
-        let camera = floating::draw_bay(g, bay, &self.orbit, &craft, &report, self.report.size, 0.);
-        self.balance.markers(g, &camera, &report, 0.);
+        let camera = self
+            .view
+            .draw_assembly(g, bay, &self.orbit, &craft, &report);
+        self.balance.markers(g, &camera, &report);
         spatial::highlight(g, Some(index), None);
         if let Some(part) = self.focus_part(&craft, &report, index) {
             self.handles(g, &camera, part, false);
@@ -108,7 +110,7 @@ impl Editor {
             craft,
             index,
             report,
-            lift: 0.,
+            view: self.view,
         })
     }
     pub(super) fn focus_part(
@@ -118,8 +120,9 @@ impl Editor {
         index: usize,
     ) -> Option<Instance> {
         if craft.is_floating(index) {
-            return craft
-                .floating_instances(report.size.axial)
+            return self
+                .view
+                .parked(craft)
                 .into_iter()
                 .find(|v| v.index == index);
         }
