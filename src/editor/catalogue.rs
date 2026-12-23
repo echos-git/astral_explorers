@@ -1,5 +1,4 @@
-//! The category rail, the visible rows and the number keys all use the
-//! same order. Keep the picker separate from the controls below it.
+//! The category rail and scrollable three-column parts picker.
 use super::*;
 
 use Category::{All, Group};
@@ -199,19 +198,37 @@ impl Scroll {
     fn update(&mut self, g: &mut Canvas, count: usize) -> usize {
         let visible = rows(g.h);
         let total = count.div_ceil(COLUMNS);
+        let top = tile(g.h, 0).y;
+        let bottom = tile(g.h, visible * COLUMNS - 1).bottom();
+        let track = rect(LEFT - 14., top, 13., bottom - top);
+        self.scroll_rows(g, bounds(g.h), track, total, visible) * COLUMNS
+    }
+
+    pub(super) fn show_row(&mut self, row: usize, visible: usize) {
+        self.row = self
+            .row
+            .clamp((row + 1).saturating_sub(visible) as f32, row as f32);
+    }
+
+    pub(super) fn scroll_rows(
+        &mut self,
+        g: &mut Canvas,
+        area: Rect,
+        track: Rect,
+        total: usize,
+        visible: usize,
+    ) -> usize {
         if total <= visible {
             *self = Self::default();
             return 0;
         }
         let limit = (total - visible) as f32;
-        let top = tile(g.h, 0).y;
-        let bottom = tile(g.h, visible * COLUMNS - 1).bottom();
-        let track = rect(LEFT - 14., top, 13., bottom - top);
+        let top = track.y;
         let height = (track.h * visible as f32 / total as f32).max(24.);
         let travel = track.h - height;
         let thumb_y = |row: f32| top + travel * row.round() / limit;
 
-        if g.over(bounds(g.h)) && self.grab.is_none() {
+        if g.over(area) && self.grab.is_none() {
             self.row -= g.i.scroll;
         }
         self.row = self.row.clamp(0., limit);
@@ -236,7 +253,7 @@ impl Scroll {
         };
         g.rounded(rect(track.x + 1., top, 9., track.h), 4., BLACK);
         g.rounded(rect(track.x + 2., thumb_y(self.row), 7., height), 3., c);
-        self.row.round() as usize * COLUMNS
+        self.row.round() as usize
     }
 
     #[cfg(test)]
@@ -260,8 +277,7 @@ fn part_icon(g: &mut Canvas, b: Rect, p: Part, color: Color) {
     };
     let caption = if split.is_some() { 27. } else { 17. };
     let space = b.h - caption;
-    // Imported icons already have transparent margins. Keep the shortcut
-    // clear and use the remaining room above the caption.
+    // Imported icons already have transparent margins.
     let size = if p.spec().model.is_empty() {
         space - 9.
     } else {
@@ -355,11 +371,6 @@ impl Editor {
         if discard && g.i.pressed {
             self.discard_held();
         }
-        let shortcuts = !holding
-            && self.stage_drag.is_none()
-            && self.handle.is_none()
-            && !self.part_window.is_some_and(config::Window::dragging)
-            && !g.hit(27);
         let mut tooltip = None;
         for (j, p) in parts.skip(first).take(rows(g.h) * COLUMNS).enumerate() {
             let b = tile(g.h, j);
@@ -380,19 +391,6 @@ impl Editor {
                 0x293138ff,
             );
             part_icon(g, b, p, color);
-            if let Some(&key) = SHORTCUTS.get(j) {
-                g.txt(
-                    b.x + 4.,
-                    b.y + 3.,
-                    10.,
-                    if hot { GOLD } else { STEEL },
-                    MONO,
-                    key as char,
-                );
-                if shortcuts && g.hit(key) {
-                    self.auto_add(p, control(g));
-                }
-            }
             if hot && g.i.pressed {
                 self.tools.tool = Tool::Place;
                 match self.craft.loose_part(p) {
@@ -451,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn wheel_moves_one_row_and_keys_and_clicks_follow_the_shown_part() {
+    fn wheel_moves_one_row_and_clicks_follow_the_shown_part() {
         let mut e = Editor::default();
         e.replace(Craft::empty());
         let mut parts = [Tank; 40];
@@ -463,11 +461,8 @@ mod tests {
             scroll: -1.,
             ..test_input()
         };
-        input.hits[b'1' as usize] = 1;
         assert_eq!(draw_list(&mut e, &parts, &input), Some(Core));
-        assert_eq!(e.craft.part(0), Some(Core));
-
-        input.hits.fill(0);
+        assert!(e.craft.is_empty());
         input.scroll = 0.;
         input.pressed = true;
         draw_list(&mut e, &parts, &input);
@@ -526,22 +521,18 @@ mod tests {
     }
 
     #[test]
-    fn filters_use_the_visible_shortcuts_and_are_safe_while_holding_a_part() {
+    fn filters_change_the_pickable_tiles_and_keep_the_held_part() {
         let mut e = Editor::default();
         e.replace(Craft::empty());
         e.catalogue_scroll.row = 1.;
         press(&mut e, tab(2));
         assert_eq!(e.catalogue_scroll.row, 0.);
         assert!(e.category == Group(FuelTanks));
-        let mut input = test_input();
-        input.hits[b'1' as usize] = 1;
-        e.draw(&mut Canvas::new(&mut Frame::default(), &input), 0.);
-        assert_eq!(e.craft.part(0), Some(Tank));
-        press(&mut e, tile(input.height, 1));
+        press(&mut e, tile(test_input().height, 1));
         press(&mut e, tab(0));
         assert!(e.category == Category::All);
         assert!(matches!(e.grip.unwrap().source, Source::New(p) if p == Core));
-        assert_eq!(e.craft.count(), 1);
+        assert!(e.craft.is_empty());
     }
 
     #[test]

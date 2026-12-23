@@ -1,0 +1,169 @@
+use super::*;
+use crate::platform::{Frame, Input, SHIFT, test_input};
+
+fn draw(e: &mut Editor, input: Input) -> Frame {
+    let mut frame = Frame::default();
+    assert!(e.draw(&mut Canvas::new(&mut frame, &input), 0.).is_none());
+    frame
+}
+
+fn click(e: &mut Editor, label: &str) {
+    let frame = draw(e, test_input());
+    let item = frame
+        .texts
+        .iter()
+        .find(|t| t.text == label)
+        .unwrap_or_else(|| panic!("missing {label}"));
+    draw(
+        e,
+        Input {
+            mx: item.x + measure(&item.text, item.size, item.font) * 0.5,
+            my: item.y + item.size * 0.5,
+            pressed: true,
+            ..test_input()
+        },
+    );
+}
+
+fn hit(e: &mut Editor, code: usize) {
+    let mut input = test_input();
+    input.hits[code] = 1;
+    draw(e, input);
+}
+
+fn enter(e: &mut Editor, name: &str) {
+    let mut input = test_input();
+    input.text_edits[..name.len()].copy_from_slice(name.as_bytes());
+    for b in name.bytes() {
+        input.hits[b.to_ascii_uppercase() as usize] = 1;
+    }
+    input.hits[13] = 1;
+    draw(e, input);
+}
+
+fn in_library(label: &str, run: impl FnOnce(&mut Editor)) {
+    let dir = std::env::temp_dir().join(format!("bay-{label}-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut editor = Editor {
+        library: files::Library::at(dir.clone()),
+        ..Default::default()
+    };
+    run(&mut editor);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn former_file_shortcuts_do_not_write_or_open_dialogs() {
+    in_library("no-hotkeys", |e| {
+        for (key, shift) in [(b'S', false), (b'S', true), (b'L', false)] {
+            let mut input = test_input();
+            input.hits[key as usize] = 1;
+            input.keys[SHIFT] = u8::from(shift);
+            draw(e, input);
+            assert!(e.dialog.is_none());
+            assert!(e.library.names().unwrap().is_empty());
+        }
+    });
+}
+
+#[test]
+fn save_as_and_load_restore_named_craft_and_their_history() {
+    in_library("save-as", |e| {
+        let original = e.craft.clone();
+        click(e, "Kestrel");
+        enter(e, "Sky Lab 11");
+        assert_eq!(e.title.text, "Sky Lab 11");
+        assert_eq!(e.craft, original);
+        assert!(e.library.names().unwrap().is_empty());
+        click(e, "Save");
+        click(e, "Save As");
+        enter(e, "Sky Lab 12");
+        assert_eq!(e.title.text, "Sky Lab 12");
+        e.remove(8);
+        assert_ne!(e.craft, original);
+        let second = e.craft.clone();
+        click(e, "Save");
+        assert_eq!(e.library.load("Sky Lab 11").unwrap(), original);
+        assert_eq!(e.library.load("Sky Lab 12").unwrap(), second);
+        click(e, "Load");
+        click(e, "Sky Lab 11");
+        click(e, "Load");
+        assert_eq!(e.title.text, "Sky Lab 11");
+        assert_eq!(e.craft, original);
+        e.history(true);
+        assert_eq!(e.title.text, "Sky Lab 12");
+        assert_eq!(e.craft, second);
+        e.history(false);
+        assert_eq!(e.title.text, "Sky Lab 11");
+        click(e, "Load");
+        click(e, "Rename");
+        enter(e, "Station");
+        assert_eq!(e.library.names().unwrap(), ["Sky Lab 12", "Station"]);
+        assert_eq!(e.title.text, "Station");
+        hit(e, 27);
+        click(e, "New");
+        assert_eq!(e.title.text, "Untitled");
+        click(e, "Load");
+        click(e, "Sky Lab 12");
+        hit(e, 13);
+        assert_eq!(e.craft, second);
+        assert_eq!(e.title.text, "Sky Lab 12");
+    });
+}
+
+#[test]
+fn edits_are_ordered_and_duplicate_saves_require_confirmation() {
+    in_library("confirm", |e| {
+        click(e, "Save");
+        click(e, "Jets");
+        let vernier = e.craft.clone();
+        click(e, "Save As");
+        enter(e, "Kestrel");
+        assert_eq!(e.library.load("Kestrel").unwrap(), Craft::default());
+        assert_eq!(e.title.text, "Vernier");
+        click(e, "Cancel");
+        click(e, "Save As");
+        enter(e, "../bad");
+        assert!(matches!(e.dialog, Some(Dialog::Edit(_))));
+        hit(e, 27);
+        assert_eq!(e.title.text, "Vernier");
+        click(e, "Save As");
+        enter(e, "KestreXl\x02\x08");
+        click(e, "Replace");
+        assert_eq!(e.library.load("Kestrel").unwrap(), vernier);
+        assert_eq!(e.title.text, "Kestrel");
+    });
+}
+
+#[test]
+fn the_browser_reaches_saved_craft_beyond_the_first_page() {
+    in_library("browse", |e| {
+        click(e, "Load");
+        hit(e, 13);
+        assert!(matches!(e.dialog, Some(Dialog::Browse(_))));
+        hit(e, 27);
+        for i in 10..22 {
+            e.library
+                .save(&format!("Test {i}"), &Craft::empty(), false)
+                .unwrap();
+        }
+        click(e, "Load");
+        let frame = draw(
+            e,
+            Input {
+                mx: 670.,
+                my: 425.,
+                scroll: -4.,
+                ..test_input()
+            },
+        );
+        assert!(frame.texts.iter().any(|label| label.text == "Test 21"));
+        assert!(!frame.texts.iter().any(|label| label.text == "Test 10"));
+        for _ in 0..7 {
+            hit(e, DOWN);
+        }
+        click(e, "Load");
+        assert_eq!(e.title.text, "Test 21");
+        assert!(e.craft.is_empty());
+    });
+}
