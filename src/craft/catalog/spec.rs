@@ -59,6 +59,9 @@ fn save_code<'de, D: Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
     }
 }
 
+#[path = "isp.rs"]
+mod isp;
+
 fn default_flex() -> f32 {
     1.
 }
@@ -155,6 +158,8 @@ pub struct Spec {
     pub label: Box<str>,
     pub title: Box<str>,
     pub kind: Box<str>,
+    #[serde(default)]
+    isp_curve: isp::Curve,
     /// Specific impulse at one atmosphere in seconds. Single-rating
     /// motors have the same specific impulse at both pressures.
     pub isp_sea_level: Option<f64>,
@@ -163,6 +168,26 @@ pub struct Spec {
 }
 
 impl Spec {
+    /// Seconds of specific impulse at ambient static pressure in atmospheres.
+    /// Older two-rating catalogues have no intermediate keys.
+    pub fn isp_at_pressure(&self, atm: f64) -> f64 {
+        if atm <= 0. {
+            self.isp
+        } else if self.isp_curve.is_empty() {
+            self.isp + atm.min(1.) * (self.isp_sea_level.unwrap_or(self.isp) - self.isp)
+        } else {
+            self.isp_curve.sample(atm)
+        }
+    }
+
+    pub fn thrust_at_pressure(&self, atm: f64) -> f64 {
+        if self.thrust == 0. {
+            0.
+        } else {
+            self.thrust * (self.isp_at_pressure(atm) / self.isp)
+        }
+    }
+
     pub(super) fn checked(mut self) -> Result<Self, String> {
         use Profile::*;
 
@@ -233,6 +258,18 @@ impl Spec {
             Booster if local && !self.solid => {} // A radial motor can have an external feed.
             Tank { .. } | Booster => require(self.fuel > 0., "fuel must be positive")?,
             _ => require(self.fuel == 0., "only tanks and boosters may store fuel")?,
+        }
+        if !self.isp_curve.is_empty() {
+            require(
+                self.thrust > 0. && self.isp_curve.valid(self.isp),
+                "isp_curve needs a matching vacuum key, ascending pressures, finite slopes and positive Isp",
+            )?;
+            let sea = self.isp_at_pressure(1.);
+            require(
+                self.isp_sea_level.is_none_or(|v| v == sea),
+                "isp_sea_level disagrees with isp_curve",
+            )?;
+            self.isp_sea_level = Some(sea);
         }
         if let Some(isp) = self.isp_sea_level {
             require(
@@ -402,6 +439,46 @@ mod tests {
         toml::from_str::<Spec>(&input)
             .map_err(|e| e.to_string())?
             .checked()
+    }
+
+    #[test]
+    fn engine_curves_honor_tangents_endpoints_and_legacy_ratings() {
+        let engine = |s: &str| {
+            parse(
+                r#"shape = "engine""#,
+                &format!("code = 1\nmodel = \"example\"\nthrust = 60000\nisp = 300\n{s}"),
+            )
+        };
+        let curve = engine("isp_curve = [[0,300,0,-20],[1,240,-60,-40],[3,20,-10,0]]").unwrap();
+        assert_eq!(curve.isp_at_pressure(-1.), 300.);
+        assert_eq!(curve.isp_at_pressure(0.5), 275.);
+        assert_eq!(curve.isp_at_pressure(1.), 240.);
+        assert_eq!(curve.isp_at_pressure(2.), 122.5);
+        assert_eq!(curve.isp_at_pressure(8.), 20.);
+        assert_eq!(curve.thrust_at_pressure(1.), 48000.);
+        assert_eq!(engine("").unwrap().isp_at_pressure(1.), 300.);
+        assert_eq!(
+            engine("isp_sea_level = 200").unwrap().isp_at_pressure(0.5),
+            250.
+        );
+        assert_eq!(
+            engine("isp_curve = [[0,300],[1,200]]")
+                .unwrap()
+                .isp_at_pressure(0.5),
+            250.
+        );
+        for bad in [
+            "[[1,300]]",
+            "[[0,301]]",
+            "[[0,300],[0,220]]",
+            "[[0,300],[2,200],[1,100]]",
+            "[[0,300],[1,-1]]",
+            "[[0,300],[1,nan]]",
+            "[[0,300],[1,220,inf,0]]",
+            "[[0,300,1]]",
+        ] {
+            assert!(engine(&format!("isp_curve = {bad}")).is_err(), "{bad}");
+        }
     }
 
     #[test]
