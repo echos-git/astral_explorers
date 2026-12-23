@@ -7,8 +7,8 @@ import unittest
 
 from PIL import Image
 
-from import_ksp import bake_model, run
-from ksp.catalogue import definition, Unsupported
+from import_ksp import bake_model, record, run
+from ksp.catalogue import definition, isp_ratings, Unsupported
 from ksp.config import parse
 
 
@@ -112,7 +112,9 @@ class ConfigTests(unittest.TestCase):
                 PROPELLANT { name = Oxidizer }
                 atmosphereCurve {
                     key = 1 240
+                    key = 7 0.001
                     key = 0 300 0 0
+                    key = 0.5 275 -41.5 -52
                 }
             }
             MODULE {
@@ -128,6 +130,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(engine["thrust"], 14000)
         self.assertEqual(engine["isp"], 300)
         self.assertEqual(engine["isp_sea_level"], 240)
+        saved = tomllib.loads(record(engine))["parts"][0]
+        self.assertEqual(saved["isp_curve"], [
+            [0, 300, 0, 0], [0.5, 275, -41.5, -52], [1, 240], [7, 0.001]
+        ])
         with self.assertRaisesRegex(ValueError, "invalid Isp"):
             definition(part(motor.replace("1 240", "1 nan"), "Engine"), {})
         self.assertEqual(engine["alternator"], 1.5)
@@ -147,6 +153,14 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(legacy, tank)
         with self.assertRaises(Unsupported):
             definition(part(motor.replace("Oxidizer", "IntakeAir"), "Engine"), {})
+
+    def test_invalid_atmosphere_curve_keys(self):
+        for key in ("0 300", "-1 300", "nan 300", "2", "2 0", "2 300 1",
+                    "2 300 inf 0", "2 300 1 2 3", "2 bad"):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                isp_ratings(part(f"atmosphereCurve {{ key = 0 300\n key = {key} }}"))
+        with self.assertRaisesRegex(ValueError, "missing vacuum"):
+            isp_ratings(part("atmosphereCurve { key = 1 300 }"))
 
     def test_generators_and_solid_charges(self):
         generator, _, _ = definition(part("""
@@ -171,6 +185,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(radial)
         self.assertTrue(booster["solid"])
         self.assertEqual(booster["isp"], 250)
+        self.assertEqual(booster["isp_curve"], [[0, 250]])
         self.assertNotIn("isp_sea_level", booster)
         self.assertEqual(booster["fuel"], 600)
         self.assertEqual(booster["profile"]["shape"], "booster")

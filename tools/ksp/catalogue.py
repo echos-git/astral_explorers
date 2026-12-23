@@ -30,20 +30,26 @@ def ec_rate(module, kind="RESOURCE"):
 
 def isp_ratings(motor):
     curve = motor.node("atmosphereCurve")
-    ratings = {}
+    points = {}
     for key in curve.all("key") if curve else ():
-        fields = key.split()
-        if len(fields) < 2:
-            continue
-        pressure = float(fields[0])
-        if pressure not in (0, 1):
-            continue
-        isp = float(fields[1])
+        values = [float(field) for field in key.split()]
+        if len(values) not in (2, 4):
+            raise ValueError(f"expected pressure, Isp and optional tangent pair in atmosphereCurve: {key}")
+        pressure, isp, *tangents = values
+        if not math.isfinite(pressure) or pressure < 0 or pressure in points:
+            raise ValueError(f"invalid or duplicate atmosphereCurve pressure: {pressure}")
         if not math.isfinite(isp) or isp <= 0:
             raise ValueError(f"invalid Isp at {pressure:g} atm")
-        ratings["isp" if pressure == 0 else "isp_sea_level"] = isp
-    if "isp" not in ratings:
+        if not all(map(math.isfinite, tangents)):
+            raise ValueError(f"invalid Isp tangents at {pressure:g} atm")
+        points[pressure] = values
+    if 0 not in points:
         raise ValueError("missing vacuum Isp in atmosphereCurve")
+    ratings = {"isp": points[0][1]}
+    if 1 in points:
+        ratings["isp_sea_level"] = points[1][1]
+    # Keep missing tangents distinct from explicit zero slopes.
+    ratings["isp_curve"] = [points[p] for p in sorted(points)]
     return ratings
 
 
