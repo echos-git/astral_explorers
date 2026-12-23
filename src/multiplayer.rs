@@ -55,6 +55,7 @@ pub struct Brief {
     pub seen: Stamp,
     pub pilot: usize,
     pub active: u8,
+    pub translation_keys: bool,
     pub target: Option<usize>,
     pub vote: Option<Vote>,
     pub selection: (WarpMode, usize),
@@ -65,6 +66,7 @@ pub struct Brief {
 #[derive(Default)]
 struct Station {
     ship: usize,
+    translation_keys: bool,
     term: u64,
     sequence: u64,
     sticks: Sticks,
@@ -119,12 +121,25 @@ impl Session {
                 round: self.round,
             },
             active: self.active,
+            translation_keys: seat.translation_keys,
             target: seat.target,
             vote: self.vote,
             selection,
             rate: self.run.warp_rate(),
             limit,
         })
+    }
+
+    /// The display sees the same epoch for its hull, peers and ballot.
+    pub fn publish(&self, id: usize, into: &mut Run) -> Option<Brief> {
+        let brief = self.brief(id)?;
+        let target = brief.target.map(|i| self.seats[i].ship);
+        self.world()
+            .present_ship(self.seats[id].ship, target, &mut into.sim);
+        into.warp = self.run.warp;
+        into.stop = self.run.stop;
+        into.sticks = self.seats[id].sticks;
+        Some(brief)
     }
 
     fn next_round(&mut self) {
@@ -141,6 +156,7 @@ impl Session {
         let id = self.seats.len();
         self.seats.push(Station {
             ship,
+            translation_keys: self.world().ship(ship).unwrap().has_rcs(),
             ..Station::default()
         });
         self.rejoin(id);
@@ -452,6 +468,46 @@ mod tests {
             up: false,
             physics: false,
         }
+    }
+
+    #[test]
+    fn t10_views_follow_the_selected_ship_through_ignition_and_separation() {
+        let mut s = Session::new(&craft(), Site::Apron).unwrap();
+        s.join(&Craft::default(), Site::Apron).unwrap();
+        s.join(&craft(), Site::Orbit).unwrap();
+        let mut view = Run::new(Flight::formation(&craft(), Site::Apron).unwrap());
+        for step in 0..3 {
+            if step > 0 {
+                press(&mut s, 1, Command::Stage);
+                s.advance();
+            }
+            for id in 0..3 {
+                let b = s.publish(id, &mut view).unwrap();
+                let ship = s.world().ship(id).unwrap();
+                let peer = s.world().ship(b.target.unwrap()).unwrap();
+                assert_eq!(view.sim.sample(), ship.sample());
+                assert_eq!(view.sim.has_rcs(), id != 1);
+                assert_eq!(view.sim.debris().len(), s.world().debris().len() + 2);
+                let target = view.sim.target().unwrap();
+                assert_eq!(target.sample(), peer.sample());
+                assert_eq!(
+                    target.instances().len(),
+                    peer.display_group().instances.len()
+                );
+                assert_eq!(target.parked(), peer.status == Status::Pad);
+                assert!(view.sim.debris().iter().all(|p| p.time == ship.time));
+            }
+        }
+        assert!(!s.world().debris().is_empty());
+        let mut cycle = order(&s, 0, Command::Reference);
+        cycle.input = Input::NextTarget;
+        assert!(s.submit(0, cycle));
+        assert_eq!(s.publish(0, &mut view).unwrap().target, Some(2));
+        assert_eq!(
+            view.sim.target().unwrap().sample(),
+            s.world().ship(2).unwrap().sample()
+        );
+        assert_eq!(s.world().ships().count(), 3);
     }
 
     #[test]

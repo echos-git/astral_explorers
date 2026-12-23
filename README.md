@@ -1,6 +1,6 @@
 # Astral Explorers
 
-**Current MVP · One spacecraft from assembly to lunar touchdown.** Build a vehicle in a 3D hangar, fly from Vale, enter orbit and land on its airless moon Lune. The native macOS app uses Rust, AppKit and Metal.
+**Current MVP · One spacecraft from assembly to lunar touchdown.** Build a vehicle in a 3D hangar, fly from Vale, enter orbit and land on its airless moon Lune. The native macOS app uses Rust, AppKit and Metal. An experimental [LAN flight](#fly-together-on-a-lan) lets two to four pilots bring their own ships.
 
 ## Fly the first mission
 
@@ -69,6 +69,27 @@ Run `cargo run --locked -- --capture target/cirrus.png chute 8` for an eight-sec
 Click **Jets** in the bay to load an editable maneuvering vehicle. **Z** restores your previous design. Choose **Orbit** or press **I** on any assembled craft to start prograde in a circular orbit 100 km above Vale. The first staging row fires, including solid boosters and separators. Liquid throttle starts closed, SAS damps rotation and fitted reaction jets are armed.
 
 On the Vernier, hold **L** to translate right, watch **FIRING** and check the tank flow. Release it to resume coasting. Press **M** for the trajectory. For a reproducible view, run `cargo run -- --capture target/vernier-flight.png jets 1 --camera free 1.48`.
+
+## Fly together on a LAN
+
+Use the same build on Macs on a trusted local network. Everyone builds a ship in their own assembly bay. For an easy first meeting, choose **Jets** on each Mac, then use **Orbit** in the LAN panel. The ships start 80 m apart in formation. Press **V** to change camera and **5** to cycle the target for relative speed, steering and map forecasts.
+
+1. On one Mac, click **LAN** in the upper left or press **/**. Select **Host**. Check that the suggested IPv4 address belongs to the shared network. Use **Clear** to type a different address. Choose **Vale Pad** or **Orbit** for your ship and press **Enter**.
+2. Share the address from **Esc → Flight menu**. Each other pilot opens **LAN**, selects **Join**, types that address, chooses a start for their own design and presses **Enter**. Allow local network access if macOS asks. The host listens on TCP port **47655**. Use **127.0.0.1** only for separate instances on one Mac.
+3. The host is **P1**. Each guest flies a separate vehicle. From the pad, launch with **Space** when ready. Orbit starts at 100 km with the first staging row already fired. Use **M** for your private map. All ships and released stages share one clock and can collide.
+
+| Control | Shared clock |
+|---|---|
+| **Period** or **Option-period** | Request the next rate, or agree to the proposal on screen. Option-period requests physics warp in space. |
+| **Clock strip** or **warp to maneuver** | Propose a specific rate or arrival time. The request shows who still needs to agree. The clock speeds up only after every connected pilot agrees. |
+| **Comma** | Decline or cancel a request and step down immediately. Any pilot can do this. |
+| **P** | Return to 1×. At a maneuver stop, **P** or **Space** resumes flight for everyone. |
+
+The slowest ship’s physical limit applies to everyone. A ship on Vale’s pad keeps the group on the physics ladder. Launch, joining and leaving reset the clock to 1×. A vote appears in flight, on the map and in the flight menu. Opening the menu releases your held controls while the simulation continues.
+
+**Leave flight** returns a guest to assembly. Rejoin the same address in the same app to reclaim the original ship. The host keeps it in the world with its controls neutralized. An empty ship still occupies one of the four slots. **End hosted flight** closes the session for everyone. Flight saves, terrain tests and pilot programs are available in solo play.
+
+The [LAN experiment](design/multiplayer.md) uses unencrypted connections and in-memory replay. Keep it on a trusted network. Joining takes longer as the flight grows, and the session ends if its event log reaches 16 MiB. Docking and persistent shared worlds remain future work.
 
 ## Fly a rendezvous
 
@@ -192,7 +213,7 @@ In the flight menu, **Terrain** sets the angular size at which terrain features 
 
 To set the starting cloud quality, use `ASTRAL_EXPLORERS_CLOUDS=fast cargo run --release`. The values `off`, `fast`, `balanced` and `high` also work with [captures and frame profiling](benchmarks/frame/README.md).
 
-Interactive rendering runs without a software FPS cap or display synchronization. Actual throughput depends on the GPU and available drawables. Hidden windows stop requesting frames. Physics runs on a dedicated 60 Hz clock, including when drawing slows or the window is hidden. Use **P** or the flight menu to pause. Losing keyboard focus releases the stick and throttle keys. Keyboard and instrument commands are applied in order. Each frame uses the most recent completed state for the vehicle, debris, map and gauges. Headless missions and single-frame captures use the same tick logic with explicit durations.
+Interactive rendering runs without a software FPS cap or display synchronization. Actual throughput depends on the GPU and available drawables. Hidden windows stop requesting frames. Physics runs on a dedicated 60 Hz clock, including when drawing slows or the window is hidden. In solo flight, use **P** or the flight menu to pause. Losing keyboard focus releases the stick and throttle keys. Keyboard and instrument commands are applied in order. Each frame uses the most recent completed state for the vehicle, debris, map and gauges. Headless missions and single-frame captures use the same tick logic with explicit durations.
 
 The **Debug frame stats** panel appears beside the warp clock in flight and on the map. FPS and the average, p95, p99 and maximum frame times use the last 120 intervals between render callbacks. **PHYS STEP** shows the average real time spent advancing physics per simulation tick since the last update, including any substeps. The display refreshes about four times a second. Dashes mean no samples were available.
 

@@ -28,6 +28,14 @@ The host polls nonblocking sockets on its control worker. Each link owns its par
 
 This initial same-build implementation replays the prefix from launch to join or rejoin. Each poll admits at most 30 ticks and checks a 2 ms wall budget before starting each tick. One expensive tick can exceed it. A lagging peer may fall behind indefinitely. The 16 MiB event log is a session limit. Cross-build correction, compact snapshots, long-session catch-up, docking and undocking are still open. Full [T10](validation.md#t10--cooperative-play) remains the gate for a production transport.
 
+## Desktop flight
+
+[Assembly](../src/editor/network.rs) owns the editable craft and a ticket for the last host address. Opening setup reads local interfaces. Only pressing Host or Join starts a [flight worker](../src/network_flight.rs). The worker owns the connection, control queue and solver. It stays live through a local menu and polls sockets at maneuver stops. The display keeps the last verified state during a partial read. An input arriving with a new frame carries the stamp of the frame visible when the key was pressed.
+
+A [pilot view](../src/debris.rs) copies one vehicle, the common releases and a passive image of each other ship into the existing rendezvous renderer. This gives the map the usual immediate-cutoff forecast. Target selection also updates the real pilot’s tracking reference. The display cannot advance the clock, substitute a design or save a local fork of the session. A fresh assignment keeps the original key layout even if the pilot reopens the bay with a different design.
+
 ### Reproduce
 
 Run `RUSTC_WRAPPER= cargo test --frozen --no-default-features --lib t10_ -- --include-ignored --nocapture`. Only the opt-in loopback test opens sockets. It starts a three-part ship, admits three independently controlled Verniers, checks a four-way vote, reduces warp, burns on the fourth station, drops the connection, catches up from the journal and resends an old order. Each comparison waits for the server-effective event and the same tick on all three peers. The trace size includes framed events, excluding ephemeral clocks, connection setup and TCP overhead. This checks multiple sockets on one machine. It does not measure a physical LAN.
+
+On macOS run `RUSTC_WRAPPER= cargo test --frozen t10_ -- --include-ignored --nocapture` to include the bay and desktop worker checks. They exercise typed address edits, preserved construction, two launch designs, the notification in all three views, keyboard acceptance, a menu brake, rejoining the original ship and host shutdown. For a two-Mac check follow the [playable route](../README.md#fly-together-on-a-lan), request warp on one Mac and wait before agreeing on the other. Check both clocks before and after agreement. Repeat with a third pilot holding out, disconnect that pilot and check that the rate returns to 1×.

@@ -35,8 +35,11 @@ use astral_explorers::pilot::{self, Command, Run, Sticks, Warp, WarpMode};
 
 #[path = "drive.rs"]
 pub(crate) mod drive;
+#[path = "network_flight.rs"]
+mod network_flight;
 #[path = "physics_worker.rs"]
 mod physics_worker;
+use astral_explorers::pilot::multiplayer::Input as NetworkInput;
 #[path = "pilot_file.rs"]
 mod pilot_file;
 use physics_worker::{Visible, Worker};
@@ -77,6 +80,7 @@ impl physics_worker::Simulation for Session {
 pub struct Mission {
     pub run: Visible<Run>,
     worker: Option<Worker<Session>>,
+    network: Option<Box<network_flight::Network>>,
     files: files::Files,
     cached: Option<std::sync::Arc<Session>>,
     loader: pilot_file::Loader,
@@ -151,6 +155,7 @@ impl Mission {
             translation_keys: run.sim.has_rcs(),
             run: Visible::new(run),
             worker: None,
+            network: None,
             files: files::Files::new("Flight"),
             cached: None,
             loader: Default::default(),
@@ -171,7 +176,7 @@ impl Mission {
     /// Replay profiles publish one complete boundary at a time. Never
     /// advance it again from the drawable's clock.
     pub(crate) fn publish_replay(&mut self, run: &Run) {
-        debug_assert!(self.worker.is_none());
+        debug_assert!(self.worker.is_none() && self.network.is_none());
         self.replaying = true;
         let flying = self.run.sim.status == Status::Flying;
         self.run.clone_from(run);
@@ -181,7 +186,7 @@ impl Mission {
     }
 
     pub fn start_live(&mut self) {
-        assert!(self.worker.is_none());
+        assert!(self.worker.is_none() && self.network.is_none());
         self.worker = Some(Worker::<Session>::start(
             &self.run,
             Session::unrecorded((*self.run).clone()),
@@ -210,6 +215,16 @@ impl Mission {
     }
 
     fn command(&mut self, command: Command) {
+        if let Some(network) = &mut self.network {
+            match command {
+                Command::Suspend(true) => {
+                    network.send(NetworkInput::Flight(Command::Sticks(Sticks::default())))
+                }
+                Command::Suspend(false) | Command::Program { .. } | Command::Terrain(_) => {}
+                command => network.send(NetworkInput::Flight(command)),
+            }
+            return;
+        }
         self.loader.on_input(&command);
         if let Some(worker) = &self.worker {
             worker.send(Writer::Control(command));
@@ -247,13 +262,15 @@ impl Mission {
         self.command(Command::Pause);
     }
     fn warp_selection(&self) -> (WarpMode, usize) {
-        self.run.warp_selection()
+        self.brief()
+            .map_or_else(|| self.run.warp_selection(), |b| b.selection)
     }
     fn select_warp(&mut self, mode: WarpMode, index: usize) {
         self.command(Command::Select(mode, index));
     }
     fn warp_rate(&self) -> f64 {
-        self.run.warp_rate()
+        self.brief()
+            .map_or_else(|| self.run.warp_rate(), |b| b.rate)
     }
     fn map_action(&mut self, action: MapAction) {
         if !matches!(action, MapAction::None) {
@@ -288,7 +305,7 @@ impl Mission {
         self.advance_with_stats(dt, None);
     }
     fn advance_with_stats(&mut self, dt: f64, mut stats: Option<&mut FrameStats>) {
-        assert!(self.worker.is_none());
+        assert!(self.worker.is_none() && self.network.is_none());
         if !self.run.running() {
             return;
         }
@@ -315,22 +332,41 @@ impl Mission {
     }
 
     fn refresh(&mut self, stats: Option<&mut FrameStats>) {
-        let Some(worker) = &mut self.worker else {
-            return;
-        };
-        let before = self.run.timing;
         let old_time = self.run.sim.time;
         let was_flying = self.run.sim.status == Status::Flying;
-        if worker.refresh(&mut self.run) {
+        if let Some(network) = &mut self.network {
+            let previous = network.brief();
+            if !network.refresh(&mut self.run) {
+                return;
+            }
+            let b = network.brief().unwrap();
+            self.translation_keys = b.translation_keys;
+            if previous.and_then(|p| p.target) != b.target {
+                self.chart.change_target();
+            }
+        } else if let Some(worker) = &mut self.worker {
+            let before = self.run.timing;
+            if !worker.refresh(&mut self.run) {
+                return;
+            }
             let now = self.run.timing;
             if let Some(stats) = stats {
                 stats.record_steps(now.steps - before.steps, now.elapsed - before.elapsed);
             }
-            if self.run.sim.time != old_time
-                && (was_flying || self.run.sim.status == Status::Flying)
-            {
-                self.chart.record(&self.run.sim);
-            }
+        } else {
+            return;
+        }
+        if self.run.sim.time != old_time && (was_flying || self.run.sim.status == Status::Flying) {
+            self.chart.record(&self.run.sim);
+        }
+    }
+
+    fn warp_keys(&mut self, g: &Canvas) {
+        if g.hit(b'.') || g.hit(b',') {
+            self.command(Command::WarpStep {
+                up: !g.hit(b','),
+                physics: g.i.hits[platform::OPTION_PERIOD] != 0,
+            });
         }
     }
 
@@ -347,7 +383,13 @@ impl Mission {
             return;
         }
         if self.menu {
-            if g.hit(b'S') {
+            if self.network.is_some() {
+                if g.hit(b'P') {
+                    self.toggle_pause();
+                } else {
+                    self.warp_keys(g);
+                }
+            } else if g.hit(b'S') {
                 self.save_run();
             } else if g.hit(b'L') {
                 self.load_run();
@@ -369,11 +411,9 @@ impl Mission {
             self.space();
             return;
         }
-        if g.hit(b'.') || g.hit(b',') {
-            self.command(Command::WarpStep {
-                up: g.hit(b'.'),
-                physics: g.i.hits[platform::OPTION_PERIOD] != 0,
-            });
+        self.warp_keys(g);
+        if g.hit(b'5') {
+            self.next_ship();
         }
         let axis = |positive: bool, negative: bool| i8::from(positive) - i8::from(negative);
         let input = Sticks {
@@ -408,7 +448,11 @@ impl Mission {
         if self.paused() || self.run.sim.status == Status::Crashed {
             return;
         }
-        if g.hit(b'1') && self.run.sim.status == Status::Flying && self.run.sim.has_rcs() {
+        if self.network.is_none()
+            && g.hit(b'1')
+            && self.run.sim.status == Status::Flying
+            && self.run.sim.has_rcs()
+        {
             self.slide_program();
         }
         if self.translation_keys {
@@ -442,16 +486,22 @@ impl Mission {
         clouds: &mut CloudQuality,
     ) -> Action {
         self.refresh(frame_stats.as_mut());
+        if let Some(action) = self.connecting(g) {
+            return action;
+        }
         self.keys(g);
         // A click on Close must reach the menu the pilot actually saw,
         // even if the file worker just finished a replacement.
         if !g.i.pressed || self.files.notice != crate::checkpoint_jobs::Notice::Loading {
             self.poll_files();
         }
-        self.pilot_files(g.i);
+        if self.network.is_none() {
+            self.pilot_files(g.i);
+        }
         // A click can cancel or edit the target. Let the controls handle it
         // before a high-warp frame could advance past the requested stop.
         if self.worker.is_none()
+            && self.network.is_none()
             && !self.replaying
             && !((g.i.pressed || g.i.right_pressed) && matches!(self.run.warp(), Warp::ToNode(_)))
         {
@@ -522,7 +572,9 @@ impl Mission {
             self.burn_vector = burn;
             self.command(Command::ManeuverTarget(burn));
         }
-        self.draw_instruments(g)
+        let action = self.draw_instruments(g);
+        self.network_hud(g);
+        action
     }
 }
 

@@ -1017,6 +1017,41 @@ impl Debris {
 }
 
 impl Flight {
+    /// Build the renderer's existing rendezvous view. Only this disposable
+    /// copy has other pilots projected as passive hulls for map forecasts.
+    /// The writer retains each full vehicle and all of its control state.
+    pub(crate) fn present_ship(&self, pilot: usize, target: Option<usize>, into: &mut Flight) {
+        into.copy_vehicle(self.ship(pilot).unwrap());
+        into.companions.clear();
+        into.debris.clone_from(&self.debris);
+        into.last_collision = self.last_collision;
+        into.collision_count = self.collision_count;
+        for (i, ship) in self.ships().enumerate() {
+            if i == pilot {
+                continue;
+            }
+            if target == Some(i) {
+                into.target = Some(into.debris.len());
+            }
+            let count = ship.display_group().instances.len();
+            let mut piece = Debris::split(
+                ship,
+                ship.airframe.properties(&ship.stages),
+                u64::MAX >> (MAX_PARTS - count),
+            );
+            piece.pos = ship.pos;
+            piece.vel = ship.vel;
+            piece.motion = if ship.status == Status::Pad {
+                Motion::Rest(Parked::new(ship.arc(), ship.attitude.basis))
+            } else {
+                ship.ground
+                    .stationary()
+                    .map_or(Motion::Free(ship.coast), Motion::Rest)
+            };
+            into.debris.push(piece);
+        }
+    }
+
     pub fn debris(&self) -> &[Debris] {
         &self.debris
     }

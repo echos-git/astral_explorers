@@ -968,7 +968,21 @@ pub struct Flight {
     guide: guidance::Guidance,
 }
 
-reuse_clone!(Flight {
+// The solver snapshots the entire formation. A pilot display copies only
+// its own hull and receives the shared fragments once, from the root.
+macro_rules! vehicle_fields {
+    ($($field:ident),+ $(,)?) => {
+        reuse_clone!(Flight { $($field,)+ companions, debris });
+
+        impl Flight {
+            fn copy_vehicle(&mut self, from: &Self) {
+                $(self.$field.clone_from(&from.$field);)+
+            }
+        }
+    };
+}
+
+vehicle_fields!(
     time,
     pos,
     vel,
@@ -1001,8 +1015,6 @@ reuse_clone!(Flight {
     topology,
     supported_break,
     cut_energy,
-    companions,
-    debris,
     target,
     tracked_ship,
     contacts,
@@ -1017,7 +1029,7 @@ reuse_clone!(Flight {
     gear,
     coast,
     guide,
-});
+);
 impl Flight {
     pub fn try_new(craft: &Craft) -> Result<Self, &'static str> {
         if craft.count() > MAX_PARTS {

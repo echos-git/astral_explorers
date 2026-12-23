@@ -69,27 +69,45 @@ impl FrameStats {
     }
 
     pub fn draw(&self, g: &mut Canvas) {
+        self.draw_at(g, 0.);
+    }
+
+    pub fn draw_at(&self, g: &mut Canvas, top: f32) {
         // Between the warp clock and altimeter even at the minimum HUD width.
         let x = 269.;
         let mint = 0xa8ffd0ff;
-        panel(g, rect(x, -10., 223., 92.));
-        well(g, rect(x + 8., 7., 207., 68.));
-        g.center(x + 48., 11., 10., GOLD, BOLD, "FPS");
-        g.fill(rect(x + 86., 15., 1., 52.), 0x86c4ce39);
+        panel(g, rect(x, top - 10., 223., 92.));
+        well(g, rect(x + 8., top + 7., 207., 68.));
+        g.center(x + 48., top + 11., 10., GOLD, BOLD, "FPS");
+        g.fill(rect(x + 86., top + 15., 1., 52.), 0x86c4ce39);
         if self.len > 0 {
             let fps = 1000. / self.readout[0];
-            g.center(x + 48., 21., 19., mint, MONO, format_args!("{fps:.1}"));
+            g.center(
+                x + 48.,
+                top + 21.,
+                19.,
+                mint,
+                MONO,
+                format_args!("{fps:.1}"),
+            );
         } else {
-            g.center(x + 48., 21., 19., DIM, MONO, "--");
+            g.center(x + 48., top + 21., 19., DIM, MONO, "--");
         }
-        g.center(x + 48., 43., 10., MUTED, BOLD, "PHYS STEP");
+        g.center(x + 48., top + 43., 10., MUTED, BOLD, "PHYS STEP");
         if let Some(ms) = self.step_ms {
-            g.center(x + 48., 56., 12., mint, MONO, format_args!("{ms:.3} ms"));
+            g.center(
+                x + 48.,
+                top + 56.,
+                12.,
+                mint,
+                MONO,
+                format_args!("{ms:.3} ms"),
+            );
         } else {
-            g.center(x + 48., 56., 12., DIM, MONO, "--");
+            g.center(x + 48., top + 56., 12., DIM, MONO, "--");
         }
         for (i, label) in ["AVG", "P95", "P99", "MAX"].into_iter().enumerate() {
-            let y = 11. + i as f32 * 15.;
+            let y = top + 11. + i as f32 * 15.;
             g.txt(x + 96., y + 1., 10., MUTED, BOLD, label);
             if self.len > 0 {
                 let ms = self.readout[i];

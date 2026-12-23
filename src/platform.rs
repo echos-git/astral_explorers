@@ -38,6 +38,7 @@ pub struct Input {
     pub focus_lost: bool,
     pub pilot_changed: bool,
     pub pilot_path: [u8; 1024],
+    pub address_edits: [u8; 16],
 }
 impl Input {
     pub fn pilot_file(&self) -> Option<&std::path::Path> {
@@ -117,7 +118,8 @@ struct Packet {
 const _: () = {
     assert!(size_of::<Surface>() == 16);
     assert!(std::mem::offset_of!(Surface, viewport) == 8);
-    assert!(size_of::<Input>() == 1568);
+    assert!(size_of::<Input>() == 1584);
+    assert!(std::mem::offset_of!(Input, address_edits) == 1568);
     assert!(std::mem::offset_of!(Input, pilot_path) == 544);
     assert!(size_of::<Packet>() == 568);
     assert!(std::mem::offset_of!(Packet, albedo) == 544);
@@ -330,9 +332,21 @@ impl Host<fn(&Input, &mut Frame)> {
     }
 }
 type Callback = extern "C" fn(*mut c_void, *const Input, *mut Packet, *const [f32; 384]) -> bool;
+pub(crate) fn lan_address() -> std::net::Ipv4Addr {
+    // SAFETY: the adapter returns a host-order integer by value. All
+    // interface pointers stay in the call and are freed before return.
+    let addr = std::net::Ipv4Addr::from(unsafe { kl_lan_address() });
+    if addr.is_private() || addr.is_link_local() {
+        addr
+    } else {
+        std::net::Ipv4Addr::LOCALHOST
+    }
+}
+
 // SAFETY: native/host.m mirrors these repr(C) records and uses the macOS C ABI.
 // kl_run is synchronous and calls the callback serially on the invoking thread.
 unsafe extern "C" {
+    fn kl_lan_address() -> u32;
     #[cfg(test)]
     fn kl_resident_bytes() -> u64;
     fn kl_run(
@@ -533,6 +547,7 @@ pub(crate) fn test_input() -> Input {
         focus_lost: false,
         pilot_changed: false,
         pilot_path: [0; 1024],
+        address_edits: [0; 16],
     }
 }
 

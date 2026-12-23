@@ -104,7 +104,11 @@ impl Game {
             let slot = if c.f.scene[2] == 2. { 30 } else { 18 };
             c.f.scene[slot] = self.clouds as u8 as f32;
             if let Some(stats) = &self.frame_stats {
-                stats.draw(&mut c);
+                if mission.brief().is_some() {
+                    stats.draw_at(&mut c, 95.);
+                } else {
+                    stats.draw(&mut c);
+                }
             }
             match action {
                 Action::Stay => {}
@@ -125,6 +129,10 @@ impl Game {
             }
             match self.editor.draw(&mut c, self.elapsed) {
                 Some(Destination::Flight(from)) => self.start_flight(from),
+                Some(Destination::Network(connection)) => {
+                    let result = Mission::network(&self.editor, connection);
+                    self.enter_flight(result);
+                }
                 Some(Destination::Track) => self.screen = Screen::Track(Box::default()),
                 None => {}
             }

@@ -7,7 +7,27 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
+#include <string.h>
 #include <mach/mach.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <arpa/inet.h>
+
+// Suggest an active Ethernet or Wi-Fi interface without contacting any
+// remote service. The pilot can replace this address before binding.
+uint32_t kl_lan_address(void){
+    struct ifaddrs *list=NULL;
+    if(getifaddrs(&list)!=0)return 0;
+    uint32_t address=0;
+    for(struct ifaddrs *i=list;i;i=i->ifa_next){
+        if(!i->ifa_addr||i->ifa_addr->sa_family!=AF_INET||!(i->ifa_flags&IFF_UP))continue;
+        if(strncmp(i->ifa_name,"en",2)!=0)continue;
+        address=ntohl(((struct sockaddr_in*)i->ifa_addr)->sin_addr.s_addr);
+        break;
+    }
+    freeifaddrs(list);
+    return address;
+}
 
 // Sample this process only. GPU allocations are not a separate addend.
 uint64_t kl_resident_bytes(void){
@@ -29,6 +49,7 @@ typedef struct {
     bool focusLost;
     bool pilotChanged;
     char pilotPath[1024];
+    uint8_t addressEdits[16];
 } Input;
 typedef struct {
     uint32_t first,count;
@@ -65,7 +86,7 @@ typedef struct {
     size_t albedoCount;
     uint64_t albedoRevision;
 } Packet;
-_Static_assert(sizeof(Input)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && sizeof(Packet)==568 && offsetof(Packet,albedo)==544 && offsetof(Packet,effects)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
+_Static_assert(sizeof(Input)==1584 && offsetof(Input,addressEdits)==1568 && offsetof(Input,keys)==30 && offsetof(Input,focusLost)==542 && offsetof(Input,pilotPath)==544 && sizeof(Packet)==568 && offsetof(Packet,albedo)==544 && offsetof(Packet,effects)==528 && offsetof(Packet,trees)==496 && offsetof(Packet,flex)==480 && offsetof(Packet,terrain)==464 && offsetof(Packet,model)==400, "Rust bridge layout mismatch");
 _Static_assert(offsetof(Packet,debris)==448 && sizeof(DebrisDraw)==64 && offsetof(DebrisDraw,pose)==8 && offsetof(DebrisDraw,flexStart)==56, "Debris layout mismatch");
 typedef bool (*Callback)(void*,Input const*,Packet*,const float*);
 
@@ -235,6 +256,14 @@ static unsigned keyIndex(NSEvent *e){
 -(void)keyDown:(NSEvent*)e{unsigned k=keyIndex(e); if(!k||!_controls)return;
     if(!_controls->keys[k]){
         _controls->hits[k]=1;
+        // A key bitset loses repeated digits and their order if two
+        // arrive before the next drawable.
+        if((k>='0'&&k<='9')||k=='.'||k==8||k==127){
+            uint8_t *edits=_controls->addressEdits;
+            for(size_t i=0;i<sizeof(_controls->addressEdits);i++){
+                if(!edits[i]){ edits[i]=(uint8_t)k; break; }
+            }
+        }
         // The modifier can be released before the next render callback.
         if(k=='.')_controls->hits[OptionPeriod]=(e.modifierFlags&NSEventModifierFlagOption)!=0;
     }
@@ -497,6 +526,7 @@ static id<MTLTexture> hullTextures(id<MTLDevice> device,id<MTLCommandQueue> queu
         sample->patches=p.patchCount;
     }
     memset(input.hits,0,sizeof(input.hits));
+    memset(input.addressEdits,0,sizeof(input.addressEdits));
     input.pilotChanged=false;
     input.pressed=false; input.released=false; input.rightPressed=false;input.scroll=0;
     // Commands retain these immutable buffers, so a new craft can replace both

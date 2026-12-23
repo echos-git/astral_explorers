@@ -5,6 +5,8 @@ mod config;
 mod floating;
 mod gizmo;
 mod legs;
+mod network;
+pub(crate) use network::Connection;
 mod loads;
 use gizmo::Tool;
 mod placement;
@@ -86,6 +88,7 @@ impl Grip {
 
 pub enum Destination {
     Flight(Departure),
+    Network(Connection),
     Track,
 }
 
@@ -104,6 +107,7 @@ pub struct Editor {
     wind: Option<Box<wind::Preview>>,
     legs: Option<Box<legs::Preview>>,
     rendezvous: rendezvous::Setup,
+    network: network::Setup,
     selected: Option<usize>,
     grip: Option<Grip>,
     part_window: Option<config::Window>,
@@ -134,6 +138,7 @@ impl Default for Editor {
             wind: None,
             legs: None,
             rendezvous: rendezvous::Setup::default(),
+            network: network::Setup::default(),
             selected: None,
             grip: None,
             part_window: None,
@@ -737,6 +742,7 @@ impl Editor {
         g.line((28., 40.), (54., 23.), 2., AMBER);
         g.txt(68., 12., 16., WHITE, BOLD, "VEHICLE ASSEMBLY");
         g.txt(69., 34., 12., STEEL, MONO, "BAY  01");
+        key(g, network::button(), "LAN    /", false);
         let launch = rect(g.w - 173., 8., 159., 46.);
         let files = launch.x - 157.;
         for (j, label, slot) in [
@@ -964,6 +970,17 @@ impl Editor {
         }
         if self.rendezvous.open() {
             return self.draw_rendezvous(g, time, true);
+        }
+        if self.network.open {
+            return self.draw_network(g, time);
+        }
+        if ready && self.part_window.is_none() && (g.hit(b'/') || g.clicked(network::button())) {
+            if let Err(reason) = self.report.stages() {
+                self.notify(reason);
+                return None;
+            }
+            self.network.show();
+            return self.draw_network(g, time);
         }
         if ready && self.part_window.is_none() && (g.hit(b'K') || g.clicked(rendezvous::button())) {
             match self.open_rendezvous() {
