@@ -89,11 +89,19 @@ original branch. Both landers first touch at tick 1,288,793, within
 1,289,232 and the isolated lander at 1,289,239. This difference measures
 sensitivity to the length of a physics step during independent events.
 
+## Pressure-dependent engine performance
+
+The stock motors now lose thrust in atmosphere at the same propellant flow.
+The reference run with `--cpu --record-only` landed Kestrel 118 ticks later,
+with 20 contact groups among the released parts. The orbital encounters
+kept their tick counts and contact payloads. All five files carry the new
+catalogue stamp. The timing and worker counts below describe earlier runs.
+
 ## Coverage
 
 | Recording | Tick count | What happens |
 |---|---:|---|
-| [Kestrel](lune.kmr) | 1,289,232 | Launch, release two stages, cross to Lune, brake and land at 1.503 m/s with 48.02% fuel. Peak 4.691 g |
+| [Kestrel](lune.kmr) | 1,289,350 | Launch, release two stages, cross to Lune, brake and land at 1.500 m/s with 48.01% fuel. Peak 4.691 g |
 | [Formation](formation.kmr) | 145 | A co-orbiting unlit target stays clear for over 120 s |
 | [Closing](closing.kmr) | 92 | Contact at 26.608177295 s, closing at 1.006 m/s |
 | [Impact](impact.kmr) | 68 | Contact at 6.107438100 s, closing at 25.005 m/s |

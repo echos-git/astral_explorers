@@ -429,7 +429,14 @@ impl Debris {
     pub fn engine_output(&self, slot: usize) -> f64 {
         self.feed.output(slot)
     }
+    pub fn pressure_atm(&self) -> f64 {
+        self.feed.pressure_atm
+    }
     fn refresh_engines(&mut self) {
+        self.feed.pressure_atm = atmosphere::pressure_atm(self.body, self.pos);
+        self.plan_engines();
+    }
+    fn plan_engines(&mut self) {
         let outputs = self.feed.plan(&self.hull.damage);
         self.airframe.set_outputs(0, &outputs);
         for (v, &force) in self.instances.iter_mut().zip(&outputs) {
@@ -881,8 +888,16 @@ impl Debris {
             if seized != 0 {
                 self.feed.seize(seized);
             }
-            if replan || seized != 0 {
-                self.refresh_engines();
+            // A detached solid or open valve travels through its own air
+            // column. Re-evaluate after the accepted step, never a trial.
+            let atm = if force > 0. || replan || seized != 0 {
+                atmosphere::pressure_atm(arc.body, arc.local.r)
+            } else {
+                self.feed.pressure_atm
+            };
+            if replan || seized != 0 || self.feed.pressure_atm != atm {
+                self.feed.pressure_atm = atm;
+                self.plan_engines();
                 if dt == 0. {
                     continue;
                 }

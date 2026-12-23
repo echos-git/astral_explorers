@@ -3,6 +3,30 @@
 use super::routing::Routing;
 use super::*;
 
+impl Report {
+    /// Re-evaluate the intact design at a fixed ambient pressure, in atm.
+    /// Leave the source report and its propellant inventory untouched.
+    pub fn at_pressure(&self, pressure_atm: f64) -> Self {
+        let mut report = self.clone();
+        let atm = pressure_atm.max(0.);
+        if atm == report.routing.pressure_atm {
+            return report;
+        }
+        report.routing.pressure_atm = atm;
+        let groups = std::sync::Arc::make_mut(&mut report.groups);
+        let dvs = report.routing.forecast(groups.len(), atm);
+        report.dv = dvs.iter().sum();
+        for (row, group) in groups.iter_mut().chain(report.pad.iter_mut()).enumerate() {
+            let stage = &mut group.stage;
+            report.routing.update(row, stage);
+            group.dv = dvs.get(row).copied().unwrap_or_default();
+            group.twr =
+                stage.available_thrust() * stage.axis.y / ((stage.dry + stage.fuel) * VALE_G);
+        }
+        report
+    }
+}
+
 impl Craft {
     /// Row zero fires last. Infer rows from attachment points for an untouched
     /// design and for new hardware in a previously edited sequence.
@@ -153,7 +177,7 @@ impl Craft {
             }
         }
 
-        for (group, dv) in groups.iter_mut().zip(report.routing.forecast(n)) {
+        for (group, dv) in groups.iter_mut().zip(report.routing.forecast(n, 0.)) {
             group.dv = dv;
             report.dv += dv;
         }
@@ -183,9 +207,15 @@ mod tests {
         let mut flight = Flight::try_new(&craft).unwrap();
         flight.launch();
         assert!(flight.stage());
-        assert_eq!(flight.stages()[1].thrust, Main.spec().thrust);
+        assert_eq!(
+            flight.stages()[1].thrust,
+            Main.spec().thrust_at_pressure(flight.pressure_atm())
+        );
         assert!(flight.stage());
-        assert_eq!(flight.stages()[0].thrust, Engine.spec().thrust);
+        assert_eq!(
+            flight.stages()[0].thrust,
+            Engine.spec().thrust_at_pressure(flight.pressure_atm())
+        );
     }
 
     #[test]
@@ -220,7 +250,11 @@ mod tests {
         let mut f = Flight::try_new(&craft).unwrap();
         assert_eq!(f.mass(), 35_820.);
         f.launch();
-        assert_eq!(f.stages()[2].thrust, 880_000.);
+        let thrust = |f: &Flight, n: f64| {
+            Main.spec().thrust_at_pressure(f.pressure_atm())
+                + n * Booster.spec().thrust_at_pressure(f.pressure_atm())
+        };
+        assert!((f.stages()[2].thrust - thrust(&f, 4.)).abs() < 1e-7);
         let core = |t: f64| 14500. - t * 360000. / (335. * G0);
         let motor = |t: f64| 4500. - t * 130000. / (335. * G0);
         f.step(34.);
@@ -231,7 +265,7 @@ mod tests {
         assert!(f.stage());
         assert_eq!(f.throttle, 1.);
         assert!((f.mass() - (2430. + core(34.) + 2. * motor(34.))).abs() < 1e-7);
-        assert_eq!(f.stages()[1].thrust, 620_000.);
+        assert!((f.stages()[1].thrust - thrust(&f, 2.)).abs() < 1e-7);
         // A released rail can graze the core. Account for its leak
         // separately from both the burn and the staged inventory.
         let mut vented = 0.;
@@ -249,7 +283,7 @@ mod tests {
         assert_eq!(f.throttle, 1.);
         assert!((f.mass() - (1540. + core(82.) - vented)).abs() < 1e-7);
         assert!((f.stages()[0].fuel - (core(82.) - vented)).abs() < 1e-7);
-        assert_eq!(f.stages()[0].thrust, 360_000.);
+        assert_eq!(f.stages()[0].thrust, thrust(&f, 0.));
     }
 
     #[test]
@@ -273,20 +307,35 @@ mod tests {
         f.step(1.);
         let before = (f.mass(), f.propellants(6), f.propellants(8), f.delta_v());
         assert!(f.fuel_fraction() < 1.);
-        for thrust in [360_000., 620_000.] {
+        let atm = f.pressure_atm();
+        let core = Main.spec().thrust_at_pressure(atm);
+        // Empty rows do not change the forecast. Lighting the solids
+        // early does at sea level, where their Isp differs from the core.
+        let all = core + 2. * Booster.spec().thrust_at_pressure(atm);
+        let mixed_flow = 620_000. / (335. * G0);
+        let burnout = before.0 - 9000. * 620. / 260.;
+        let dry = report.mass - 23500.;
+        let simultaneous = all / mixed_flow * (before.0 / burnout).ln()
+            + Main.spec().isp_at_pressure(atm) * G0 * (burnout / dry).ln()
+            + report.at_pressure(atm).groups[0].dv;
+        assert!(simultaneous > before.3);
+        for (thrust, dv) in [(core, before.3), (all, simultaneous)] {
             assert!(f.stage());
-            assert_eq!(f.stages().last().unwrap().thrust, thrust);
+            assert!((f.stages().last().unwrap().thrust - thrust).abs() < 1e-7);
             assert_eq!(f.throttle, 1.);
             assert_eq!(
                 (before.0, before.1, before.2),
                 (f.mass(), f.propellants(6), f.propellants(8))
             );
-            assert!((f.delta_v() - before.3).abs() < 1e-8);
+            assert!((f.delta_v() - dv).abs() < 1e-8);
         }
         assert!(f.stage());
         assert_eq!(f.mass(), 4_000.);
         assert_eq!(f.throttle, 1.);
-        assert_eq!(f.stages()[0].thrust, 65_000.);
+        assert_eq!(
+            f.stages()[0].thrust,
+            Engine.spec().thrust_at_pressure(f.pressure_atm())
+        );
     }
 
     #[test]

@@ -37,7 +37,7 @@ impl DebrisMesh {
     fn plumes(d: &Debris) -> impl Iterator<Item = Plume> + '_ {
         d.instances().iter().enumerate().map(|(slot, v)| {
             let power = if v.firing {
-                (d.engine_output(slot) / v.part.spec().thrust) as f32
+                (d.engine_output(slot) / v.part.spec().thrust_at_pressure(d.pressure_atm())) as f32
             } else {
                 0.
             };
@@ -222,6 +222,7 @@ impl Model {
         let mut outputs = [Plume::default(); MAX_PARTS];
         let mut firing = false;
         let stage = f.stages().last().unwrap();
+        let atm = f.pressure_atm();
         let count = if matches!(f.status, Status::Flying | Status::Crashed) {
             for (slot, (v, plume)) in instances.iter().zip(&mut outputs).enumerate() {
                 if stage.reaction_motor(slot) {
@@ -231,7 +232,7 @@ impl Model {
                 }
                 let available = stage.engine_output(slot, 1.);
                 if available > 0. {
-                    plume.power = (available / v.part.spec().thrust) as f32;
+                    plume.power = (available / v.part.spec().thrust_at_pressure(atm)) as f32;
                     plume.fixed = stage.engine_output(slot, 0.) > 0.;
                     firing |= stage.engine_output(slot, f.throttle) > 0.;
                 }
@@ -257,8 +258,9 @@ impl Model {
             f.gear(),
             |i| f.part_heat(i),
             |i| {
-                (i < count && stage.reaction_motor(i))
-                    .then(|| (f.engine_output(i) / instances[i].part.spec().thrust) as f32)
+                (i < count && stage.reaction_motor(i)).then(|| {
+                    (f.engine_output(i) / instances[i].part.spec().thrust_at_pressure(atm)) as f32
+                })
             },
         );
         self.active_flex = count as usize;

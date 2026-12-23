@@ -36,6 +36,11 @@ impl Layer {
             sound: (1.4 * 287. * temperature).sqrt(),
         })
     }
+    // Normalize the ideal gas law to the authored sea-level layer.
+    fn static_pressure_atm(self) -> f64 {
+        (self.density * self.temperature) / (1.225 * 288.)
+    }
+
     pub fn inverse_sound(self) -> f64 {
         self.sound.recip()
     }
@@ -78,7 +83,37 @@ pub struct AerodynamicLoad {
     pub couple: Vec3,
 }
 
+pub(super) fn pressure_atm(body: Body, position: Vec3) -> f64 {
+    if body == Body::Vale {
+        Layer::at(position.len() - VALE_RADIUS).map_or(0., Layer::static_pressure_atm)
+    } else {
+        0.
+    }
+}
+
 impl Flight {
+    /// Static pressure at the craft, independent of airspeed. Use the
+    /// reference layer on the launch deck regardless of vehicle height.
+    pub fn pressure_atm(&self) -> f64 {
+        if self.body == Body::Vale && self.grounded() && self.ground.on_pad() {
+            1.
+        } else {
+            pressure_atm(self.body, self.pos)
+        }
+    }
+
+    pub(super) fn refresh_pressure(&mut self) {
+        let atm = self.pressure_atm();
+        if atm == self.layout.routing.pressure_atm {
+            return;
+        }
+        self.layout.routing.pressure_atm = atm;
+        for (row, stage) in self.stages.iter_mut().enumerate() {
+            self.layout.routing.update(row, stage);
+        }
+        self.refresh_valves();
+    }
+
     /// Sample only air forces, in the active group's physical slot order.
     /// The integration scratch also contains thrust and other forces, so
     /// replay the pressure solve on demand against this immutable snapshot.
@@ -283,6 +318,22 @@ mod tests {
             );
             assert_eq!(arc.time, limit);
         }
+    }
+
+    #[test]
+    fn motors_use_static_pressure_only_in_vales_atmosphere() {
+        let mut f = Flight::try_new(&Craft::default()).unwrap();
+        assert_eq!(f.pressure_atm(), 1.);
+        f.orbit_test();
+        assert_eq!(f.pressure_atm(), 0.);
+        f.pos = Vec3::Y * (VALE_RADIUS + 5500.);
+        let atm = f.pressure_atm();
+        assert!((0.3..0.35).contains(&atm));
+        f.vel = Vec3::ZERO;
+        assert_eq!(f.pressure_atm(), atm);
+        assert_eq!(pressure_atm(Body::Lune, f.pos), 0.);
+        f.pos = Vec3::Y * (VALE_RADIUS + ATMOSPHERE);
+        assert_eq!(f.pressure_atm(), 0.);
     }
 
     #[test]
